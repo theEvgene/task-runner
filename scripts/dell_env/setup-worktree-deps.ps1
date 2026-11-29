@@ -1,0 +1,249 @@
+<#
+Attach or populate a local node_modules cache junction for a worktree.
+Never runs npm install on top of an existing shared junction.
+#>
+[CmdletBinding()]
+param(
+    [string]$WorktreePath = (Get-Location).Path,
+    [string]$CacheRoot = (Join-Path $env:USERPROFILE '.cache\l-loans-ui-deps'),
+    [switch]$NoOnlineInstall,
+    [int]$RegistryTimeoutSec = 3
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Get-LockfileSha256 {
+    param([Parameter(Mandatory)][string]$Path)
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToUpperInvariant()
+}
+
+function New-DirectoryJunction {
+    param(
+        [Parameter(Mandatory)][string]$LinkPath,
+        [Parameter(Mandatory)][string]$TargetPath
+    )
+    $cmdLine = "mklink /J `"$LinkPath`" `"$TargetPath`""
+    $out = & cmd.exe /d /c $cmdLine 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to create junction '$LinkPath' -> '$TargetPath': $($out -join ' ')"
+    }
+}
+
+function Get-NpmrcConfig {
+    param([string]$NpmrcPath)
+    $result = @{
+        Registry  = $null
+        StrictSsl = $true
+    }
+    if (-not (Test-Path -LiteralPath $NpmrcPath -PathType Leaf)) {
+        return $result
+    }
+    foreach ($line in (Get-Content -LiteralPath $NpmrcPath -Encoding UTF8)) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith('#') -or $trimmed.StartsWith(';')) {
+            continue
+        }
+        if ($trimmed -match '^registry\s*=\s*(.+)$') {
+            $result.Registry = $Matches[1].Trim().Trim('"', "'")
+        } elseif ($trimmed -match '^strict-ssl\s*=\s*(.+)$') {
+            $val = $Matches[1].Trim().ToLowerInvariant()
+            $result.StrictSsl = ($val -ne 'false' -and $val -ne '0')
+        }
+    }
+    return $result
+}
+
+function Test-RegistryReachable {
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [int]$TimeoutSec = 3,
+        [bool]$StrictSsl = $true
+    )
+    $prevCallback = [System.Net.ServicePointManager]::ServerCertificateValidationCallback
+    try {
+        if (-not $StrictSsl) {
+            [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+        }
+        $req = [System.Net.HttpWebRequest]::Create($Url)
+        $req.Method = 'HEAD'
+        $req.Timeout = $TimeoutSec * 1000
+        $req.ReadWriteTimeout = $TimeoutSec * 1000
+        $req.AllowAutoRedirect = $true
+        $resp = $req.GetResponse()
+        $resp.Close()
+        return $true
+    } catch [System.Net.WebException] {
+        if ($null -ne $_.Exception.Response) {
+            $_.Exception.Response.Close()
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $prevCallback
+    }
+}
+
+function Write-Utf8NoBom {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Content
+    )
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
+}
+
+$resolvedWorktree = [System.IO.Path]::GetFullPath($WorktreePath).TrimEnd('\', '/')
+if (-not (Test-Path -LiteralPath $resolvedWorktree -PathType Container)) {
+    Write-Error "Worktree directory not found: $resolvedWorktree"
+    exit 1
+}
+
+$lockfilePath = Join-Path $resolvedWorktree 'package-lock.json'
+if (-not (Test-Path -LiteralPath $lockfilePath -PathType Leaf)) {
+    Write-Error "package-lock.json not found in worktree: $resolvedWorktree"
+    exit 1
+}
+
+$sha256 = Get-LockfileSha256 -Path $lockfilePath
+$nmPath = Join-Path $resolvedWorktree 'node_modules'
+
+$existingNm = Get-Item -LiteralPath $nmPath -Force -ErrorAction SilentlyContinue
+if ($null -ne $existingNm) {
+    $isReparse = [bool]($existingNm.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+    if ($isReparse) {
+        $target = ($existingNm.Target -join ', ')
+        Write-Output "OK: node_modules already exists at '$nmPath' as junction -> $target"
+    } else {
+        Write-Output "OK: node_modules already exists at '$nmPath' as real directory"
+    }
+    exit 0
+}
+
+$resolvedCacheRoot = [System.IO.Path]::GetFullPath($CacheRoot).TrimEnd('\', '/')
+$byLockDir = Join-Path $resolvedCacheRoot "by-lock\$sha256"
+$byLockNm = Join-Path $byLockDir 'node_modules'
+
+if (Test-Path -LiteralPath $byLockNm -PathType Container) {
+    New-DirectoryJunction -LinkPath $nmPath -TargetPath $byLockNm
+    Write-Output "OK: attached node_modules junction -> $byLockNm (exact by-lock SHA256 $sha256)"
+    exit 0
+}
+
+if (-not $NoOnlineInstall) {
+    $npmrcPath = Join-Path $resolvedWorktree '.npmrc'
+    $npmrc = Get-NpmrcConfig -NpmrcPath $npmrcPath
+    if ($npmrc.Registry) {
+        $reachable = Test-RegistryReachable -Url $npmrc.Registry -TimeoutSec $RegistryTimeoutSec -StrictSsl $npmrc.StrictSsl
+        if ($reachable) {
+            $byLockParent = Join-Path $resolvedCacheRoot 'by-lock'
+            New-Item -ItemType Directory -Path $byLockParent -Force | Out-Null
+            $stagingDir = Join-Path $byLockParent ".staging-$sha256-$PID"
+            if (Test-Path -LiteralPath $stagingDir) {
+                Remove-Item -LiteralPath $stagingDir -Recurse -Force
+            }
+            New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+            try {
+                $pkgJsonPath = Join-Path $resolvedWorktree 'package.json'
+                if (-not (Test-Path -LiteralPath $pkgJsonPath -PathType Leaf)) {
+                    throw "package.json is required for online npm ci in $resolvedWorktree"
+                }
+                Copy-Item -LiteralPath $pkgJsonPath -Destination (Join-Path $stagingDir 'package.json') -Force
+                Copy-Item -LiteralPath $lockfilePath -Destination (Join-Path $stagingDir 'package-lock.json') -Force
+                if (Test-Path -LiteralPath $npmrcPath -PathType Leaf) {
+                    Copy-Item -LiteralPath $npmrcPath -Destination (Join-Path $stagingDir '.npmrc') -Force
+                }
+
+                Push-Location $stagingDir
+                try {
+                    & npm ci --no-audit --no-fund
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "npm ci failed with exit code $LASTEXITCODE"
+                    }
+                } finally {
+                    Pop-Location
+                }
+
+                $lockManifest = [ordered]@{
+                    schemaVersion  = 1
+                    createdAt      = (Get-Date).ToUniversalTime().ToString('o')
+                    lockfileSha256 = $sha256
+                    snapshotKind   = 'exact-npm-ci'
+                    registryUrl    = $npmrc.Registry
+                } | ConvertTo-Json -Depth 4
+                Write-Utf8NoBom -Path (Join-Path $stagingDir 'manifest.json') -Content ($lockManifest + "`n")
+
+                if (-not (Test-Path -LiteralPath $byLockDir)) {
+                    Move-Item -LiteralPath $stagingDir -Destination $byLockDir -Force
+                } else {
+                    Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            } catch {
+                Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+                throw
+            }
+
+            New-DirectoryJunction -LinkPath $nmPath -TargetPath $byLockNm
+            Write-Output "OK: installed exact by-lock cache and attached junction -> $byLockNm (SHA256 $sha256)"
+            exit 0
+        }
+    }
+}
+
+$manifestPath = Join-Path $resolvedCacheRoot 'manifest.json'
+if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+    Write-Error "Offline/fallback cache manifest not found: $manifestPath"
+    exit 1
+}
+
+$manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($null -eq $manifest.profiles) {
+    Write-Error "No profiles defined in cache manifest: $manifestPath"
+    exit 1
+}
+
+$exactProfile = $null
+$fallbackProfile = $null
+
+foreach ($prop in $manifest.profiles.PSObject.Properties) {
+    $prof = $prop.Value
+    $profPath = [string]$prof.nodeModulesPath
+    if (-not $profPath -or -not (Test-Path -LiteralPath $profPath -PathType Container)) {
+        continue
+    }
+    $profSha = ([string]$prof.lockfileSha256).ToUpperInvariant()
+    if ($profSha -eq $sha256 -and $null -eq $exactProfile) {
+        $exactProfile = [pscustomobject]@{ Name = $prop.Name; Value = $prof }
+    }
+    if ($prop.Name -eq 'feat-offline') {
+        $fallbackProfile = [pscustomobject]@{ Name = $prop.Name; Value = $prof }
+    } elseif ($null -eq $fallbackProfile) {
+        $fallbackProfile = [pscustomobject]@{ Name = $prop.Name; Value = $prof }
+    }
+}
+
+if ($null -ne $exactProfile) {
+    $target = [string]$exactProfile.Value.nodeModulesPath
+    New-DirectoryJunction -LinkPath $nmPath -TargetPath $target
+    Write-Output "OK: attached node_modules junction -> $target (profile '$($exactProfile.Name)', snapshotKind=$($exactProfile.Value.snapshotKind), lockfile SHA256 $sha256)"
+    if ($exactProfile.Value.notes) {
+        Write-Output "NOTE: $($exactProfile.Value.notes)"
+    }
+    Write-Output "IMPORTANT: Do NOT run 'npm install' on top of this shared junction."
+    exit 0
+}
+
+if ($null -ne $fallbackProfile) {
+    $target = [string]$fallbackProfile.Value.nodeModulesPath
+    New-DirectoryJunction -LinkPath $nmPath -TargetPath $target
+    Write-Output "WARNING: lockfile SHA256 mismatch (worktree=$sha256, profile '$($fallbackProfile.Name)'=$($fallbackProfile.Value.lockfileSha256)). Attached fallback junction -> $target"
+    if ($fallbackProfile.Value.notes) {
+        Write-Output "NOTE: $($fallbackProfile.Value.notes)"
+    }
+    Write-Output "WARNING: Do NOT run 'npm install' on top of this shared junction."
+    exit 0
+}
+
+Write-Error "No usable cached node_modules profile found under $resolvedCacheRoot"
+exit 1

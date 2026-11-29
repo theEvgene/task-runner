@@ -29,6 +29,8 @@ Externally invoked agents start here explicitly; this repo assumes no global aut
 - Release on Lenovo through the signed queue (bare preview; versioned tag only with explicit version plus explicit confirmation) -> `docs/release.md` + `scripts/release/request.py` (single canonical release entry; `docs/release-tag-preview.md` stays in the tree as legacy and is not an entry).
 - Install this repository's skill links (managed junctions under `~/.agents/skills`, never overwriting foreign entries) -> `skills/release/SKILL.md` + `skills/release/scripts/install.ps1` (PAT-owned links migrate only with explicit opt-in and exact ownership proof).
 - Open a supplied GitLab MR in private GitHub from a natural-language request -> `skills/mirror-mr/SKILL.md` + `scripts/mirror_mr/mirror_mr.py` (single entry for open/merged; details `docs/mirror-mr.md`).
+- Configure Dell Node isolation (mise), worktree
+  ode_modules cache junctions (setup-worktree-deps.ps1), and Playwright port 8098 origin checks (check-playwright-port.ps1) -> docs/dell-node-worktree-env.md.
 
 Corporate routing and the signed queue apply where those docs state them. Do not pass secrets through task scripts, and rely only on guarantees those docs state.
 
