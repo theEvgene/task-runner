@@ -6,7 +6,8 @@
   "description": "Task runner agent setup: minimal agent tooling baseline (empty repo, no runtime source yet).",
   "scripts": {
     "prepare": "husky",
-    "test": "node --test"
+    "test": "node --test",
+    "test:affected": "node scripts/affected-tests.mjs"
   },
   "devDependencies": {
     "husky": "9.1.7",

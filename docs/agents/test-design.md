@@ -18,11 +18,21 @@ Run only the checks that exist:
   at their documented seams; no network, no live host).
 - `node --test tests/fresh_base/` (Node fixtures for the base-only flow,
   same offline rules).
+- `npm run test:affected` / `python scripts/affected_tests.py` (dependency-aware
+  affected-test selector; walks static Python AST and JS/MJS import/path
+  dependencies and defaults to `fast-unit` checks only).
 
-`npm run typecheck` / `npm run test` script entries are absent: there is no
-TypeScript source to typecheck, and Node suites run directly through
-`node --test`. Add a script entry only when that capability lands.
+### Check tiers and uncovered-risk justifications
 
-No project-specific suite map is transferred here. The toolkit-internal selector (`scripts/windows-tooling-suite-map.json` and its drift guard) belongs to the toolkit repository, not to this empty baseline.
+The selector runs the affected unit suites. Use `--include-heavy` to list additional checks and their reasons. Run a listed command separately when the change carries that risk.
 
-Source: minimal transferable subset of `docs/agents/test-design-and-selection.md` in `personal-agent-toolkit-installed` (suite-map mechanics deliberately omitted).
+- `token-guard` (`node scripts/check-file-tokens.mjs`): catches files over the
+  5,500-token pre-commit ceiling.
+- `lint-staged` (`npx lint-staged`): enforces Prettier whitespace/formatting.
+- `evals` (`python scripts/t-gitlab.py eval`): standalone multi-step agent
+  CLI scenario regression check; never part of CI or default unit loops.
+- `live-lenovo` (manager-owned live acceptance): verifies real corporate GitLab
+  REST payloads and `dp glab` authentication over the signed Lenovo bridge.
+
+`npm run typecheck` script entry is absent because there is no TypeScript
+source to typecheck.

@@ -30,7 +30,8 @@ Externally invoked agents start here explicitly; this repo assumes no global aut
 - Install this repository's skill links (managed junctions under `~/.agents/skills`, never overwriting foreign entries) -> `skills/release/SKILL.md` + `skills/release/scripts/install.ps1` (PAT-owned links migrate only with explicit opt-in and exact ownership proof).
 - Open a supplied GitLab MR in private GitHub from a natural-language request -> `skills/mirror-mr/SKILL.md` + `scripts/mirror_mr/mirror_mr.py` (single entry for open/merged; details `docs/mirror-mr.md`).
 - Configure Dell Node isolation (mise), worktree
-  ode_modules cache junctions (setup-worktree-deps.ps1), and Playwright port 8098 origin checks (check-playwright-port.ps1) -> docs/dell-node-worktree-env.md.
+  `node_modules` cache junctions (setup-worktree-deps.ps1), and Playwright port 8098 origin checks (check-playwright-port.ps1) -> `docs/dell-node-worktree-env.md`.
+- Operate corporate GitLab MRs, review threads, diffs, approvals, CI logs/retries from Dell via Lenovo signed bridge -> `docs/t-gitlab.md` + `scripts/t-gitlab.py` (offline validation/help on Dell; `dp glab` auth on Lenovo only; `resume --op-id` on timeout).
 
 Corporate routing and the signed queue apply where those docs state them. Do not pass secrets through task scripts, and rely only on guarantees those docs state.
 

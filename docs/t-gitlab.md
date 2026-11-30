@@ -1,0 +1,54 @@
+# `t-gitlab` — Agent-First GitLab CLI over Signed LAN Bridge
+
+`scripts/t-gitlab.py` provides an intent-oriented GitLab CLI designed for coding agents running on Dell while all corporate GitLab authentication (`dp glab api`) stays isolated on Lenovo behind the existing HMAC-signed LAN bridge (`scripts/lan_bridge/lan_bridge.py`).
+
+## Security & Host Boundaries
+
+- **Auth on Lenovo only**: all GitLab REST calls execute via `dp glab api --hostname <host> --method <METHOD> <relative_path>` with `DP_NO_WARNINGS="true"` and a single proxy-strip retry on `127.0.0.1:9` refusal. Never place tokens or URLs with embedded credentials in Dell CLI inputs or the queue.
+- **Transport**: Dell builds one Lenovo argv rendered strictly with `scripts/dell_lan/shell_command.py` (`--dialect powershell`). Multiline/quote-heavy free text (`--body`, `--title`, `--description`) and uploaded images (`--image-file`) are staged onto the owner-provided SMB shared folder (`--shared-dell-dir` -> `--shared-lenovo-dir`), never interpolated inline.
+- **No live writes from worker tests**: automated tests and `t-gitlab eval` use offline HTTP/CLI doubles and disposable local queues only. Manager owns live corporate GitLab acceptance on Lenovo against test branches/MRs.
+
+## Core Workflows
+
+1. **Discover & validate offline (Dell)**:
+   - `python scripts/t-gitlab.py --help` (human guide + embedded workflow rules)
+   - `python scripts/t-gitlab.py --help --json` (derived machine-readable schema for all 20 commands)
+   - `python scripts/t-gitlab.py workflows` (structured JSON examples for review, triage, CI, rebase, and recovery)
+   - `python scripts/t-gitlab.py validate --target-command reply --url <MR_URL> --discussion-id <ID> --body <TEXT>`
+   - Pass `--plan` / `--dry-run` on any command to preview endpoints/actions without mutating GitLab (`close-mr` runs immediately without a mandatory second confirmation).
+2. **Triage discussions & reply (`discussions -> reply -> resolve`)**:
+   - `t-gitlab discussions --url <MR_URL> --unresolved` (full paginated threads, humans + bots included, system events opt-in via `--include-system`).
+   - `t-gitlab reply --url <MR_URL> --discussion-id <ID> --body-file <PATH> --op-id <OP_ID>` (verifies note presence + author via post-write readback).
+   - `t-gitlab resolve --url <MR_URL> --discussion-id <ID> --resolved` (or `--unresolve`).
+3. **Create / update / rebase MR (`create-mr`, `set-draft`, `append-image`, `rebase`, `close-mr`)**:
+   - `create-mr` verifies pushed `--expected-sha`, defaults `--target-branch` to project `default_branch`, enforces `squash=true` and `remove_source_branch=true`, and reports exact `differences` if an open MR already exists.
+   - `append-image` uploads via `POST /projects/:id/uploads`, re-reads fresh actual description, appends markdown at the end, and verifies via readback.
+   - `rebase` rebases the MR onto the latest commit of its existing target branch (`PUT /merge_requests/:iid/rebase`), preserves source/target branch names, polls async `rebase_in_progress`, verifies target tip ancestry (`merge_base`/`compare`) and observed source head, and detects conflicts/drift without duplicate submissions.
+4. **Strict inline comments & approvals (`diff`, `comment-line`, `approve`)**:
+   - `comment-line` requires `--expected-sha` and anchors ONLY on existing added (`+`) or context (` `) hunk lines (`old_line`+`new_line` for context, `new_line` only for `+`). Ambiguous/deleted/non-hunk lines fail closed (exit `1`) and are **never** moved/snapped.
+   - `approve` checks active Lenovo account (`GET /user` + `/approvals`) AND `--expected-sha`; if the MR moved, returns both `expected_sha` and `observed_sha` plus a ready `diff` action in `next_actions`.
+5. **CI investigation & retry (`overview`, `job-log`, `job-retry`)**:
+   - `overview` returns current-SHA pipeline status, pagination `completeness`, and failed job IDs (including failed trigger/bridge jobs, or suggests re-checking if no pipeline exists yet) without fetching logs.
+   - `job-log` fetches trace separately, verifies `job.commit.id` (failing closed if absent or mismatched), strips ANSI escapes, redacts secrets, and writes chunk files.
+   - `job-retry` retries the job and confirms via readback that a newer attempt job ID appeared.
+6. **Large outputs & crash reconciliation (`read-chunk`, `status`, `resume`)**:
+   - `diff`, `discussions`, and `job-log` return compact summaries, `completeness`, and chunk handles (`t-gitlab read-chunk --handle <H> --chunk 1`).
+   - On exit `3` or `5` (timeout/interruption), **never resubmit** — run `t-gitlab resume --op-id <OP_ID>` to re-read the same queue job ID or dispatch read-only readback reconciliation on Lenovo without duplicate writes.
+
+## Exit Codes & Standalone Evals
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Success (read complete or write verified via readback) |
+| `1` | Terminal mismatch / blocker (SHA drift, bad diff line, auth 401/403) |
+| `2` | Invalid offline input, URL, SHA, or bridge configuration |
+| `3` | Bridge wait timeout / unknown worker outcome (`resume --op-id`) |
+| `4` | GitLab conflict (`409` / `422`) |
+| `5` | Mutation outcome uncertain; readback reconciliation required |
+| `6` | Incomplete pagination or GitLab diff/server limit hit |
+
+Run standalone offline agent evals on demand (not part of CI or `test:affected`):
+
+```powershell
+python scripts/t-gitlab.py eval --metrics-out <path>/eval-metrics.jsonl
+```
