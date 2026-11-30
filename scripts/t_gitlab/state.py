@@ -329,4 +329,3 @@ class StateStore:
             lambda cur: {**(cur or {}), **fields},
         )
         return result or {}
-

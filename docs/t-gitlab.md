@@ -37,15 +37,15 @@
 
 ## Exit Codes & Standalone Evals
 
-| Exit | Meaning |
-| --- | --- |
-| `0` | Success (read complete or write verified via readback) |
-| `1` | Terminal mismatch / blocker (SHA drift, bad diff line, auth 401/403) |
-| `2` | Invalid offline input, URL, SHA, or bridge configuration |
-| `3` | Bridge wait timeout / unknown worker outcome (`resume --op-id`) |
-| `4` | GitLab conflict (`409` / `422`) |
-| `5` | Mutation outcome uncertain; readback reconciliation required |
-| `6` | Incomplete pagination or GitLab diff/server limit hit |
+| Exit | Meaning                                                              |
+| ---- | -------------------------------------------------------------------- |
+| `0`  | Success (read complete or write verified via readback)               |
+| `1`  | Terminal mismatch / blocker (SHA drift, bad diff line, auth 401/403) |
+| `2`  | Invalid offline input, URL, SHA, or bridge configuration             |
+| `3`  | Bridge wait timeout / unknown worker outcome (`resume --op-id`)      |
+| `4`  | GitLab conflict (`409` / `422`)                                      |
+| `5`  | Mutation outcome uncertain; readback reconciliation required         |
+| `6`  | Incomplete pagination or GitLab diff/server limit hit                |
 
 Run standalone offline agent evals on demand (not part of CI or `test:affected`):
 
