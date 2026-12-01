@@ -112,7 +112,7 @@ def publish_prepared(store, op_id, cfg, read_source):
         config_path.write_text(json.dumps(config), encoding='utf-8')
         command = [sys.executable, str(Path(__file__).resolve().parents[1] / 'dell_lan' / 'branch_push.py'), '--config', str(config_path)]
         if record.get('job_id'):
-            command += ['--job-id', record['job_id']]
+            command += ['--job-id', record['job_id'], '--reconcile']
         proc = subprocess.run(command, capture_output=True, text=True)
         events = []
         for line in proc.stdout.splitlines():
@@ -121,7 +121,8 @@ def publish_prepared(store, op_id, cfg, read_source):
                 if isinstance(event, dict): events.append(event)
             except ValueError:
                 continue
-        job = next((e.get('jobId') for e in reversed(events) if e.get('jobId')), record.get('job_id'))
+        # Reconciliation may return a probe ID. Keep the original push as the recovery anchor.
+        job = record.get('job_id') or next((e['jobId'] for e in events if e.get('jobId')), None)
         if job:
             store.upsert_operation(op_id, {'job_id': job})
         final = events[-1] if events else {}

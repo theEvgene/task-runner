@@ -23,7 +23,8 @@ class PrepareOnceTest(unittest.TestCase):
                 'job_id': job, 'worktree': tmp, 'status': 'prepared'})
             cfg = dict(shared_lenovo_dir=tmp, queue_dir=tmp, lenovo_checkout=tmp, key_file='unused',
                        key_format='raw', lenovo_python=sys.executable)
-            response = subprocess.CompletedProcess([], 0, '{"outcome":"published","sha":"' + tip + '","jobId":"' + job + '"}')
+            probe = '2' * 32
+            response = subprocess.CompletedProcess([], 0, '{"outcome":"published","sha":"' + tip + '","jobId":"' + probe + '"}')
             with patch('t_gitlab.apply_commit.subprocess.run', return_value=response) as run:
                 def unavailable():
                     raise TGitlabError('gitlab_unavailable', 'offline', exit_code=1)
@@ -33,7 +34,8 @@ class PrepareOnceTest(unittest.TestCase):
                 self.assertEqual((result['sha'], result['job_id'], code), (tip, job, 0))
                 replay, _ = publish_prepared(store, 'test-retry', cfg, lambda: self.fail('unexpected read'))
                 self.assertEqual(result, replay)
-                self.assertEqual([c.args[0][-2:] for c in run.call_args_list], [['--job-id', job]] * 2)
+                self.assertEqual(store.get_operation('test-retry')['job_id'], job)
+                self.assertEqual([c.args[0][-3:] for c in run.call_args_list], [['--job-id', job, '--reconcile']] * 2)
 
     def test_reuse_and_binding(self):
         with tempfile.TemporaryDirectory() as tmp:
