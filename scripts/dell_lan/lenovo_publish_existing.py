@@ -1,25 +1,15 @@
 #!/usr/bin/env python3
-"""Lenovo side: standalone publication of an already existing branch.
+"""Lenovo side: push an already existing branch (no bundle, no MR write).
 
-No bundle is imported here: the branch must already exist in the Lenovo
-checkout at exactly ``expectedCommit``. The driver reuses the remote steps
-(``lenovo_remote`` preflight/push, ``lenovo_publish_flow`` find/publish
-helpers) and the existing unknown-recovery contract:
+The branch must already exist in the Lenovo checkout at exactly
+``expectedCommit``. The driver verifies the branch and worktree heads,
+runs the branch preflight against the exact remote target ref, pushes the
+exact commit with a SHA-verified readback, and stops. MR create/update
+runs separately through ``t-gitlab`` on Lenovo; Dell prepares history
+and MR contents.
 
-- push the branch, then find the open MR by project and source branch;
-- an existing MR is never duplicated and its Draft/Ready status is never
-  changed: the driver only captures and verifies it;
-- without an MR, title (subject) and description are mandatory. When they are
-  missing the run is refused with ``missing-data`` and names the absent
-  fields; Dell resubmits the same branch with the data (a new job id) and the
-  driver then creates one Draft MR and verifies project, branches, status
-  and URL;
-- an ambiguous MR list or an unknown write is never reported as success and
-  never retried blindly: the run reconciles through the read-only probe.
-
-SHA protection (expected base/commit, head readback) and per-action consent
-(``push``, ``mr``, ``undraft`` for Ready, ``reconcile`` for the probe) are
-the same gates the combined driver enforces.
+SHA protection and per-action consent (``push`` for the write,
+``reconcile`` for the probe) match the combined driver.
 """
 
 from __future__ import annotations
@@ -31,16 +21,13 @@ import sys
 from pathlib import Path
 
 from dell_lan_common import (
-    DETAIL_MAX, Stop, git_ok, inside, load_json, safe_name, sha256_bytes,
+    DETAIL_MAX, Stop, git_ok, load_json, sha256_bytes,
 )
 from dell_standalone_common import (
     PUBLISH_EXISTING_REQUEST_SCHEMA, PUBLISH_EXISTING_RESULT_SCHEMA,
 )
-from lenovo_remote import observe, preflight, push, require
-from lenovo_publish_flow import (
-    capture, expected_ready_title, find_open_mr, load_flow, publish_draft,
-    load_description, missing_mr_fields, require_ready_identity, undraft_mr,
-)
+from lenovo_remote import push, require, branch_preflight
+from lenovo_remote import verify_push_destination as _verify_dest
 
 BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 
@@ -50,8 +37,9 @@ def parse(argv=None):
     parser.add_argument("--request", required=True)
     parser.add_argument("--request-sha256", required=True)
     parser.add_argument("--reconcile", action="store_true",
-                        help="read-only probe: observe the remote branch and MR, never write")
-    parser.add_argument("--flow-dir", type=Path, help="gitlab-mr-flow scripts dir")
+                        help="read-only probe: observe the remote branch, never write")
+    parser.add_argument("--flow-dir", type=Path, default=None,
+                        help="retired: gitlab-mr-flow dir is no longer used")
     return parser.parse_args(argv)
 
 
@@ -62,7 +50,6 @@ def validated(request_path: Path, expected_digest: str, reconcile: bool) -> dict
     request = load_json(request_path, "request-malformed")
     if request.get("schema") != PUBLISH_EXISTING_REQUEST_SCHEMA:
         raise Stop("request-malformed", detail=f"expected {PUBLISH_EXISTING_REQUEST_SCHEMA}")
-    shared = Path(str(request.get("shared") or ""))
     for name in ("branch", "targetBranch"):
         value = str(request.get(name) or "")
         if not value or not BRANCH_RE.match(value) or ".." in value or value.startswith("-"):
@@ -82,26 +69,21 @@ def validated(request_path: Path, expected_digest: str, reconcile: bool) -> dict
     unknown = sorted(set(authorized) - {"import", "push", "mr", "undraft", "reconcile"})
     if unknown:
         raise Stop("request-malformed", detail=f"unknown authorization: {', '.join(unknown)}")
-    if request.get("state") not in ("draft", "ready"):
-        raise Stop("request-malformed", detail="state must be draft or ready")
-    if request.get("state") == "ready" and "undraft" not in authorized:
-        raise Stop("consent-missing", code=2, detail="ready needs undraft in authorized")
-    desc = request.get("descriptionFile")
-    if desc not in (None, ""):
-        if not inside(Path(str(desc)), shared):
-            raise Stop("request-malformed", detail="descriptionFile must live on the shared path")
-        if not safe_name(Path(str(desc)).name):
-            raise Stop("request-malformed", detail="descriptionFile must be one contained file")
-        description_bytes = request.get("descriptionBytes")
-        if (isinstance(description_bytes, bool) or not isinstance(description_bytes, int)
-                or description_bytes < 0):
+    if "push" not in authorized:
+        raise Stop("consent-missing", code=2, detail="publish-existing needs push in authorized")
+    if "mr" in authorized or "undraft" in authorized:
+        raise Stop("retired-use-t-gitlab", detail=(
+            "mr/undraft retired on this route: push the branch, then run "
+            "t-gitlab create-mr/set-draft via the signed transport"))
+    if request.get("state") != "branch":
+        raise Stop("request-malformed", detail=(
+            "state must be branch (combined MR publish retired; "
+            "use t-gitlab create-mr/set-draft)"))
+    for retired in ("changeType", "jiraKey", "subject", "descriptionFile",
+                    "descriptionBytes", "descriptionSha256"):
+        if request.get(retired) not in (None, ""):
             raise Stop("request-malformed", detail=(
-                "descriptionBytes must be a non-negative integer"))
-        description_sha = request.get("descriptionSha256")
-        if (not isinstance(description_sha, str) or len(description_sha) != 64
-                or any(char not in "0123456789abcdef" for char in description_sha)):
-            raise Stop("request-malformed", detail=(
-                "descriptionSha256 must be 64 lowercase hex"))
+                f"{retired} retired on this route; MR contents travel via t-gitlab"))
     request["reconcileOnly"] = bool(reconcile or request.get("reconcileOnly"))
     return request
 
@@ -127,8 +109,6 @@ def check_existing_branch(request: dict) -> Path:
 
 
 def main(argv=None) -> int:
-    from dell_lan_common import default_flow_dir
-
     args = parse(argv)
     result = {"schema": PUBLISH_EXISTING_RESULT_SCHEMA, "outcome": "refused",
               "stage": "request", "token": None, "authorized": [], "bundle": None,
@@ -138,89 +118,43 @@ def main(argv=None) -> int:
               "missing": None, "error": None, "finishedAt": None}
     code = 0
     try:
+        if args.flow_dir is not None:
+            raise Stop("usage", code=2, detail="--flow-dir is retired; use t-gitlab via the signed transport")
         request = validated(Path(args.request), args.request_sha256, args.reconcile)
         result["token"] = request["token"]
         result["authorized"] = request["authorized"]
-        flow_dir = args.flow_dir or default_flow_dir()
         if request["reconcileOnly"]:
             require(request, "reconcile")
             result["stage"] = "reconcile"
-            worktree = Path(request["lenovoWorktree"])
-            observe(request, worktree, flow_dir, result)
+            worktree = check_existing_branch(request)
+            _verify_dest(request, worktree)
+            branch_preflight(request, worktree, result)
+            from lenovo_remote import remote_head
+            observed = remote_head(worktree, request["branch"])
+            result["push"] = {"remote": "origin", "branch": request["branch"],
+                              "localSha": request["expectedCommit"],
+                              "observedRemoteSha": observed, "exitCode": None}
+            if observed != request["expectedCommit"]:
+                raise Stop("push-unknown", verdict="unknown", code=3,
+                           detail="remote branch is absent, unreadable, or differs")
             result["outcome"] = "observed"
         else:
             result["stage"] = "branch"
             worktree = check_existing_branch(request)
             result["import"] = {"branch": request["branch"], "commit": request["expectedCommit"],
-                               "worktree": str(worktree), "reused": True, "existing": True}
+                                "worktree": str(worktree), "reused": True, "existing": True}
             result["stage"] = "preflight"
-            preflight(request, worktree, flow_dir, result)
+            _verify_dest(request, worktree)
+            branch_preflight(request, worktree, result)
             result["stage"] = "push"
             push(request, worktree, result)
-            result["stage"] = "mr"
-            require(request, "mr")
-            api, identity, publisher = load_flow(flow_dir)
-            existing = find_open_mr(
-                api, request["host"], request["project"], request["branch"],
-                request["targetBranch"])
-            if existing is not None:
-                url = existing.get("web_url") or api.merge_request_url(
-                    request["host"], request["project"], existing.get("iid"))
-                receipt = capture(identity, url, worktree)
-                result["mr"] = {"url": url, "iid": existing.get("iid"),
-                                "draft": bool(existing.get("draft")), "created": False}
-                result["identity"] = receipt
-                result["undraft"] = None
-            else:
-                absent = missing_mr_fields(request)
-                if absent:
-                    result["missing"] = absent
-                    result["stage"] = "mr"
-                    raise Stop("missing-data", detail=f"absent MR data: {', '.join(absent)}; "
-                               "resubmit the same branch with subject/description")
-                request["descriptionText"] = load_description(
-                    request, verify_binding=True)
-                written = publish_draft(publisher, api, request, None)
-                observed_description_sha = written.pop("_descriptionObservedSha256")
-                result["mr"] = {"url": written["mr_url"], "iid": written["iid"],
-                                "draft": written.get("draft"), "created": True,
-                                "descriptionVerified": True,
-                                "descriptionExpectedSha256": request["descriptionSha256"],
-                                "descriptionObservedSha256": observed_description_sha}
-                receipt = capture(identity, written["mr_url"], worktree)
-                result["identity"] = receipt
-                if request.get("state") == "ready":
-                    require(request, "undraft")
-                    undraft_mr(flow_dir, written["mr_url"], request["host"], request["project"])
-                    receipt = capture(identity, written["mr_url"], worktree)
-                    result["identity"] = receipt
-                    check = require_ready_identity(api, request, written["iid"])
-                    result["mr"] = {"url": written["mr_url"], "iid": written["iid"],
-                                    "draft": False, "created": True,
-                                    "descriptionVerified": True,
-                                    "descriptionExpectedSha256": request["descriptionSha256"],
-                                    "descriptionObservedSha256": observed_description_sha}
-                    result["undraft"] = {
-                        "removedDraft": True,
-                        "titleChecked": True,
-                        "title": expected_ready_title(request),
-                        "descriptionCheck": check,
-                        "draft": False,
-                    }
-            receipt = result["identity"] or {}
-            if str(receipt.get("head_sha") or "").lower() != request["expectedCommit"]:
-                raise Stop("publication-head-mismatch", verdict="unknown", code=3,
-                           detail="MR head is not the task commit")
-            if receipt.get("project_path") != request["project"]:
-                raise Stop("publication-project-mismatch", verdict="unknown", code=3,
-                           detail=str(receipt.get("project_path"))[:DETAIL_MAX])
-            if receipt.get("source_branch") != request["branch"]:
-                raise Stop("publication-branch-mismatch", verdict="unknown", code=3,
-                           detail=str(receipt.get("source_branch"))[:DETAIL_MAX])
-            if receipt.get("target_branch") != request["targetBranch"]:
-                raise Stop("publication-target-mismatch", verdict="unknown", code=3,
-                           detail=str(receipt.get("target_branch"))[:DETAIL_MAX])
+            observed = (result.get("push") or {}).get("observedRemoteSha")
+            if str(observed or "").lower() != request["expectedCommit"]:
+                raise Stop("push-unknown", verdict="unknown", code=3,
+                           detail="remote branch head is not the task commit after push")
             result["stage"] = "readback"
+            result["mr"] = {"url": None, "iid": None, "draft": None, "created": False,
+                            "note": "retired: create or update the MR via t-gitlab create-mr/set-draft"}
             result["outcome"] = "ok"
     except Stop as stop:
         result["outcome"] = stop.verdict if stop.verdict in ("unknown", "refused") else "refused"

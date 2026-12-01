@@ -15,6 +15,7 @@ callable; there is no network or mutation here.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -85,33 +86,13 @@ def normalize_profile(profile: dict[str, Any] | None) -> dict[str, Any]:
     if profile.get("schema", PROFILE_SCHEMA) != PROFILE_SCHEMA:
         raise GateInputError(
             f"required-check profile schema must be {PROFILE_SCHEMA}")
-    jobs = profile.get("required_jobs") or []
+    jobs = profile.get("required_jobs", [])
     if (not isinstance(jobs, list)
             or not all(isinstance(j, str) and j.strip() for j in jobs)):
         raise GateInputError("required_jobs must be a list of job names")
-    children: list[dict[str, Any]] = []
-    raw = profile.get("required_child_pipelines")
-    if raw is None:
-        raw = profile.get("child_pipelines") or []
-    if not isinstance(raw, list):
-        raise GateInputError("required_child_pipelines must be a list")
-    for entry in raw:
-        if isinstance(entry, str):
-            entry = {"name": entry}
-        if (not isinstance(entry, dict)
-                or not isinstance(entry.get("name"), str)
-                or not entry["name"].strip()):
-            raise GateInputError(
-                "required child entries need a non-empty name")
-        cjobs = entry.get("required_jobs") or []
-        if (not isinstance(cjobs, list)
-                or not all(isinstance(j, str) and j.strip()
-                           for j in cjobs)):
-            raise GateInputError(
-                f"required_jobs for child {entry.get('name')!r} "
-                "must be a list of job names")
-        children.append({"name": entry["name"].strip(),
-                         "required_jobs": [j.strip() for j in cjobs]})
+    children = _normalize_children(profile.get("child_pipelines", []))
+    if "required_child_pipelines" in profile:
+        children = _normalize_children(profile["required_child_pipelines"])
     jobs = [j.strip() for j in jobs]
     if not jobs and not children:
         raise GateInputError(
@@ -124,13 +105,45 @@ def normalize_profile(profile: dict[str, Any] | None) -> dict[str, Any]:
             "child_pipelines": children}
 
 
-def load_profile(path: Path) -> dict[str, Any]:
+def _normalize_children(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        raise GateInputError("required_child_pipelines must be a list")
+    children: list[dict[str, Any]] = []
+    for entry in raw:
+        if isinstance(entry, str):
+            entry = {"name": entry}
+        if (not isinstance(entry, dict)
+                or not isinstance(entry.get("name"), str)
+                or not entry["name"].strip()):
+            raise GateInputError(
+                "required child entries need a non-empty name")
+        cjobs = entry.get("required_jobs", [])
+        if (not isinstance(cjobs, list)
+                or not all(isinstance(j, str) and j.strip()
+                           for j in cjobs)):
+            raise GateInputError(
+                f"required_jobs for child {entry.get('name')!r} "
+                "must be a list of job names")
+        children.append({"name": entry["name"].strip(),
+                         "required_jobs": [j.strip() for j in cjobs]})
+    return children
+
+
+def load_profile(path: Path, *, expected_digest: str | None = None) -> dict[str, Any]:
     try:
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        raw = Path(path).read_bytes()
     except OSError as error:
         raise GateInputError(
             f"cannot read required-check profile {path}: {error}") from error
-    except json.JSONDecodeError as error:
+    if expected_digest is not None and hashlib.sha256(raw).hexdigest() != expected_digest:
+        raise GateInputError("required-check profile digest mismatch")
+    return parse_profile(raw, path)
+
+
+def parse_profile(raw: bytes, path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
         raise GateInputError(
             f"required-check profile {path} is not valid JSON: "
             f"{error}") from error

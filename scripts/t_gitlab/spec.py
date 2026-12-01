@@ -7,7 +7,7 @@ from typing import Any
 from . import SCHEMA_VERSION
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 20
+MAX_COMMANDS_THRESHOLD = 23
 
 COMMON_OPTIONS: list[dict[str, Any]] = [
     {"name": "--mode", "type": "string", "choices": ["auto", "bridge", "lenovo-local"], "default": "auto", "help": "Host mode"},
@@ -31,6 +31,19 @@ COMMON_OPTIONS: list[dict[str, Any]] = [
 ]
 
 COMMAND_SPECS: list[dict[str, Any]] = [
+    {
+        "name": "apply-commit", "kind": "write", "supports_plan": True,
+        "summary": "Apply one local commit to an open MR source branch and verify its new head",
+        "options": [
+            {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+            {"name": "--commit", "type": "string", "required": True, "help": "One local commit revision"},
+        ],
+    },
+    {
+        "name": "source-identity", "kind": "read", "supports_plan": True,
+        "summary": "Prove the open MR source project, branch and head",
+        "options": [{"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"}],
+    },
     {
         "name": "overview",
         "kind": "read",
@@ -214,6 +227,19 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         ],
     },
     {
+        "name": "pipeline-verify",
+        "kind": "read",
+        "supports_plan": True,
+        "summary": "Strict SHA + required-check-profile pipeline verdict (no inference, newest attempt wins)",
+        "constraints": ["requires --profile-file with pipeline-observer-checks/1 JSON declaring at least one required check"],
+        "options": [
+            {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+            {"name": "--expected-sha", "type": "string", "required": True, "help": "Expected 40-hex MR head SHA"},
+            {"name": "--profile-file", "type": "string", "required": True, "help": "Required-check profile JSON path (pipeline-observer-checks/1)"},
+            {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
+        ],
+    },
+    {
         "name": "read-chunk",
         "kind": "local",
         "supports_plan": False,
@@ -335,6 +361,7 @@ def render_human_help(command: str | None = None) -> str:
             f"t-gitlab {spec['name']} - {spec['summary']}", "",
             f"Kind: {spec['kind']} | Supports --plan/--dry-run: {bool(spec.get('supports_plan'))}",
             f"Invoke: {INVOCATION_SPEC['powershell_prefix']} {spec['name']} ...",
+            f"Windows cmd: {INVOCATION_SPEC['windows_cmd_prefix']} {spec['name']} ...",
         ]
         if spec.get("constraints"):
             lines.extend(["", "Constraints:", *[f"  - {c}" for c in spec["constraints"]]])
@@ -347,6 +374,7 @@ def render_human_help(command: str | None = None) -> str:
         "t-gitlab - Agent-First GitLab CLI (Dell <-> Signed LAN Bridge <-> Lenovo dp glab)",
         f"Invoke from any cwd via `skills/t-gitlab/scripts/resolve.ps1` (`{INVOCATION_SPEC['powershell_prefix']} <command> ...`).",
         "",
+        f"Windows cmd: {INVOCATION_SPEC['windows_cmd_prefix']} <command> ...",
         "AGENT WORKFLOW GUIDE:",
         "  1. Auth runs ONLY on Lenovo (`dp glab api`); never pass tokens on Dell.",
         "  2. Validate offline (`validate --target-command <cmd> ...`) or preview (`--plan`/`--dry-run` on reads/writes).",

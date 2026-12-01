@@ -12,6 +12,9 @@ from typing import Any
 
 from . import SCHEMA_VERSION
 from .bridge_runner import execute_via_bridge
+from .apply_commit import local_input, prepare_once, publish_prepared, signed_source
+from .apply_source_import import acquire_source
+from .core_source_identity import source_identity
 from .cli_exec import bridge_cfg_from_args, execute_local, execute_resume, resolve_mode, resolve_shared_dell_dir
 from .core_read import read_chunk_cmd
 from .evals import run_evals
@@ -250,6 +253,31 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     **params,
                     "next_actions": build_next_actions([next_act]),
                 }
+            elif command == "apply-commit" and args.plan:
+                binding = local_input(Path.cwd(), params["url"], params["commit"])
+                result_payload = {"schema": SCHEMA_VERSION, "ok": True, "command": command,
+                                  "op_id": op_id, "planned": True, "mr_url": binding["url"],
+                                  "inputCommit": binding["inputCommit"], "next_actions": []}
+            elif command == "apply-commit":
+                if args.mode == "lenovo-local":
+                    raise TGitlabError("dell_required", "Run apply-commit in the Dell project checkout", exit_code=EXIT_INVALID)
+                def read_source():
+                    if mode == "bridge" and client is None:
+                        return signed_source(bridge_cfg_from_args(args), store, params["url"])
+                    else:
+                        payload, code = source_identity(active_client, params["url"])
+                    if code != EXIT_OK or not payload.get("ok"):
+                        raise TGitlabError("source_identity_unproven", "Source identity could not be proven", exit_code=code or EXIT_INVALID)
+                    return payload
+                def acquire_head(binding, identity, directory):
+                    try:
+                        return acquire_source(bridge_cfg_from_args(args), binding, identity, directory)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        raise TGitlabError("source_import_unverified", "Could not verify the signed source import",
+                                           exit_code=EXIT_UNKNOWN, hint="Retry this operation with the same --op-id") from error
+                result_payload = prepare_once(store, op_id, Path.cwd(), params["url"], params["commit"],
+                                              read_source, acquire_head)
+                result_payload, exit_code = publish_prepared(store, op_id, bridge_cfg_from_args(args), read_source)
             elif command == "eval":
                 result_payload, exit_code = run_evals(baseline_path=params.get("baseline"), metrics_out=params.get("metrics_out"))
             elif command == "status":
@@ -306,7 +334,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     else:
                         raise
             elif args.plan:
-                if command in ("overview", "diff", "discussions", "job-log"):
+                if command in ("overview", "diff", "discussions", "job-log", "source-identity"):
                     result_payload = {
                         "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,
                         "op_id": op_id, "mode": mode, "validated_params": params, "next_actions": [],

@@ -63,6 +63,32 @@ def _mr_snapshot(mr: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def requested_description(params: dict[str, Any]) -> str | None:
+    # Older operations recorded an empty string when no description was sent.
+    return params.get("description") or ("" if params.get("explicit_empty_description") else None)
+
+
+def created_mr_mismatches(mr: dict[str, Any], params: dict[str, Any], resolved_target: str | None) -> dict[str, Any]:
+    want_source = params.get("source_branch")
+    mismatches: dict[str, Any] = {}
+    if want_source and mr.get("source_branch") != want_source:
+        mismatches["source_branch"] = {"expected": want_source, "actual": mr.get("source_branch")}
+    if resolved_target and mr.get("target_branch") != resolved_target:
+        mismatches["target_branch"] = {"expected": resolved_target, "actual": mr.get("target_branch")}
+    if mr.get("squash") is not True:
+        mismatches["squash"] = {"expected": True, "actual": mr.get("squash")}
+    if _extract_remove_source(mr) is not True:
+        mismatches["remove_source_branch"] = {"expected": True, "actual": _extract_remove_source(mr)}
+    if params.get("expected_sha") and str(mr.get("sha") or "").lower() != str(params["expected_sha"]).lower():
+        mismatches["sha"] = {"expected": str(params["expected_sha"]).lower(), "actual": mr.get("sha")}
+    if "draft" in params and bool(mr.get("draft")) != bool(params.get("draft")):
+        mismatches["draft"] = {"expected": bool(params.get("draft")), "actual": bool(mr.get("draft"))}
+    description = requested_description(params)
+    if "description" not in params or (description is not None and mr.get("description") != description):
+        mismatches["description"] = {"matches": False}
+    return mismatches
+
+
 def _compute_mr_differences(
     *,
     actual: dict[str, Any],
@@ -80,9 +106,10 @@ def _compute_mr_differences(
     if actual_title != expected_title and actual_title != requested_title:
         diffs.append({"field": "title", "requested": expected_title, "actual": actual_title})
     if requested_description is not None:
-        actual_desc = str(actual.get("description") or "")
-        if actual_desc.strip() != requested_description.strip():
-            diffs.append({"field": "description", "requested": requested_description, "actual": actual_desc})
+        actual_desc = actual.get("description")
+        if actual_desc != requested_description:
+            diffs.append({"field": "description", "requested": redact_secrets(requested_description),
+                          "actual": redact_secrets(actual_desc) if isinstance(actual_desc, str) else None})
     if actual.get("squash") is not True:
         diffs.append({"field": "squash", "requested": True, "actual": actual.get("squash")})
     if actual.get("remove_source_branch") is not True:
@@ -101,7 +128,7 @@ def create_mr(
     source_branch: str,
     expected_sha: str,
     title: str,
-    description: str = "",
+    description: str | None = None,
     target_branch: str | None = None,
     draft: bool = False,
     plan_only: bool = False,
@@ -177,9 +204,9 @@ def create_mr(
         actual_raw = client.get(clean_host, f"/projects/{proj_enc}/merge_requests/{existing_iid}")
         actual = _mr_snapshot(actual_raw)
         diffs = _compute_mr_differences(
-            actual=actual,
+            actual={**actual, "description": actual_raw.get("description")},
             requested_title=clean_title,
-            requested_description=description if description else None,
+            requested_description=description,
             requested_draft=draft,
             requested_sha=clean_sha,
             branch_sha=branch_sha,
@@ -216,7 +243,7 @@ def create_mr(
         "squash": True,
         "remove_source_branch": True,
     }
-    if description:
+    if description is not None:
         body["description"] = description
 
     created = client.post(clean_host, f"/projects/{proj_enc}/merge_requests", body)
@@ -232,11 +259,12 @@ def create_mr(
         or bool(snap.get("draft")) != bool(draft)
         or snap.get("source_branch") != clean_source
         or snap.get("target_branch") != resolved_target
+        or (description is not None and readback.get("description") != description)
         or str(snap.get("sha") or "").lower() != clean_sha
     ):
         raise TGitlabError(
             "create_mr_readback_mismatch",
-            f"Created MR !{created_iid} readback flags/branches/SHA did not match requested creation parameters",
+            f"Created MR !{created_iid} readback did not match the requested flags, branches, SHA or description",
             exit_code=EXIT_UNKNOWN_MUTATION,
             details={
                 "mr": snap,

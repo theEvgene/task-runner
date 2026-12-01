@@ -5,8 +5,9 @@ that another area already owns. The queue is the signed LAN bridge
 (``scripts/lan_bridge`` in this repository, overridable with
 ``DELL_LAN_BRIDGE_DIR``), the bundle manifest is the
 ``git-bundle-manifest/1`` shape (JSON entries plus ``manifestDigest`` over the
-compact entry array), and the GitLab readback is the external
-``gitlab-mr-flow`` identity receipt supplied through ``--flow-dir``.
+compact entry array), and corporate GitLab MR/CI reads and writes go through
+``t-gitlab`` on Lenovo (see ``docs/t-gitlab.md``); branch history and MR
+contents are prepared on Dell only.
 
 The only rule this module adds is the one the queue needs anyway: a job
 carries one command, so every variable value travels either in the MAC-bound
@@ -42,7 +43,6 @@ from dell_lan_paths import (
     canonical_identity,
     containment,
     default_bridge_dir,
-    default_flow_dir,
     inside,
     lexical_identity,
     resolve_bridge_file,

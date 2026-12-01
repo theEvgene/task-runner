@@ -12,10 +12,9 @@ Run only the checks that exist:
 - `node scripts/check-file-tokens.mjs` (staged-file token guard).
 - `node scripts/check-file-tokens.mjs --base <base-SHA> --head <head-SHA>` (final range contents before review).
 - `python -m unittest discover -s tests/<area> -v` (Python fixtures per
-  area: `dell_lan`, `mr_ready`, `release`, `runbook`, `lenovo_worker`,
+  area: `dell_lan`, `t_gitlab`, `release`, `runbook`, `lenovo_worker`,
   `lan_bridge`, and others under `tests/`; disposable local Git
-  repositories, the real signed queue, fixture doubles for external flows
-  at their documented seams; no network, no live host).
+  repositories, the real signed queue; no network, no live host).
 - `node --test tests/fresh_base/` (Node fixtures for the base-only flow,
   same offline rules).
 - `npm run test:affected` / `python scripts/affected_tests.py` (dependency-aware

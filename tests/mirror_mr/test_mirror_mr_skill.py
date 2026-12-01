@@ -1,8 +1,9 @@
 """Focused tests for the mirror-mr skill and single entry (issue #144).
 
 Disposable fixtures only: the `Workspace` two-remote rig, the real signed
-queue, and the documented `gitlab_mr_reader`/`github_ops` doubles. No live
-GitLab, GitHub, or Lenovo. Each test names its contract first.
+queue, the t-gitlab transport stub (`MIRROR_FIXTURE_GITLAB`), and the
+`github_ops` double. No live GitLab, GitHub, or Lenovo. Each test names
+its contract first.
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ def cli(ws: Workspace, *extra: str) -> tuple:
            "--queue", str(ws.queue), "--key-file", str(ws.key),
            "--lenovo-checkout", str(ws.lenovo), "--python", sys.executable,
            "--lenovo-driver-dir", str(SCRIPTS),
-           "--lenovo-flow-dir", str(TESTS_DIR),
            "--state", str(state), "--receipt", str(receipt),
            "--fetch-timeout", "0.4", "--poll", "0.05",
            "--github-dir", str(TESTS_DIR), *extra]

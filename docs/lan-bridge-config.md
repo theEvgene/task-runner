@@ -98,7 +98,7 @@ What each binding actually is (do not equate them):
 - `--lenovo-checkout` is a Dell request-builder input (the Lenovo
   checkout that driver reads). It exists on `dell_request.py`
   `base`/`publish`/`transfer`/`publish-existing`, on
-  `mr_ready/request.py`, on `pipeline_observer/request.py`, on
+  `pipeline_observer/request.py`, on
   `release/request.py` (`--lenovo-checkout`), and on
   `fresh_base/request-base.mjs` / `request-tip.mjs`. `first` has no
   `--lenovo-checkout`: the exporter observes the remote into an
@@ -110,7 +110,7 @@ What each binding actually is (do not equate them):
   no worktree); `first` has neither checkout nor worktree.
 - Bridge `submit --cwd` is a separate argument: the worker working
   directory for that job. Read it from the selected route document for
-  that run (for example `docs/mr-ready.md` uses the Lenovo checkout;
+  that run (for example the branch-only publish route uses the Lenovo checkout;
   other routes name their own working dir). `submit --expected-cwd` is the
   producer's signed declaration of that same directory, never a second
   source: `dell_request.py` emits it as `expectedCwd` (the declared
@@ -120,56 +120,48 @@ What each binding actually is (do not equate them):
   name; a route that declares no expectation stays `unverified-target`, not
   verified.
 - Readiness `lenovo.cwd` is only the probe's working directory, not a
-  store for driver, flow, client, node, or entrypoint paths.
+  store for driver, node, or entrypoint paths.
 
-Per-route Lenovo flags (only what each driver accepts):
+Per-route Lenovo flags (only what each driver accepts; retired
+`--lenovo-flow-dir`/`--flow-dir`/`DELL_LAN_FLOW_DIR` and
+`--lenovo-client-dir`/`--client-dir` wiring is removed):
 
-- `dell_request.py publish`: `--lenovo-skill-dir` (required),
+- `dell_request.py publish` (`--state branch` only): `--lenovo-skill-dir` (required),
   `--lenovo-driver-dir` (optional, default `<skill-dir>/scripts`),
-  `--python`, `--lenovo-checkout`, `--lenovo-worktree`, plus
-  `--lenovo-flow-dir` (or `DELL_LAN_FLOW_DIR`) for the external flow
-  checkout.
+  `--python`, `--lenovo-checkout`, `--lenovo-worktree`.
 - `dell_request.py transfer`: `--lenovo-skill-dir` (required),
   `--lenovo-driver-dir` (optional, default `<skill-dir>/scripts`),
-  `--python`, `--lenovo-checkout`, `--lenovo-worktree`; no
-  `--lenovo-flow-dir`.
+  `--python`, `--lenovo-checkout`, `--lenovo-worktree`.
 - `dell_request.py base`: `--lenovo-skill-dir` (required),
   `--lenovo-driver-dir` (optional, default `<skill-dir>/scripts`),
-  `--python`, `--lenovo-checkout` only; no `--lenovo-worktree`, no
-  `--lenovo-flow-dir`.
+  `--python`, `--lenovo-checkout` only; no `--lenovo-worktree`.
 - `dell_request.py first`: `--lenovo-skill-dir` (required),
   `--lenovo-driver-dir` (optional, default `<skill-dir>/scripts`),
-  `--python` only; no `--lenovo-checkout`, no `--lenovo-worktree`,
-  no `--lenovo-flow-dir`.
-- `dell_request.py publish-existing`: `--lenovo-skill-dir` (required),
+  `--python` only; no `--lenovo-checkout`, no `--lenovo-worktree`.
+- `dell_request.py publish-existing` (branch-only push): `--lenovo-skill-dir` (required),
   `--lenovo-driver-dir` (optional, default `<skill-dir>/scripts`),
-  `--python`, `--lenovo-checkout`, `--lenovo-worktree`, plus
-  `--lenovo-flow-dir` (or `DELL_LAN_FLOW_DIR`).
-- There is no `--lenovo-client-dir` on any `dell_request.py`
-  subcommand.
+  `--python`, `--lenovo-checkout`, `--lenovo-worktree`.
+- There is no `--lenovo-flow-dir`, `--flow-dir`, `--lenovo-client-dir`,
+  or `--client-dir` on any `dell_request.py` subcommand.
 - `fresh_base/request-base.mjs` / `request-tip.mjs`: `--lenovo-skill-dir`,
-  `--node`, `--lenovo-checkout`; neither takes `--lenovo-worktree`,
-  `--lenovo-flow-dir`, or `--lenovo-client-dir`.
-- `mr_ready/request.py`: `--python`, `--lenovo-client-dir` (the
-  existing `gitlab-mr-flow/scripts` dir), `--lenovo-checkout`.
-- `pipeline_observer/request.py`: `--python`, `--lenovo-flow-dir`
-  (the `pipeline_observer` dir holding `probe.py`),
-  `--lenovo-checkout`, plus optional `--lenovo-client-dir` (forwarded
-  as probe `--client-dir`).
+  `--node`, `--lenovo-checkout`; neither takes `--lenovo-worktree`
+  nor any flow/client flag.
+- `pipeline_observer/request.py` takes `--python`, `--lenovo-skill-dir`
+  and `--lenovo-checkout`. The installed probe reads through t-gitlab.
 - `release/request.py`: `--node`, `--release-tag`, `--lenovo-checkout`
   (submit `--cwd` is that same checkout per `docs/release.md`).
 
 Per-route target expectation (`submit --expected-cwd`), one declaration per
 writer: `dell_request.py` `base`, `publish`, `transfer`, and
 `publish-existing` declare the declared `--lenovo-checkout` (or an explicit
-`--expected-cwd`); `dell_request.py first` and the `fresh_base`, `mr_ready`,
+`--expected-cwd`); `dell_request.py first` and the `fresh_base`,
 `pipeline_observer`, and `release` writers declare none, so those jobs stay
 `unverified-target`. `scripts/readiness/check.py` never seals one either.
 
 Only the managed Jira read has a config fallback: `lenovo_python`,
 `lenovo_jira_working_dir`, and `jira_instance` from this file's
 `lan-bridge.json` (schema `task-runner/lan-bridge-config/1`). Every
-other Lenovo task-runner, driver, flow, client, node, or entrypoint
+other Lenovo task-runner, driver, node, or entrypoint
 path above is owner-provided per run through its existing flag; that
 file has no field for them, and the readiness file holds only the
 named checklist (`lenovo.python`/`cwd`/`components`/`tools`).

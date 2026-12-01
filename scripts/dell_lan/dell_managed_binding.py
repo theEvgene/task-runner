@@ -66,15 +66,64 @@ def _refuse(detail: str) -> Stop:
     return Stop("command-unbound", detail=detail[:DETAIL_MAX])
 
 
+def _is_absolute_lenovo(value: str) -> bool:
+    """True for an absolute Lenovo path in Windows, UNC, or POSIX spelling."""
+
+    text = str(value or "")
+    if not text or any(char in text for char in ("\n", "\r", "\x00")):
+        return False
+    if text.startswith("\\\\") and len(text) > 2:
+        return True
+    if len(text) >= 3 and text[1] == ":" and text[2] in ("\\", "/"):
+        return True
+    return text.startswith("/")
+
+
+def is_legacy_flow_tail(tail: list[str]) -> bool:
+    """True for the retired ``--flow-dir <dir>`` pair on old sealed jobs.
+
+    Writers never emit it (``dell_request_common.flow_args`` refuses), and
+    Lenovo drivers refuse it on new invocations. Observation tolerates
+    exactly one absolute pair so a job sealed before the retirement stays
+    readable under the same signed id.
+    """
+
+    return (len(tail) == 2 and tail[0] == "--flow-dir"
+            and _is_absolute_lenovo(tail[1])
+            and not any(char in tail[1] for char in SHELL_META))
+
+
 def _extra_args(tail: list[str]) -> None:
-    """Only the documented flow arguments may follow the bound request pair."""
+    """Only the documented reconcile flag may follow the bound request pair."""
 
     if tail[:1] == ["--flow-dir"]:
-        if len(tail) < 2 or not Path(tail[1]).is_absolute():
-            raise _refuse("--flow-dir needs one absolute path")
-        tail = tail[2:]
+        if is_legacy_flow_tail(list(tail)):
+            return
+        raise _refuse("--flow-dir is retired; use t-gitlab via the signed transport")
     if tail and tail != ["--reconcile"]:
         raise _refuse("unexpected extra arguments after the bound request pair")
+
+
+def extra_argv(command: str, dialect: str) -> list[str]:
+    """Arguments after the bound request pair (reconcile flag or legacy tail)."""
+
+    if dialect == "powershell":
+        argv = _wrapped_powershell_command_argv(command)
+        if argv is None:
+            raise _refuse("expected one literal PowerShell driver invocation")
+    elif dialect == "cmd":
+        argv = _split(command)
+    else:
+        raise _refuse("explicit dialect required: cmd|powershell")
+    for token in argv:
+        if not token or any(char in token for char in SHELL_META):
+            raise _refuse("the command carries a shell operator or an empty "
+                          "argument")
+    if len(argv) < 6:
+        raise _refuse("required: <python> <driver> --request <path> "
+                      "--request-sha256 <digest>")
+    _extra_args(argv[6:])
+    return list(argv[6:])
 
 
 def driver_argv(command: str, dialect: str) -> list[str]:

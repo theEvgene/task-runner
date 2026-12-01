@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .overview_readiness import parse_approvers, readiness
 from . import SCHEMA_VERSION
 from .chunks import _encoded_str_len, write_chunks
 from .ci_retry import prewrite_snapshot_job_retry, reconcile_job_retry, retry_job
@@ -108,13 +109,15 @@ def read_overview(
         raise TGitlabError("mr_unavailable", f"Merge request !{iid} metadata or head SHA unavailable", exit_code=EXIT_BLOCKED)
     sha = str(mr["sha"]).lower()
 
-    approvals_raw = client.get(host, f"/projects/{proj}/merge_requests/{iid}/approvals")
-    approved_by = []
-    if isinstance(approvals_raw, dict):
-        for entry in approvals_raw.get("approved_by") or []:
-            u = entry.get("user") if isinstance(entry, dict) else None
-            if isinstance(u, dict) and u.get("username"):
-                approved_by.append(str(u["username"]))
+    try:
+        approvals_raw = client.get(host, f"/projects/{proj}/merge_requests/{iid}/approvals")
+    except TGitlabError:
+        approvals_raw = None
+    try:
+        rules_raw = client.get(host, f"/projects/{proj}/merge_requests/{iid}/approval_state")
+    except TGitlabError:
+        rules_raw = None
+    approved_by, approvers_valid = parse_approvers(approvals_raw)
 
     completeness: dict[str, Any] = {"comprehensive": True, "truncated": False, "server_limits_hit": False, "pinned": True, "reasons": []}
 
@@ -297,6 +300,8 @@ def read_overview(
             {"kind": "overview", "command": f"t-gitlab overview --url {canonical}", "reason": "MR revision changed during overview; re-fetch overview", "args": {"url": canonical}}
         ]
 
+    approval_evidence, mergeability = readiness(mr, mr_after, sha, after_sha, approved_by, approvers_valid, rules_raw)
+
     next_candidates.extend(
         [
             {"kind": "discussions", "command": f"t-gitlab discussions --url {canonical} --unresolved", "reason": "Inspect unresolved discussions", "args": {"url": canonical, "unresolved": True}},
@@ -324,6 +329,8 @@ def read_overview(
             "approved_by": approved_by,
         },
         "discussions": disc_summary,
+        "approval_evidence": approval_evidence,
+        "mergeability": mergeability,
         "pipeline": pipeline_summary,
         "failed_jobs": failed_jobs[:FAILED_JOB_PREVIEW_LIMIT],
         "failed_jobs_truncated": len(failed_jobs) > FAILED_JOB_PREVIEW_LIMIT,

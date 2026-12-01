@@ -137,21 +137,3 @@ def default_bridge_dir() -> Path:
         return Path(override)
     here = Path(__file__).resolve()
     return here.parent.parent / "lan_bridge"
-
-def default_flow_dir() -> Path:
-    """The external publication-flow scripts directory: explicit override first.
-
-    The flow itself (preflight, writer, readback) is NOT vendored here.
-    ``DELL_LAN_FLOW_DIR`` or ``--flow-dir`` names the owner-provided checkout
-    that carries it (the same pattern as the pipeline observer's client dir).
-    Otherwise the ``external/gitlab-mr-flow/scripts`` layout beside this
-    repository is assumed; a missing directory fails closed in ``load_flow``
-    with ``flow-unavailable``. No checkout of another agent repository is
-    consulted.
-    """
-
-    override = os.environ.get("DELL_LAN_FLOW_DIR")
-    if override:
-        return Path(override)
-    here = Path(__file__).resolve()
-    return here.parents[2] / "external" / "gitlab-mr-flow" / "scripts"

@@ -10,6 +10,7 @@ BRANCH_PUSH_COMMAND = "& $py -X utf8 (Join-Path $checkout 'scripts/dell_lan/bran
 
 INVOCATION_SPEC: dict[str, Any] = {
     "logical_command": "t-gitlab",
+    "windows_cmd_prefix": r'"%USERPROFILE%\.agents\skills\t-gitlab\t-gitlab.cmd"',
     "powershell_resolver": "skills/t-gitlab/scripts/resolve.ps1",
     "powershell_prefix": "& $py -X utf8 $cli",
     "mapping_rule": "Replace leading `t-gitlab` in command/workflow/next_actions strings with `& $py -X utf8 $cli` (or call resolve.ps1 <args>) from any cwd.",
@@ -21,6 +22,9 @@ def render_workflows() -> dict[str, Any]:
         "schema": SCHEMA_VERSION, "ok": True, "command": "workflows", "invocation": INVOCATION_SPEC,
         "chunk_split_protocol": "Oversized discussion notes split into parts retaining note.id/author plus body_part/body_total_parts and chunked_part/chunked_total_parts; join body parts in order.",
         "workflows": [
+            {"name": "Apply one local commit to an open MR from its Dell project", "steps": [
+                "t-gitlab apply-commit --url <MR_URL> --commit <LOCAL_COMMIT>",
+            ]},
             {"name": "Publish a branch without an MR", "steps": [
                 BRANCH_PUSH_COMMAND,
                 "Read the same job with --config <CONFIG> --job-id <ID>. Use --reconcile for a terminal unknown result.",
@@ -40,6 +44,7 @@ def render_workflows() -> dict[str, Any]:
             ]},
             {"name": "Inspect CI failure separately, retry failed job, and verify new attempt", "steps": [
                 "t-gitlab overview --url <MR_URL>",
+                "t-gitlab pipeline-verify --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON>",
                 "t-gitlab job-log --url <MR_URL> --job-id <JOB_ID>",
                 "t-gitlab job-retry --url <MR_URL> --job-id <JOB_ID> --op-id <OP_ID>",
                 "t-gitlab job-log --url <MR_URL> --job-id <NEW_JOB_ID>  # inspect returned new_job_id",

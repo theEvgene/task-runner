@@ -3,19 +3,23 @@
 Covers the blocking gap: real GitLab API MR responses carry
 ``diff_refs:{base_sha,head_sha,start_sha}``, ``sha``, ``state``,
 ``source_branch``/``target_branch`` and no flat ``targetSha``. The open
-route must fetch the live target tip separately (diff base is stale), the
-merged route must read the diff base, identity must bind to the exact
-requested MR URL/IID, and the CLI route must be ``glab api`` (never
-``glab mr view --output json``).
+route fetches the live target tip through the canonical t-gitlab
+transport (a ``GitLabClient.get``-shaped callable, never a ``glab``
+subprocess or ``mr view``), the merged route reads the diff base,
+identity must bind to the exact requested MR URL/IID, and the
+entrypoint tests below run the real driver ``main()`` against the
+fixture transport and assert the required metadata end to end.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
 SCRIPTS = TESTS_DIR.parents[1] / "scripts" / "mirror_mr"
@@ -94,37 +98,28 @@ class RealCliTests(unittest.TestCase):
         with self.assertRaises(Stop):
             open_driver.normalise(bad_url, REQUEST, LIVE_TIP)
 
-    def test_open_route_uses_glab_api_and_branch_tip(self) -> None:
-        """The CLI route is glab api for MR plus live branch tip."""
+    def test_open_route_uses_canonical_transport_and_branch_tip(self) -> None:
+        """The open read is two t-gitlab GETs: MR plus live branch tip."""
 
-        seen: list[list[str]] = []
+        seen: list[tuple[str, str]] = []
 
-        class Proc:
-            def __init__(self, stdout: str):
-                self.returncode = 0
-                self.stdout = stdout
-                self.stderr = ""
+        def fake_get(host: str, path: str):
+            seen.append((host, path))
+            if "/merge_requests/" in path:
+                return open_api_record()
+            if "/repository/branches/" in path:
+                return {"commit": {"id": LIVE_TIP}}
+            raise AssertionError(f"unexpected endpoint: {path}")
 
-        def fake_run(argv, **kwargs):
-            seen.append(list(argv))
-            if "/merge_requests/" in argv[2]:
-                return Proc(json.dumps(open_api_record()))
-            if "/repository/branches/" in argv[2]:
-                return Proc(json.dumps({"commit": {"id": LIVE_TIP}}))
-            raise AssertionError(f"unexpected endpoint: {argv}")
-
-        with patch.object(open_driver.subprocess, "run", side_effect=fake_run):
-            observed = open_driver.via_glab(REQUEST)
+        observed = open_driver.read_mr(REQUEST, fake_get)
         self.assertEqual(observed["sourceSha"], HEAD)
         self.assertEqual(observed["targetSha"], LIVE_TIP)
+        self.assertFalse(hasattr(open_driver, "via_glab"))
+        self.assertFalse(hasattr(open_driver, "glab_api"))
+        self.assertEqual(seen[0][0], HOST)
+        self.assertTrue(seen[0][1].endswith("/merge_requests/7"), seen)
+        self.assertIn("/repository/branches/", seen[1][1])
         self.assertEqual(len(seen), 2)
-        for argv in seen:
-            self.assertEqual(argv[:2], ["glab", "api"])
-            self.assertIn("--hostname", argv)
-            self.assertIn(HOST, argv)
-            self.assertNotIn("view", argv)
-        self.assertTrue(any("/merge_requests/7" in a for a in seen[0]))
-        self.assertTrue(any("/repository/branches/" in a for a in seen[1]))
 
     def test_merged_real_response_reads_diff_base(self) -> None:
         """Merged history uses diff base/head, not a flat target SHA."""
@@ -133,26 +128,21 @@ class RealCliTests(unittest.TestCase):
         self.assertEqual(observed["headSha"], HEAD)
         self.assertEqual(observed["baseSha"], DIFF_BASE)
 
-    def test_merged_route_uses_glab_api(self) -> None:
-        """Merged reads go through glab api, never mr view json."""
+    def test_merged_route_uses_canonical_transport(self) -> None:
+        """Merged reads go through the t-gitlab transport, never a subprocess."""
 
-        seen: list[list[str]] = []
+        seen: list[tuple[str, str]] = []
 
-        class Proc:
-            def __init__(self, stdout: str):
-                self.returncode = 0
-                self.stdout = stdout
-                self.stderr = ""
+        def fake_get(host: str, path: str):
+            seen.append((host, path))
+            return merged_api_record()
 
-        def fake_run(argv, **kwargs):
-            seen.append(list(argv))
-            return Proc(json.dumps(merged_api_record()))
-
-        with patch.object(hist_driver.subprocess, "run", side_effect=fake_run):
-            observed = hist_driver.via_glab(REQUEST)
+        observed = hist_driver.read_mr(REQUEST, fake_get)
         self.assertEqual(observed["headSha"], HEAD)
-        self.assertEqual(seen[0][:2], ["glab", "api"])
-        self.assertNotIn("view", seen[0])
+        self.assertEqual(seen[0][0], HOST)
+        self.assertTrue(seen[0][1].endswith("/merge_requests/7"), seen)
+        self.assertFalse(hasattr(hist_driver, "via_glab"))
+        self.assertFalse(hasattr(hist_driver, "glab_api"))
 
     def test_mr_head_ref_helper_exists_for_deleted_source(self) -> None:
         """Deleted source branches fall back to refs/merge-requests/<iid>/head."""
@@ -176,6 +166,108 @@ class RealCliTests(unittest.TestCase):
             check_export_identity(
                 {"mrUrl": MR_URL.replace(f"/{IID}", "/99"), "mrIid": 99},
                 MR_URL, IID)
+
+
+class DriverEntrypointTests(unittest.TestCase):
+    """Real driver main() through the fixture transport: required metadata.
+
+    The entrypoint runs the full observe-resolve-export-reobserve path
+    with no network: the t-gitlab transport is answered from the
+    ``MIRROR_FIXTURE_GITLAB`` stub file and git objects come from the
+    disposable origin. Every required metadata field is asserted.
+    """
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(TESTS_DIR))
+        from mirror_fixture import Workspace
+        self.ws = Workspace().build()
+        self.addCleanup(self.ws.teardown)
+        old = os.environ.get("MIRROR_FIXTURE_GITLAB")
+        os.environ["MIRROR_FIXTURE_GITLAB"] = str(self.ws.gitlab_state)
+        self.addCleanup(lambda: (
+            os.environ.pop("MIRROR_FIXTURE_GITLAB", None),
+            old is not None and os.environ.__setitem__(
+                "MIRROR_FIXTURE_GITLAB", old)))
+
+    def _request_path(self, token: str) -> tuple[Path, str]:
+        from mirror_fixture import (GITLAB_HOST, MR_IID, MR_URL, PROJECT)
+        request = {
+            "schema": "mirror-mr-request/1", "token": token,
+            "mrUrl": MR_URL, "gitlabHost": GITLAB_HOST,
+            "gitlabProject": PROJECT, "mrIid": MR_IID,
+            "mirrorRepo": "owner/private-mirror",
+            "shared": str(self.ws.shared),
+            "lenovoCheckout": str(self.ws.lenovo),
+            "bundleName": f"mirror-mr-{token}.bundle",
+            "manifestName": f"mirror-mr-{token}.manifest.json",
+        }
+        path = self.ws.root / f"mirror-request-{token}.json"
+        raw = (json.dumps(request, ensure_ascii=False,
+                          separators=(",", ":")) + "\n").encode("utf-8")
+        path.write_bytes(raw)
+        import hashlib
+        return path, hashlib.sha256(raw).hexdigest()
+
+    def _run_main(self, driver, token: str) -> tuple[int, dict]:
+        path, digest = self._request_path(token)
+        out = StringIO()
+        with redirect_stdout(out):
+            code = driver.main(["--request", str(path),
+                                "--request-sha256", digest])
+        lines = [line for line in out.getvalue().splitlines() if line.strip()]
+        self.assertTrue(lines, "driver printed no JSON result")
+        return code, json.loads(lines[-1])
+
+    def test_open_entrypoint_exports_required_metadata(self) -> None:
+        from mirror_fixture import FEATURE_BRANCH, BASE_BRANCH
+        code, result = self._run_main(open_driver, "a1b2c3d4e5f60718")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "opened")
+        self.assertEqual(result["title"], "Add the feature")
+        self.assertEqual(result["description"], "Review this change.")
+        self.assertEqual(result["sourceBranch"], FEATURE_BRANCH)
+        self.assertEqual(result["targetBranch"], BASE_BRANCH)
+        self.assertEqual(result["sourceSha"], self.ws.feature)
+        self.assertEqual(result["targetSha"], self.ws.base)
+        for name in ("bundleName", "manifestName", "sha256", "manifestDigest",
+                     "mergeBase", "ancestry"):
+            self.assertTrue(result.get(name), name)
+        self.assertTrue((self.ws.shared / result["bundleName"]).is_file())
+        self.assertTrue((self.ws.shared / result["manifestName"]).is_file())
+
+    def test_merged_entrypoint_exports_historical_metadata(self) -> None:
+        from mirror_fixture import BASE_BRANCH, FEATURE_BRANCH
+        state = json.loads(self.ws.gitlab_state.read_text(encoding="utf-8"))
+        state["mrs"]["7"]["status"] = "merged"
+        self.ws.gitlab_state.write_text(json.dumps(state), encoding="utf-8")
+        code, result = self._run_main(hist_driver, "b1c2d3e4f5a60718")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "merged")
+        self.assertEqual(result["title"], "Add the feature")
+        self.assertEqual(result["description"], "Review this change.")
+        self.assertEqual(result["sourceBranch"], FEATURE_BRANCH)
+        self.assertEqual(result["targetBranch"], BASE_BRANCH)
+        self.assertEqual(result["headSha"], self.ws.feature)
+        self.assertEqual(result["baseSha"], self.ws.base)
+        self.assertTrue(result["authoritativeDigest"])
+        self.assertIn("work.txt", result["authoritativeFiles"])
+        self.assertTrue((self.ws.shared / result["bundleName"]).is_file())
+        self.assertTrue((self.ws.shared / result["manifestName"]).is_file())
+
+    def test_flow_dir_flag_is_retired_on_both_drivers(self) -> None:
+        for driver in (open_driver, hist_driver):
+            with self.subTest(driver=driver.__name__):
+                path, digest = self._request_path("c1d2e3f4a5b60718")
+                out = StringIO()
+                with redirect_stdout(out):
+                    code = driver.main(["--request", str(path),
+                                        "--request-sha256", digest,
+                                        "--flow-dir", str(self.ws.root)])
+                self.assertEqual(code, 2)
+                refused = json.loads(
+                    [line for line in out.getvalue().splitlines()
+                     if line.strip()][-1])
+                self.assertEqual(refused["outcome"], "refused")
 
 
 if __name__ == "__main__":

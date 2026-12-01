@@ -191,20 +191,14 @@ class ConsumerBundleVerifyTests(unittest.TestCase):
             if not path.is_file():
                 continue
             source = path.read_text(encoding="utf-8")
-            for name in ("default_bridge_dir", "default_flow_dir"):
-                start = source.find(f"def {name}(")
-                if start == -1:
-                    continue
-                found += 1
-                try:
-                    end = source.index("\ndef ", start + 1)
-                except ValueError:
-                    end = len(source)
-                body = source[start:end]
-                self.assertNotIn("personal-agent-toolkit", body,
-                                 f"{name} in {path.name} must not fall back into another checkout")
-                self.assertNotIn("t-bank", body,
-                                 f"{name} in {path.name} must not fall back into another checkout")
+            start = source.find("def default_bridge_dir(")
+            if start == -1:
+                continue
+            found += 1
+            end = source.find("\ndef ", start + 1)
+            body = source[start:end if end != -1 else len(source)]
+            self.assertNotIn("personal-agent-toolkit", body, path.name)
+            self.assertNotIn("t-bank", body, path.name)
         self.assertGreater(found, 0, "default resolvers must be defined")
 
 

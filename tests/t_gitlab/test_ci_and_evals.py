@@ -112,6 +112,164 @@ def _cli(argv: list[str], client: GitLabClient | None = None) -> tuple[int, dict
 
 
 class CIAndEvalTests(unittest.TestCase):
+    def test_overview_distinguishes_unknown_approvers_from_empty_approvals(self) -> None:
+        user = {"user": {"username": "reviewer"}}
+        rule = {"name": "review", "approvals_required": 1, "approved": True}
+        cases = [
+            *[(value, None) for value in (1, False, {}, "reviewer", None)],
+            *[([user, entry], None) for entry in (None, {}, {"user": []}, {"user": {"username": 1}},
+                                                  {"user": {"username": ""}})],
+            ([], []), ([user], ["reviewer"]),
+        ]
+        for entries, expected in cases:
+            with self.subTest(entries=entries), tempfile.TemporaryDirectory() as tmp:
+                api = FakeCIAPI()
+
+                def runner(argv, **kwargs):
+                    if argv[-1].endswith("/approvals"):
+                        return subprocess.CompletedProcess(argv, 0, json.dumps({"approved_by": entries}), "")
+                    if argv[-1].endswith("/approval_state"):
+                        return subprocess.CompletedProcess(argv, 0, json.dumps({"rules": [rule]}), "")
+                    return api(argv, **kwargs)
+
+                log = Path(tmp) / "overview.jsonl"
+                code, out = _cli(["overview", "--url", MR_URL, "--state-dir", tmp,
+                                  "--log-file", str(log)], GitLabClient(runner=runner))
+                self.assertEqual(code, 0)
+                evidence = out["approval_evidence"]
+                self.assertEqual(evidence["approvers"], expected)
+                self.assertEqual(evidence["reason"], "approval_evidence_incomplete" if expected is None else None)
+                self.assertEqual(evidence["required_rules"], [{"name": "review", "satisfied": True}])
+                self.assertEqual(evidence["sha"], SHA_A)
+                self.assertEqual(out["mr"]["sha"], SHA_A)
+                self.assertEqual(out["pipeline"]["id"], 55)
+                line, = log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(json.loads(line)["exit_code"], code)
+
+    def test_overview_handles_non_string_and_known_merge_statuses(self) -> None:
+        cases = [
+            *[(value, value, None, "merge_status_unknown") for value in ([], {}, None, 0, False)],
+            ([], {}, None, "merge_status_changed"),
+            ("mergeable", "mergeable", True, None),
+            ("status_checks_must_pass", "status_checks_must_pass", False, None),
+            ("discussions_not_resolved", "discussions_not_resolved", False, None),
+        ]
+        for before, after, mergeable, reason in cases:
+            with self.subTest(before=before, after=after), tempfile.TemporaryDirectory() as tmp:
+                statuses = iter((before, after))
+                api = FakeCIAPI()
+
+                def runner(argv, **kwargs):
+                    result = api(argv, **kwargs)
+                    if argv[-1].endswith("/merge_requests/22"):
+                        detail = json.loads(result.stdout)
+                        detail["detailed_merge_status"] = next(statuses)
+                        result.stdout = json.dumps(detail)
+                    return result
+
+                log = Path(tmp) / "overview.jsonl"
+                code, out = _cli(["overview", "--url", MR_URL, "--state-dir", tmp,
+                                  "--log-file", str(log)], GitLabClient(runner=runner))
+                self.assertEqual(code, 0)
+                self.assertEqual(out["mergeability"], {
+                    "sha": SHA_A, "mergeable": mergeable, "reason": reason,
+                    "block_reason": before if mergeable is False else None,
+                })
+                self.assertEqual(out["mr"]["sha"], SHA_A)
+                self.assertEqual(out["approval_evidence"]["approvers"], [])
+                self.assertEqual(out["pipeline"]["id"], 55)
+                line, = log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(json.loads(line)["exit_code"], code)
+
+    def test_incomplete_discussions_preserve_stable_server_verdict(self) -> None:
+        api = FakeCIAPI()
+        api.discussions.append(None)
+
+        def runner(argv, **kwargs):
+            result = api(argv, **kwargs)
+            if argv[-1].endswith("/merge_requests/22"):
+                mr = json.loads(result.stdout)
+                result.stdout = json.dumps(dict(mr, detailed_merge_status="mergeable"))
+            return result
+
+        code, out = _cli(["overview", "--url", MR_URL], GitLabClient(runner=runner))
+        self.assertEqual(code, 6)
+        self.assertFalse(out["discussions"]["complete"])
+        self.assertIs(out["mergeability"]["mergeable"], True)
+
+    def test_overview_unknown_status_and_moved_head_keep_legacy_fields(self) -> None:
+        for final_sha, expected_exit in ((SHA_A, 0), (SHA_B, 6)):
+            with self.subTest(final_sha=final_sha):
+                api = FakeCIAPI()
+                heads = iter((SHA_A, final_sha))
+
+                def runner(argv, **kwargs):
+                    result = api(argv, **kwargs)
+                    if argv[-1].endswith("/merge_requests/22"):
+                        mr = json.loads(result.stdout)
+                        mr.update(sha=next(heads), detailed_merge_status="unrecognized_status")
+                        result.stdout = json.dumps(mr)
+                    return result
+
+                code, out = _cli(["overview", "--url", MR_URL], GitLabClient(runner=runner))
+                self.assertEqual(code, expected_exit)
+                self.assertIsNone(out["mergeability"]["mergeable"])
+                self.assertEqual(out["mr"]["sha"], SHA_A)
+                self.assertEqual(out["mr"]["approved_by"], [])
+                self.assertEqual(out["mr"]["merge_status"], "unrecognized_status")
+                self.assertEqual(out["pipeline"]["id"], 55)
+                self.assertIsInstance(out["failed_jobs"], list)
+                if final_sha != SHA_A:
+                    self.assertIsNone(out["approval_evidence"]["sha"])
+                    self.assertIsNone(out["approval_evidence"]["approvers"])
+                    self.assertIsNone(out["mergeability"]["sha"])
+                    self.assertFalse(out["completeness"]["pinned"])
+
+    def test_overview_uses_gitlab_status_and_handles_missing_approvals(self) -> None:
+        for final_status in ("mergeable", "not_approved"):
+            with self.subTest(final_status=final_status):
+                api = FakeCIAPI()
+                statuses = iter(("mergeable", final_status))
+
+                def runner(argv, **kwargs):
+                    path = argv[-1]
+                    if path.endswith("/approvals"):
+                        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 403 Forbidden")
+                    result = api(argv, **kwargs)
+                    if path.endswith("/merge_requests/22"):
+                        mr = json.loads(result.stdout)
+                        mr["detailed_merge_status"] = next(statuses)
+                        result.stdout = json.dumps(mr)
+                    return result
+
+                code, out = _cli(["overview", "--url", MR_URL], GitLabClient(runner=runner))
+                self.assertEqual(code, 0)
+                self.assertTrue(out["discussions"]["has_unresolved"])
+                self.assertIsNone(out["approval_evidence"]["approvers"])
+                if final_status == "mergeable":
+                    self.assertIs(out["mergeability"]["mergeable"], True)
+                else:
+                    self.assertIsNone(out["mergeability"]["mergeable"])
+                    self.assertEqual(out["mergeability"]["reason"], "merge_status_changed")
+
+    def test_overview_approval_rules_and_merge_blockers(self) -> None:
+        api = FakeCIAPI()
+        def runner(argv, **kwargs):
+            path = argv[-1]
+            if path.endswith('/approval_state'):
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({'rules': [{'name': 'review', 'approvals_required': 1, 'approved': True}]}), stderr='')
+            result = api(argv, **kwargs)
+            if path.endswith('/merge_requests/22'):
+                data = json.loads(result.stdout)
+                data['detailed_merge_status'] = 'status_checks_must_pass'
+                result.stdout = json.dumps(data)
+            return result
+        code, out = _cli(['overview', '--url', MR_URL], GitLabClient(runner=runner))
+        self.assertEqual(code, 0)
+        self.assertEqual(out['approval_evidence']['required_rules'], [{'name': 'review', 'satisfied': True}])
+        self.assertEqual(out['mergeability']['block_reason'], 'status_checks_must_pass')
+        self.assertEqual(out['mergeability']['sha'], SHA_A)
+
     def test_overview_no_pipeline_then_failed_job_log_and_retry(self) -> None:
         api = FakeCIAPI()
         client = GitLabClient(runner=api)

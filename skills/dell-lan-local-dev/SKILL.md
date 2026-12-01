@@ -25,16 +25,18 @@ Choose one canonical route:
 - Push a branch through Lenovo when the caller will open the MR: use
   `scripts/dell_lan/branch_push.py`. [Branch-only publication](../../docs/dell-lan-branch.md)
   covers the verified remote SHA and recovery by job ID.
-- Transfer and publish in one consent-bound run: `docs/dell-lan.md` and
-  `scripts/dell_lan/dell_request.py publish`.
-- Transfer without publication, or publish an already transferred Lenovo
+- Transfer and branch-only push in one consent-bound run: `docs/dell-lan.md` and
+  `scripts/dell_lan/dell_request.py publish` (`--state branch` only; MR steps
+  run afterwards via `t-gitlab create-mr`/`set-draft`).
+- Transfer without push, or push an already transferred Lenovo
   branch: `docs/dell-lan-standalone.md` and the `transfer` or
-  `publish-existing` request subcommand.
-- Prepare a specific existing merge request for Ready with full history rewrite
-  check + current-head pipeline gate + bounded retry (beyond a single
-  `t-gitlab set-draft --ready`): `docs/mr-ready.md` and `scripts/mr_ready/`.
-- Strict SHA + required-check-profile pipeline verdict (`probe.py`, read-only):
-  `docs/pipeline-observer.md`; explicit private GitHub mirroring:
+  `publish-existing` request subcommand (branch-only; MR via `t-gitlab`).
+- Mark a prepared MR Ready with a single toggle
+  (after Dell-side history, gate, and description checks):
+  `t-gitlab set-draft --url <MR_URL> --ready`.
+- Strict SHA + required-check-profile pipeline verdict (read-only):
+  `t-gitlab pipeline-verify` (legacy `docs/pipeline-observer.md` `probe.py`
+  uses the same gate via t-gitlab transport); explicit private GitHub mirroring:
   `skills/mirror-mr/SKILL.md` (`docs/mirror-mr.md`).
 - Operate or recover the signed queue itself: `docs/lan-bridge.md` and
   `scripts/lan_bridge/`.
@@ -63,11 +65,8 @@ field). `first` names no checkout; `base` takes `--lenovo-checkout`
 without `--lenovo-worktree`; `publish`/`transfer`/`publish-existing`
 take `--lenovo-checkout` plus `--lenovo-worktree` (where the driver
 writes); all five take `--lenovo-skill-dir` (plus optional
-`--lenovo-driver-dir`, default `<skill-dir>/scripts`) and `--python`,
-with `--lenovo-flow-dir` (or `DELL_LAN_FLOW_DIR`) only on
-`publish`/`publish-existing`. There is no `--lenovo-client-dir` on any
-`dell_request.py` subcommand; that flag exists only on the
-`mr-ready` (`--lenovo-client-dir` is the `gitlab-mr-flow/scripts` dir)
-and `pipeline-observer` (optional, forwarded as probe `--client-dir`)
-routes. Bridge `submit --cwd` is separate per-route worker cwd, not an
+`--lenovo-driver-dir`, default `<skill-dir>/scripts`) and `--python`.
+There is no `--lenovo-flow-dir`/`--flow-dir` and no `--lenovo-client-dir`/
+`--client-dir`: retired gitlab-mr-flow wiring fails closed.
+Bridge `submit --cwd` is separate per-route worker cwd, not an
 alias for `--lenovo-checkout`. Details: `docs/lan-bridge-config.md`.

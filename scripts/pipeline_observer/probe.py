@@ -7,20 +7,24 @@ classification) and binds the result to the canonical MR URL and the one
 expected source SHA. Nothing here mutates anything: no retry, no rebase,
 no MR change. Every GitLab read is a GET through the injected callable.
 
-Live reads reuse the existing gitlab-mr-flow checkout on Lenovo:
-``--client-dir`` points at its ``scripts`` directory, which provides
-``gitlab_api.api_get(host, path)`` and
-``mr_pipeline_recover_support.live_read_log(host, project, job_id)``.
-Without ``--client-dir`` the probe imports those modules from
-``sys.path`` (Lenovo skill setup). No vendored copy lives in this repo.
+Live reads use the t-gitlab transport (Lenovo ``dp glab api`` via
+``scripts/t_gitlab/gitlab_client.py``): no gitlab-mr-flow checkout, no
+--client-dir, no flow-dir. The retired --client-dir flag fails closed
+with usage guidance pointing at ``t-gitlab pipeline-verify``. The probe
+driver is pinned through the installed skill dir on Lenovo
+(``--lenovo-skill-dir`` in ``request.py``), never selected by a
+caller-supplied dir, and the required-check profile bytes are pinned by
+``--profile-sha256`` before the gate reads them.
 
 Exit codes: 0 means verified ``passed`` for the expected SHA, 1 means
-any other receipt, 2 means usage or a bad profile.
+any other receipt, 2 means usage, a bad profile, or a profile-digest
+mismatch (the staged bytes are not what Dell pinned).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -136,61 +140,123 @@ def probe(url: str, expected_sha: str, profile: dict[str, Any] | None,
     return base
 
 
-def _load_module(client_dir: Path | None, name: str):
-    """Load one live-client module from the skill scripts dir or sys.path."""
-    if client_dir is None:
+def load_live_client() -> tuple[Callable, Callable]:
+    """Return (api_get, live_read_log) via the t-gitlab transport.
+
+    Offline tests may set ``PIPELINE_OBSERVER_FIXTURE_JSON`` to a fixture
+    file; the fixture answers replace live reads. Production never sets
+    this variable and always uses the t-gitlab transport.
+    """
+    import os
+
+    fixture_path = os.environ.get("PIPELINE_OBSERVER_FIXTURE_JSON")
+    if fixture_path:
+        import json as _json
+
+        def _fixture():
+            with open(fixture_path, encoding="utf-8") as handle:
+                return _json.load(handle)
+
+        class _FixtureUnavailable(Exception):
+            pass
+
+        def _api_get(host: str, path: str):
+            fx = _fixture()
+            bare = path.split("?")[0]
+            if "/merge_requests/" in bare and bare.endswith("/pipelines"):
+                return list(fx.get("pipelines", []))
+            if "/merge_requests/" in bare and "/pipelines" not in bare:
+                return {"sha": fx["mr_sha"], "web_url": fx["mr_url"]}
+            if bare.endswith("/jobs"):
+                pid = bare.split("/pipelines/")[1].split("/")[0]
+                jobs = fx.get("jobs") or {}
+                return list(jobs.get(str(pid), []))
+            if bare.endswith("/bridges"):
+                pid = bare.split("/pipelines/")[1].split("/")[0]
+                bridges = fx.get("bridges") or {}
+                return list(bridges.get(str(pid), []))
+            if "/pipelines/" in bare:
+                pid = bare.rsplit("/", 1)[1]
+                details = fx.get("details") or {}
+                child = fx.get("child_details") or {}
+                if str(pid) in details:
+                    return dict(details[str(pid)])
+                if str(pid) in child:
+                    return dict(child[str(pid)])
+                raise _FixtureUnavailable(f"unknown pipeline in fixture: {pid}")
+            raise _FixtureUnavailable(f"unknown fixture endpoint: {path}")
+
+        def _live_read_log(host: str, project: str, job_id) -> str | None:
+            fx = _fixture()
+            return (fx.get("traces") or {}).get(str(job_id))
+
+        def _api_get_wrapped(host: str, path: str):
+            try:
+                return _api_get(host, path)
+            except _FixtureUnavailable as error:
+                raise GateInputError(str(error)) from error
+
+        return _api_get_wrapped, _live_read_log
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from t_gitlab.gitlab_client import GitLabClient  # type: ignore[import-not-found]
+    except Exception as error:
+        raise GateInputError(
+            "live GitLab client unavailable: t-gitlab transport failed to load; "
+            "use `t-gitlab pipeline-verify --url <MR_URL> --expected-sha <SHA> "
+            "--profile-file <PROFILE_JSON>` on Lenovo instead"
+        ) from error
+    client = GitLabClient()
+
+    def _api_get(host: str, path: str):
         try:
-            module = __import__(name)
-        except ImportError as error:
-            raise GateInputError(
-                f"live GitLab client unavailable: no module {name!r} on "
-                "sys.path; pass --client-dir pointing at the existing "
-                "gitlab-mr-flow scripts directory") from error
-        return module
-    path = Path(client_dir) / f"{name}.py"
-    if not path.is_file():
-        raise GateInputError(
-            f"live GitLab client unavailable: {path} not found; "
-            "--client-dir must point at the existing gitlab-mr-flow "
-            "scripts directory")
-    spec = importlib.util.spec_from_file_location(
-        f"pipeline_observer_client_{name}", str(path))
-    if spec is None or spec.loader is None:  # pragma: no cover - defensive
-        raise GateInputError(f"cannot load live client module {name!r}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[f"pipeline_observer_client_{name}"] = module
-    spec.loader.exec_module(module)
-    return module
+            return client.get(host, path)
+        except Exception as error:
+            from t_gitlab.models import TGitlabError  # type: ignore[import-not-found]
 
+            if isinstance(error, TGitlabError):
+                raise GateInputError(f"GitLab read failed: {error.code}") from error
+            raise
 
-def load_live_client(client_dir: Path | None
-                     ) -> tuple[Callable, Callable]:
-    """Return (api_get, live_read_log) from the existing skill checkout."""
-    gitlab_api = _load_module(client_dir, "gitlab_api")
-    support = _load_module(client_dir, "mr_pipeline_recover_support")
-    api_get = getattr(gitlab_api, "api_get", None)
-    read_log = getattr(support, "live_read_log", None)
-    if not callable(api_get) or not callable(read_log):
-        raise GateInputError(
-            "live GitLab client must provide gitlab_api.api_get(host, "
-            "path) and "
-            "mr_pipeline_recover_support.live_read_log(host, project, "
-            "job_id)")
-    return api_get, read_log
+    def _live_read_log(host: str, project: str, job_id) -> str | None:
+        try:
+            return client.get_text(host, f"/projects/{project}/jobs/{int(job_id)}/trace")
+        except Exception:
+            return None
+
+    return _api_get, _live_read_log
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="probe.py", description=__doc__)
     parser.add_argument("--url", required=True)
     parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--profile-sha256", default=None,
+                        help="pinned SHA-256 of the exact profile bytes; "
+                             "the file is refused when its bytes differ")
     parser.add_argument("--expected-sha", required=True)
     parser.add_argument("--client-dir", type=Path, default=None,
-                        help="existing gitlab-mr-flow scripts directory "
-                             "providing gitlab_api + recover support")
+                        help="retired: gitlab-mr-flow client dir is no longer used; "
+                             "live reads use the t-gitlab transport")
     parser.add_argument("--receipt-out", type=Path, default=None)
     args = parser.parse_args(argv)
+    if args.client_dir is not None:
+        parser.error("--client-dir is retired: remove it; live reads use the t-gitlab "
+                     "transport (`t-gitlab pipeline-verify --url <MR_URL> "
+                     "--expected-sha <SHA> --profile-file <PROFILE_JSON>`)")
+    if args.profile_sha256 is not None:
+        want = str(args.profile_sha256).lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", want):
+            parser.error("--profile-sha256 must be 64 lowercase hex")
+        try:
+            raw_profile = args.profile.read_bytes()
+        except OSError as error:
+            parser.error(f"--profile is unreadable: {error}")
+        if hashlib.sha256(raw_profile).hexdigest() != want:
+            parser.error("profile bytes differ from the pinned --profile-sha256; "
+                         "stage the exact profile before probing")
     try:
-        api_get, live_read_log = load_live_client(args.client_dir)
+        api_get, live_read_log = load_live_client()
     except GateInputError as error:
         parser.error(str(error))
     try:

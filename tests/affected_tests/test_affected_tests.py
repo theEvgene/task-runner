@@ -33,7 +33,7 @@ class AffectedTestsSelectorTests(unittest.TestCase):
         ids = [s["id"] for s in plan["selected_suites"]]
         self.assertIn("tests/lan_bridge", ids)
         self.assertIn("tests/t_gitlab", ids)
-        self.assertIn("tests/mr_ready", ids)
+        self.assertIn("tests/dell_lan", ids)
 
     def test_all_repo_suites_discovered_and_real_targets_selected(self) -> None:
         _fwd, _rev, files, disk_files = build_dependency_graph(REPO_ROOT)
@@ -104,13 +104,14 @@ class AffectedTestsSelectorTests(unittest.TestCase):
             ids = [s["id"] for s in plan["selected_suites"]]
             self.assertIn("tests/mod", ids)
 
-    def test_cli_dry_run_and_real_execution(self) -> None:
+    def test_cli_maps_diff_parser_to_gitlab_tests(self) -> None:
         proc = subprocess.run(
             [
                 sys.executable,
                 str(REPO_ROOT / "scripts" / "affected_tests.py"),
                 "--files",
                 "scripts/t_gitlab/diff_parser.py",
+                "--dry-run",
                 "--json",
             ],
             cwd=str(REPO_ROOT),
@@ -122,8 +123,38 @@ class AffectedTestsSelectorTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
         out = json.loads(proc.stdout)
-        self.assertTrue(out["ok"])
-        self.assertEqual([r["id"] for r in out["results"]], ["tests/t_gitlab"])
+        suite, = out["selected_suites"]
+        self.assertEqual(suite["id"], "tests/t_gitlab")
+        self.assertIn("tests/t_gitlab/test_followup_inline_diff.py", suite["test_files"])
+        self.assertNotIn("results", out)
+
+    def test_cli_runs_selected_test_and_propagates_its_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            suite_dir = root / "tests" / "sample"
+            suite_dir.mkdir(parents=True)
+            for name, assertion in (("success", "self.assertTrue(True)"), ("failure", "self.fail('fixture failure')")):
+                (suite_dir / f"test_{name}.py").write_text(
+                    f"import unittest\nclass Sample(unittest.TestCase):\n"
+                    f"    def test_{name}(self):\n        {assertion}\n", encoding="utf-8",
+                )
+            for name, expected_exit in (("success", 0), ("failure", 1)):
+                with self.subTest(name=name):
+                    target = f"tests/sample/test_{name}.py"
+                    proc = subprocess.run(
+                        [sys.executable, str(REPO_ROOT / "scripts" / "affected_tests.py"),
+                         "--root", str(root), "--files", target, "--json"],
+                        cwd=tmp, capture_output=True, text=True, encoding="utf-8", timeout=30,
+                    )
+                    self.assertEqual(proc.returncode, expected_exit, proc.stderr + proc.stdout)
+                    out = json.loads(proc.stdout)
+                    result, = out["results"]
+                    self.assertEqual(out["ok"], expected_exit == 0)
+                    self.assertEqual(result["passed"], out["ok"])
+                    self.assertEqual(result["exit_code"], expected_exit)
+                    self.assertEqual(result["id"], "tests/sample")
+                    self.assertEqual(result["test_files"], [target])
+                    self.assertIn(f"test_{name} (", result["output_tail"])
 
     def test_package_json_excludes_temp_fixture_dell_lan_and_agents_md_granularity(self) -> None:
         pkg_plan = select_affected(REPO_ROOT, ["package.json"])

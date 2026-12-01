@@ -5,6 +5,16 @@ description: Corporate GitLab MR and CI operations from Dell over the signed LAN
 
 # t-gitlab
 
+From the Dell project checkout, use `apply-commit --url <MR_URL> --commit <LOCAL_COMMIT>` to add one commit to an open MR. Use `--plan` for an offline preview. For an interrupted operation, repeat the same command with the returned `--op-id`.
+
+From the Dell project in cmd.exe, run the installed launcher.
+
+```cmd
+"%USERPROFILE%\.agents\skills\t-gitlab\t-gitlab.cmd" apply-commit --url <URL> --commit <commit>
+```
+
+For approvals and merge blockers use `overview --url <MR_URL>`. Read `approval_evidence` and `mergeability` alongside their SHA and reason fields.
+
 Thin pointer. [docs/t-gitlab.md](../../docs/t-gitlab.md) and `scripts/t-gitlab.py` inside the installed `task-runner` checkout own command schemas, `--plan` applicability, chunking, exit codes, and safety gates; [docs/lan-bridge-config.md](../../docs/lan-bridge-config.md) owns LAN config. Auth (`dp glab api`) stays on Lenovo only.
 
 ## Discover CLI and Python from any cwd (PowerShell)
@@ -36,8 +46,8 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 
 ## Route boundaries
 
-- Single Ready/Draft toggle -> `set-draft --ready|--draft`; full history prep + current-head gate + Ready -> [docs/mr-ready.md](../../docs/mr-ready.md).
-- Single CI overview / job log / job retry -> `overview|job-log|job-retry`; strict SHA + `pipeline-observer-checks/1` verdict -> [docs/pipeline-observer.md](../../docs/pipeline-observer.md).
+- Single Ready/Draft toggle -> `set-draft --ready|--draft` after Dell-side history, gate, and description checks; strict SHA + profile gate -> `pipeline-verify --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON>`; legacy `docs/pipeline-observer.md` `probe.py` uses the same strict gate through the t-gitlab transport.
+- Single CI overview / job log / job retry -> `overview|job-log|job-retry`; strict SHA + `pipeline-observer-checks/1` verdict -> `pipeline-verify` (legacy [docs/pipeline-observer.md](../../docs/pipeline-observer.md) `probe.py` uses the same gate via t-gitlab transport).
 - Dell-to-Lenovo branch transfer / publish -> [docs/dell-lan.md](../../docs/dell-lan.md) or [docs/dell-lan-standalone.md](../../docs/dell-lan-standalone.md); explicit private GitHub mirroring -> [skills/mirror-mr/SKILL.md](../mirror-mr/SKILL.md).
 
 - Branch-only push through the signed Dell transport -> [docs/dell-lan-branch.md](../../docs/dell-lan-branch.md).

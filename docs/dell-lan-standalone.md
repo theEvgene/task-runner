@@ -1,4 +1,4 @@
-# Dell LAN standalone transfer and publication
+# Dell LAN standalone transfer and branch push
 
 Two narrower runs that reuse `docs/dell-lan.md` alongside its composed
 `publish` route (base export, task work, bundle staging, signed
@@ -6,8 +6,7 @@ queue, SHA pins, and per-action consent all work exactly as documented
 there). Canonical drivers: `scripts/dell_lan/` (stdlib only). Tests:
 `<python> -m unittest discover -s tests/dell_lan -p "test_dell_transfer_only.py"`
 plus `-p "test_dell_publish_existing.py"` (disposable fixtures: two local
-Git repositories, one bare remote, the real signed queue, fixture doubles
-for the external flow at its documented seams; no network).
+Git repositories, one bare remote, the real signed queue; no network).
 
 ## 1. Standalone transfer: branch import without publication (#42)
 
@@ -60,7 +59,7 @@ Submit the generated command through `scripts/dell_lan/dell_managed_submit.py`
 (same documented form as `docs/dell-lan.md` section 6): pass the request, its
 `requestSha256`, the `commandFile`, and `receiptScriptPath` from the writer's
 JSON output, and its `expectedCwd` as `--cwd`. The entry claims the request's
-explicit worktree *and* its `lenovoCheckout` (the ref store both routes write)
+explicit worktree _and_ its `lenovoCheckout` (the ref store both routes write)
 and publishes the signed job and its reservation together; a request that
 fails the digest, schema, worktree/checkout, revision, or command binding
 refuses before any queue write, and a conflicting worktree or a shared
@@ -75,13 +74,12 @@ accepted. A published job whose reservation proof cannot be read exits `3`
 with the same `JOBID` line and an `outcome: unknown` receipt that forbids a
 resubmit.
 
-## 2. Standalone publication of an existing Lenovo branch (#43)
+## 2. Standalone push of an existing Lenovo branch (#43)
 
 When the branch already exists on Lenovo at exactly `--expected-commit`
 (e.g. after a standalone transfer), Dell writes a `publish-existing`
-request: no bundle, no re-import, no second GitLab client. Title fields
-(`--change-type`, `--jira-key`, `--subject`, `--description-file`) are
-optional at write time and required only when no open MR exists:
+request: no bundle, no re-import, no MR write. MR title fields stay on
+Dell for the later `t-gitlab create-mr` step:
 
 ```text
 python scripts/dell_lan/dell_request.py publish-existing \
@@ -90,14 +88,11 @@ python scripts/dell_lan/dell_request.py publish-existing \
   --lenovo-skill-dir <abs-dir-on-lenovo> \
   --lenovo-driver-dir <abs-dell-lan-dir-on-lenovo> \
   --python <abs-python-on-lenovo> \
-  --lenovo-flow-dir <abs-flow-scripts-dir-on-lenovo> \
   --expected-base <base-sha> --expected-commit <task-commit> \
   --branch <task-branch> --target-branch <base-branch> \
   --host <remote-host> --project <group/project> \
-  [--change-type <feat|fix> --jira-key <KEY-1> --subject "<one line>" \
-   --description-file <lan-share>\mr-description.md] \
   --state <draft|ready> \
-  --authorize <push,mr[,undraft][,reconcile]> \
+  --authorize <push[,reconcile]> \
   --lenovo-checkout <abs-lenovo-checkout> \
   --lenovo-worktree <abs-lenovo-task-worktree> \
   --request-name publish-existing-request-<16hex>.json \
@@ -106,26 +101,16 @@ python scripts/dell_lan/dell_request.py publish-existing \
 ```
 
 On Lenovo `lenovo_publish_existing.py` verifies the branch ref and the
-worktree HEAD both equal `--expected-commit`, runs the existing
-freshness preflight and push, then finds the open MR by project and
-source branch through the existing flow reader: an existing MR is never
-duplicated and its Draft/Ready status is never changed -- the driver
-only captures and verifies it (head SHA, project, branch, URL). Without
-an MR, missing title data refuses the run with `missing-data` naming
-the absent fields and creating nothing; Dell resubmits the same branch
-with the data (a new job id) and the driver creates one Draft MR and
-verifies its project, branches, status, and URL. An ambiguous MR list
-(`mr-ambiguous`) or an unknown write (`mr-write-unknown`, exit 3) is
-never reported as success and never retried blind: reconcile the same
-job id through the read-only probe (`--reconcile`, needs `reconcile` in
-`--authorize`) before any new attempt. SHA checks, per-action consent,
-and the Draft/Ready semantics (Ready converges the description
-byte-for-byte per #11, never lifted by accident per #10's area) are the
-same gates the combined route enforces; nothing here re-implements the
-GitLab client or the queue. Its sealed result is also consumed by
+worktree HEAD both equal `--expected-commit`, runs the branch preflight
+against the exact remote target ref, pushes the exact commit with a
+SHA-verified readback, and stops: no MR is created or changed here. Run
+`t-gitlab create-mr`/`set-draft` afterwards for the MR, and
+`t-gitlab pipeline-verify` for the strict gate. SHA checks and per-action
+consent are the same gates the combined route enforces; nothing here
+re-implements the GitLab client or the queue. Its sealed result is also consumed by
 `dell_readback.py`: the authenticated `lenovo_publish_existing.py` envelope
-is unwrapped through the existing publication identity checks, including the
-task SHA, project, source/target branches, and MR URL. Timeout, truncation, an
+is unwrapped as a branch-only push proof (task SHA, project, source/target
+branches; MR state via `t-gitlab`). Timeout, truncation, an
 exit-3 result, or a driver `unknown` outcome keeps the same job id for safe
 recovery.
 
@@ -133,27 +118,19 @@ As with transfer, bridge submission must carry the request writer's returned
 `receiptScriptPath`; this binds the sealed result schema to the exact
 standalone publication driver.
 
-## 3. One-command transfer and publication (#45)
+## 3. One-command transfer and branch push (#45)
 
 The `publish` command documented in `docs/dell-lan.md` is the composed route:
-its driver reuses the same bundle validation/import and find-before-create
-publication helpers as the standalone actions. Its structured result returns
-`import.worktree`, `import.branch`, `import.commit`, the observed pushed SHA,
-and the verified MR identity/URL.
+its driver reuses the same bundle validation/import plus SHA-verified branch
+push. Its structured result returns
+`import.worktree`, `import.branch`, `import.commit`, and the observed pushed SHA
+(branch-only; MR steps run via `t-gitlab`).
 
-MR metadata is optional when writing the request. After the transfer and push,
-an absent MR plus missing metadata stops with `missing-data`; the result names
-the missing fields and retains the completed transfer facts. Resubmit the
-same branch and commit with those fields. The compare-and-swap import observes
-the already transferred SHA, and the open-MR lookup runs again before any
-create. An existing MR therefore needs no metadata and is not duplicated or
-silently changed from Ready to Draft.
-
-Timeout, truncation, or exit 3 is different from `missing-data`: keep the job
-slot and run the existing read-only reconciliation before any new writer.
-Ready for a specific existing MR remains a separate operation described in
-`docs/mr-ready.md`; it reuses the owner-provided Ready checks and performs neither
-transfer nor MR creation.
+Timeout, truncation, or exit 3 keeps the job
+slot; run the read-only reconciliation before any new writer.
+Marking a specific existing MR Ready is a separate `t-gitlab set-draft --ready`
+step after Dell-side history, gate, and description checks pass; it
+performs neither transfer nor branch push.
 
 ## Boundaries
 

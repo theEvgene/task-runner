@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from pipeline_observer.gate import GateInputError, parse_profile
+
 from .diff_parser import parse_inline_position_input
 from .models import (
     EXIT_INVALID,
@@ -90,7 +92,7 @@ def read_text_or_file(inline: str | None, file_path: str | None, label: str) -> 
         try:
             if not p.is_file():
                 raise TGitlabError("file_not_found", f"--{label}-file not found: {file_path}", exit_code=EXIT_INVALID)
-            return p.read_text(encoding="utf-8-sig")
+            return p.read_bytes().decode("utf-8") if label == "description" else p.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError as exc:
             raise TGitlabError(
                 "file_decode_error",
@@ -114,7 +116,14 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
     if get_command_spec(command) is None:
         raise TGitlabError("unknown_command", f"Unknown command: {command}", exit_code=EXIT_INVALID)
 
-    if command in ("overview", "diff", "close-mr"):
+    if command == "apply-commit":
+        url = parse_mr_url(args.url or "")["url"]
+        commit = (args.commit or "").strip()
+        if not commit or commit.startswith("-"):
+            raise TGitlabError("invalid_apply_commit", "--commit is required", exit_code=EXIT_INVALID)
+        return {"url": url, "commit": commit}
+
+    if command in ("overview", "diff", "close-mr", "source-identity"):
         return {"url": parse_mr_url(args.url or "")["url"], "plan": bool(args.plan)}
 
     if command == "discussions":
@@ -174,13 +183,14 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         title = read_text_or_file(args.title, args.title_file, "title")
         if not (title or "").strip():
             raise TGitlabError("empty_title", "--title or --title-file is required", exit_code=EXIT_INVALID)
-        desc = read_text_or_file(args.description, args.description_file, "description") or ""
+        desc = read_text_or_file(args.description, args.description_file, "description")
         if args.draft and args.ready:
             raise TGitlabError("conflicting_flags", "Pass either --draft or --ready, not both", exit_code=EXIT_INVALID)
         tgt = validate_branch(args.target_branch, "--target-branch") if args.target_branch else None
         return {
             "host": host, "project": project, "source_branch": src, "target_branch": tgt,
-            "expected_sha": sha, "title": title.strip(), "description": desc,
+            "expected_sha": sha, "title": title.strip(), "description": desc or "",
+            **({"explicit_empty_description": True} if desc == "" else {}),
             "draft": bool(args.draft), "ready": not bool(args.draft), "plan": bool(args.plan),
         }
 
@@ -210,6 +220,29 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
 
     if command == "approve":
         return {"url": parse_mr_url(args.url or "")["url"], "expected_sha": validate_sha(args.expected_sha or ""), "plan": bool(args.plan)}
+
+    if command == "pipeline-verify":
+        if not args.profile_file:
+            raise TGitlabError("missing_profile", "--profile-file is required", exit_code=EXIT_INVALID)
+        try:
+            profile_path = Path(args.profile_file).resolve()
+            raw = profile_path.read_bytes()
+        except OSError as exc:
+            raise TGitlabError("profile_unreadable", "Cannot read required-check profile", exit_code=EXIT_INVALID) from exc
+        digest = hashlib.sha256(raw).hexdigest()
+        if args.profile_sha256 and args.profile_sha256.lower() != digest:
+            raise TGitlabError("profile_digest_mismatch", "Required-check profile bytes have changed", exit_code=EXIT_INVALID)
+        try:
+            parse_profile(raw, profile_path)
+        except GateInputError as exc:
+            raise TGitlabError("invalid_profile", str(exc)[:300], exit_code=EXIT_INVALID) from exc
+        return {
+            "url": parse_mr_url(args.url or "")["url"],
+            "expected_sha": validate_sha(args.expected_sha or ""),
+            "profile_file": str(profile_path),
+            "profile_sha256": digest,
+            "plan": bool(args.plan),
+        }
 
     if command in ("job-log", "job-retry"):
         jid = validate_job_id(args.job_id)
@@ -253,7 +286,11 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         target = args.target_command
         if not target or target == "validate":
             raise TGitlabError("missing_target_command", "--target-command must name a valid subcommand", exit_code=EXIT_INVALID)
-        return {"target_command": target, "validated_params": extract_and_validate_params(target, args)}
+        validated = extract_and_validate_params(target, args)
+        if target == "apply-commit":
+            from .apply_commit import local_input
+            validated["commit"] = local_input(Path.cwd(), validated["url"], validated["commit"])["inputCommit"]
+        return {"target_command": target, "validated_params": validated}
 
     return {"baseline": args.baseline, "metrics_out": args.metrics_out}
 
@@ -273,6 +310,7 @@ def build_validate_result(
 
     for key, flag in (
         ("url", "--url"),
+        ("commit", "--commit"),
         ("host", "--host"),
         ("project", "--project"),
         ("source_branch", "--source-branch"),
@@ -282,6 +320,8 @@ def build_validate_result(
         ("op_id", "--op-id"),
         ("path", "--path"),
         ("expected_sha", "--expected-sha"),
+        ("profile_file", "--profile-file"),
+        ("profile_sha256", "--profile-sha256"),
         ("reconcile_b64", "--reconcile-b64"),
     ):
         val = out_vp.get(key)
@@ -361,7 +401,7 @@ def build_validate_result(
             compact_args[f"{k}_sha256"] = digest
         elif k in out_vp and out_vp[k] is not None:
             val = str(out_vp[k])
-            if k == "description" and val == "":
+            if k == "description" and val == "" and not out_vp.get("explicit_empty_description"):
                 continue
             safe_inline = len(val) <= _INLINE_SAFE_MAX and val.isascii() and not val.endswith("\\") and not any(c in _INLINE_UNSAFE_CHARS for c in val)
             if safe_inline:

@@ -13,7 +13,7 @@
 Dell reads GitLab metadata and objects on Lenovo; the import, the mirror
 publication, and the PR all happen on Dell. Credentials never cross the
 queue, the share, or any receipt: Lenovo authenticates to GitLab in its own
-user context (the `gitlab_mr_reader` seam or `glab`), Dell authenticates to
+user context through the t-gitlab client, Dell authenticates to
 GitHub in its own `gh` context, and the signed jobs carry SHAs and digests
 only.
 
@@ -48,10 +48,11 @@ python scripts/mirror_mr/dell_mirror_request.py \
   --mapping-file <abs-mapping.json> --token <16hex> \
   --shared <lan-share> --lenovo-checkout <abs-lenovo-checkout> \
   --python <abs-python-on-lenovo> \
-  [--lenovo-flow-dir <abs-reader-seam-on-lenovo>] \
   --request-name mirror-request-<16hex>.json --command-file <command-file> \
   [--repo <dell-checkout>]
 ```
+
+The exporter reads MR metadata and branch tips through the Lenovo t-gitlab client.
 
 Validates the URL shape (https, no userinfo, `/<project>/-/
 merge_requests/<iid>`), the mapping entry, and the shared-path layout.
@@ -89,8 +90,7 @@ The submitted command runs `scripts/mirror_mr/lenovo_mr_export.py`:
 
 1. re-hashes the request against the SHA-256 inside the sealed job;
 2. reads the MR (status, title, description, source/target branches and
-   exact SHAs) through `gitlab_mr_reader.read_open_mr` from
-   `--flow-dir`, else the `glab` CLI; a non-open MR, a missing branch, or
+   exact SHAs) through the t-gitlab client. A non-open MR, a missing branch, or
    an unreadable MR refuses with an actionable reason;
 3. binds both branches to remote revisions (`ls-remote` vs metadata; a
    move refuses as `mr-moved`);
@@ -187,13 +187,12 @@ python scripts/mirror_mr/dell_mirror_request.py \
   --mapping-file <abs-mapping.json> --token <16hex> \
   --shared <lan-share> --lenovo-checkout <abs-lenovo-checkout> \
   --python <abs-python-on-lenovo> --mode merged \
-  [--lenovo-flow-dir <abs-reader-seam>] \
   --request-name mirror-request-<16hex>.json --command-file <command-file>
 ```
 
 The sealed job runs `scripts/mirror_mr/lenovo_mr_history_export.py`: it
-reads the merged MR (`read_merged_mr` from `--flow-dir`, else the `glab`
-fallback; an open MR refuses as `mr-not-merged` so the two routes cannot
+reads the merged MR through the `glab` fallback in production (the
+`--flow-dir` reader seam is offline fixture tests only); an open MR refuses as `mr-not-merged` so the two routes cannot
 be confused), retrieves the historical base/head objects plus any
 recorded squash commit even when the source branch was deleted, and
 exports them in one hashed bundle. The authoritative comparison is the
@@ -276,7 +275,7 @@ python -m unittest discover -s tests/mirror_mr -v
 
 Disposable fixtures only: two local bare remotes (GitLab, GitHub), the
 real signed queue, fixture reader/doubles at the documented seams
-(`gitlab_mr_reader`, `github_ops`); no network, no live services. Covers
+(GitLab JSON fixture and `github_ops`). Covers
 the open-MR path, identity/digest verification, repeated invocation,
 stale/moved refs, public destination, non-fast-forward/conflicting refs,
 interrupted writes, and unknown same-ID jobs, plus the merged-MR history

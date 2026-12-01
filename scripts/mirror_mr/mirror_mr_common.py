@@ -309,13 +309,15 @@ def parse_mirror_command(command: str, expected_driver: str) -> dict:
     (``powershell.exe -NoProfile -NonInteractive -Command "& '...'``)
     and the legacy direct form it replaced. Either way the result is
     exactly ``<python> <driver> --request <request> --request-sha256
-    <digest>`` with an optional absolute ``--flow-dir <dir>`` pair:
+    <digest>`` with an optional legacy ``--flow-dir <dir>`` pair:
     absolute interpreter and driver paths, the ``mirror-request-<16hex>``
-    basename, a 64-hex digest, no extra arguments, and no shell
-    operators. Backslashes and UNC pairs are path bytes and survive
-    byte-identical; anything that would let the sealed text name a
-    second command refuses as ``queue-job-mismatch`` without weakening
-    the digest, token, or driver identity the caller binds next.
+    basename, a 64-hex digest, no other arguments, and no shell
+    operators. The legacy pair names no executable: it is tolerated only
+    so a job sealed before the retirement stays readable under the same
+    id (new writers never emit it). Backslashes and UNC pairs are path
+    bytes and survive byte-identical; anything that would let the sealed
+    text name a second command refuses as ``queue-job-mismatch`` without
+    weakening the digest, token, or driver identity the caller binds next.
     """
 
     if not isinstance(command, str) or not command.strip():
@@ -401,7 +403,8 @@ def verify_export_job(bridge, queue, key: bytes, job_id: str,
     wrapper the worker executes (the legacy direct form still verifies
     for in-flight same-ID resumes) carrying exactly ``<python> <driver>
     --request <request> --request-sha256 <digest>`` with an optional
-    ``--flow-dir <dir>`` pair. The parsed request file token is stashed
+    legacy ``--flow-dir <dir>`` pair (tolerated only so a job sealed
+    before the retirement stays readable; new writers never emit it). The parsed request file token is stashed
     as ``_requestFileToken`` so the sealed payload token binds to the
     exact file the job named. A sealed ``expected_working_directory``
     that disagrees with the job's own working directory refuses.

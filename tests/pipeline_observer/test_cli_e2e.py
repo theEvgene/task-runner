@@ -21,8 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from testkit import (SCRIPTS, SHA1, URL, FixtureBridge, find_real_bridge_dir,
-                     passed_client_fixture, powershell_exe, profile_file,
-                     write_fixture_client)
+                     passed_client_fixture, powershell_exe, profile_file)
 import readback
 import request as request_mod
 
@@ -47,28 +46,42 @@ class GeneratedCommandTests(unittest.TestCase):
     def _run_case(self, bridge, key: bytes, tag: str) -> dict:
         # Owner paths containing PowerShell-active characters.
         tricky = _weird(self.root, "weird$dir`with`ticks")
-        client = write_fixture_client(tricky / "client",
-                                      passed_client_fixture())
+        from testkit import passed_client_fixture
+        fixture_path = tricky / "fixture.json"
+        fixture_path.write_text(json.dumps(passed_client_fixture()), encoding="utf-8")
         env_key = "PIPELINE_OBSERVER_FIXTURE_JSON"
         old = os.environ.get(env_key)
-        os.environ[env_key] = str(client / "fixture.json")
+        os.environ[env_key] = str(fixture_path)
         self.addCleanup(lambda: (
             os.environ.pop(env_key, None),
             old is not None and os.environ.__setitem__(env_key, old)))
-        profile = profile_file(tricky)
+        profile_src = profile_file(tricky)
+        stage_dir = tricky / "staged"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        _, staged_name = request_mod.profile_digest_and_name(
+            profile_src.read_bytes())
+        profile_lenovo = str(stage_dir / staged_name)
         req_file = self.root / f"{tag}.request.json"
         cmd_file = self.root / f"{tag}.command.txt"
         out_file = tricky / f"{tag}.receipt.json"
         code = request_mod.main([
             "--mr-url", URL, "--expected-sha", SHA1,
-            "--profile", str(profile),
+            "--profile", profile_lenovo,
+            "--profile-file", str(profile_src),
+            "--stage-dir", str(stage_dir),
             "--python", sys.executable,
-            "--lenovo-flow-dir", str(SCRIPTS),
+            "--lenovo-skill-dir", str(SCRIPTS.parent.parent),
             "--lenovo-checkout", str(self.root),
-            "--lenovo-client-dir", str(client),
             "--request-file", str(req_file),
             "--command-file", str(cmd_file)])
         self.assertEqual(code, 0)
+        staged = json.loads(req_file.read_text(encoding="utf-8"))
+        self.assertEqual(staged["profileSha256"],
+                         request_mod.profile_digest_and_name(
+                             profile_src.read_bytes())[0])
+        self.assertEqual(staged["profileBytes"], len(profile_src.read_bytes()))
+        self.assertEqual((stage_dir / staged["profileStagedName"]).read_bytes(),
+                         profile_src.read_bytes())
         line = cmd_file.read_text(encoding="utf-8").strip("\n")
         self.assertNotIn("\n", line)
         # The exact generated line, through the real worker-side parser.
@@ -104,15 +117,34 @@ class GeneratedCommandTests(unittest.TestCase):
         self.assertEqual(verified["probe"]["expected_sha"], SHA1)
 
     def test_ps_quoting_keeps_values_literal(self) -> None:
+        stage = self.root / "stage"
+        stage.mkdir(parents=True, exist_ok=True)
+        src = stage / "required-checks.json"
+        src.write_text(json.dumps(
+            {"schema": "pipeline-observer-checks/1",
+             "required_jobs": ["unit"]}), encoding="utf-8")
         _, line = request_mod.build_request(
-            URL, SHA1, "C:\\prof.json", "C:\\py\\python.exe",
-            "C:\\fl ow", "C:\\out")
+            URL, SHA1, str(src), "C:\\pro file\\p.json",
+            "C:\\py\\python.exe", "C:\\sk ill", "C:\\out", stage)
         self.assertTrue(line.startswith("& '"))
+        self.assertIn("'C:\\pro file\\p.json'", line)
+        self.assertIn("--profile-sha256", line)
         quoted = request_mod._ps_quote("a$b`c\"d'e")
         self.assertEqual(quoted, "'a$b`c\"d''e'")
         with self.assertRaises(Exception):
             request_mod.build_request(
-                URL, SHA1, "p", "C:\\py", "C:\\f", "C:\\o\nx")
+                URL, SHA1, str(src), "p", "C:\\py", "C:\\f", "C:\\o\nx",
+                stage)
+        with self.assertRaises(SystemExit):
+            request_mod.main([
+                "--mr-url", URL, "--expected-sha", SHA1,
+                "--profile", "p", "--profile-file", str(src),
+                "--stage-dir", str(stage),
+                "--python", "C:\\py\\python.exe",
+                "--lenovo-flow-dir", "C:\\flow",
+                "--lenovo-checkout", "C:\\out",
+                "--request-file", str(stage / "r.json"),
+                "--command-file", str(stage / "c.txt")])
 
 
 class RealBridgeReadbackTests(unittest.TestCase):

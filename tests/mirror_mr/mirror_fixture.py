@@ -3,10 +3,12 @@
 Everything is local: one bare repository standing in for the GitLab
 origin (observed on the "Lenovo" checkout), one bare repository standing
 in for the private GitHub mirror (published from the "Dell" mirror
-checkout), the real signed queue, and fixture doubles at the documented
-seams (`gitlab_mr_reader`, `github_ops`). The worker stand-in executes the
-submitted Lenovo command exactly as the queue would, so the export runs
-through the real CLI. No network, no live service, no invented user task.
+checkout), the real signed queue, the t-gitlab transport stub (the
+`MIRROR_FIXTURE_GITLAB` JSON file answering the two MR reads from data),
+and the `github_ops` fixture double for the GitHub side. The worker
+stand-in executes the submitted Lenovo command exactly as the queue
+would, so the export runs through the real CLI. No network, no live
+service, no invented user task.
 """
 
 from __future__ import annotations
@@ -136,6 +138,7 @@ class Workspace:
                 "description": "Review this change.",
                 "source_branch": FEATURE_BRANCH, "target_branch": BASE_BRANCH,
                 "source_sha": self.feature, "target_sha": self.base}},
+            "liveTips": {BASE_BRANCH: self.base},
         }, indent=2), encoding="utf-8")
         git("init", "-q", "--bare", "-b", BASE_BRANCH, str(self.github_origin))
         git("init", "-q", "-b", BASE_BRANCH, cwd=self.mirror)
@@ -229,7 +232,6 @@ class Workspace:
                     "--token", token, "--shared", str(self.shared),
                     "--lenovo-checkout", str(self.lenovo),
                     "--lenovo-driver-dir", str(SCRIPTS),
-                    "--lenovo-flow-dir", str(TESTS_DIR),
                     "--python", sys.executable,
                     "--request-name", f"mirror-request-{token}.json",
                     "--command-file", str(command_file)], env=self.env())

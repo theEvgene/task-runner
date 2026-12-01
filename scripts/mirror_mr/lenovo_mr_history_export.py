@@ -2,15 +2,18 @@
 """Lenovo side: export a merged GitLab MR's historical revisions (issue #143).
 
 Runs as the single command of a signed LAN job. It re-hashes the request,
-observes the merged MR through the reader seam
-(``gitlab_mr_reader.read_merged_mr`` from ``--flow-dir``, else the ``glab``
-CLI), retrieves the historical base/head objects (and the squash commit
-when recorded) even when the original source branch was deleted, and
-exports them as one hashed git bundle plus its ``git-bundle-manifest/1``
-manifest. The authoritative comparison is the unified diff of the
-original head against its base, computed here from the retrieved objects;
-the squash representation is never assumed identical. A refusal deletes
-the staged bundle and manifest.
+observes the merged MR through the canonical t-gitlab transport
+(``GitLabClient`` over Lenovo ``dp glab api``), retrieves the historical
+base/head objects (and the squash commit when recorded) even when the
+original source branch was deleted, and exports them as one hashed git
+bundle plus its ``git-bundle-manifest/1`` manifest. The authoritative
+comparison is the unified diff of the original head against its base,
+computed here from the retrieved objects; the squash representation is
+never assumed identical. A refusal deletes the staged bundle and manifest.
+
+Hermetic tests set ``MIRROR_FIXTURE_GITLAB`` to a JSON stub file; the stub
+answers the MR read from data. Production never sets it and always uses
+the live t-gitlab transport.
 
 Nothing here publishes, pushes, merges, or edits GitLab.
 """
@@ -18,9 +21,8 @@ Nothing here publishes, pushes, merges, or edits GitLab.
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
-import subprocess
+import os
 import sys
 from pathlib import Path
 
@@ -43,8 +45,8 @@ def parse(argv=None):
     parser.add_argument("--request", required=True)
     parser.add_argument("--request-sha256", required=True)
     parser.add_argument("--flow-dir", default=None,
-                        help="reader seam dir holding gitlab_mr_reader.py "
-                             "(default: the glab CLI fallback)")
+                        help="retired: MR reads use the t-gitlab transport "
+                             "(GitLabClient over dp glab api)")
     return parser.parse_args(argv)
 
 
@@ -69,29 +71,70 @@ def validated(request_path: Path, expected_digest: str) -> dict:
     return request
 
 
-def read_mr(request: dict, flow_dir: str | None) -> dict:
+def _fixture_transport(path: str):
+    """Data-only stub answering the merged-MR read for hermetic tests."""
+
+    try:
+        state = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise Stop("mr-unreadable",
+                   detail=f"fixture stub unreadable: {error}"[:DETAIL_MAX])
+    if not isinstance(state, dict):
+        raise Stop("mr-unreadable", detail="fixture stub is not a JSON object")
+    records = state.get("mrs")
+    if not isinstance(records, dict):
+        raise Stop("mr-unreadable", detail="fixture stub has no mrs object")
+
+    def get(host: str, api_path: str):
+        if "/merge_requests/" in api_path and api_path.rstrip("/").rsplit("/", 1)[-1].isdigit():
+            iid = api_path.rstrip("/").rsplit("/", 1)[-1]
+            record = records.get(iid) or records.get(int(iid))
+            if not isinstance(record, dict):
+                raise Stop("mr-unreadable",
+                           detail=f"fixture stub has no MR !{iid}")
+            return dict(record)
+        raise Stop("mr-unreadable",
+                   detail=f"fixture stub cannot serve {api_path}"[:DETAIL_MAX])
+
+    return get
+
+
+def load_transport():
+    """The MR read callable: live t-gitlab transport, or the test stub."""
+
+    stub = os.environ.get("MIRROR_FIXTURE_GITLAB", "")
+    if stub:
+        return _fixture_transport(stub)
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from t_gitlab.gitlab_client import GitLabClient  # type: ignore[import-not-found]
+    except Exception as error:
+        raise Stop("reader-unavailable", detail=(
+            f"t-gitlab transport unavailable: {error}")[:DETAIL_MAX])
+    client = GitLabClient()
+
+    def get(host: str, api_path: str):
+        try:
+            return client.get(host, api_path.lstrip("/"))
+        except Exception as error:
+            raise Stop("mr-unreadable",
+                       detail=f"GitLab read failed: {error}"[:DETAIL_MAX])
+
+    return get
+
+
+def read_mr(request: dict, get) -> dict:
+    """The merged MR identity: status, branches, and historical revisions."""
+
     host = request["gitlabHost"]
     project = request["gitlabProject"]
     iid = request["mrIid"]
-    if flow_dir:
-        sys.path.insert(0, flow_dir)
-        try:
-            reader = importlib.import_module("gitlab_mr_reader")
-        except Exception as error:
-            raise Stop("reader-unavailable",
-                       detail=f"{flow_dir}: {error}"[:DETAIL_MAX])
-        read = getattr(reader, "read_merged_mr", None)
-        if not callable(read):
-            raise Stop("reader-unavailable",
-                       detail="reader has no read_merged_mr")
-        try:
-            observed = read(host, project, iid)
-        except getattr(reader, "ReaderError", Exception) as error:
-            raise Stop("mr-unreadable", detail=str(error)[:DETAIL_MAX])
-        if not isinstance(observed, dict):
-            raise Stop("mr-unreadable", detail="reader returned no MR record")
-        return normalise(observed, request)
-    return via_glab(request)
+    endpoint = (f"projects/{_enc_project(project)}"
+                f"/merge_requests/{int(iid)}")
+    observed = get(host, endpoint)
+    if not isinstance(observed, dict):
+        raise Stop("mr-unreadable", detail="GitLab API returned no MR record")
+    return normalise(observed, request)
 
 
 def _sha(record: dict, *names: str) -> str | None:
@@ -173,30 +216,6 @@ def _check_identity(record: dict, request: dict) -> None:
 
 def _enc_project(project: str) -> str:
     return _quote(project, safe="")
-
-
-def glab_api(endpoint: str, host: str) -> dict:
-    proc = subprocess.run(
-        ["glab", "api", endpoint, "--hostname", host],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        check=False)
-    if proc.returncode != 0:
-        raise Stop("mr-unreadable",
-                   detail=(proc.stderr or proc.stdout).strip()[:DETAIL_MAX])
-    try:
-        data = json.loads(proc.stdout or "{}")
-    except json.JSONDecodeError as error:
-        raise Stop("mr-unreadable", detail=str(error)[:DETAIL_MAX])
-    if not isinstance(data, dict):
-        raise Stop("mr-unreadable", detail="GitLab API returned no MR record")
-    return data
-
-
-def via_glab(request: dict) -> dict:
-    endpoint = (f"projects/{_enc_project(request['gitlabProject'])}"
-                f"/merge_requests/{int(request['mrIid'])}")
-    record = glab_api(endpoint, request["gitlabHost"])
-    return normalise(record, request)
 
 
 def ensure_object(checkout: Path, sha: str, token: str, label: str) -> bool:
@@ -340,15 +359,20 @@ def export(request: dict, observed: dict) -> dict:
         git_ok(checkout, "update-ref", "-d", f"{tmp}/squash")
 
 
-def main(argv=None) -> int:
+def main(argv=None, transport=None) -> int:
     args = parse(argv)
     staged: list[Path] = []
     try:
+        if args.flow_dir is not None:
+            raise Stop("usage", code=2, detail=(
+                "--flow-dir is retired; MR reads use the t-gitlab transport "
+                "(GitLabClient over dp glab api)"))
+        get = transport if transport is not None else load_transport()
         request = validated(Path(args.request), args.request_sha256)
-        observed = read_mr(request, args.flow_dir)
+        observed = read_mr(request, get)
         exported = export(request, observed)
         staged = [exported["bundle"], exported["manifestPath"]]
-        rechecked = read_mr(request, args.flow_dir)
+        rechecked = read_mr(request, get)
         if rechecked["headSha"] != observed["headSha"] \
                 or rechecked["baseSha"] != observed["baseSha"]:
             raise Stop("mr-moved", detail=(

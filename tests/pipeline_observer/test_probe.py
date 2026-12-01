@@ -14,6 +14,33 @@ import probe as probe_mod
 
 
 class ProbeTests(unittest.TestCase):
+    def test_explicit_profile_lists_reject_falsey_non_lists(self):
+        for value in (False, 0, "", {}, None):
+            cases = [
+                {"required_jobs": value, "required_child_pipelines": ["child"]},
+                {"required_jobs": ["unit"], "required_child_pipelines": value},
+                {"required_jobs": ["unit"], "child_pipelines": value},
+                {"required_child_pipelines": value, "child_pipelines": ["alias"]},
+                {"required_child_pipelines": ["child"], "child_pipelines": value},
+            ]
+            for key in ("required_child_pipelines", "child_pipelines"):
+                cases.append({"required_jobs": ["unit"], key: [{"name": "child", "required_jobs": value}]})
+            for profile in cases:
+                with self.subTest(profile=profile), self.assertRaises(gate.GateInputError):
+                    gate.normalize_profile(profile)
+
+    def test_omitted_lists_and_supported_child_names(self):
+        for key in ("required_child_pipelines", "child_pipelines"):
+            with self.subTest(key=key):
+                profile = gate.normalize_profile({key: ["one", {"name": "two", "required_jobs": []}]})
+                self.assertEqual(profile["required_jobs"], [])
+                self.assertEqual(profile["child_pipelines"], [
+                    {"name": "one", "required_jobs": []}, {"name": "two", "required_jobs": []},
+                ])
+        self.assertEqual(gate.normalize_profile({"required_jobs": ["unit"]})["child_pipelines"], [])
+        both = {"child_pipelines": ["alias"], "required_child_pipelines": ["canonical"]}
+        self.assertEqual(gate.normalize_profile(both)["child_pipelines"][0]["name"], "canonical")
+
     def test_completed_pipeline_passed_for_expected_sha(self) -> None:
         fake = FakeGitlab(heads=[SHA1],
                           pipelines=[pipe(1, SHA1, "success")],
@@ -126,9 +153,10 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(receipt["verdict"], "unavailable")
         self.assertNotEqual(receipt.get("verdict"), "passed")
 
-    def test_live_client_missing_dir_refused(self) -> None:
-        with self.assertRaises(gate.GateInputError):
-            probe_mod.load_live_client(Path("C:/no/such/dir/definitely"))
+    def test_live_client_uses_t_gitlab_transport(self) -> None:
+        api_get, read_log = probe_mod.load_live_client()
+        self.assertTrue(callable(api_get))
+        self.assertTrue(callable(read_log))
 
     def test_trace_read_uses_job_project(self) -> None:
         from testkit import PROJECT, SINGLE_LOG, run_probe
@@ -223,35 +251,80 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertNotIn("diagnosis", receipt)
 
-    def test_probe_main_runs_against_fixture_client(self) -> None:
+    def test_probe_main_runs_against_fixture_transport(self) -> None:
+        import hashlib
         import json
         import os
-        import sys
         import tempfile
-        from testkit import (passed_client_fixture, profile_file,
-                             write_fixture_client)
+        from testkit import passed_client_fixture, profile_file
         import probe as probe_main
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        client = write_fixture_client(root / "client",
-                                      passed_client_fixture())
+        fixture_path = root / "fixture.json"
+        fixture_path.write_text(json.dumps(passed_client_fixture()), encoding="utf-8")
         env_key = "PIPELINE_OBSERVER_FIXTURE_JSON"
         old = os.environ.get(env_key)
-        os.environ[env_key] = str(client / "fixture.json")
+        os.environ[env_key] = str(fixture_path)
         self.addCleanup(lambda: (
             os.environ.pop(env_key, None),
             old is not None and os.environ.__setitem__(env_key, old)))
         profile = profile_file(root)
+        digest = hashlib.sha256(profile.read_bytes()).hexdigest()
         out = root / "receipt.json"
         code = probe_main.main([
             "--url", URL, "--profile", str(profile),
-            "--expected-sha", SHA1, "--client-dir", str(client),
+            "--profile-sha256", digest,
+            "--expected-sha", SHA1,
             "--receipt-out", str(out)])
         self.assertEqual(code, 0)
         receipt = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(receipt["verdict"], "passed")
         self.assertEqual(receipt["expected_sha"], SHA1)
+
+    def test_probe_main_profile_digest_mismatch_refuses(self) -> None:
+        import hashlib
+        import os
+        import tempfile
+        from testkit import passed_client_fixture, profile_file
+        import probe as probe_main
+        import json
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        fixture_path = root / "fixture.json"
+        fixture_path.write_text(json.dumps(passed_client_fixture()), encoding="utf-8")
+        env_key = "PIPELINE_OBSERVER_FIXTURE_JSON"
+        old = os.environ.get(env_key)
+        os.environ[env_key] = str(fixture_path)
+        self.addCleanup(lambda: (
+            os.environ.pop(env_key, None),
+            old is not None and os.environ.__setitem__(env_key, old)))
+        profile = profile_file(root)
+        profile.write_bytes(profile.read_bytes() + b" ")
+        digest = hashlib.sha256(b"stale bytes").hexdigest()
+        with self.assertRaises(SystemExit) as ctx:
+            probe_main.main([
+                "--url", URL, "--profile", str(profile),
+                "--profile-sha256", digest,
+                "--expected-sha", SHA1])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_probe_main_retired_client_dir_refused(self) -> None:
+        import tempfile
+        from testkit import profile_file
+        import probe as probe_main
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        profile = profile_file(root)
+        out = root / "receipt.json"
+        with self.assertRaises(SystemExit) as ctx:
+            probe_main.main([
+                "--url", URL, "--profile", str(profile),
+                "--expected-sha", SHA1, "--client-dir", str(root),
+                "--receipt-out", str(out)])
+        self.assertEqual(ctx.exception.code, 2)
 
 
 if __name__ == "__main__":

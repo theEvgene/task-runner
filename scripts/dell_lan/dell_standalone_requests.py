@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from dell_lan_common import Stop, inside, safe_name, sha256_bytes
+from dell_lan_common import Stop, inside, safe_name
 from dell_standalone_common import (
     PUBLISH_EXISTING_REQUEST_SCHEMA, TRANSFER_REQUEST_SCHEMA,
 )
@@ -81,7 +81,13 @@ def transfer_request(args) -> dict:
 
 
 def publish_existing_request(args) -> dict:
-    """Standalone publication of a branch that already exists on Lenovo."""
+    """Standalone publication of a branch that already exists on Lenovo.
+
+    Branch-only: the driver pushes exactly ``expectedCommit`` on the named
+    branch and stops. MR metadata (title, description, change type) is not
+    part of this route: create or update the MR afterwards with
+    ``t-gitlab create-mr``/``set-draft`` via the signed transport.
+    """
 
     for name in ("expected_base", "expected_commit"):
         if not SHA_RE.match((getattr(args, name) or "").lower()):
@@ -99,30 +105,13 @@ def publish_existing_request(args) -> dict:
     unknown = sorted(set(authorized) - set(AUTHORIZABLE))
     if unknown:
         raise Stop("usage", code=2, detail=f"unknown authorization: {', '.join(unknown)}")
-    if "push" not in authorized or "mr" not in authorized:
-        raise Stop("usage", code=2, detail="publish-existing needs push and mr in --authorize")
-    if (args.state or "draft") not in ("draft", "ready"):
-        raise Stop("usage", code=2, detail="--state must be draft or ready")
-    if args.state == "ready" and "undraft" not in authorized:
-        raise Stop("usage", code=2, detail="--state ready needs undraft in --authorize")
+    if "push" not in authorized:
+        raise Stop("usage", code=2, detail="publish-existing needs push in --authorize")
+    if "mr" in authorized or "undraft" in authorized:
+        raise Stop("usage", code=2, detail="mr/undraft retired on this route; use t-gitlab via the signed transport")
+    if (args.state or "branch") != "branch":
+        raise Stop("usage", code=2, detail="--state must be branch (combined MR publish retired; use t-gitlab create-mr/set-draft)")
     shared = Path(args.shared)
-    description = (args.description_file or "").strip() or None
-    if description is not None and not inside(Path(description), shared):
-        raise Stop("usage", code=2, detail="--description-file must live on the shared LAN path")
-    description_bytes = None
-    description_sha = None
-    if description is not None:
-        try:
-            raw_description = Path(description).read_bytes()
-            raw_description.decode("utf-8")
-        except OSError as error:
-            raise Stop("usage", code=2,
-                       detail=f"--description-file is unreadable: {error}") from error
-        except UnicodeDecodeError as error:
-            raise Stop("usage", code=2,
-                       detail=f"--description-file is not valid UTF-8: {error}") from error
-        description_bytes = len(raw_description)
-        description_sha = sha256_bytes(raw_description)
     require_absolute_lenovo_paths(
         ("--lenovo-checkout", args.lenovo_checkout),
         ("--lenovo-worktree", args.lenovo_worktree),
@@ -140,13 +129,7 @@ def publish_existing_request(args) -> dict:
         "targetBranch": args.target_branch,
         "host": args.host,
         "project": args.project,
-        "changeType": args.change_type or "",
-        "jiraKey": args.jira_key or "",
-        "subject": (args.subject or "").strip(),
-        "descriptionFile": str(Path(description)) if description else "",
-        "descriptionBytes": description_bytes,
-        "descriptionSha256": description_sha,
-        "state": args.state or "draft",
+        "state": "branch",
         "lenovoCheckout": str(Path(args.lenovo_checkout)),
         "lenovoWorktree": str(Path(args.lenovo_worktree)),
         "reconcileOnly": False,

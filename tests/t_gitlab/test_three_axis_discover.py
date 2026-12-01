@@ -202,6 +202,15 @@ class ThreeAxisDiscoverTests(unittest.TestCase):
             )
             self.assertEqual(p_ok.returncode, 0, msg=p_ok.stderr)
             wf_data = json.loads(p_ok.stdout)
+            # Installed cmd launcher works from a foreign directory with spaces and preserves exit codes.
+            spaced = root / "foreign work with spaces"
+            spaced.mkdir()
+            launcher = installed_skill / "t-gitlab.cmd"
+            for args, expected in [(["workflows"], 0), (["not-a-cmd", "--help", "--json"], 2),
+                                   (["overview", "--url", "https://gitlab.tcsbank.ru/group/project/-/merge_requests/1", "--plan"], 0)]:
+                result = subprocess.run([str(launcher), *args], cwd=spaced, env=base_env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, msg=result.stdout + result.stderr)
+                self.assertIsInstance(json.loads(result.stdout), dict)
             self.assertEqual(wf_data["command"], "workflows")
             self.assertEqual(wf_data["invocation"]["powershell_prefix"], "& $py -X utf8 $cli")
 

@@ -3,8 +3,8 @@
 Read-only helpers that re-read the anchored copy, the staged bundle, and the
 sealed Lenovo result. The queue and GitLab sources are consumed as-is:
 ``lan-task-bridge`` verifies the result MAC and its kind/id binding, and the
-carried GitLab receipt is the output of ``gitlab-mr-flow`` ``mr_identity.py
-capture``. Nothing here executes on a remote host.
+carried branch push proof (``push.observedRemoteSha``) plus ``t-gitlab`` MR
+readbacks carry remote state. Nothing here executes on a remote host.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from dell_lan_common import (
     Stop as CommonStop, manifest_digest, read_key as read_queue_key,
 )
 from dell_readback_results import (
-    DRIVER_SCHEMAS, GITLAB_READBACK, PUBLICATION_DRIVER_SCHEMAS,
+    NEXT_ACTION, DRIVER_SCHEMAS, GITLAB_READBACK, PUBLICATION_DRIVER_SCHEMAS,
     PUBLISH_RESULT_SCHEMA, Stop, blank_publication, blank_transfer,
     normalise_path, unwrap_driver, unwrap_transfer,
 )
@@ -47,43 +47,7 @@ def documented_command(command: str, intended_script_path: object = None) -> boo
 
     return documented_command_kind(command, intended_script_path) is not None
 
-NEXT_ACTION = {
-    "clean": "transfer for Lenovo publication when authorized",
-    "head-unreadable": "repair repository access and re-read HEAD; transfer nothing",
-    "base-mismatch": "re-anchor the copy to the published base SHA and re-verify",
-    "git-failed": "repair repository access and re-read the working tree state",
-    "worktree-unregistered": "recreate the task worktree from the anchored base and re-verify",
-    "worktree-head-mismatch": "re-cut the task commit in the task worktree and re-verify",
-    "transfer-worktree-unpinned": "repeat readback with the requested Lenovo worktree path; trust no unpinned transfer result",
-    "transfer-worktree-mismatch": "reconcile the signed transfer request and returned Lenovo worktree before any retry",
-    "bundle-manifest-malformed": "re-stage the bundle and manifest with this repository's scripts/dell_lan/stage_bundle.py (docs/dell-lan.md step 4); no external stager is accepted",
-    "bundle-path-refused": "rebuild the manifest with contained relative paths and re-verify",
-    "bundle-missing": "re-stage the bundle from the intact origin and re-verify",
-    "bundle-mismatch": "re-stage the bundle from the intact origin and re-verify",
-    "bundle-unreadable": "re-stage the bundle from the intact origin and re-verify",
-    "bundle-tip-mismatch": "re-stage the bundle from the task worktree tip and re-verify",
-    "key-refused": "fix the key location or content outside the checkout, the queue, and the shared folder, then re-verify",
-    "queue-job-missing": "keep the slot, reconcile the job id with the Lenovo owner; a result is never trusted without its job",
-    "queue-job-unverifiable": "keep the slot, reconcile the job id with the Lenovo owner; a result is never trusted without its job",
-    "queue-job-mismatch": "re-submit the documented mr_identity readback as a new job id",
-    "queue-result-unverifiable": "keep the slot, ask the Lenovo owner for the sealed result of this job id, never trust a hand-edited file",
-    "queue-result-unreadable": "keep the slot, re-fetch the sealed result of this job id with the bridge",
-    "publication-job-failed": "read the carried exit code and stderr, fix on the anchored base, then a new job id",
-    "publication-readback-malformed": "reconcile the signed request and description proof; do not start a second writer",
-    "publication-head-mismatch": "reconcile: the observed MR head is not the task commit; do not claim publication",
-    "publication-push-mismatch": "reconcile: the remote branch head is not the task commit; do not claim publication",
-    "publication-absent": "nothing is published: with per-action consent submit a publish request, or stop",
-    "publication-local-head-mismatch": "reconcile: the Lenovo checkout does not carry the task commit; re-transfer and re-read",
-    "publication-project-mismatch": "reconcile: the observed project is not the expected project",
-    "publication-branch-mismatch": "reconcile: the observed branch is not the expected branch",
-    "publication-fields-missing": "reconcile the signed request and description proof; do not start a second writer",
-    "outcome-unknown": "keep the slot occupied, re-fetch the same job id, do not start a second writer",
-    "artifact-stale": "re-sync and re-read before transfer; offline work stays on the anchored base",
-    "published": "published readback recorded; keep the receipt as the publication evidence",
-    "transferred": "verified transfer recorded; publish this exact branch and SHA only when authorized",
-    "simulated": "fixture chain recorded; this is never live publication evidence",
-    "ready": "transfer for Lenovo publication when authorized",
-}
+
 
 
 def load_bridge(bridge_dir: Path):
@@ -342,13 +306,47 @@ def check_result(args, bridge) -> dict:
     if driver:
         identity, envelope = unwrap_driver(document, args, queue=facts)
     else:
-        if command_kind != "direct-identity":
-            raise Stop("publication-readback-malformed", queue=facts,
-                       detail="signed driver returned an unrecognized result schema")
-        identity, envelope = document, None
+        raise Stop("publication-readback-malformed", queue=facts,
+                   detail="signed driver returned an unrecognized result schema (direct identity retired; use t-gitlab)")
+    if identity is None:
+        push = (envelope or {}).get("push") if isinstance((envelope or {}).get("push"), dict) else {}
+        observed = str(push.get("observedRemoteSha") or "").lower()
+        if observed != str(args.task_commit).lower():
+            raise Stop("publication-push-mismatch", queue=facts,
+                       detail=f"{observed} != {args.task_commit}")
+        publication = {
+            "readbackObserved": True,
+            "bound": True,
+            "provenance": args.provenance,
+            "source": GITLAB_READBACK,
+            "driver": DRIVER_SCHEMAS.get(schema) if driver else None,
+            "driverStage": (envelope or {}).get("stage"),
+            "driverOutcome": (envelope or {}).get("outcome"),
+            "authorized": (envelope or {}).get("authorized"),
+            "pushObservedSha": observed,
+            "mrCreated": None,
+            **description_proof(((envelope or {}).get("mr") or {})),
+            "gitlabHost": args.host if hasattr(args, "host") else None,
+            "projectPath": args.project,
+            "iid": None,
+            "mrUrl": None,
+            "state": "branch-pushed",
+            "sourceBranch": args.source_branch,
+            "targetBranch": args.target_branch,
+            "headSha": observed,
+            "targetSha": None,
+            "capturedAt": None,
+            "localChecked": False,
+            "declaredSimulated": args.provenance != "live",
+            "simulated": args.provenance != "live",
+            "capturedHours": None,
+            "note": "branch-only push verified; verify MR state separately via t-gitlab overview/create-mr",
+        }
+        return {"queue": facts, "publication": publication,
+                "transfer": {"readbackObserved": False, "bound": False}}
     if not isinstance(identity, dict) or identity.get("schema_version") != 1:
         raise Stop("publication-readback-malformed", queue=facts,
-                   detail="not an mr_identity capture receipt")
+                   detail="not a branch push proof with matching head")
     if direct_unproven(driver, args.provenance, identity):
         raise Stop("publication-readback-malformed", queue=facts, detail=(
             "direct capture has no signed-description proof"))

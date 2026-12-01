@@ -114,7 +114,11 @@ class SyntheticWorkerTests(unittest.TestCase):
         self.assertEqual(receipt["verdict"], "mismatch")
 
     def test_parallel_calls_use_separate_files(self) -> None:
+        from testkit import profile_file
         root = Path(self.tmp.name)
+        src = profile_file(root)
+        stage = root / "staged"
+        stage.mkdir(parents=True, exist_ok=True)
         first_req = root / "first.request.json"
         first_cmd = root / "first.command.txt"
         second_req = root / "second.request.json"
@@ -123,11 +127,13 @@ class SyntheticWorkerTests(unittest.TestCase):
                                    (second_req, second_cmd)):
             self.assertEqual(request_mod.main([
                 "--mr-url", URL, "--expected-sha", SHA1,
-                "--profile", "profile-literal",
+                "--profile", str(stage / "pipeline-profile.json"),
+                "--profile-file", str(src),
+                "--stage-dir", str(stage),
                 "--python", "/usr/bin/python3" if os.name != "nt"
                 else "C:\\Python\\python.exe",
-                "--lenovo-flow-dir", "/srv/flow" if os.name != "nt"
-                else "C:\\flow",
+                "--lenovo-skill-dir", "/srv/skill" if os.name != "nt"
+                else "C:\\skill",
                 "--lenovo-checkout", "/srv/checkout" if os.name != "nt"
                 else "C:\\checkout",
                 "--request-file", str(req_file),
@@ -141,23 +147,71 @@ class SyntheticWorkerTests(unittest.TestCase):
 
 
 class RequestTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        from testkit import profile_file
+        self.src = profile_file(self.root)
+        self.stage = self.root / "staged"
+        self.stage.mkdir(parents=True, exist_ok=True)
+        self.py = ("/usr/bin/python3" if os.name != "nt"
+                   else "C:\\Python\\python.exe")
+        self.skill = "/srv/skill" if os.name != "nt" else "C:\\skill"
+        self.out = "/srv/checkout" if os.name != "nt" else "C:\\checkout"
+
+    def build(self, profile_lenovo: str, python: str, skill: str,
+              checkout: str, src=None) -> tuple[dict, str]:
+        return request_mod.build_request(
+            URL, SHA1, str(self.src if src is None else src),
+            profile_lenovo, python, skill, checkout, self.stage)
+
     def test_rejects_relative_lenovo_paths(self) -> None:
         with self.assertRaises(Exception):
-            request_mod.build_request(URL, SHA1, "profile.json",
-                                      "python.exe", "C:\\flow" if os.name
-                                      == "nt" else "/srv/flow",
-                                      "C:\\out" if os.name == "nt"
-                                      else "/srv/out")
+            self.build("profile.json", "python.exe", self.skill, self.out)
+        with self.assertRaises(Exception):
+            self.build("profile.json", self.py, "skill", self.out)
 
     def test_rejects_bad_sha(self) -> None:
         with self.assertRaises(Exception):
-            request_mod.build_request(URL, "xyz", "p",
-                                      "C:\\py" if os.name == "nt"
-                                      else "/usr/bin/python3",
-                                      "C:\\flow" if os.name == "nt"
-                                      else "/srv/flow",
-                                      "C:\\out" if os.name == "nt"
-                                      else "/srv/out")
+            request_mod.build_request(
+                URL, "xyz", str(self.src), "p", self.py, self.skill,
+                self.out, self.stage)
+
+    def test_profile_bytes_are_staged_and_bound(self) -> None:
+        raw = self.src.read_bytes()
+        digest, name = request_mod.profile_digest_and_name(raw)
+        request, line = self.build(str(self.stage / name), self.py,
+                                   self.skill, self.out)
+        self.assertEqual(request["profileSha256"], digest)
+        self.assertEqual(request["profileBytes"], len(raw))
+        self.assertEqual(request["profileStagedName"], name)
+        self.assertEqual((self.stage / name).read_bytes(), raw)
+        self.assertIn("probe.py", line)
+        self.assertIn(digest, line)
+        self.assertNotIn("flow-dir", line)
+        self.assertNotIn("flow_dir", line)
+
+    def test_tampered_staged_profile_refuses(self) -> None:
+        raw = self.src.read_bytes()
+        digest, name = request_mod.profile_digest_and_name(raw)
+        staged = self.stage / name
+        staged.write_bytes(raw)
+        staged.write_bytes(b'{"tampered": true}')
+        with self.assertRaises(Exception):
+            request_mod.stage_profile(str(self.src), self.stage)
+
+    def test_absent_legacy_dir_is_irrelevant(self) -> None:
+        # No flow/client dir participates: a fake absent legacy dir is
+        # never consulted, and the writer needs no such path.
+        missing = self.root / "legacy-flow-dir-absent"
+        self.assertFalse(missing.exists())
+        raw = self.src.read_bytes()
+        _, name = request_mod.profile_digest_and_name(raw)
+        _, line = self.build(str(self.stage / name), self.py,
+                             self.skill, self.out)
+        self.assertNotIn(str(missing), line)
+        self.assertIn("probe.py", line)
 
 
 if __name__ == "__main__":

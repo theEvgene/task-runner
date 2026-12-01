@@ -33,15 +33,13 @@ small MAC-bound artifact also arrives in-band.
 It never pushes, never edits GitLab, never writes into the checkout, and
 refuses to replace an existing bundle file.
 
-## Direction two: `lenovo_publish.py`
+## Direction two: `lenovo_publish.py` (branch-only)
 
-Requires `import`, `push`, and `mr` in the request's `authorized` list,
+Requires `import` and `push` in the request's `authorized` list,
 separately, and refuses an action that is not listed (`consent-missing`,
-exit 2) before it runs. A `ready` request additionally requires `undraft`;
-a request whose `state` is neither `draft` nor `ready`, or a `ready` request
-without `undraft`, is refused as `request-malformed` / `consent-missing`
-before any action, so an unconsented Ready transition cannot pass the
-driver even if the request writer was bypassed. It then:
+exit 2) before it runs. `mr`/`undraft` are retired: the driver refuses
+any request naming them and directs MR work to `t-gitlab`; `state` must
+be `branch`. It then:
 
 1. verifies the request digest and the staged bundle against the manifest;
 2. requires the expected base commit to exist in the Lenovo checkout;
@@ -65,47 +63,35 @@ driver even if the request writer was bypassed. It then:
    refuses a dirty worktree already at the new commit instead of publishing it;
 4. creates or reuses a dedicated task worktree at `lenovoWorktree`; the owner's
    checkout HEAD and other worktrees are never moved;
-5. runs the existing `gitlab-mr-flow` freshness gate
-   (`mr_preflight.py --mode refresh --remote origin`) and stops on a non-zero
-   exit (`preflight-blocked`);
-6. pushes with `git push origin <task-branch>` and observes the remote head with
-   `git ls-remote --heads origin <task-branch>`;
-7. finds an open MR for that source branch through `gitlab_api.api_get` and
-   creates or updates the Draft MR through `publish_mr.publish` — a repeat run
-   updates the existing MR instead of opening a second one, always replacing
-   it with the complete signed description (`replace_description=True`);
-8. for a `draft` request, reads the MR identity back through
-   `mr_identity.capture_identity` and prints one
-   `dell-lan-publish-result/1` JSON line whose `identity` field is that
-   receipt verbatim (`undraft` stays null, and no pipeline is waited for or
-   polled on any path — the result carries
-   `pipeline: {waited: false, polled: false}`);
-9. for a `ready` request, runs the external `remove_draft.py` once against
-   the same MR (`--mr-url`, `--host`, `--project`; no `--repo`), re-captures
-   the identity, and proves the head SHA, the Ready title, and the input
-   description still match (the Ready update converges via
-   `replace_description=True`, so the served text must equal the input); any
-   undraft failure or readback mismatch is `unknown` (exit 3), never success.
+5. runs the branch preflight against the exact remote target ref
+   (`branch_preflight`; no MR inspection) and stops on mismatch
+   (`base-mismatch`);
+6. pushes the exact commit with `git push origin <expectedCommit>:refs/heads/<task-branch>`
+   and observes the remote head with
+   `git ls-remote --heads origin <task-branch>`; a non-zero push or a
+   remote head that is not the task commit is `push-unknown` (exit 3).
+   No MR is created, updated, or read here; no pipeline is waited for or
+   polled — the result carries `pipeline: {waited: false, polled: false}`.
+   The driver prints one `dell-lan-publish-result/1` JSON line with the
+   SHA-verified `push` proof.
 
-A Ready transition without `undraft` consent is refused before any write;
-`publish_mr` alone never lifts Draft.
+7. verifies the request digest and the staged bundle against the manifest;
 
 ## What the result proves
 
-A Dell-side verdict of `published` requires all of:
+A Dell-side verdict of `published` (branch-only) requires all of:
 
-- the sealed job for the same id verifies and carries this publication command;
+- the sealed job for the same id verifies and carries this branch-only command;
 - the sealed result verifies (HMAC over the exact payload bytes, kind/id
   binding), `status` `ok`, `exit_code` `0`, not timed out, not truncated;
-- the driver envelope is `outcome: ok` (or `observed` for the read-only probe);
-- the driver proved the complete remote description exactly equals the signed
-  request text, with matching expected and observed SHA-256 facts;
-- the observed remote head equals the task commit;
-- the nested `mr_identity` receipt is `schema_version` 1, its `head_sha` equals
-  the task commit, its `local.source_branch_head` equals the task commit with
-  `head_matches_receipt: true`, and its MR URL/IID match the driver envelope;
+- the driver envelope is `outcome: ok` at `stage: readback`;
+- the observed remote head equals the task commit (SHA-verified `push`
+  proof);
 - any `--project`, `--source-branch`, or `--target-branch` pin matches;
 - the receipt is not marked `simulated` and `--provenance live` was passed.
+
+MR state is verified separately via `t-gitlab overview`/`create-mr`
+readbacks, never through this receipt.
 
 Anything less stays `simulated`, `stale`, `unknown`, `rejected`, or `mismatch`.
 
@@ -125,22 +111,15 @@ Anything less stays `simulated`, `stale`, `unknown`, `rejected`, or `mismatch`.
 An unknown outcome is a slot that stays occupied, never an empty slot.
 
 - **Push unknown** (exit 3, `stage: push`): the driver observed a non-zero push
-  exit or a remote head that is not the task commit, and opened no MR. Re-fetch
+  exit or a remote head that is not the task commit. Re-fetch
   the same job id first. If the slot stays empty, submit the dialect-specific `reconcileCommand` generated by the request
-  writer (see [reconciliation](../../../docs/dell-lan.md#7-reconcile-an-unknown-or-rejected-outcome-before-any-retry)): it observes `git ls-remote` and the MR list and
-  writes nothing. The probe is its own consented action: the request must list
+  writer (see [reconciliation](../../../docs/dell-lan.md#7-reconcile-an-unknown-or-rejected-outcome-before-any-retry)): it observes `git ls-remote`
+  and writes nothing. The probe is its own consented action: the request must list
   `reconcile` in `authorized`, or the driver refuses it (`consent-missing`,
   exit 2) before it reads anything. Re-publishing the same id is refused by the
   immutable queue.
-- **MR unknown** (exit 3, `stage: mr`): the write may have landed. The probe
-  reports the existing MR only when its complete served description equals
-  the signed request text. A mismatch is refused; missing evidence stays
-  unknown. The probe is read-only and never creates a second MR. The Dell
-  readback stays `unknown` (`outcome-unknown`, exit 3) for the original write:
-  keep the slot, re-fetch the same job id, and never advise a new job id for an
-  unreconciled write. A timed-out or truncated envelope and any exit-3 result
-  are `unknown` for the same reason: a new job id needs proof of failure, and
-  none of these carries it.
+- **Unknown MR write via t-gitlab** (exit 3/5): never resubmit; inspect
+  `t-gitlab status --op-id <OP_ID>` and run `t-gitlab resume --op-id <OP_ID>`.
 - **Rejected** (exit 1): the carried exit code and stderr name the failing
   stage; fix on the anchored base and submit a new job id.
 

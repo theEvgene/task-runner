@@ -40,7 +40,8 @@ from dell_lan_common import (
 # importable from here, and the bound-argv parser keeps its former private
 # name, so every existing caller, test and independent repro is unaffected.
 from dell_managed_binding import (
-    DRIVERS, MANAGED_SCHEMAS, bind_command, driver_argv, same_path,
+    DRIVERS, MANAGED_SCHEMAS, bind_command, driver_argv, extra_argv,
+    is_legacy_flow_tail, same_path,
 )
 
 _driver_argv = driver_argv
@@ -116,6 +117,11 @@ def revisions(request: dict) -> dict:
             raise Stop("revision-unprovable", detail=(
                 f"{name} is not a 40-hex commit"))
         pinned[name] = value.lower()
+    if request.get("expectedRemoteSha") is not None:
+        value = request["expectedRemoteSha"]
+        if not isinstance(value, str) or SHA_RE.fullmatch(value) is None:
+            raise Stop("revision-unprovable", detail="expectedRemoteSha is not a 40-hex commit")
+        pinned["expectedRemoteSha"] = value
     return pinned
 
 

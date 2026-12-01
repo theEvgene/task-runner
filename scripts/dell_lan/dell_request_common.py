@@ -63,10 +63,8 @@ def flow_args(args) -> list[str]:
     """Extra Lenovo command arguments for a publication driver."""
 
     result: list[str] = []
-    flow_dir = getattr(args, "lenovo_flow_dir", None)
-    if flow_dir:
-        require_absolute_lenovo_paths(("--lenovo-flow-dir", flow_dir))
-        result += ["--flow-dir", str(Path(flow_dir))]
+    if getattr(args, "lenovo_flow_dir", None) is not None:
+        raise Stop("usage", code=2, detail="--lenovo-flow-dir is retired; use t-gitlab via the signed transport")
     if getattr(args, "reconcile", False):
         result.append("--reconcile")
     return result
