@@ -27,16 +27,6 @@ from dell_lan_common import Stop
 #: config that drops them still binds the same operation.
 RETIRED_CONFIG_KEYS = frozenset({"lenovo_flow_dir"})
 
-#: Intent fields whose change rejects same-job recovery outright. The
-#: detail names the moved field so the operator re-pins it explicitly.
-CRITICAL_INTENT_KEYS = (
-    "worktree", "commit", "base", "branch", "target_branch", "host",
-    "project", "dialect", "lenovo_skill_dir", "lenovo_driver_dir",
-    "lenovo_python", "lenovo_checkout", "lenovo_worktree", "queue",
-    "shared", "receipt_dir", "key_file", "key_format", "reviewed_commit",
-    "expected_previous", "expected_remote_sha", "isolated_push",
-)
-
 OPERATION_SCHEMA = "branch-operation/1"
 
 
@@ -88,14 +78,6 @@ def locked(config):
         yield path, digest, record
 
 
-def _critical_moves(old_intent, new_intent):
-    moves = []
-    for key in CRITICAL_INTENT_KEYS:
-        if old_intent.get(key) != new_intent.get(key):
-            moves.append(key)
-    return moves
-
-
 def _reconcile_legacy(path, record, intent, digest):
     """Adopt a legacy journal that differs only by retired keys.
 
@@ -117,7 +99,9 @@ def _reconcile_legacy(path, record, intent, digest):
                 f"{job_id}); resume the same signed job explicitly with "
                 f"--job-id {job_id} (read-only readback, never a resubmit)"),
         )
-    moves = _critical_moves(old_intent, intent)
+    previous = intent_of(old_intent)
+    moves = sorted(key for key in previous.keys() | intent.keys()
+                   if key not in previous or key not in intent or previous[key] != intent[key])
     if moves:
         names = ", ".join(moves)
         changed = [key for key in ("commit", "base", "branch", "project")
@@ -183,7 +167,10 @@ def _legacy_request_matches(record, intent):
         request_path = record.get("request")
         if not request_path:
             return "unknown"
-        request = json.loads(Path(str(request_path)).read_text(encoding="utf8"))
+        raw = Path(str(request_path)).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != record.get("requestSha256"):
+            return "unknown"
+        request = json.loads(raw)
     except (OSError, ValueError):
         return "unknown"
     if not isinstance(request, dict):
