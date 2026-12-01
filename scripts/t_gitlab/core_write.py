@@ -26,10 +26,6 @@ from .models import (
 )
 
 
-def _normalize_body(body: str) -> str:
-    return " ".join((body or "").split())
-
-
 def _is_resolved_thread(discussion: dict[str, Any]) -> bool:
     notes = [n for n in (discussion.get("notes") or []) if isinstance(n, dict)]
     resolvable = [n for n in notes if bool(n.get("resolvable"))]
@@ -39,11 +35,45 @@ def _is_resolved_thread(discussion: dict[str, Any]) -> bool:
 def prewrite_snapshot_reply(client: GitLabClient, *, mr_url: str, discussion_id: str) -> dict[str, Any]:
     ident = parse_mr_url(mr_url)
     host, proj, iid = ident["host"], ident["project_encoded"], ident["iid"]
-    disc = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{discussion_id}")
-    if not isinstance(disc, dict) or not disc.get("id"):
-        return {"existing_note_ids": []}
+    try:
+        user = client.get(host, "/user")
+        actor = str(user.get("username") or "") if isinstance(user, dict) else ""
+        disc = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{discussion_id}")
+    except TGitlabError:
+        return {"baseline_complete": False}
+    if not actor or not isinstance(disc, dict) or not disc.get("id"):
+        return {"baseline_complete": False}
     notes = [n.get("id") for n in (disc.get("notes") or []) if isinstance(n, dict) and n.get("id") is not None]
-    return {"existing_note_ids": notes}
+    return {"baseline_complete": True, "actor": actor, "existing_note_ids": notes}
+
+
+def prewrite_snapshot_comment_line(client: GitLabClient, *, mr_url: str) -> dict[str, Any]:
+    ident = parse_mr_url(mr_url)
+    host, proj, iid = ident["host"], ident["project_encoded"], ident["iid"]
+    try:
+        user = client.get(host, "/user")
+        actor = str(user.get("username") or "") if isinstance(user, dict) else ""
+        mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
+        paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/discussions")
+    except TGitlabError:
+        return {"baseline_complete": False}
+    if not actor or not isinstance(mr, dict) or not mr.get("sha") or not paged["completeness"]["comprehensive"]:
+        return {"baseline_complete": False}
+    refs = mr.get("diff_refs") if isinstance(mr.get("diff_refs"), dict) else {}
+    note_ids = [
+        n.get("id")
+        for d in paged["items"]
+        if isinstance(d, dict)
+        for n in (d.get("notes") or [])
+        if isinstance(n, dict) and n.get("id") is not None
+    ]
+    return {
+        "baseline_complete": True,
+        "actor": actor,
+        "head_sha": str(mr["sha"]).lower(),
+        "diff_refs": {k: str(refs.get(k) or "").lower() for k in ("base_sha", "start_sha", "head_sha")},
+        "existing_note_ids": note_ids,
+    }
 
 
 def reply_discussion(
@@ -78,7 +108,7 @@ def reply_discussion(
             "discussion_id": clean_disc,
             "endpoint": f"POST {notes_path}",
             "body_preview": redact_secrets(clean_body[:160]),
-            "next_actions": build_next_actions([{"kind": "reply", "command": f"t-gitlab reply --url {canonical} --discussion-id {clean_disc} --body <reply>", "reason": "Execute planned reply", "args": {"url": canonical, "discussion_id": clean_disc}}]),
+            "next_actions": [],
         }, EXIT_OK
 
     user = client.get(host, "/user")
@@ -103,9 +133,9 @@ def reply_discussion(
     if matched is None:
         raise TGitlabError("readback_verification_failed", f"Created reply note {created_id} missing on readback", exit_code=EXIT_UNKNOWN_MUTATION)
     matched_author = (matched.get("author") or {}).get("username") if isinstance(matched.get("author"), dict) else None
-    if matched_author and matched_author != actor:
+    if not matched_author or matched_author != actor:
         raise TGitlabError("readback_actor_mismatch", f"Note {created_id} author {matched_author!r} != {actor!r}", exit_code=EXIT_UNKNOWN_MUTATION)
-    if _normalize_body(str(matched.get("body") or "")) != _normalize_body(clean_body):
+    if str(matched.get("body") or "").strip() != clean_body:
         raise TGitlabError("readback_body_mismatch", f"Readback body mismatch for note {created_id}", exit_code=EXIT_UNKNOWN_MUTATION)
 
     return {
@@ -173,11 +203,13 @@ def _verify_inline_readback_position(rb_pos: dict[str, Any], sent_pos: dict[str,
             exit_code=EXIT_UNKNOWN_MUTATION,
             details={"expected_sha": clean_sha, "observed_head_sha": rb_sha},
         )
-    if rb_pos.get("old_path") is not None and _norm_path(str(rb_pos["old_path"])) != _norm_path(str(sent_pos["old_path"])):
+    if _norm_path(str(rb_pos.get("old_path") or "")) != _norm_path(str(sent_pos["old_path"])):
         raise TGitlabError("readback_position_mismatch", f"Inline readback old_path {rb_pos.get('old_path')!r} mismatch", exit_code=EXIT_UNKNOWN_MUTATION)
     for ref_key in ("base_sha", "start_sha"):
-        if rb_pos.get(ref_key) and str(rb_pos[ref_key]).lower() != str(sent_pos[ref_key]).lower():
+        if str(rb_pos.get(ref_key) or "").lower() != str(sent_pos[ref_key]).lower():
             raise TGitlabError("readback_position_mismatch", f"Inline readback {ref_key} mismatch", exit_code=EXIT_UNKNOWN_MUTATION)
+    if sent_pos.get("old_line") is not None and "old_line" not in rb_pos:
+        raise TGitlabError("readback_position_mismatch", "Inline readback missing old_line", exit_code=EXIT_UNKNOWN_MUTATION)
     if "old_line" in rb_pos:
         expected_old = sent_pos.get("old_line")
         if expected_old is None and rb_pos["old_line"] is not None:
@@ -196,6 +228,7 @@ def comment_line(
     position: dict[str, Any] | str | None = None,
     body: str,
     plan_only: bool = False,
+    on_before_post: Any | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Publish an inline review comment ONLY on an existing added/context new-side line."""
     ident = parse_mr_url(mr_url)
@@ -220,22 +253,11 @@ def comment_line(
         clean_sha = validate_sha(expected_sha)
 
     if plan_only:
-        plan_out: dict[str, Any] = {
-            "schema": SCHEMA_VERSION,
-            "ok": True,
-            "planned": True,
-            "command": "comment-line",
-            "mr_url": canonical,
-            "expected_sha": clean_sha,
-            "endpoint": f"POST /projects/{proj}/merge_requests/{iid}/discussions",
-            "next_actions": [],
-        }
-        if parsed_pos is not None:
-            plan_out["position"] = parsed_pos
-        else:
-            plan_out["path"] = str(path).strip()
-            plan_out["new_line"] = int(new_line)  # type: ignore[arg-type]
-        return plan_out, EXIT_OK
+        return {
+            "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": "comment-line",
+            "mr_url": canonical, "expected_sha": clean_sha, "endpoint": f"POST /projects/{proj}/merge_requests/{iid}/discussions",
+            "next_actions": [], **({"position": parsed_pos} if parsed_pos is not None else {"path": str(path).strip(), "new_line": int(new_line)}),  # type: ignore[arg-type]
+        }, EXIT_OK
 
     diff_action = [{"kind": "diff", "command": f"t-gitlab diff --url {canonical}", "reason": "Read updated diff and ready positions", "args": {"url": canonical}}]
     mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
@@ -243,25 +265,13 @@ def comment_line(
     if not observed_sha:
         raise TGitlabError("mr_unavailable", f"MR !{iid} head SHA unavailable", exit_code=EXIT_BLOCKED)
     if observed_sha != clean_sha:
-        raise TGitlabError(
-            "sha_mismatch",
-            f"MR revision changed: expected {clean_sha}, observed {observed_sha}",
-            exit_code=EXIT_BLOCKED,
-            details={"expected_sha": clean_sha, "observed_sha": observed_sha},
-            next_actions=diff_action,
-        )
+        raise TGitlabError("sha_mismatch", f"MR revision changed: expected {clean_sha}, observed {observed_sha}", exit_code=EXIT_BLOCKED, details={"expected_sha": clean_sha, "observed_sha": observed_sha}, next_actions=diff_action)
     diff_refs = (mr or {}).get("diff_refs") or {}
     if parsed_pos is not None:
         for rk in ("base_sha", "start_sha", "head_sha"):
             obs_ref = str(diff_refs.get(rk) or "").lower()
             if obs_ref and obs_ref != parsed_pos[rk]:
-                raise TGitlabError(
-                    "sha_mismatch",
-                    f"MR diff_refs.{rk} changed: expected {parsed_pos[rk]}, observed {obs_ref}",
-                    exit_code=EXIT_BLOCKED,
-                    details={"ref": rk, "expected_sha": clean_sha, "observed_sha": observed_sha, "expected_diff_refs": {k: parsed_pos[k] for k in ("base_sha", "start_sha", "head_sha")}, "observed_diff_refs": diff_refs},
-                    next_actions=diff_action,
-                )
+                raise TGitlabError("sha_mismatch", f"MR diff_refs.{rk} changed: expected {parsed_pos[rk]}, observed {obs_ref}", exit_code=EXIT_BLOCKED, details={"ref": rk, "expected_sha": clean_sha, "observed_sha": observed_sha, "expected_diff_refs": {k: parsed_pos[k] for k in ("base_sha", "start_sha", "head_sha")}, "observed_diff_refs": diff_refs}, next_actions=diff_action)
 
     diffs_paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/diffs?unidiff=true")
     if not diffs_paged["completeness"]["comprehensive"]:
@@ -271,13 +281,7 @@ def comment_line(
     after_sha = str((mr_after or {}).get("sha") or "").lower()
     after_refs = (mr_after or {}).get("diff_refs") or {}
     if after_sha != observed_sha or after_refs != diff_refs:
-        raise TGitlabError(
-            "sha_mismatch",
-            f"MR revision moved while loading diff: expected {clean_sha}, observed {after_sha or observed_sha}",
-            exit_code=EXIT_BLOCKED,
-            details={"expected_sha": clean_sha, "observed_sha": after_sha or observed_sha, "expected_diff_refs": diff_refs, "observed_diff_refs": after_refs},
-            next_actions=diff_action,
-        )
+        raise TGitlabError("sha_mismatch", f"MR revision moved while loading diff: expected {clean_sha}, observed {after_sha or observed_sha}", exit_code=EXIT_BLOCKED, details={"expected_sha": clean_sha, "observed_sha": after_sha or observed_sha, "expected_diff_refs": diff_refs, "observed_diff_refs": after_refs}, next_actions=diff_action)
 
     if parsed_pos is not None:
         gitlab_pos = validate_ready_position(diffs=diffs_paged["items"], diff_refs=diff_refs, ready_position=parsed_pos, mr_url=canonical)
@@ -288,6 +292,8 @@ def comment_line(
     if not isinstance(user, dict) or not user.get("username"):
         raise TGitlabError("gitlab_user_unconfirmed", "Could not verify active Lenovo GitLab account", exit_code=EXIT_BLOCKED)
     actor = str(user["username"])
+    if on_before_post is not None:
+        on_before_post({"position": gitlab_pos})
     created = client.post(host, f"/projects/{proj}/merge_requests/{iid}/discussions", {"body": clean_body, "position": gitlab_pos})
     disc_id = str((created or {}).get("id") or "")
     notes = [n for n in ((created or {}).get("notes") or []) if isinstance(n, dict)]
@@ -302,23 +308,12 @@ def comment_line(
     matched_author = (matched.get("author") or {}).get("username") if isinstance(matched.get("author"), dict) else None
     if not matched_author or matched_author != actor:
         raise TGitlabError("readback_actor_mismatch", f"Inline note {note_id} author {matched_author!r} != {actor!r}", exit_code=EXIT_UNKNOWN_MUTATION)
-    if _normalize_body(str(matched.get("body") or "")) != _normalize_body(clean_body):
+    if str(matched.get("body") or "").strip() != clean_body:
         raise TGitlabError("readback_body_mismatch", f"Readback body mismatch for inline note {note_id}", exit_code=EXIT_UNKNOWN_MUTATION)
     rb_pos = matched.get("position") if isinstance(matched.get("position"), dict) else {}
     _verify_inline_readback_position(rb_pos, gitlab_pos, clean_sha)
 
-    return {
-        "schema": SCHEMA_VERSION,
-        "ok": True,
-        "verified": True,
-        "command": "comment-line",
-        "mr_url": canonical,
-        "discussion_id": disc_id,
-        "note_id": note_id,
-        "author": actor,
-        "position": gitlab_pos,
-        "next_actions": build_next_actions([{"kind": "discussions", "command": f"t-gitlab discussions --url {canonical} --unresolved", "reason": "Inspect unresolved discussions", "args": {"url": canonical, "unresolved": True}}]),
-    }, EXIT_OK
+    return {"schema": SCHEMA_VERSION, "ok": True, "verified": True, "command": "comment-line", "mr_url": canonical, "discussion_id": disc_id, "note_id": note_id, "author": actor, "position": gitlab_pos, "next_actions": build_next_actions([{"kind": "discussions", "command": f"t-gitlab discussions --url {canonical} --unresolved", "reason": "Inspect unresolved discussions", "args": {"url": canonical, "unresolved": True}}])}, EXIT_OK
 
 
 def approve_mr(client: GitLabClient, *, mr_url: str, expected_sha: str, plan_only: bool = False) -> tuple[dict[str, Any], int]:
@@ -361,14 +356,4 @@ def approve_mr(client: GitLabClient, *, mr_url: str, expected_sha: str, plan_onl
     after_sha = str((after_mr or {}).get("sha") or "").lower()
     if after_sha != clean_sha:
         raise TGitlabError("sha_mismatch", f"MR head moved during approval: expected {clean_sha}, observed {after_sha}", exit_code=EXIT_BLOCKED, details={"expected_sha": clean_sha, "observed_sha": after_sha}, next_actions=[{"kind": "diff", "command": f"t-gitlab diff --url {canonical}", "reason": "Read new MR changes", "args": {"url": canonical}}])
-    return {
-        "schema": SCHEMA_VERSION,
-        "ok": True,
-        "verified": True,
-        "command": "approve",
-        "mr_url": canonical,
-        "account": actor,
-        "expected_sha": clean_sha,
-        "observed_sha": after_sha,
-        "next_actions": build_next_actions([{"kind": "overview", "command": f"t-gitlab overview --url {canonical}", "reason": "Inspect post-approval MR state", "args": {"url": canonical}}]),
-    }, EXIT_OK
+    return {"schema": SCHEMA_VERSION, "ok": True, "verified": True, "command": "approve", "mr_url": canonical, "account": actor, "expected_sha": clean_sha, "observed_sha": after_sha, "next_actions": build_next_actions([{"kind": "overview", "command": f"t-gitlab overview --url {canonical}", "reason": "Inspect post-approval MR state", "args": {"url": canonical}}])}, EXIT_OK

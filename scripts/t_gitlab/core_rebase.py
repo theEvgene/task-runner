@@ -57,6 +57,13 @@ def _is_ancestor(client: GitLabClient, host: str, proj: str, ancestor_sha: str, 
     try:
         cmp_res = client.get(host, f"/projects/{proj}/repository/compare?from={desc}&to={anc}")
         if isinstance(cmp_res, dict):
+            if cmp_res.get("compare_timeout") or cmp_res.get("overflow") or cmp_res.get("timed_out"):
+                raise TGitlabError(
+                    "ancestry_unverifiable",
+                    f"Compare timed out or overflowed verifying ancestry {anc}..{desc}",
+                    exit_code=EXIT_UNKNOWN_MUTATION,
+                    details={"target_tip_sha": anc, "observed_source_sha": desc, "compare_timeout": cmp_res.get("compare_timeout"), "overflow": cmp_res.get("overflow")},
+                )
             commits = cmp_res.get("commits")
             if isinstance(commits, list):
                 return len(commits) == 0

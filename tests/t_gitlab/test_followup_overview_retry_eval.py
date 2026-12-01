@@ -72,7 +72,7 @@ class RealisticOverviewRetryAPI:
             rows = self.disc_pages.get(page, [])
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         if "/merge_requests/22/pipelines?" in path:
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.mr_pipelines if "page=1" in path else []), stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.mr_pipelines if "&page=1" in path else []), stderr="")
         if "/pipelines/" in path and "/jobs" not in path and "/trigger_jobs" not in path and "/bridges" not in path:
             pid = int(path.rsplit("/", 1)[-1])
             sha = self.pipe_sha_override.get(pid, SHA_B if pid == 54 else self.mr_sha)
@@ -81,7 +81,7 @@ class RealisticOverviewRetryAPI:
             if self.jobs_incomplete:
                 return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 500 incomplete")
             pid = int(path.split("/pipelines/")[1].split("/")[0])
-            rows = self.pipe_jobs.get(pid, []) if "page=1" in path else []
+            rows = self.pipe_jobs.get(pid, []) if "&page=1" in path else []
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         if "/trigger_jobs" in path or "/bridges" in path:
             return subprocess.CompletedProcess(argv, 0, stdout="[]", stderr="")

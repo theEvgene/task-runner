@@ -362,6 +362,7 @@ def append_image(
     image_file: str,
     alt: str | None = None,
     plan_only: bool = False,
+    on_uploaded: Any | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Upload image via /projects/:id/uploads and append markdown link to end of actual MR description."""
     ident = parse_mr_url(mr_url)
@@ -389,6 +390,8 @@ def append_image(
     upload_url = str(uploaded.get("url") or "")
     label = (alt or uploaded.get("alt") or img_path.stem).strip() or "image"
     markdown_snippet = f"![{label}]({upload_url})" if (alt or not uploaded.get("markdown")) else str(uploaded["markdown"])
+    if on_uploaded is not None:
+        on_uploaded({"upload_url": upload_url, "uploaded_markdown": markdown_snippet})
 
     # Fetch FRESH actual description immediately before writing so existing text is never dropped
     fresh = client.get(host, mr_path)

@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import CHUNK_SCHEMA_VERSION
+from . import CHUNK_SCHEMA_VERSION, SCHEMA_VERSION
 from .models import EXIT_INVALID, TGitlabError
 
 HANDLE_RE = re.compile(r"^[A-Za-z0-9._-]{4,64}$")
@@ -34,7 +34,48 @@ def validate_handle(handle: str) -> str:
 
 
 def _json_size(value: Any) -> int:
-    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return len(json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode("ascii"))
+
+
+def _encoded_str_len(text: str) -> int:
+    return len(json.dumps(text, ensure_ascii=True)) - 2
+
+
+def _split_discussion_item(item: dict[str, Any], max_bytes: int) -> list[dict[str, Any]] | None:
+    shell = {**item, "notes": [], "chunked_part": 9999, "chunked_total_parts": 9999}
+    disc_budget = max(256, max_bytes - _json_size([shell]) - 32)
+    expanded_notes: list[Any] = []
+    for note in item["notes"]:
+        if _json_size([note]) <= disc_budget:
+            expanded_notes.append(note)
+            continue
+        if isinstance(note, dict) and isinstance(note.get("body"), str) and note["body"]:
+            note_shell = {**note, "body": "", "body_part": 9999, "body_total_parts": 9999}
+            body_budget = max(128, disc_budget - _json_size([note_shell]) - 32)
+            parts = _chunk_text(note["body"], body_budget)
+            while (
+                any(
+                    _json_size([{**note, "body": p, "body_part": i, "body_total_parts": len(parts)}]) > disc_budget
+                    for i, p in enumerate(parts, 1)
+                )
+                and body_budget > 64
+            ):
+                body_budget = max(64, body_budget // 2)
+                parts = _chunk_text(note["body"], body_budget)
+            total_parts = len(parts)
+            expanded_notes.extend(
+                {**note, "body": part, "body_part": idx, "body_total_parts": total_parts}
+                for idx, part in enumerate(parts, 1)
+            )
+        else:
+            expanded_notes.extend(_split_oversized_item(note, disc_budget))
+
+    note_pages = _chunk_items(expanded_notes, disc_budget)
+    total = len(note_pages)
+    slices = [{**item, "notes": note_slice, "chunked_part": idx, "chunked_total_parts": total} for idx, note_slice in enumerate(note_pages, 1)]
+    if slices and all(_json_size([s]) <= max_bytes for s in slices):
+        return slices
+    return None
 
 
 def _split_oversized_item(item: Any, max_bytes: int) -> list[Any]:
@@ -99,31 +140,20 @@ def _split_oversized_item(item: Any, max_bytes: int) -> list[Any]:
             return out_entries
 
     if isinstance(item, dict) and isinstance(item.get("notes"), list) and item["notes"]:
-        notes = item["notes"]
-        if len(notes) > 1:
-            shell = {**item, "notes": [], "chunked_part": 9999, "chunked_total_parts": 9999}
-            overhead = _json_size([shell]) + 16
-            note_pages = _chunk_items(notes, max(256, max_bytes - overhead))
-            total = len(note_pages)
-            out: list[Any] = []
-            for idx, note_slice in enumerate(note_pages, 1):
-                entry = {**item, "notes": note_slice, "chunked_part": idx, "chunked_total_parts": total}
-                out.extend(_split_oversized_item(entry, max_bytes) if _json_size([entry]) > max_bytes else [entry])
-            return out
-        if isinstance(notes[0], dict) and isinstance(notes[0].get("body"), str) and notes[0]["body"]:
-            body = notes[0]["body"]
-            shell = {**item, "notes": [{**notes[0], "body": ""}], "chunked_part": 9999, "chunked_total_parts": 9999}
-            overhead = _json_size([shell]) + 16
-            parts = _chunk_text(body, max(256, max_bytes - overhead))
-            total = len(parts)
-            return [
-                {**item, "notes": [{**notes[0], "body": part}], "chunked_part": idx, "chunked_total_parts": total}
-                for idx, part in enumerate(parts, 1)
-            ]
+        disc_slices = _split_discussion_item(item, max_bytes)
+        if disc_slices is not None:
+            return disc_slices
 
-    raw = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+    raw = json.dumps(item, ensure_ascii=True, separators=(",", ":"))
     shell_size = _json_size([{"_oversized_json_part": 9999, "_oversized_json_total_parts": 9999, "fragment": ""}]) + 16
-    parts = _chunk_text(raw, max(128, max_bytes - shell_size))
+    budget = max(128, max_bytes - shell_size)
+    parts = _chunk_text(raw, budget)
+    while (
+        any(_json_size([{"_oversized_json_part": idx, "_oversized_json_total_parts": len(parts), "fragment": p}]) > max_bytes for idx, p in enumerate(parts, 1))
+        and budget > 64
+    ):
+        budget = max(64, budget // 2)
+        parts = _chunk_text(raw, budget)
     total = len(parts)
     return [{"_oversized_json_part": idx, "_oversized_json_total_parts": total, "fragment": part} for idx, part in enumerate(parts, 1)]
 
@@ -137,11 +167,11 @@ def _chunk_items(items: list[Any], max_bytes: int) -> list[list[Any]]:
     current: list[Any] = []
     current_bytes = 2
     for item in expanded:
-        encoded_len = _json_size(item) + 1
+        encoded_len = _json_size(item) + (1 if current else 0)
         if current and current_bytes + encoded_len > max_bytes:
             pages.append(current)
             current = [item]
-            current_bytes = 2 + encoded_len
+            current_bytes = 2 + _json_size(item)
         else:
             current.append(item)
             current_bytes += encoded_len
@@ -153,29 +183,33 @@ def _chunk_items(items: list[Any], max_bytes: int) -> list[list[Any]]:
 def _chunk_text(text: str, max_bytes: int) -> list[str]:
     if not text:
         return [""]
+    str_budget = max(16, int(max_bytes) - 2)
     lines = text.splitlines(keepends=True)
     pages: list[str] = []
     buf: list[str] = []
     buf_bytes = 0
     for line in lines:
-        line_bytes = len(line.encode("utf-8"))
-        if line_bytes > max_bytes:
+        line_bytes = _encoded_str_len(line)
+        if line_bytes > str_budget:
             if buf:
                 pages.append("".join(buf))
                 buf, buf_bytes = [], 0
-            # Split an overly long single line cleanly by characters bounded to max_bytes
-            chunk_str = ""
+            chunk_chars: list[str] = []
+            chunk_bytes = 0
             for ch in line:
-                if len((chunk_str + ch).encode("utf-8")) > max_bytes and chunk_str:
-                    pages.append(chunk_str)
-                    chunk_str = ch
+                ch_bytes = _encoded_str_len(ch)
+                if chunk_chars and chunk_bytes + ch_bytes > str_budget:
+                    pages.append("".join(chunk_chars))
+                    chunk_chars = [ch]
+                    chunk_bytes = ch_bytes
                 else:
-                    chunk_str += ch
-            if chunk_str:
-                buf = [chunk_str]
-                buf_bytes = len(chunk_str.encode("utf-8"))
+                    chunk_chars.append(ch)
+                    chunk_bytes += ch_bytes
+            if chunk_chars:
+                buf = ["".join(chunk_chars)]
+                buf_bytes = chunk_bytes
             continue
-        if buf and buf_bytes + line_bytes > max_bytes:
+        if buf and buf_bytes + line_bytes > str_budget:
             pages.append("".join(buf))
             buf = [line]
             buf_bytes = line_bytes
@@ -187,6 +221,48 @@ def _chunk_text(text: str, max_bytes: int) -> list[str]:
     return pages
 
 
+def _wire_data_budget(
+    *,
+    clean_handle: str,
+    kind: str,
+    is_str: bool,
+    max_chunk_bytes: int,
+    metadata: dict[str, Any] | None,
+) -> int:
+    empty_data: Any = "" if is_str else []
+    read_env = {
+        "schema": SCHEMA_VERSION,
+        "ok": True,
+        "command": "read-chunk",
+        "handle": clean_handle,
+        "kind": kind,
+        "chunk": 9999,
+        "total_chunks": 9999,
+        "has_more": True,
+        "next_chunk": 9999,
+        "data": empty_data,
+        "metadata": dict(metadata or {}),
+        "next_actions": [
+            {
+                "kind": "read_chunk",
+                "command": f"t-gitlab read-chunk --handle {clean_handle} --chunk 9999",
+                "reason": "Read next chunk",
+                "args": {"handle": clean_handle, "chunk": 9999},
+            }
+        ],
+    }
+    disk_env = {
+        "schema": CHUNK_SCHEMA_VERSION,
+        "handle": clean_handle,
+        "kind": kind,
+        "chunk": 9999,
+        "total_chunks": 9999,
+        "data": empty_data,
+    }
+    overhead = max(_json_size(read_env), _json_size(disk_env)) + 32
+    return max(256, int(max_chunk_bytes) - overhead)
+
+
 def write_chunks(
     *,
     kind: str,
@@ -196,12 +272,19 @@ def write_chunks(
     handle: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Persist large list or text payloads as numbered chunk files."""
+    """Persist large list or text payloads bounded by ASCII wire size including envelope."""
     base_dir = default_chunk_dir(chunk_dir)
     clean_handle = validate_handle(handle or f"{kind}-{uuid.uuid4().hex[:12]}")
     target_dir = base_dir / clean_handle
     target_dir.mkdir(parents=True, exist_ok=True)
-    pages = _chunk_text(payload, max_chunk_bytes) if isinstance(payload, str) else _chunk_items(payload, max_chunk_bytes)
+    data_budget = _wire_data_budget(
+        clean_handle=clean_handle,
+        kind=kind,
+        is_str=isinstance(payload, str),
+        max_chunk_bytes=max_chunk_bytes,
+        metadata=metadata,
+    )
+    pages = _chunk_text(payload, data_budget) if isinstance(payload, str) else _chunk_items(payload, data_budget)
     total = len(pages)
     for idx, content in enumerate(pages, start=1):
         chunk_obj = {
@@ -213,7 +296,7 @@ def write_chunks(
             "data": content,
         }
         (target_dir / f"chunk-{idx:04d}.json").write_text(
-            json.dumps(chunk_obj, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(chunk_obj, ensure_ascii=True, separators=(",", ":")),
             encoding="utf-8",
         )
     manifest = {
@@ -224,7 +307,7 @@ def write_chunks(
         "chunk_bytes": max_chunk_bytes,
         "metadata": dict(metadata or {}),
         "digest": hashlib.sha256(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii")
         ).hexdigest(),
     }
     (target_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

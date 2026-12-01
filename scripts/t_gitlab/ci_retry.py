@@ -132,31 +132,34 @@ def prewrite_snapshot_job_retry(
     host: str | None = None,
     project: str | None = None,
 ) -> dict[str, Any]:
-    """Capture existing pipeline job IDs and expected SHA before submitting retry."""
+    """Capture complete existing pipeline job IDs and expected SHA before POST retry."""
     old_jid = validate_job_id(job_id)
     resolved_host, proj_enc, _canonical_mr, mr_iid, _target = _resolve_scope(mr_url=mr_url, host=host, project=project)
-    snap: dict[str, Any] = {"old_job_id": old_jid, "scope": "mr" if mr_url else "project"}
+    snap: dict[str, Any] = {"old_job_id": old_jid, "scope": "mr" if mr_url else "project", "baseline_complete": False}
     try:
         old_job = client.get(resolved_host, f"/projects/{proj_enc}/jobs/{old_jid}")
-        if not isinstance(old_job, dict) or old_job.get("id") != old_jid:
+        if not isinstance(old_job, dict) or old_job.get("id") != old_jid or not old_job.get("name"):
             return snap
-        snap["job_name"] = str(old_job.get("name") or "")
+        snap["job_name"] = str(old_job["name"])
         pid = (old_job.get("pipeline") or {}).get("id") if isinstance(old_job.get("pipeline"), dict) else None
-        if type(pid) is int and pid > 0:
-            snap["pipeline_id"] = pid
-            jobs_paged = client.paginate(resolved_host, f"/projects/{proj_enc}/pipelines/{pid}/jobs?include_retried=true")
-            if jobs_paged["completeness"]["comprehensive"]:
-                snap["existing_job_ids"] = [int(j["id"]) for j in jobs_paged["items"] if type(j.get("id")) is int]
+        if isinstance(pid, bool) or type(pid) is not int or pid < 1:
+            return snap
+        snap["pipeline_id"] = pid
         if mr_iid is not None:
             mr = client.get(resolved_host, f"/projects/{proj_enc}/merge_requests/{mr_iid}")
-            if isinstance(mr, dict) and mr.get("sha"):
-                snap["expected_sha"] = str(mr["sha"]).lower()
+            if not isinstance(mr, dict) or not mr.get("sha"):
+                return snap
+            snap["expected_sha"] = str(mr["sha"]).lower()
         else:
             csha = str(((old_job.get("commit") or {}).get("id")) or "").lower()
             if csha:
                 snap["expected_sha"] = csha
+        jobs_paged = client.paginate(resolved_host, f"/projects/{proj_enc}/pipelines/{pid}/jobs?include_retried=true")
+        if jobs_paged["completeness"]["comprehensive"] and any(j.get("id") == old_jid for j in jobs_paged["items"]):
+            snap["existing_job_ids"] = [int(j["id"]) for j in jobs_paged["items"] if type(j.get("id")) is int]
+            snap["baseline_complete"] = True
     except TGitlabError:
-        pass
+        snap["baseline_complete"] = False
     return snap
 
 
@@ -267,23 +270,14 @@ def retry_job(
     host: str | None = None,
     project: str | None = None,
     plan_only: bool = False,
+    on_submitted: Any | None = None,
+    on_before_post: Any | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """Retry a failed CI job after proving MR/SHA/pipeline/attempt currency, then verify new attempt."""
+    """Retry failed CI job after proving MR/SHA/pipeline/attempt currency, then verify new attempt."""
     old_jid = validate_job_id(job_id)
     resolved_host, proj_enc, canonical_mr, mr_iid, _target = _resolve_scope(mr_url=mr_url, host=host, project=project)
-
     if plan_only:
-        return {
-            "schema": SCHEMA_VERSION,
-            "ok": True,
-            "planned": True,
-            "command": "job-retry",
-            "scope": "mr" if canonical_mr else "project",
-            "mr_provenance": {"mr_url": canonical_mr} if canonical_mr else None,
-            "old_job_id": old_jid,
-            "endpoint": f"POST /projects/{proj_enc}/jobs/{old_jid}/retry",
-            "next_actions": [],
-        }, EXIT_OK
+        return {"schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": "job-retry", "scope": "mr" if canonical_mr else "project", "mr_provenance": {"mr_url": canonical_mr} if canonical_mr else None, "old_job_id": old_jid, "endpoint": f"POST /projects/{proj_enc}/jobs/{old_jid}/retry", "next_actions": []}, EXIT_OK
 
     old_job = client.get(resolved_host, f"/projects/{proj_enc}/jobs/{old_jid}")
     if not isinstance(old_job, dict) or old_job.get("id") != old_jid:
@@ -293,19 +287,9 @@ def retry_job(
         raise TGitlabError("job_not_found", f"Job {old_jid} missing job name", exit_code=EXIT_BLOCKED)
     old_status = str(old_job.get("status") or "").lower()
     if old_status != "failed":
-        raise TGitlabError(
-            "job_not_failed",
-            f"Job {old_jid} has status {old_status!r}; refusing to retry non-failed job",
-            exit_code=EXIT_BLOCKED,
-            details={"job_id": old_jid, "status": old_status},
-        )
+        raise TGitlabError("job_not_failed", f"Job {old_jid} has status {old_status!r}; refusing to retry", exit_code=EXIT_BLOCKED, details={"job_id": old_jid, "status": old_status})
     if old_job.get("retried") is True:
-        raise TGitlabError(
-            "job_already_retried",
-            f"Job {old_jid} is already marked retried/superseded",
-            exit_code=EXIT_BLOCKED,
-            details={"job_id": old_jid, "retried": True},
-        )
+        raise TGitlabError("job_already_retried", f"Job {old_jid} is already retried", exit_code=EXIT_BLOCKED, details={"job_id": old_jid, "retried": True})
     pipeline_id = (old_job.get("pipeline") or {}).get("id") if isinstance(old_job.get("pipeline"), dict) else None
     if isinstance(pipeline_id, bool) or type(pipeline_id) is not int or pipeline_id < 1:
         raise TGitlabError("job_pipeline_unverifiable", f"Job {old_jid} has no valid pipeline ID", exit_code=EXIT_BLOCKED)
@@ -314,156 +298,93 @@ def retry_job(
     mr_provenance: dict[str, Any] | None = None
     expected_sha: str | None = old_job_sha or None
     if mr_iid is not None and canonical_mr is not None:
-        expected_sha, mr_provenance = _verify_mr_pipeline_provenance(
-            client,
-            resolved_host=resolved_host,
-            proj_enc=proj_enc,
-            mr_iid=mr_iid,
-            canonical_mr=canonical_mr,
-            old_jid=old_jid,
-            old_job_sha=old_job_sha,
-            pipeline_id=pipeline_id,
-        )
+        expected_sha, mr_provenance = _verify_mr_pipeline_provenance(client, resolved_host=resolved_host, proj_enc=proj_enc, mr_iid=mr_iid, canonical_mr=canonical_mr, old_jid=old_jid, old_job_sha=old_job_sha, pipeline_id=pipeline_id)
 
     pre_jobs = client.paginate(resolved_host, f"/projects/{proj_enc}/pipelines/{pipeline_id}/jobs?include_retried=true")
     if not pre_jobs["completeness"]["comprehensive"]:
-        raise TGitlabError(
-            "incomplete_pipeline_jobs",
-            f"Cannot verify whether job {old_jid} is latest attempt: incomplete pagination",
-            exit_code=EXIT_INCOMPLETE,
-            details=pre_jobs["completeness"],
-        )
+        raise TGitlabError("incomplete_pipeline_jobs", f"Cannot verify job {old_jid} latest attempt: incomplete pagination", exit_code=EXIT_INCOMPLETE, details=pre_jobs["completeness"])
     same_name = [j for j in pre_jobs["items"] if str(j.get("name") or "") == job_name and type(j.get("id")) is int]
     if not any(j["id"] == old_jid for j in same_name):
-        raise TGitlabError("job_not_in_pipeline", f"Job {old_jid} not found in pipeline {pipeline_id}", exit_code=EXIT_BLOCKED)
+        raise TGitlabError("job_not_in_pipeline", f"Job {old_jid} not in pipeline {pipeline_id}", exit_code=EXIT_BLOCKED)
     newer = sorted(j["id"] for j in same_name if j["id"] > old_jid)
     if newer:
-        raise TGitlabError(
-            "job_stale_attempt",
-            f"Job {old_jid} ({job_name}) is superseded by newer attempt(s) {newer}",
-            exit_code=EXIT_BLOCKED,
-            details={"job_id": old_jid, "newer_job_ids": newer, "pipeline_id": pipeline_id},
-        )
+        raise TGitlabError("job_stale_attempt", f"Job {old_jid} ({job_name}) superseded by {newer}", exit_code=EXIT_BLOCKED, details={"job_id": old_jid, "newer_job_ids": newer, "pipeline_id": pipeline_id})
+
+    if on_before_post is not None:
+        on_before_post({
+            "old_job_id": old_jid, "scope": "mr" if canonical_mr else "project", "job_name": job_name,
+            "pipeline_id": pipeline_id, "expected_sha": expected_sha,
+            "existing_job_ids": sorted(j["id"] for j in pre_jobs["items"] if type(j.get("id")) is int),
+            "baseline_complete": True, "eligible_for_post": True, "post_attempted": True,
+        })
 
     retried = client.post(resolved_host, f"/projects/{proj_enc}/jobs/{old_jid}/retry", {})
     new_jid = retried.get("id") if isinstance(retried, dict) else None
     if isinstance(new_jid, bool) or type(new_jid) is not int or new_jid <= old_jid:
-        raise TGitlabError("retry_unconfirmed", f"Retry of job {old_jid} returned no newer job ID ({new_jid!r})", exit_code=EXIT_UNKNOWN_MUTATION)
+        raise TGitlabError("retry_unconfirmed", f"Retry of job {old_jid} returned invalid ID ({new_jid!r})", exit_code=EXIT_UNKNOWN_MUTATION)
+    if on_submitted is not None:
+        on_submitted(new_jid)
 
-    verified_job, verification = _verify_new_attempt(
-        client,
-        resolved_host=resolved_host,
-        proj_enc=proj_enc,
-        new_jid=new_jid,
-        job_name=job_name,
-        pipeline_id=pipeline_id,
-        expected_sha=expected_sha,
-    )
-    return _retry_response(
-        resolved_host=resolved_host,
-        project=project,
-        canonical_mr=canonical_mr,
-        mr_provenance=mr_provenance,
-        old_jid=old_jid,
-        new_jid=new_jid,
-        verified_job=verified_job,
-        verification=verification,
-    ), EXIT_OK
+    verified_job, verification = _verify_new_attempt(client, resolved_host=resolved_host, proj_enc=proj_enc, new_jid=new_jid, job_name=job_name, pipeline_id=pipeline_id, expected_sha=expected_sha)
+    return _retry_response(resolved_host=resolved_host, project=project, canonical_mr=canonical_mr, mr_provenance=mr_provenance, old_jid=old_jid, new_jid=new_jid, verified_job=verified_job, verification=verification), EXIT_OK
 
 
 def reconcile_job_retry(client: GitLabClient, op_record: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    """Conservatively reconcile an interrupted job-retry without false attribution or duplicate POST."""
+    """Conservatively reconcile interrupted job-retry using verified new_job_id without guessing."""
     params = op_record.get("params") or {}
     pre_write = op_record.get("pre_write") or {}
     op_id = op_record.get("op_id")
     old_jid = int(params.get("job_id") or 0)
-    resolved_host, proj_enc, canonical_mr, mr_iid, target = _resolve_scope(
-        mr_url=params.get("url"), host=params.get("host"), project=params.get("project")
-    )
+    resolved_host, proj_enc, canonical_mr, mr_iid, target = _resolve_scope(mr_url=params.get("url"), host=params.get("host"), project=params.get("project"))
+
+    if op_record.get("status") == "blocked" or pre_write.get("eligible_for_post") is False or pre_write.get("post_attempted") is False:
+        code_err = op_record.get("error_code") or "job_retry_pre_post_refused"
+        return {"schema": SCHEMA_VERSION, "ok": False, "reconciled": True, "applied": False, "op_id": op_id, "command": "job-retry", "target": target, "error": {"code": code_err, "message": f"Job retry {old_jid} was blocked before POST; no retry attempted"}, "next_actions": []}, int(op_record.get("exit_code") or EXIT_BLOCKED)
 
     old_job = client.get(resolved_host, f"/projects/{proj_enc}/jobs/{old_jid}")
     if not isinstance(old_job, dict) or old_job.get("id") != old_jid:
-        return _unknown_retry(op_id, target, "retry_reconcile_unproven", f"Original job {old_jid} unavailable during reconciliation")
+        return _unknown_retry(op_id, target, "retry_reconcile_unproven", f"Original job {old_jid} unavailable")
     jname = str(old_job.get("name") or "")
     pid = (old_job.get("pipeline") or {}).get("id") if isinstance(old_job.get("pipeline"), dict) else None
     old_sha = str(((old_job.get("commit") or {}).get("id")) or "").lower()
     if not jname or type(pid) is not int or pid < 1:
-        return _unknown_retry(op_id, target, "retry_reconcile_unproven", f"Original job {old_jid} lacks name or pipeline during reconciliation")
+        return _unknown_retry(op_id, target, "retry_reconcile_unproven", f"Original job {old_jid} lacks name or pipeline")
 
     expected_sha = str(pre_write.get("expected_sha") or old_sha or "").lower() or None
     mr_provenance: dict[str, Any] | None = None
     if mr_iid is not None and canonical_mr is not None:
         try:
-            mr_sha, mr_provenance = _verify_mr_pipeline_provenance(
-                client,
-                resolved_host=resolved_host,
-                proj_enc=proj_enc,
-                mr_iid=mr_iid,
-                canonical_mr=canonical_mr,
-                old_jid=old_jid,
-                old_job_sha=old_sha,
-                pipeline_id=pid,
-            )
+            mr_sha, mr_provenance = _verify_mr_pipeline_provenance(client, resolved_host=resolved_host, proj_enc=proj_enc, mr_iid=mr_iid, canonical_mr=canonical_mr, old_jid=old_jid, old_job_sha=old_sha, pipeline_id=pid)
             if pre_write.get("expected_sha") and mr_sha != str(pre_write["expected_sha"]).lower():
                 return _unknown_retry(op_id, target, "retry_reconcile_sha_drifted", f"MR !{mr_iid} SHA moved during reconciliation")
             expected_sha = mr_sha
         except TGitlabError as exc:
             return _unknown_retry(op_id, target, "retry_reconcile_unproven", exc.message, details=exc.details)
 
+    exact_new = pre_write.get("new_job_id")
+    if type(exact_new) is int and exact_new > old_jid:
+        try:
+            verified_job, verification = _verify_new_attempt(client, resolved_host=resolved_host, proj_enc=proj_enc, new_jid=exact_new, job_name=jname, pipeline_id=pid, expected_sha=expected_sha)
+        except TGitlabError as exc:
+            return _unknown_retry(op_id, target, exc.code, exc.message, details=exc.details)
+        return _retry_response(resolved_host=resolved_host, project=params.get("project"), canonical_mr=canonical_mr, mr_provenance=mr_provenance, old_jid=old_jid, new_jid=exact_new, verified_job=verified_job, verification=verification, reconciled=True, op_id=op_id), EXIT_OK
+
+    if "existing_job_ids" not in pre_write or not isinstance(pre_write.get("existing_job_ids"), list) or pre_write.get("baseline_complete") is False:
+        return _unknown_retry(op_id, target, "retry_reconcile_baseline_incomplete", "Pre-write pipeline job baseline missing or incomplete; cannot prove retry attempt ownership")
+
     jobs_paged = client.paginate(resolved_host, f"/projects/{proj_enc}/pipelines/{pid}/jobs?include_retried=true")
     if not jobs_paged["completeness"]["comprehensive"]:
-        return _unknown_retry(op_id, target, "retry_reconcile_incomplete", "Pipeline job pagination incomplete during reconciliation", details=jobs_paged["completeness"])
+        return _unknown_retry(op_id, target, "retry_reconcile_incomplete", "Pipeline job pagination incomplete", details=jobs_paged["completeness"])
 
-    pre_ids = set(pre_write.get("existing_job_ids") or [])
-    newer = [
-        j
-        for j in jobs_paged["items"]
-        if str(j.get("name") or "") == jname and type(j.get("id")) is int and j["id"] > old_jid and j["id"] not in pre_ids
-    ]
+    pre_ids = set(pre_write["existing_job_ids"])
+    newer = [j for j in jobs_paged["items"] if str(j.get("name") or "") == jname and type(j.get("id")) is int and j["id"] > old_jid and j["id"] not in pre_ids]
     if not newer:
-        return {
-            "schema": SCHEMA_VERSION,
-            "ok": False,
-            "reconciled": True,
-            "applied": False,
-            "op_id": op_id,
-            "command": "job-retry",
-            "target": target,
-            "error": {"code": "mutation_not_observed", "message": "Readback confirms job-retry has not landed on GitLab", "hint": "Safe to invoke a fresh job-retry with a new --op-id"},
-            "next_actions": [],
-        }, EXIT_UNKNOWN_MUTATION
-
+        return _unknown_retry(op_id, target, "retry_reconcile_not_observed", "No new retry attempt is visible; an interrupted POST may still complete")
     if len(newer) > 1:
-        return _unknown_retry(
-            op_id,
-            target,
-            "retry_reconcile_ambiguous",
-            f"Multiple newer attempts {[j['id'] for j in newer]} exist for {jname!r}; cannot unambiguously attribute retry",
-            details={"candidate_job_ids": [j["id"] for j in newer], "pipeline_id": pid},
-        )
+        return _unknown_retry(op_id, target, "retry_reconcile_ambiguous", f"Multiple newer attempts {[j['id'] for j in newer]} exist for {jname!r}", details={"candidate_job_ids": [j["id"] for j in newer], "pipeline_id": pid})
 
     cand_id = int(newer[0]["id"])
-    verified_job, verification = _verify_new_attempt(
-        client,
-        resolved_host=resolved_host,
-        proj_enc=proj_enc,
-        new_jid=cand_id,
-        job_name=jname,
-        pipeline_id=pid,
-        expected_sha=expected_sha,
-    )
-    return _retry_response(
-        resolved_host=resolved_host,
-        project=params.get("project"),
-        canonical_mr=canonical_mr,
-        mr_provenance=mr_provenance,
-        old_jid=old_jid,
-        new_jid=cand_id,
-        verified_job=verified_job,
-        verification=verification,
-        reconciled=True,
-        op_id=op_id,
-    ), EXIT_OK
+    return _unknown_retry(op_id, target, "retry_reconcile_identity_unproven", f"Newer attempt {cand_id} for {jname!r} observed without verified POST new_job_id; cannot attribute retry ownership", details={"candidate_job_id": cand_id, "pipeline_id": pid})
 
 
 def _unknown_retry(op_id: Any, target: str, code: str, message: str, *, details: dict[str, Any] | None = None) -> tuple[dict[str, Any], int]:

@@ -88,12 +88,12 @@ class RealisticDiffAndInlineAPI:
         if "/versions?" in path:
             if self.versions_rc != 0:
                 return subprocess.CompletedProcess(argv, self.versions_rc, stdout="", stderr="HTTP 500 server error")
-            rows = self.versions if "page=1" in path else []
+            rows = self.versions if "&page=1" in path else []
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         if "/diffs?" in path:
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.diffs if "page=1" in path else []), stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.diffs if "&page=1" in path else []), stderr="")
         if "/discussions?" in path and method == "GET":
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.discussions if "page=1" in path else []), stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.discussions if "&page=1" in path else []), stderr="")
         if path.endswith("/discussions") and method == "POST":
             self.post_count += 1
             self.next_id += 1
@@ -121,6 +121,43 @@ def _cli(argv: list[str], client: GitLabClient | None = None) -> tuple[int, dict
 
 
 class FollowupInlineDiffTests(unittest.TestCase):
+    def test_inline_readback_and_resume_require_full_position(self) -> None:
+        class MissingPositionAPI(RealisticDiffAndInlineAPI):
+            def __call__(self, argv, **kwargs):
+                result = super().__call__(argv, **kwargs)
+                if '/discussions/d-' in argv[-1] and argv[argv.index('--method') + 1] == 'GET':
+                    data = json.loads(result.stdout)
+                    for key in ('base_sha', 'start_sha', 'old_path', 'old_line'):
+                        data['notes'][0]['position'].pop(key, None)
+                    result.stdout = json.dumps(data)
+                return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            common = ['--state-dir', tmp, '--log-file', str(Path(tmp) / 'log'), '--mode', 'lenovo-local']
+            args = ['comment-line', '--url', MR_URL, '--path', 'src/new_name.py', '--new-line', '4', '--expected-sha', SHA_A, '--body', 'hello']
+            api = MissingPositionAPI()
+            code, result = _cli([*args, '--op-id', 'direct', *common], GitLabClient(runner=api))
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION, result)
+            self.assertEqual(api.post_count, 1)
+
+            api = RealisticDiffAndInlineAPI()
+            api.drop_next_post = True
+            client = GitLabClient(runner=api)
+            code, result = _cli([*args, '--op-id', 'resume', *common], client)
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION, result)
+            pos = api.discussions[0]['notes'][0]['position']
+            pos.update(old_path='unrelated/renamed.py', old_line=214)
+            code, result = _cli(['resume', '--op-id', 'resume', *common], client)
+            self.assertNotEqual(code, 0, result)
+            self.assertEqual(result['error']['code'], 'comment_line_reconcile_unproven')
+            self.assertNotIn('Safe to invoke', json.dumps(result))
+            pos.pop('old_path')
+            pos.pop('old_line')
+            code, result = _cli(['resume', '--op-id', 'resume', *common], client)
+            self.assertNotEqual(code, 0, result)
+            self.assertEqual(result['error']['code'], 'comment_line_reconcile_unproven')
+            self.assertEqual(api.post_count, 1)
+
     def test_ac1_ready_positions_validation_strictness_op_binding_and_bridge_reconcile(self) -> None:
         api = RealisticDiffAndInlineAPI()
         client = GitLabClient(runner=api)

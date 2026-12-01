@@ -10,7 +10,7 @@ Externally invoked agents start here explicitly; this repo assumes no global aut
 
 - Start a normal Dell/Lenovo operator run (prerequisites, one command or shortcut, visible success, one failure action) -> `docs/start-here.md` (technical diagnosis stays in `docs/runbook.md`).
 - Diagnose a worker, queue, SMB, or resumed-thread problem before any repair (one table: case, trusted receipt field, read-only action, stop/readback) -> `docs/runbook.md`.
-- Supported corporate GitLab MR & CI operations from Dell via signed Lenovo bridge (single Ready/Draft toggle `set-draft`, CI `overview`/`job-log`/`job-retry`, `diff`, `discussions`, `reply`, `resolve`, `comment-line`, `create-mr`, `close-mr`, `append-image`, `approve`, `rebase`) -> `skills/t-gitlab/SKILL.md` + `docs/t-gitlab.md` + `scripts/t-gitlab.py` **FIRST** (before generic LAN/MR/CI routes; offline `--help --json`/`workflows`/`validate`/`--plan` on Dell; live `--mode auto` fails closed without LAN config; `dp glab` on Lenovo only; `resume --op-id` on timeout).
+- Corporate GitLab MR & CI operations from Dell via signed Lenovo bridge (single `set-draft`, MR review/edit/rebase/approve, single CI `overview`/`job-log`/`job-retry`; schemas in CLI `--help --json`) -> `skills/t-gitlab/SKILL.md` + `docs/t-gitlab.md` **FIRST** (before generic LAN/MR/CI routes; `--mode auto` fails closed without LAN config; `dp glab` stays on Lenovo).
 - Strict current-SHA + required-check-profile pipeline verdict (`pipeline-observer-checks/1` via `probe.py`, read-only) -> `docs/pipeline-observer.md` (use `t-gitlab` first for single CI `overview`/`job-log`/`job-retry`).
 - Full MR Ready preparation (`gitlab-mr-flow` `mr_ready_run.py`: history rewrite check + current-head pipeline gate + bounded retries + Ready write) -> `docs/mr-ready.md` (use `t-gitlab set-draft --ready|--draft` first for a single Ready/Draft toggle).
 - Verify the target base and create a task worktree -> `docs/fresh-base.md`.
@@ -63,7 +63,7 @@ Standalone-installable `release` skill (preview-first Lenovo release pointer, ma
 
 ### Corporate GitLab MR & CI
 
-Thin pointer for supported Dell-to-Lenovo GitLab MR & CI operations (`set-draft`, `overview`, `job-log`, `job-retry`, `diff`, `discussions`, `reply`, `resolve`, `comment-line`, `create-mr`, `close-mr`, `append-image`, `approve`, `rebase`) with portable CLI/Python discovery and `--op-id` recovery. Route here before generic LAN or specialized prep/observer/mirror flows. See `skills/t-gitlab/SKILL.md`.
+Thin pointer for corporate GitLab MR & CI workflows (`scripts/t-gitlab.py`, portable discovery via `skills/t-gitlab/scripts/resolve.ps1`, `--op-id` recovery). Route here before generic LAN or specialized prep/observer/mirror flows. See `skills/t-gitlab/SKILL.md`.
 
 ### LAN operations
 

@@ -46,6 +46,7 @@ __all__ = [
     "default_config_path",
     "execute_via_bridge",
     "fetch_and_reconcile_job",
+    "fetch_pending_reconcile_job",
     "load_bridge_config",
     "mask_in_flight_unknown",
     "reconcile_via_bridge",
@@ -335,6 +336,68 @@ def fetch_and_reconcile_job(
     return receipt, exit_code
 
 
+def _finalize_reconcile_result(
+    *,
+    payload: dict[str, Any],
+    rec_job_id: str,
+    op_id: str,
+    cmd: str,
+    could_run: bool,
+    staged: list[str] | list[Path],
+    store: StateStore,
+) -> tuple[dict[str, Any], int]:
+    _cleanup_staged_files(staged)
+    try:
+        receipt, exit_code, _ = _parse_receipt_from_payload(payload, rec_job_id, op_id)
+    except TGitlabError:
+        store.upsert_operation(op_id, {"reconcile_job_id": None, "reconcile_staged_files": []})
+        raise
+    receipt["resumed"] = True
+    receipt["reconcile_job_id"] = rec_job_id
+    if exit_code == EXIT_OK:
+        store.upsert_operation(op_id, {"status": "completed", "original_could_run": False, "result": receipt, "result_summary": {"ok": receipt.get("ok"), "exit_code": 0}, "reconcile_job_id": None, "reconcile_staged_files": []})
+    else:
+        if could_run and receipt.get("applied") is False:
+            receipt = mask_in_flight_unknown(op_id, cmd, receipt)
+            exit_code = EXIT_UNKNOWN_MUTATION
+        store.upsert_operation(op_id, {"status": "unknown", "original_could_run": could_run, "error_code": (receipt.get("error") or {}).get("code"), "reconcile_job_id": None, "reconcile_staged_files": []})
+    return receipt, exit_code
+
+
+def fetch_pending_reconcile_job(
+    *,
+    rec_job_id: str,
+    op_record: dict[str, Any],
+    cfg: dict[str, Any],
+    store: StateStore,
+    key: bytes | None = None,
+    original_could_run: bool = False,
+) -> tuple[dict[str, Any], int]:
+    """Poll/fetch an already submitted read-only reconcile job without creating a duplicate job."""
+    loaded_key = key or _load_key_checked(cfg)
+    op_id, cmd = str(op_record.get("op_id") or ""), str(op_record.get("command") or "")
+    staged = list(op_record.get("reconcile_staged_files") or [])
+    could_run = bool(original_could_run or op_record.get("original_could_run") or (op_record.get("mode") == "bridge" and op_record.get("status") in ("submitting", "submitted", "unknown") and not op_record.get("job_id")))
+    try:
+        payload = bridge.fetch_result(str(cfg["queue_dir"]), loaded_key, rec_job_id, timeout_seconds=float(cfg["wait"]), poll_seconds=float(cfg["poll"]))
+    except bridge.FetchTimeout as exc:
+        status_obj = bridge_wait.job_status(str(cfg["queue_dir"]), loaded_key, rec_job_id)
+        if status_obj.get("outcome") == bridge_wait.FINISHED:
+            peeked = bridge_wait.peek_result(str(cfg["queue_dir"]), loaded_key, rec_job_id)
+            if peeked is not None:
+                return _finalize_reconcile_result(payload=peeked, rec_job_id=rec_job_id, op_id=op_id, cmd=cmd, could_run=could_run, staged=staged, store=store)
+        elif status_obj.get("outcome") == bridge_wait.REFUSED:
+            _cleanup_staged_files(staged)
+            store.upsert_operation(op_id, {"reconcile_job_id": None, "reconcile_staged_files": [], "lan_reconcile_status": status_obj})
+            raise TGitlabError("bridge_job_refused", f"Signed queue entry for reconcile job {rec_job_id} failed verification on fetch", exit_code=EXIT_INVALID, details={"op_id": op_id, "reconcile_job_id": rec_job_id, "lan_job_status": status_obj}) from exc
+        store.upsert_operation(op_id, {"status": "unknown", "reconcile_job_id": rec_job_id, "lan_reconcile_status": status_obj, "last_error": str(exc)})
+        raise TGitlabError("bridge_reconcile_timeout", f"Timed out waiting for read-only reconcile job {rec_job_id} for op_id={op_id}", exit_code=EXIT_UNKNOWN, hint=f"Run `t-gitlab resume --op-id {op_id}` to fetch the pending reconcile job without duplicate writes", details={"op_id": op_id, "reconcile_job_id": rec_job_id, "lan_job_status": status_obj}) from exc
+    except (bridge.BridgeError, bridge.FileQueueError, bridge.ProtocolError) as exc:
+        store.upsert_operation(op_id, {"reconcile_job_id": rec_job_id, "last_error": str(exc)})
+        raise TGitlabError("bridge_reconcile_failed", f"Failed fetching reconcile job {rec_job_id}: {exc}", exit_code=EXIT_UNKNOWN_MUTATION, details={"op_id": op_id, "reconcile_job_id": rec_job_id}) from exc
+    return _finalize_reconcile_result(payload=payload, rec_job_id=rec_job_id, op_id=op_id, cmd=cmd, could_run=could_run, staged=staged, store=store)
+
+
 def reconcile_via_bridge(
     *,
     op_record: dict[str, Any],
@@ -343,27 +406,12 @@ def reconcile_via_bridge(
     original_could_run: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Dispatch a read-only Lenovo reconciliation job over the signed queue when worker died or timed out."""
-    op_id = str(op_record.get("op_id") or "")
-    cmd = str(op_record.get("command") or "")
+    op_id, cmd = str(op_record.get("op_id") or ""), str(op_record.get("command") or "")
     if cmd not in MUTATING_COMMANDS:
         raise TGitlabError("reconcile_unsupported", f"Command {cmd!r} is not a reconcilable mutation", exit_code=EXIT_UNKNOWN_MUTATION)
-    could_run = bool(
-        original_could_run
-        or op_record.get("original_could_run")
-        or (
-            op_record.get("mode") == "bridge"
-            and op_record.get("status") in ("submitting", "submitted", "unknown")
-            and not op_record.get("job_id")
-        )
-    )
-
+    could_run = bool(original_could_run or op_record.get("original_could_run") or (op_record.get("mode") == "bridge" and op_record.get("status") in ("submitting", "submitted", "unknown") and not op_record.get("job_id")))
     key = _load_key_checked(cfg)
-    snapshot = {
-        "op_id": op_id,
-        "command": cmd,
-        "params": op_record.get("params") or {},
-        "pre_write": op_record.get("pre_write") or {},
-    }
+    snapshot = {"op_id": op_id, "command": cmd, "params": op_record.get("params") or {}, "pre_write": op_record.get("pre_write") or {}}
     snap_json = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
     staged_paths: list[Path] = []
     rec_params: dict[str, Any] = {"op_id": op_id}
@@ -372,8 +420,7 @@ def reconcile_via_bridge(
         staged_paths.append(dell_txt)
         rec_params["reconcile_file"] = lenovo_txt
     else:
-        b64 = base64.urlsafe_b64encode(snap_json.encode("utf-8")).decode("ascii")
-        rec_params["reconcile_b64"] = b64
+        rec_params["reconcile_b64"] = base64.urlsafe_b64encode(snap_json.encode("utf-8")).decode("ascii")
 
     argv, receipt_script = build_lenovo_argv("resume", rec_params, cfg, op_id)
     try:
@@ -381,68 +428,12 @@ def reconcile_via_bridge(
     except shell_cmd.ShellDialectError as exc:
         _cleanup_staged_files(staged_paths)
         raise TGitlabError("bridge_command_unsafe", f"Reconcile command failed syntax gate: {exc}", exit_code=EXIT_UNKNOWN_MUTATION) from exc
-
     try:
-        rec_job_id = bridge.submit_job(
-            str(cfg["queue_dir"]),
-            key,
-            ps_cmd,
-            str(cfg["lenovo_checkout"]),
-            timeout_seconds=int(cfg["job_timeout"]),
-            max_output_bytes=int(cfg["max_output"]),
-            dialect="powershell",
-            receipt_script_path=receipt_script,
-            expected_working_directory=str(cfg["lenovo_checkout"]),
-        )
+        rec_job_id = bridge.submit_job(str(cfg["queue_dir"]), key, ps_cmd, str(cfg["lenovo_checkout"]), timeout_seconds=int(cfg["job_timeout"]), max_output_bytes=int(cfg["max_output"]), dialect="powershell", receipt_script_path=receipt_script, expected_working_directory=str(cfg["lenovo_checkout"]))
     except (bridge.BridgeError, bridge.FileQueueError, bridge.ProtocolError, ValueError) as exc:
         _cleanup_staged_files(staged_paths)
         raise TGitlabError("bridge_reconcile_submit_failed", f"Failed submitting read-only reconcile job: {exc}", exit_code=EXIT_UNKNOWN_MUTATION) from exc
 
-    store.upsert_operation(op_id, {"reconcile_job_id": rec_job_id})
-    try:
-        payload = bridge.fetch_result(
-            str(cfg["queue_dir"]),
-            key,
-            rec_job_id,
-            timeout_seconds=float(cfg["wait"]),
-            poll_seconds=float(cfg["poll"]),
-        )
-    except bridge.FetchTimeout as exc:
-        _cleanup_staged_files(staged_paths)
-        raise TGitlabError(
-            "bridge_reconcile_timeout",
-            f"Timed out waiting for read-only reconcile job {rec_job_id} for op_id={op_id}",
-            exit_code=EXIT_UNKNOWN,
-            details={"op_id": op_id, "reconcile_job_id": rec_job_id},
-        ) from exc
-    except (bridge.BridgeError, bridge.FileQueueError, bridge.ProtocolError) as exc:
-        _cleanup_staged_files(staged_paths)
-        raise TGitlabError("bridge_reconcile_failed", f"Failed fetching reconcile job {rec_job_id}: {exc}", exit_code=EXIT_UNKNOWN_MUTATION) from exc
-
-    _cleanup_staged_files(staged_paths)
-    receipt, exit_code, _ = _parse_receipt_from_payload(payload, rec_job_id, op_id)
-    receipt["resumed"] = True
-    receipt["reconcile_job_id"] = rec_job_id
-    if exit_code == EXIT_OK:
-        store.upsert_operation(
-            op_id,
-            {
-                "status": "completed",
-                "original_could_run": False,
-                "result": receipt,
-                "result_summary": {"ok": receipt.get("ok"), "exit_code": 0},
-            },
-        )
-    else:
-        if could_run and receipt.get("applied") is False:
-            receipt = mask_in_flight_unknown(op_id, cmd, receipt)
-            exit_code = EXIT_UNKNOWN_MUTATION
-        store.upsert_operation(
-            op_id,
-            {
-                "status": "unknown",
-                "original_could_run": could_run,
-                "error_code": (receipt.get("error") or {}).get("code"),
-            },
-        )
-    return receipt, exit_code
+    staged_list = [str(p) for p in staged_paths]
+    store.upsert_operation(op_id, {"reconcile_job_id": rec_job_id, "reconcile_staged_files": staged_list, "original_could_run": could_run})
+    return fetch_pending_reconcile_job(rec_job_id=rec_job_id, op_record={**op_record, "reconcile_staged_files": staged_list, "original_could_run": could_run}, cfg=cfg, store=store, key=key, original_could_run=could_run)

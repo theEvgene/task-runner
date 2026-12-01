@@ -18,31 +18,37 @@
 
 ## Core Workflows
 
-1. **Discover & validate offline (Dell)**:
-   - `python scripts/t-gitlab.py --help` (human guide + embedded workflow rules)
-   - `python scripts/t-gitlab.py --help --json` (derived machine-readable schema for all 20 commands)
-   - `python scripts/t-gitlab.py workflows` (structured JSON examples for review, triage, CI, rebase, and recovery)
-   - `python scripts/t-gitlab.py validate --target-command reply --url <MR_URL> --discussion-id <ID> --body <TEXT>`
-   - Pass `--plan` / `--dry-run` on any command to preview endpoints/actions without mutating GitLab (`close-mr` runs immediately without a mandatory second confirmation).
+1. **Discover, invoke from any cwd, & validate offline (Dell)**:
+   - Bootstrap `$cli` (`<checkout>\scripts\t-gitlab.py`) and `$py` once in PowerShell from any caller working directory:
+     ```powershell
+     $link = Get-Item (Join-Path $env:USERPROFILE '.agents\skills\t-gitlab') -Force -ErrorAction Stop
+     $skillDir = if (@($link.Target)[0]) { [string]@($link.Target)[0] } else { $link.FullName }
+     . (Join-Path $skillDir 'scripts\resolve.ps1')
+     ```
+   - Mapping rule: every logical `t-gitlab <subcommand> ...` command string in `workflows` / `next_actions` executes as `& $py -X utf8 $cli <subcommand> ...` (for example `& $py -X utf8 $cli workflows`, equivalent to `& $py -X utf8 "<checkout>\scripts\t-gitlab.py" workflows`), or directly via `& (Join-Path $skillDir 'scripts\resolve.ps1') <subcommand> ...`.
+   - `& $py -X utf8 $cli --help` (human guide; pass `--help --json` for derived machine schema + constraints)
+   - `& $py -X utf8 $cli workflows` (structured JSON examples + `invocation` mapping)
+   - `& $py -X utf8 $cli validate --target-command reply --url <MR_URL> --discussion-id <ID> --body <TEXT>`
+   - Pass `--plan` / `--dry-run` on GitLab read/write commands only (`overview`..`job-retry`; unsupported on local/reconcile commands `read-chunk`, `validate`, `status`, `resume`, `workflows`, `eval`). `close-mr` runs immediately without a mandatory second confirmation.
 2. **Triage discussions & reply (`discussions -> reply -> resolve`)**:
-   - `t-gitlab discussions --url <MR_URL> --unresolved` (full paginated threads, humans + bots included, system events opt-in via `--include-system`).
-   - `t-gitlab reply --url <MR_URL> --discussion-id <ID> --body-file <PATH> --op-id <OP_ID>` (verifies note presence + author via post-write readback).
-   - `t-gitlab resolve --url <MR_URL> --discussion-id <ID> --resolved` (or `--unresolve`).
+   - `& $py -X utf8 $cli discussions --url <MR_URL> --unresolved` (full paginated threads, humans + bots included, system events opt-in via `--include-system`; oversized previews enforce a byte budget and link `read-chunk`).
+   - `& $py -X utf8 $cli reply --url <MR_URL> --discussion-id <ID> --body-file <PATH> --op-id <OP_ID>` (requires non-empty actor, complete baseline IDs, exact body, and single readback match).
+   - `& $py -X utf8 $cli resolve --url <MR_URL> --discussion-id <ID> --resolved` (or `--unresolve`).
 3. **Create / update / rebase MR (`create-mr`, `set-draft`, `append-image`, `rebase`, `close-mr`)**:
    - `create-mr` verifies pushed `--expected-sha`, defaults `--target-branch` to project `default_branch`, enforces `squash=true` and `remove_source_branch=true`, and reports exact `differences` if an open MR already exists.
-   - `append-image` uploads via `POST /projects/:id/uploads`, re-reads fresh actual description, appends markdown at the end, and verifies via readback.
-   - `rebase` rebases the MR onto the latest commit of its existing target branch (`PUT /merge_requests/:iid/rebase`), preserves source/target branch names, polls async `rebase_in_progress`, verifies target tip ancestry (`merge_base`/`compare`) and observed source head, and detects conflicts/drift without duplicate submissions.
+   - `append-image` uploads via `POST /projects/:id/uploads`, durably persists the upload markdown before updating description, appends markdown at the end, and verifies exact marker via readback.
+   - `rebase` rebases the MR onto the latest commit of its existing target branch (`PUT /merge_requests/:iid/rebase`), preserves source/target branch names, polls async `rebase_in_progress`, verifies target tip ancestry (`merge_base` or non-timed-out `compare`) and observed source head, and detects conflicts/drift without duplicate submissions.
 4. **Strict inline comments & approvals (`diff`, `comment-line`, `approve`)**:
-   - `diff` pins MR head `sha` + `diff_refs` before and after pagination, checks `/versions` (`overflow`, `without_files`, `timeout`, availability, commit SHA) and `collapsed`/`too_large` files, and attaches compact ready-made `inline_positions` inside chunks only when comprehensive/pinned (never offering stale positions or stale actions).
-   - `comment-line` accepts `--position` / `--position-file` (staged automatically over the signed bridge) alongside `--path`/`--new-line`/`--expected-sha`, verifies current MR/`diff_refs`/hunk line (`old_line` forbidden on `+`, exact on context ` `), refuses ambiguity/removal or stale SHAs with both SHAs + `diff` action, and checks readback.
-   - `approve` checks active Lenovo account (`GET /user` + `/approvals`) AND `--expected-sha`; if the MR moved, returns both `expected_sha` and `observed_sha` plus a ready `diff` action in `next_actions`.
+   - `diff` pins MR head `sha` + `diff_refs` before and after pagination, checks `/versions` (`overflow`, `without_files`, `timeout`, availability, commit SHA) and `collapsed`/`too_large` files, and attaches compact ready `inline_positions` inside chunks only when comprehensive/pinned.
+   - `comment-line` accepts `--position` / `--position-file` alongside `--path`/`--new-line`/`--expected-sha`, verifies current MR/`diff_refs`/hunk line (`old_line` forbidden on `+`, exact on context ` `), refuses ambiguity/removal or stale SHAs, and verifies unambiguous single-candidate readback using pre-write note IDs + actor.
+   - `approve` checks active Lenovo account (`GET /user` + `/approvals`) AND `--expected-sha`; if the MR moved, returns both `expected_sha` and `observed_sha` plus a ready `diff` action.
 5. **CI investigation & retry (`overview`, `job-log`, `job-retry`)**:
-   - `overview` returns current-SHA pinned pipeline status, compact `discussions` unresolved resolvable count across all pages (`unknown` + exit `6` on incomplete evidence, zero note bodies), and failed job IDs without fetching logs.
-   - `job-log` fetches trace separately, verifies `job.commit.id` (failing closed if absent or mismatched), strips ANSI escapes, redacts secrets, and writes chunk files.
-   - `job-retry` proves pre-POST that the job is `failed`, not retried, latest attempt for its name, and (when `--url` passed) belongs to the exact requested MR's current pipeline and SHA; verifies returned attempt identity/pipeline/SHA separately from execution outcome and handles ambiguous `resume` conservatively.
-6. **Large outputs & crash reconciliation (`read-chunk`, `status`, `resume`)**:
-   - `diff`, `discussions`, and `job-log` return compact summaries, `completeness`, and chunk handles (`t-gitlab read-chunk --handle <H> --chunk 1`).
-   - On exit `3` or `5` (timeout/interruption), **never resubmit** — run `t-gitlab resume --op-id <OP_ID>` to re-read the same queue job ID or dispatch read-only readback reconciliation on Lenovo without duplicate writes.
+   - `overview` returns current-SHA pinned pipeline status, compact `discussions` unresolved resolvable count across all pages, bounded regular failed job summaries/IDs (with `failed_jobs_chunks` + `read-chunk` when many fail), and separate `failed_triggers` without emitting unsupported `job-log`/`job-retry` actions for trigger bridges or unpinned jobs.
+   - `job-log --url <MR_URL>` ALWAYS pins the job commit against the current MR head SHA (plus `--expected-sha` if also supplied), strips ANSI escapes, redacts secrets, caps `tail_preview` bytes, and writes chunks; `--host <H> --project <P>` without `--url` runs historical/project-only mode (`sha_verified: false` unless `--expected-sha` is passed).
+   - `job-retry` proves pre-POST that the job is `failed`, not retried, latest attempt for its name, and (when `--url` passed) belongs to the exact requested MR's current pipeline and SHA; it persists the baseline before POST and verifies the returned `new_job_id`. Without that identity, recovery remains unknown.
+6. **Large outputs, chunk split protocol, & crash reconciliation (`read-chunk`, `status`, `resume`)**:
+   - Every chunk stored via `write_chunks` bounds serialized `ensure_ascii=True` output (including `read-chunk` envelope overhead) to `<= 16,384` bytes. Oversized discussion notes split into parts retaining `note.id` + `author` plus `body_part`/`body_total_parts` inside `chunked_part`/`chunked_total_parts` slices so callers reconstruct full threads by joining ordered parts.
+   - On exit `3` or `5` (timeout/interruption), **never resubmit** — run `& $py -X utf8 $cli resume --op-id <OP_ID>` to poll an in-flight queue/reconcile job (retaining staged inputs until terminal) or dispatch read-only GitLab readback reconciliation without duplicate writes. (`status --op-id <OP_ID>` returns compact status/identity fields without echoing request bodies.)
 
 ## Exit Codes & Standalone Evals
 
@@ -59,5 +65,5 @@
 Run standalone offline agent evals on demand (not part of CI or `test:affected`):
 
 ```powershell
-python scripts/t-gitlab.py eval --metrics-out <path>/eval-metrics.jsonl --baseline <path>/eval-metrics.jsonl
+& $py -X utf8 $cli eval --metrics-out <path>/eval-metrics.jsonl --baseline <path>/eval-metrics.jsonl
 ```

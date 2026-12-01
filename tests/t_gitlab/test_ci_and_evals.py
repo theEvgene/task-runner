@@ -71,15 +71,15 @@ class FakeCIAPI:
         if path.endswith("/approvals"):
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"approved_by": []}), stderr="")
         if "/discussions?" in path and method == "GET":
-            rows = self.discussions if "page=1" in path else []
+            rows = self.discussions if "&page=1" in path else []
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         if "/pipelines?" in path:
-            rows = [{"id": 55, "sha": self.mr_sha, "status": "failed"}] if self.has_pipeline and "page=1" in path else []
+            rows = [{"id": 55, "sha": self.mr_sha, "status": "failed"}] if self.has_pipeline and "&page=1" in path else []
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         if path.endswith("/pipelines/55"):
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"id": 55, "sha": self.mr_sha, "status": "failed", "web_url": "https://x/p/55"}), stderr="")
         if "/pipelines/55/jobs" in path:
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.jobs if "page=1" in path else []), stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.jobs if "&page=1" in path else []), stderr="")
         if "/trigger_jobs" in path:
             return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 404 Not Found")
         if "/bridges" in path:
@@ -96,10 +96,10 @@ class FakeCIAPI:
         if path.endswith("/jobs/199") and method == "GET":
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(next(j for j in self.jobs if j["id"] == 199)), stderr="")
         if "/versions?" in path:
-            rows = [{"id": 1, "overflow": self.diff_overflow}] if "page=1" in path else []
+            rows = [{"id": 1, "overflow": self.diff_overflow}] if "&page=1" in path else []
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         if "/diffs?" in path:
-            rows = [{"old_path": "a.txt", "new_path": "a.txt", "collapsed": self.diff_overflow, "diff": "@@ -1,1 +1,1 @@\n-a\n+b\n"}] if "page=1" in path else []
+            rows = [{"old_path": "a.txt", "new_path": "a.txt", "collapsed": self.diff_overflow, "diff": "@@ -1,1 +1,1 @@\n-a\n+b\n"}] if "&page=1" in path else []
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         return subprocess.CompletedProcess(argv, 1, stdout="", stderr=f"HTTP 404 {method} {path}")
 

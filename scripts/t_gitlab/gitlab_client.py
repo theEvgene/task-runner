@@ -100,6 +100,26 @@ class GitLabClient:
         except OSError as exc:
             raise TGitlabError("dp_spawn_failed", f"Failed to execute dp: {exc}", exit_code=EXIT_BLOCKED) from exc
 
+    @staticmethod
+    def _split_http_response(raw_stdout: str) -> tuple[dict[str, str], str]:
+        text = raw_stdout or ""
+        headers: dict[str, str] = {}
+        while re.match(r"^HTTP/\d(?:\.\d)?\s+\d{3}\b", text):
+            if "\r\n\r\n" in text:
+                hdr_block, rest = text.split("\r\n\r\n", 1)
+            elif "\n\n" in text:
+                hdr_block, rest = text.split("\n\n", 1)
+            else:
+                break
+            parsed: dict[str, str] = {}
+            for line in hdr_block.splitlines()[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    parsed[k.strip().lower()] = v.strip()
+            headers = parsed
+            text = rest.lstrip()
+        return headers, text
+
     def _exec(
         self,
         host: str,
@@ -109,8 +129,11 @@ class GitLabClient:
         body: dict[str, Any] | None = None,
         form_fields: list[str] | None = None,
         raw_text: bool = False,
+        include_headers: bool = False,
     ) -> Any:
         argv = ["dp", "glab", "api", "--hostname", host, "--method", method.upper()]
+        if include_headers and self._runner is None:
+            argv.append("--include")
         with ExitStack() as cleanup:
             if body is not None:
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as payload:
@@ -169,11 +192,13 @@ class GitLabClient:
 
         if raw_text:
             return proc.stdout or ""
-        text = (proc.stdout or "").strip()
+        headers, body_text = self._split_http_response(proc.stdout or "")
+        text = body_text.strip()
         if not text:
-            return None
+            return (None, headers) if include_headers else None
         try:
-            return json.loads(text)
+            parsed = json.loads(text)
+            return (parsed, headers) if include_headers else parsed
         except json.JSONDecodeError as exc:
             raise TGitlabError(
                 "gitlab_invalid_json",
@@ -183,6 +208,11 @@ class GitLabClient:
 
     def get(self, host: str, path: str) -> Any:
         return self._exec(host, "GET", path)
+
+    def get_page(self, host: str, path: str) -> tuple[Any, dict[str, str]]:
+        if type(self).get_page is GitLabClient.get_page and type(self).get is not GitLabClient.get:
+            return self.get(host, path), {}
+        return self._exec(host, "GET", path, include_headers=True)
 
     def get_text(self, host: str, path: str) -> str:
         return str(self._exec(host, "GET", path, raw_text=True))
@@ -199,6 +229,16 @@ class GitLabClient:
             raise TGitlabError("image_not_found", f"Upload file not found: {path_str}", exit_code=EXIT_INVALID)
         return self._exec(host, "POST", f"/projects/{project_encoded}/uploads", form_fields=[f"file=@{path_str}"])
 
+    @staticmethod
+    def _has_next_page(headers: dict[str, str]) -> bool | None:
+        hdrs = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+        if "x-next-page" in hdrs:
+            nxt = hdrs["x-next-page"].strip()
+            return bool(nxt and nxt != "0")
+        if "link" in hdrs:
+            return bool(re.search(r'rel=["\']?next["\']?', hdrs["link"], re.I))
+        return None
+
     def paginate(
         self,
         host: str,
@@ -207,103 +247,64 @@ class GitLabClient:
         per_page: int = DEFAULT_PER_PAGE,
         max_pages: int = DEFAULT_MAX_PAGES,
     ) -> dict[str, Any]:
-        """Collect all pages explicitly; never assume silence means completeness."""
+        """Collect all pages explicitly; verify exhaustion or header metadata cleanly."""
         separator = "&" if "?" in path else "?"
         items: list[dict[str, Any]] = []
         seen_signatures: set[str] = set()
         pages_fetched = 0
         reasons: list[str] = []
+        had_malformed = False
+
+        def _comp(*, comprehensive: bool, truncated: bool, server_limits_hit: bool) -> dict[str, Any]:
+            return {
+                "comprehensive": comprehensive,
+                "pages_fetched": pages_fetched,
+                "per_page": per_page,
+                "max_pages": max_pages,
+                "truncated": truncated,
+                "server_limits_hit": server_limits_hit,
+                "reasons": reasons,
+            }
 
         for page in range(1, max_pages + 1):
             page_path = f"{path}{separator}per_page={per_page}&page={page}"
             try:
-                payload = self.get(host, page_path)
+                payload, headers = self.get_page(host, page_path)
             except TGitlabError as exc:
                 reasons.append(f"page_{page}_error:{exc.code}")
-                return {
-                    "items": items,
-                    "completeness": {
-                        "comprehensive": False,
-                        "pages_fetched": pages_fetched,
-                        "per_page": per_page,
-                        "max_pages": max_pages,
-                        "truncated": True,
-                        "server_limits_hit": False,
-                        "reasons": reasons,
-                    },
-                }
+                return {"items": items, "completeness": _comp(comprehensive=False, truncated=True, server_limits_hit=False)}
             if not isinstance(payload, list):
                 reasons.append(f"page_{page}_not_list")
-                return {
-                    "items": items,
-                    "completeness": {
-                        "comprehensive": False,
-                        "pages_fetched": pages_fetched,
-                        "per_page": per_page,
-                        "max_pages": max_pages,
-                        "truncated": True,
-                        "server_limits_hit": False,
-                        "reasons": reasons,
-                    },
-                }
+                return {"items": items, "completeness": _comp(comprehensive=False, truncated=True, server_limits_hit=False)}
+
+            valid_rows = [entry for entry in payload if isinstance(entry, dict)]
+            malformed = len(payload) - len(valid_rows)
+            if malformed:
+                had_malformed = True
+                reasons.append(f"page_{page}_malformed_items:{malformed}")
+
             if len(payload) > per_page:
+                items.extend(valid_rows)
+                pages_fetched = page
                 reasons.append(f"page_{page}_oversized")
-                return {
-                    "items": items,
-                    "completeness": {
-                        "comprehensive": False,
-                        "pages_fetched": pages_fetched,
-                        "per_page": per_page,
-                        "max_pages": max_pages,
-                        "truncated": True,
-                        "server_limits_hit": True,
-                        "reasons": reasons,
-                    },
-                }
+                return {"items": items, "completeness": _comp(comprehensive=False, truncated=True, server_limits_hit=True)}
+
             sig = json.dumps(payload, sort_keys=True, separators=(",", ":"))
             if payload and sig in seen_signatures:
                 reasons.append(f"page_{page}_repeated")
-                return {
-                    "items": items,
-                    "completeness": {
-                        "comprehensive": False,
-                        "pages_fetched": pages_fetched,
-                        "per_page": per_page,
-                        "max_pages": max_pages,
-                        "truncated": True,
-                        "server_limits_hit": False,
-                        "reasons": reasons,
-                    },
-                }
+                return {"items": items, "completeness": _comp(comprehensive=False, truncated=True, server_limits_hit=False)}
             seen_signatures.add(sig)
             pages_fetched = page
-            items.extend(entry for entry in payload if isinstance(entry, dict))
-            if len(payload) < per_page:
-                return {
-                    "items": items,
-                    "completeness": {
-                        "comprehensive": True,
-                        "pages_fetched": pages_fetched,
-                        "per_page": per_page,
-                        "max_pages": max_pages,
-                        "truncated": False,
-                        "server_limits_hit": False,
-                        "reasons": [],
-                    },
-                }
+            items.extend(valid_rows)
+
+            has_next = self._has_next_page(headers)
+            if has_next is False:
+                return {"items": items, "completeness": _comp(comprehensive=not had_malformed, truncated=had_malformed, server_limits_hit=False)}
+            if has_next is None and len(payload) == 0:
+                return {"items": items, "completeness": _comp(comprehensive=not had_malformed, truncated=had_malformed, server_limits_hit=False)}
+
         reasons.append(f"max_pages_limit_reached:{max_pages}")
-        return {
-            "items": items,
-            "completeness": {
-                "comprehensive": False,
-                "pages_fetched": pages_fetched,
-                "per_page": per_page,
-                "max_pages": max_pages,
-                "truncated": True,
-                "server_limits_hit": True,
-                "reasons": reasons,
-            },
-        }
+        return {"items": items, "completeness": _comp(comprehensive=False, truncated=True, server_limits_hit=False)}
 
 
 def encode_project(project_path: str) -> str:

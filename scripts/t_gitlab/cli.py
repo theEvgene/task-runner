@@ -16,6 +16,7 @@ from .evals import run_evals
 from .gitlab_client import GitLabClient
 from .logging_jsonl import log_event
 from .models import (
+    EXIT_BLOCKED,
     EXIT_INVALID,
     EXIT_OK,
     EXIT_UNKNOWN,
@@ -24,26 +25,35 @@ from .models import (
     build_next_actions,
     validate_op_id,
 )
-from .spec import COMMAND_SPECS, COMMON_OPTIONS, render_human_help, render_json_help, render_workflows
+from .spec import COMMAND_SPECS, COMMON_OPTIONS, get_command_spec, render_human_help, render_json_help, render_workflows
 from .state import StateStore, generate_op_id
-from .validate import extract_and_validate_params
+from .validate import build_validate_result, extract_and_validate_params
+
+_STATUS_FIELDS = (
+    "op_id",
+    "command",
+    "mode",
+    "status",
+    "exit_code",
+    "target",
+    "job_id",
+    "reconcile_job_id",
+    "error_code",
+    "terminal_outcome",
+    "original_could_run",
+    "created_at",
+    "updated_at",
+    "result_summary",
+    "lan_job_status",
+)
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    """Derive CLI parser options directly from spec.py (single source of truth)."""
-    parser = argparse.ArgumentParser(prog="t-gitlab", add_help=False)
-    parser.add_argument("-h", "--help", action="store_true")
-    parser.add_argument("--json", action="store_true")
+def _dump_json(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
 
-    seen: set[str] = {"-h", "--help", "--json", "--dry-run"}
-    parser.add_argument("--plan", "--dry-run", dest="plan", action="store_true")
-    seen.add("--plan")
 
-    all_opts = [*COMMON_OPTIONS]
-    for cmd_spec in COMMAND_SPECS:
-        all_opts.extend(cmd_spec.get("options") or [])
-
-    for opt in all_opts:
+def _add_spec_options(parser: argparse.ArgumentParser, opt_list: list[dict[str, Any]], seen: set[str]) -> None:
+    for opt in opt_list:
         name = str(opt["name"])
         if name in seen:
             continue
@@ -63,6 +73,29 @@ def _build_parser() -> argparse.ArgumentParser:
                 kwargs["default"] = opt["default"]
         parser.add_argument(name, **kwargs)
 
+
+def _build_parser(command: str | None = None, target_command: str | None = None) -> argparse.ArgumentParser:
+    """Derive CLI parser options directly from spec.py (union or strict per-command)."""
+    parser = argparse.ArgumentParser(prog="t-gitlab", add_help=False, allow_abbrev=False)
+    parser.add_argument("-h", "--help", action="store_true")
+    parser.add_argument("--json", action="store_true")
+
+    seen: set[str] = {"-h", "--help", "--json", "--dry-run", "--plan"}
+    parser.add_argument("--plan", "--dry-run", dest="plan", action="store_true")
+
+    _add_spec_options(parser, COMMON_OPTIONS, seen)
+    if command is None:
+        for cmd_spec in COMMAND_SPECS:
+            _add_spec_options(parser, cmd_spec.get("options") or [], seen)
+    else:
+        cmd_spec = get_command_spec(command)
+        if cmd_spec is not None:
+            _add_spec_options(parser, cmd_spec.get("options") or [], seen)
+            if command == "validate" and target_command:
+                t_spec = get_command_spec(target_command)
+                if t_spec is not None:
+                    _add_spec_options(parser, t_spec.get("options") or [], seen)
+
     parser.add_argument("command", nargs="?")
     return parser
 
@@ -73,13 +106,45 @@ def _raw_argv_sanitized(argv: list[str] | None) -> dict[str, Any]:
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
-        if tok in ("--body", "--title", "--description") and idx + 1 < len(tokens):
+        if tok in ("--body", "--title", "--description", "--alt") and idx + 1 < len(tokens):
             cleaned.extend([tok, "<text>"])
             idx += 2
             continue
         cleaned.append(tok)
         idx += 1
     return {"raw_argv": cleaned}
+
+
+def _emit_cli_parse_error(argv: list[str] | None, started: float, exit_val: int, message: str) -> int:
+    op_id = generate_op_id("cli")
+    log_path: str | None = None
+    if argv and "--log-file" in argv:
+        i = argv.index("--log-file")
+        if i + 1 < len(argv):
+            log_path = argv[i + 1]
+    log_event(
+        op_id=op_id,
+        command=argv[0] if argv and not str(argv[0]).startswith("-") else "cli",
+        mode="auto",
+        status="ok" if exit_val == 0 else "error",
+        exit_code=exit_val,
+        duration_ms=int((time.monotonic() - started) * 1000),
+        error_code="invalid_cli_args" if exit_val != 0 else None,
+        args=_raw_argv_sanitized(argv),
+        log_path=log_path,
+    )
+    print(
+        _dump_json(
+            {
+                "schema": SCHEMA_VERSION,
+                "ok": False,
+                "exit_code": exit_val,
+                "op_id": op_id,
+                "error": {"code": "invalid_cli_args", "message": message},
+            }
+        )
+    )
+    return exit_val
 
 
 def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -> int:
@@ -89,45 +154,28 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
         args = parser.parse_args(argv)
     except SystemExit as exc:
         code = int(exc.code) if isinstance(exc.code, int) else EXIT_INVALID
-        exit_val = EXIT_INVALID if code != 0 else EXIT_OK
-        op_id = generate_op_id("cli")
-        log_path: str | None = None
-        if argv and "--log-file" in argv:
-            i = argv.index("--log-file")
-            if i + 1 < len(argv):
-                log_path = argv[i + 1]
-        log_event(
-            op_id=op_id,
-            command=argv[0] if argv and not str(argv[0]).startswith("-") else "cli",
-            mode="auto",
-            status="ok" if exit_val == 0 else "error",
-            exit_code=exit_val,
-            duration_ms=int((time.monotonic() - started) * 1000),
-            error_code="invalid_cli_args" if exit_val != 0 else None,
-            args=_raw_argv_sanitized(argv),
-            log_path=log_path,
-        )
-        print(
-            json.dumps(
-                {
-                    "schema": SCHEMA_VERSION,
-                    "ok": False,
-                    "exit_code": exit_val,
-                    "op_id": op_id,
-                    "error": {"code": "invalid_cli_args", "message": "Invalid CLI arguments"},
-                }
-            )
-        )
-        return exit_val
+        return _emit_cli_parse_error(argv, started, EXIT_INVALID if code != 0 else EXIT_OK, "Invalid CLI arguments")
 
     if args.help or not args.command:
-        print(json.dumps(render_json_help(args.command), ensure_ascii=True) if args.json else render_human_help(args.command))
-        return EXIT_OK
+        unknown_help = bool(args.command and get_command_spec(args.command) is None)
+        print(_dump_json(render_json_help(args.command)) if args.json else render_human_help(args.command))
+        return EXIT_INVALID if unknown_help else EXIT_OK
 
     command = args.command
-    if command == "workflows":
-        print(json.dumps(render_workflows(), ensure_ascii=True))
-        return EXIT_OK
+    cmd_spec = get_command_spec(command)
+    target_cmd = getattr(args, "target_command", None)
+    if cmd_spec is not None and not (command == "validate" and get_command_spec(target_cmd or "") is None):
+        strict_parser = _build_parser(command=command, target_command=target_cmd)
+        try:
+            args = strict_parser.parse_args(argv)
+        except SystemExit as exc:
+            code = int(exc.code) if isinstance(exc.code, int) else EXIT_INVALID
+            return _emit_cli_parse_error(
+                argv,
+                started,
+                EXIT_INVALID if code != 0 else EXIT_OK,
+                f"Invalid or unsupported CLI options for command '{command}'",
+            )
 
     store = StateStore(args.state_dir)
     mode = resolve_mode(args)
@@ -148,7 +196,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
             args=_raw_argv_sanitized(argv),
             log_path=args.log_file,
         )
-        print(json.dumps({"schema": SCHEMA_VERSION, "op_id": op_id, "command": command, **op_err.to_dict()}, ensure_ascii=True))
+        print(_dump_json({"schema": SCHEMA_VERSION, "op_id": op_id, "command": command, **op_err.to_dict()}))
         return op_err.exit_code
 
     active_client = client or GitLabClient()
@@ -156,95 +204,112 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
     exit_code = EXIT_OK
     error_code: str | None = None
     job_id_logged: str | None = None
-    target_logged: str | None = args.url or args.project
+    target_logged: str | None = getattr(args, "url", None) or getattr(args, "project", None)
     logged_args: dict[str, Any] = _raw_argv_sanitized(argv)
 
     try:
-        params = extract_and_validate_params(command, args)
-        logged_args = dict(params)
-        target_logged = params.get("url") or params.get("project") or target_logged
-
-        if command == "validate":
-            result_payload = {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "command": "validate",
-                **params,
-                "next_actions": build_next_actions(
-                    [
-                        {
-                            "kind": params["target_command"],
-                            "command": f"t-gitlab {params['target_command']} ...",
-                            "reason": "Validated inputs",
-                            "args": params["validated_params"],
-                        }
-                    ]
-                ),
-            }
-        elif command == "eval":
-            result_payload, exit_code = run_evals(baseline_path=params.get("baseline"), metrics_out=params.get("metrics_out"))
-        elif command == "status":
-            rec = store.get_operation(params["op_id"])
-            if rec is None:
-                raise TGitlabError("op_not_found", f"No saved operation for --op-id {params['op_id']}", exit_code=EXIT_INVALID)
-            result_payload = {
-                "schema": SCHEMA_VERSION,
-                "ok": rec.get("status") == "completed",
-                "command": "status",
-                "operation": {k: v for k, v in rec.items() if k != "result"},
-                "next_actions": build_next_actions(
-                    [
-                        {
-                            "kind": "resume",
-                            "command": f"t-gitlab resume --op-id {params['op_id']}",
-                            "reason": "Reconcile operation",
-                            "args": {"op_id": params["op_id"]},
-                        }
-                    ]
-                    if rec.get("status") != "completed"
-                    else []
-                ),
-            }
-            exit_code = EXIT_OK if rec.get("status") == "completed" else EXIT_UNKNOWN
-        elif command == "resume":
-            result_payload, exit_code, job_id_logged = execute_resume(
-                op_id=params["op_id"],
-                args=args,
-                store=store,
-                active_client=active_client,
-                client_override=client,
-                mode=mode,
+        if cmd_spec is None:
+            raise TGitlabError("unknown_command", f"Unknown command: {command}", exit_code=EXIT_INVALID)
+        if args.plan and not cmd_spec.get("supports_plan"):
+            raise TGitlabError(
+                "plan_unsupported",
+                f"--plan/--dry-run is not supported for '{command}'; use it only on GitLab read/write commands",
+                exit_code=EXIT_INVALID,
             )
-        elif command == "read-chunk":
-            shared_dell = resolve_shared_dell_dir(args)
-            chunk_dir = args.chunk_dir or (str(Path(shared_dell) / "t-gitlab-chunks") if shared_dell else None)
-            try:
-                result_payload, exit_code = read_chunk_cmd(handle=params["handle"], chunk=params["chunk"], chunk_dir=chunk_dir)
-            except TGitlabError as chunk_err:
-                if mode == "bridge" and chunk_err.code == "chunk_handle_not_found":
-                    result_payload, exit_code = execute_via_bridge(
-                        command="read-chunk", params=params, cfg=bridge_cfg_from_args(args), store=store, op_id=op_id
-                    )
-                else:
-                    raise
-        elif args.plan:
-            if command in ("overview", "diff", "discussions", "job-log"):
+        if command == "workflows":
+            result_payload = render_workflows()
+            exit_code = EXIT_OK
+        else:
+            params = extract_and_validate_params(command, args)
+            logged_args = dict(params)
+            target_logged = params.get("url") or params.get("project") or target_logged
+
+            if command == "validate":
+                compact_vp, next_act = build_validate_result(
+                    params["target_command"], params["validated_params"], args, store.dir
+                )
+                params = {"target_command": params["target_command"], "validated_params": compact_vp}
+                logged_args = dict(params)
                 result_payload = {
-                    "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,
-                    "op_id": op_id, "mode": mode, "validated_params": params, "next_actions": [],
+                    "schema": SCHEMA_VERSION,
+                    "ok": True,
+                    "command": "validate",
+                    **params,
+                    "next_actions": build_next_actions([next_act]),
                 }
-                exit_code = EXIT_OK
+            elif command == "eval":
+                result_payload, exit_code = run_evals(baseline_path=params.get("baseline"), metrics_out=params.get("metrics_out"))
+            elif command == "status":
+                rec = store.get_operation(params["op_id"])
+                if rec is None:
+                    raise TGitlabError("op_not_found", f"No saved operation for --op-id {params['op_id']}", exit_code=EXIT_INVALID)
+                compact_op = {k: rec[k] for k in _STATUS_FIELDS if k in rec}
+                st = rec.get("status")
+                term = rec.get("terminal_outcome")
+                is_refused = (st == "blocked") or (st == "failed" and term in ("refused", "blocked"))
+                result_payload = {
+                    "schema": SCHEMA_VERSION,
+                    "ok": st == "completed",
+                    "command": "status",
+                    "operation": compact_op,
+                    "next_actions": build_next_actions(
+                        []
+                        if (st == "completed" or is_refused)
+                        else [
+                            {
+                                "kind": "resume",
+                                "command": f"t-gitlab resume --op-id {params['op_id']}",
+                                "reason": "Reconcile operation",
+                                "args": {"op_id": params["op_id"]},
+                            }
+                        ]
+                    ),
+                }
+                if st == "completed":
+                    exit_code = EXIT_OK
+                elif is_refused:
+                    exit_code = int(rec.get("exit_code") or (rec.get("result_summary") or {}).get("exit_code") or EXIT_BLOCKED)
+                else:
+                    exit_code = EXIT_UNKNOWN
+            elif command == "resume":
+                result_payload, exit_code, job_id_logged = execute_resume(
+                    op_id=params["op_id"],
+                    args=args,
+                    store=store,
+                    active_client=active_client,
+                    client_override=client,
+                    mode=mode,
+                )
+            elif command == "read-chunk":
+                shared_dell = resolve_shared_dell_dir(args)
+                chunk_dir = args.chunk_dir or (str(Path(shared_dell) / "t-gitlab-chunks") if shared_dell else None)
+                try:
+                    result_payload, exit_code = read_chunk_cmd(handle=params["handle"], chunk=params["chunk"], chunk_dir=chunk_dir)
+                except TGitlabError as chunk_err:
+                    if mode == "bridge" and chunk_err.code == "chunk_handle_not_found":
+                        result_payload, exit_code = execute_via_bridge(
+                            command="read-chunk", params=params, cfg=bridge_cfg_from_args(args), store=store, op_id=op_id
+                        )
+                    else:
+                        raise
+            elif args.plan:
+                if command in ("overview", "diff", "discussions", "job-log"):
+                    result_payload = {
+                        "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,
+                        "op_id": op_id, "mode": mode, "validated_params": params, "next_actions": [],
+                    }
+                    exit_code = EXIT_OK
+                else:
+                    result_payload, exit_code = execute_local(command, params, active_client, args, store, op_id, mode)
+                    result_payload["op_id"] = op_id
+            elif mode == "bridge" and client is None:
+                result_payload, exit_code = execute_via_bridge(
+                    command=command, params=params, cfg=bridge_cfg_from_args(args), store=store, op_id=op_id
+                )
+                job_id_logged = result_payload.get("job_id")
             else:
                 result_payload, exit_code = execute_local(command, params, active_client, args, store, op_id, mode)
                 result_payload["op_id"] = op_id
-        elif mode == "bridge" and client is None:
-            result_payload, exit_code = execute_via_bridge(
-                command=command, params=params, cfg=bridge_cfg_from_args(args), store=store, op_id=op_id
-            )
-            job_id_logged = result_payload.get("job_id")
-        else:
-            result_payload, exit_code = execute_local(command, params, active_client, args, store, op_id, mode)
-            result_payload["op_id"] = op_id
 
     except TGitlabError as exc:
         error_code = exc.code
@@ -262,7 +327,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
         if exc.code not in skip_codes and command not in ("status", "resume", "validate", "eval", "read-chunk", "workflows"):
             try:
                 def _on_error(cur: dict[str, Any] | None) -> dict[str, Any] | None:
-                    if cur and cur.get("status") in ("completed", "failed"):
+                    if cur and cur.get("status") in ("completed", "failed", "blocked"):
                         return None
                     if exit_code in (EXIT_UNKNOWN_MUTATION, EXIT_UNKNOWN):
                         base = dict(cur or {"command": command, "mode": mode})
@@ -270,7 +335,14 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                         base["error_code"] = exc.code
                         return base
                     if cur is not None and cur.get("status") == "in_progress":
-                        return {**cur, "status": "blocked", "error_code": exc.code}
+                        return {
+                            **cur,
+                            "status": "blocked",
+                            "error_code": exc.code,
+                            "exit_code": exit_code,
+                            "terminal_outcome": "blocked",
+                            "result": result_payload,
+                        }
                     return None
 
                 store.transition(op_id, _on_error)
@@ -291,5 +363,5 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
         args=logged_args,
         log_path=args.log_file,
     )
-    print(json.dumps(result_payload, ensure_ascii=True))
+    print(_dump_json(result_payload))
     return exit_code

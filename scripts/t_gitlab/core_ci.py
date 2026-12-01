@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from . import SCHEMA_VERSION
-from .chunks import write_chunks
+from .chunks import _encoded_str_len, write_chunks
 from .ci_retry import prewrite_snapshot_job_retry, reconcile_job_retry, retry_job
 from .core_read import summarize_discussion_threads
 from .gitlab_client import GitLabClient, encode_project
@@ -27,6 +27,9 @@ from .models import (
 )
 
 LOG_TAIL_LINES = 40
+LOG_TAIL_BYTES = 16000
+FAILED_JOB_PREVIEW_LIMIT = 25
+FAILED_ID_PREVIEW_LIMIT = 50
 
 
 def _newest_jobs(jobs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -60,7 +63,43 @@ def _merge_completeness(target: dict[str, Any], part: dict[str, Any], prefix: st
         target["reasons"].append(f"{prefix}:{r}")
 
 
-def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any], int]:
+def _bound_log_tail(lines: list[str], *, max_lines: int = LOG_TAIL_LINES, max_bytes: int = LOG_TAIL_BYTES) -> tuple[str, bool]:
+    tail = lines[-max_lines:]
+    truncated = len(tail) < len(lines)
+    if not tail:
+        return "", truncated
+    kept: list[str] = []
+    for line in reversed(tail):
+        candidate = "\n".join([line, *kept])
+        if _encoded_str_len(candidate) <= max_bytes:
+            kept.insert(0, line)
+            continue
+        truncated = True
+        if not kept:
+            marker = "... [truncated] "
+            budget = max(64, max_bytes - len(marker) - 16)
+            lo, hi = 0, len(line)
+            best = ""
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                piece = line[len(line) - mid :] if mid > 0 else ""
+                if _encoded_str_len(marker + piece) <= max_bytes:
+                    best = marker + piece
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            kept.insert(0, best or marker[:budget])
+        break
+    return "\n".join(kept), truncated
+
+
+def read_overview(
+    client: GitLabClient,
+    *,
+    mr_url: str,
+    chunk_dir: str | Path | None = None,
+    handle_prefix: str | None = None,
+) -> tuple[dict[str, Any], int]:
     """Return compact MR summary, approvals, pinned CI pipeline, and unresolved thread count (no bodies)."""
     ident = parse_mr_url(mr_url)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
@@ -97,6 +136,8 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
     latest_pipe = max(pipelines, key=lambda p: int(p["id"])) if pipelines else None
 
     failed_jobs: list[dict[str, Any]] = []
+    failed_triggers: list[dict[str, Any]] = []
+    failed_jobs_chunks: dict[str, Any] | None = None
     pipeline_summary: dict[str, Any] | None = None
     next_candidates: list[dict[str, Any]] = []
 
@@ -112,14 +153,22 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
     else:
         pid = int(latest_pipe["id"])
         pdetail = client.get(host, f"/projects/{proj}/pipelines/{pid}")
-        if isinstance(pdetail, dict) and pdetail.get("sha") and str(pdetail["sha"]).lower() != sha:
+        pdetail_ok = (
+            isinstance(pdetail, dict)
+            and type(pdetail.get("id")) is int
+            and int(pdetail["id"]) == pid
+            and bool(pdetail.get("sha"))
+            and str(pdetail["sha"]).lower() == sha
+        )
+        if not pdetail_ok:
             completeness["comprehensive"] = False
             completeness["pinned"] = False
-            completeness["reasons"].append("pipeline:sha_mismatch")
+            completeness["reasons"].append("pipeline:identity_or_sha_unverified")
 
         jobs_paged = client.paginate(host, f"/projects/{proj}/pipelines/{pid}/jobs?include_retried=true")
         _merge_completeness(completeness, jobs_paged["completeness"], "jobs")
         newest = _newest_jobs(jobs_paged["items"])
+        missing_sha_jobs = 0
         for job in newest.values():
             j_sha = str(((job.get("commit") or {}).get("id")) or "").lower() if isinstance(job.get("commit"), dict) else ""
             if j_sha and j_sha != sha:
@@ -127,6 +176,13 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
                 completeness["pinned"] = False
                 completeness["reasons"].append(f"job_{job.get('id')}:sha_mismatch")
                 continue
+            sha_verified = bool(j_sha and j_sha == sha)
+            if not sha_verified:
+                completeness["comprehensive"] = False
+                completeness["pinned"] = False
+                missing_sha_jobs += 1
+                if missing_sha_jobs <= 10:
+                    completeness["reasons"].append(f"job_{job.get('id')}:sha_missing")
             if str(job.get("status") or "").lower() == "failed":
                 failed_jobs.append(
                     {
@@ -135,10 +191,14 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
                         "stage": job.get("stage"),
                         "allow_failure": bool(job.get("allow_failure", False)),
                         "status": job.get("status"),
+                        "sha_verified": sha_verified,
                         "web_url": job.get("web_url"),
                         "pipeline_id": pid,
                     }
                 )
+        if missing_sha_jobs > 10:
+            completeness["reasons"].append(f"jobs_missing_sha_total:{missing_sha_jobs}")
+
         triggers: list[dict[str, Any]] = []
         trig_paged = client.paginate(host, f"/projects/{proj}/pipelines/{pid}/trigger_jobs")
         trig_reasons = trig_paged["completeness"].get("reasons") or []
@@ -155,7 +215,7 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
 
         for trig in _newest_jobs(triggers).values():
             if str(trig.get("status") or "").lower() == "failed":
-                failed_jobs.append(
+                failed_triggers.append(
                     {
                         "id": trig.get("id"),
                         "name": trig.get("name"),
@@ -168,6 +228,8 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
                     }
                 )
 
+        all_failed_job_ids = [j["id"] for j in failed_jobs if type(j.get("id")) is int]
+        all_failed_trig_ids = [t["id"] for t in failed_triggers if type(t.get("id")) is int]
         pipeline_summary = {
             "id": pid,
             "sha": sha,
@@ -175,9 +237,29 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
             "web_url": (pdetail or latest_pipe).get("web_url"),
             "total_latest_jobs": len(newest),
             "trigger_jobs_count": len(triggers),
-            "failed_job_ids": [j["id"] for j in failed_jobs if type(j.get("id")) is int],
+            "total_failed_jobs": len(failed_jobs),
+            "failed_job_ids": all_failed_job_ids[:FAILED_ID_PREVIEW_LIMIT],
+            "failed_job_ids_truncated": len(all_failed_job_ids) > FAILED_ID_PREVIEW_LIMIT,
+            "failed_triggers_count": len(failed_triggers),
+            "failed_trigger_ids": all_failed_trig_ids[:FAILED_ID_PREVIEW_LIMIT],
         }
-        first_fail = next((j for j in failed_jobs if type(j.get("id")) is int), None)
+        if len(failed_jobs) > FAILED_JOB_PREVIEW_LIMIT or len(failed_triggers) > FAILED_JOB_PREVIEW_LIMIT:
+            failed_jobs_chunks = write_chunks(
+                kind="overview-failed-jobs",
+                payload=[*failed_jobs, *failed_triggers],
+                chunk_dir=chunk_dir,
+                handle=f"ovjobs-{handle_prefix}" if handle_prefix else None,
+                metadata={"mr_url": canonical, "pipeline_id": pid, "sha": sha},
+            )
+            next_candidates.append(
+                {
+                    "kind": "read_chunk",
+                    "command": f"t-gitlab read-chunk --handle {failed_jobs_chunks['handle']} --chunk 1",
+                    "reason": "Read complete failed job and trigger records chunk by chunk",
+                    "args": {"handle": failed_jobs_chunks["handle"], "chunk": 1},
+                }
+            )
+        first_fail = next((j for j in failed_jobs if type(j.get("id")) is int and j.get("sha_verified") is True), None)
         if first_fail is not None and completeness["pinned"]:
             fid = int(first_fail["id"])
             next_candidates.append(
@@ -243,10 +325,16 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
         },
         "discussions": disc_summary,
         "pipeline": pipeline_summary,
-        "failed_jobs": failed_jobs,
+        "failed_jobs": failed_jobs[:FAILED_JOB_PREVIEW_LIMIT],
+        "failed_jobs_truncated": len(failed_jobs) > FAILED_JOB_PREVIEW_LIMIT,
         "completeness": completeness,
         "next_actions": build_next_actions(next_candidates),
     }
+    if failed_triggers:
+        payload["failed_triggers"] = failed_triggers[:FAILED_JOB_PREVIEW_LIMIT]
+        payload["failed_triggers_truncated"] = len(failed_triggers) > FAILED_JOB_PREVIEW_LIMIT
+    if failed_jobs_chunks is not None:
+        payload["failed_jobs_chunks"] = failed_jobs_chunks
     if not completeness["comprehensive"]:
         payload["error"] = {
             "code": "incomplete_overview",
@@ -273,12 +361,22 @@ def read_job_log(
     pinned_sha = validate_sha(expected_sha) if expected_sha else None
     canonical_mr: str | None = None
     if mr_url:
+        if host or project:
+            raise TGitlabError("conflicting_scope_options", "Pass either --url or --host/--project, not both", exit_code=EXIT_INVALID)
         ident = parse_mr_url(mr_url)
         resolved_host, proj_enc, canonical_mr = ident["host"], ident["project_encoded"], ident["url"]
-        if not pinned_sha:
-            mr = client.get(resolved_host, f"/projects/{proj_enc}/merge_requests/{ident['iid']}")
-            if isinstance(mr, dict) and mr.get("sha"):
-                pinned_sha = str(mr["sha"]).lower()
+        mr = client.get(resolved_host, f"/projects/{proj_enc}/merge_requests/{ident['iid']}")
+        mr_sha = str((mr or {}).get("sha") or "").lower() if isinstance(mr, dict) else ""
+        if not mr_sha:
+            raise TGitlabError("mr_unavailable", f"MR !{ident['iid']} head SHA unavailable", exit_code=EXIT_BLOCKED)
+        if pinned_sha and mr_sha != pinned_sha:
+            raise TGitlabError(
+                "job_sha_mismatch",
+                f"MR !{ident['iid']} head SHA is {mr_sha}, expected {pinned_sha}",
+                exit_code=EXIT_BLOCKED,
+                details={"expected_sha": pinned_sha, "observed_sha": mr_sha, "job_id": clean_jid},
+            )
+        pinned_sha = mr_sha
     else:
         if not host or not project:
             raise TGitlabError("missing_project_scope", "Pass --url or both --host and --project for job-log", exit_code=EXIT_INVALID)
@@ -311,7 +409,7 @@ def read_job_log(
     raw_trace = client.get_text(resolved_host, f"/projects/{proj_enc}/jobs/{clean_jid}/trace")
     cleaned = redact_secrets(strip_ansi(raw_trace))
     lines = cleaned.splitlines()
-    tail_preview = "\n".join(lines[-LOG_TAIL_LINES:])
+    tail_preview, tail_truncated = _bound_log_tail(lines)
 
     chunks_info = write_chunks(
         kind="job-log",
@@ -344,8 +442,23 @@ def read_job_log(
         "schema": SCHEMA_VERSION,
         "ok": True,
         "command": "job-log",
-        "job": {"id": clean_jid, "name": job.get("name"), "stage": job.get("stage"), "status": job.get("status"), "sha": observed_sha or None, "web_url": job.get("web_url")},
-        "summary": {"line_count": len(lines), "byte_count": len(cleaned.encode("utf-8")), "ansi_stripped": True, "secrets_redacted": True},
+        "scope": "mr" if canonical_mr else "project",
+        "job": {
+            "id": clean_jid,
+            "name": job.get("name"),
+            "stage": job.get("stage"),
+            "status": job.get("status"),
+            "sha": observed_sha or None,
+            "sha_verified": bool(pinned_sha and observed_sha == pinned_sha),
+            "web_url": job.get("web_url"),
+        },
+        "summary": {
+            "line_count": len(lines),
+            "byte_count": len(cleaned.encode("utf-8")),
+            "tail_truncated": tail_truncated,
+            "ansi_stripped": True,
+            "secrets_redacted": True,
+        },
         "tail_preview": tail_preview,
         "completeness": {"comprehensive": True, "truncated": False, "server_limits_hit": False, "reasons": []},
         "chunks": chunks_info,

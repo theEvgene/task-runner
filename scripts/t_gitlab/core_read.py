@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
 from typing import Any
 
 from . import SCHEMA_VERSION
-from .chunks import read_chunk as _read_chunk, write_chunks
+from .chunks import _json_size, read_chunk as _read_chunk, write_chunks
 from .diff_parser import build_inline_positions, summarize_diff_item
 from .gitlab_client import GitLabClient
 from .models import (
@@ -21,7 +23,9 @@ from .models import (
 )
 
 DISCUSSION_PREVIEW_LIMIT = 5
+DISCUSSION_PREVIEW_BYTE_BUDGET = 24000
 DIFF_PREVIEW_LIMIT = 15
+DIFF_COLLAPSED_PREVIEW_LIMIT = 50
 _VERSION_LIMIT_STATES = frozenset({"overflow", "without_files", "timeout"})
 
 
@@ -50,6 +54,59 @@ def _note_summary(note: dict[str, Any]) -> dict[str, Any]:
 
 def _is_discussion_unresolved(notes: list[dict[str, Any]]) -> bool:
     return any(bool(n.get("resolvable")) and n.get("resolved") is False for n in notes)
+
+
+def _is_discussion_resolved(notes: list[dict[str, Any]]) -> bool:
+    resolvable = [n for n in notes if bool(n.get("resolvable"))]
+    return bool(resolvable) and all(n.get("resolved") is True for n in resolvable)
+
+
+def _fit_truncated_note(note: dict[str, Any], max_total_bytes: int, prefix: list[dict[str, Any]], shell: dict[str, Any]) -> dict[str, Any] | None:
+    body = str(note.get("body") or "")
+    suffix = "... [truncated]"
+    hi = len(body)
+    lo = 0
+    best: dict[str, Any] | None = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = {**note, "body": f"{body[:mid]}{suffix}", "body_truncated": True}
+        trial = [*prefix, {**shell, "notes": [*shell["notes"], cand]}]
+        if _json_size(trial) <= max_total_bytes:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _bound_discussion_preview(discussions: list[dict[str, Any]], budget: int = DISCUSSION_PREVIEW_BYTE_BUDGET) -> tuple[list[dict[str, Any]], int, bool]:
+    preview: list[dict[str, Any]] = []
+    included_notes = 0
+    truncated = len(discussions) > DISCUSSION_PREVIEW_LIMIT
+    for disc in discussions[:DISCUSSION_PREVIEW_LIMIT]:
+        shell: dict[str, Any] = {**disc, "notes": []}
+        if _json_size([*preview, shell]) > budget:
+            truncated = True
+            break
+        for note in disc.get("notes") or []:
+            cand_thread = {**shell, "notes": [*shell["notes"], note]}
+            if _json_size([*preview, cand_thread]) <= budget:
+                shell["notes"].append(note)
+                included_notes += 1
+            else:
+                truncated = True
+                clipped = _fit_truncated_note(note, budget, preview, shell)
+                if clipped is not None:
+                    shell["notes"].append(clipped)
+                    included_notes += 1
+                break
+        if shell["notes"]:
+            preview.append(shell)
+        if len(shell["notes"]) < len(disc.get("notes") or []):
+            truncated = True
+            break
+    total_notes = sum(d["note_count"] for d in discussions)
+    return preview, max(0, total_notes - included_notes), truncated
 
 
 def summarize_discussion_threads(
@@ -144,6 +201,7 @@ def read_discussions(
 
     formatted: list[dict[str, Any]] = []
     unresolved_count = 0
+    resolved_ids: set[str] = set()
     for disc in raw_discussions:
         notes_raw = [n for n in (disc.get("notes") or []) if isinstance(n, dict)]
         filtered_notes = notes_raw if include_system else [n for n in notes_raw if not bool(n.get("system", False))]
@@ -152,6 +210,8 @@ def read_discussions(
         is_unresolved = _is_discussion_unresolved(filtered_notes)
         if is_unresolved:
             unresolved_count += 1
+        elif _is_discussion_resolved(filtered_notes):
+            resolved_ids.add(str(disc.get("id") or ""))
         if unresolved_only and not is_unresolved:
             continue
         notes = [_note_summary(n) for n in filtered_notes]
@@ -167,17 +227,21 @@ def read_discussions(
         metadata={"mr_url": canonical, "unresolved_only": unresolved_only, "include_system": include_system},
     )
 
+    preview, omitted_notes_count, preview_truncated = _bound_discussion_preview(formatted)
     first_unresolved = next((d["id"] for d in formatted if d["unresolved"] and d["id"]), None)
-    first_any = next((d["id"] for d in formatted if d["id"]), None)
-    target_disc_id = first_unresolved or first_any
+    first_open = next((d["id"] for d in formatted if d["id"] and d["id"] not in resolved_ids), None)
+    first_resolved = next((d["id"] for d in formatted if d["id"] and d["id"] in resolved_ids), None)
+    reply_disc_id = first_unresolved or first_open
 
     next_candidates: list[dict[str, Any]] = []
-    if chunks_info["total_chunks"] > 1 or len(formatted) > DISCUSSION_PREVIEW_LIMIT:
+    if chunks_info["total_chunks"] > 1 or len(formatted) > len(preview) or preview_truncated:
         next_candidates.append({"kind": "read_chunk", "command": f"t-gitlab read-chunk --handle {chunks_info['handle']} --chunk 1", "reason": "Read full paginated discussions chunk by chunk", "args": {"handle": chunks_info["handle"], "chunk": 1}})
-    if target_disc_id:
-        next_candidates.append({"kind": "reply", "command": f"t-gitlab reply --url {canonical} --discussion-id {target_disc_id} --body <reply>", "reason": "Reply to open discussion thread", "args": {"url": canonical, "discussion_id": target_disc_id}})
+    if reply_disc_id:
+        next_candidates.append({"kind": "reply", "command": f"t-gitlab reply --url {canonical} --discussion-id {reply_disc_id} --body <reply>", "reason": "Reply to open discussion thread", "args": {"url": canonical, "discussion_id": reply_disc_id}})
     if first_unresolved:
         next_candidates.append({"kind": "resolve", "command": f"t-gitlab resolve --url {canonical} --discussion-id {first_unresolved} --resolved", "reason": "Resolve an unresolved discussion", "args": {"url": canonical, "discussion_id": first_unresolved, "resolved": True}})
+    elif not reply_disc_id and first_resolved:
+        next_candidates.append({"kind": "resolve", "command": f"t-gitlab resolve --url {canonical} --discussion-id {first_resolved} --unresolve", "reason": "Reopen resolved discussion thread before replying", "args": {"url": canonical, "discussion_id": first_resolved, "resolved": False}})
 
     exit_code = EXIT_OK if completeness["comprehensive"] else EXIT_INCOMPLETE
     payload: dict[str, Any] = {
@@ -189,12 +253,14 @@ def read_discussions(
             "total_discussions": len(formatted),
             "unresolved_discussions": unresolved_count,
             "total_notes": sum(d["note_count"] for d in formatted),
-            "preview_count": min(len(formatted), DISCUSSION_PREVIEW_LIMIT),
-            "omitted_from_preview": max(0, len(formatted) - DISCUSSION_PREVIEW_LIMIT),
+            "preview_count": len(preview),
+            "omitted_from_preview": max(0, len(formatted) - len(preview)),
+            "omitted_notes_count": omitted_notes_count,
+            "preview_truncated": preview_truncated,
             "unresolved_only": unresolved_only,
             "include_system": include_system,
         },
-        "discussions": formatted[:DISCUSSION_PREVIEW_LIMIT],
+        "discussions": preview,
         "completeness": completeness,
         "chunks": chunks_info,
         "next_actions": build_next_actions(next_candidates),
@@ -298,7 +364,9 @@ def read_diff(
         completeness["comprehensive"] = False
         completeness["server_limits_hit"] = True
         completeness["reasons"].append("gitlab_diff_collapsed_or_too_large_files")
-    completeness["collapsed_files"] = collapsed_files
+    completeness["collapsed_files"] = collapsed_files[:DIFF_COLLAPSED_PREVIEW_LIMIT]
+    completeness["collapsed_files_count"] = len(collapsed_files)
+    completeness["collapsed_files_truncated"] = len(collapsed_files) > DIFF_COLLAPSED_PREVIEW_LIMIT
 
     can_emit_positions = bool(completeness["comprehensive"] and completeness["pinned"])
     items: list[dict[str, Any]] = []
@@ -332,7 +400,16 @@ def read_diff(
         next_candidates.append({"kind": "read_chunk", "command": f"t-gitlab read-chunk --handle {chunks_info['handle']} --chunk 1", "reason": "Read full unidiff hunks and ready inline_positions chunk by chunk", "args": {"handle": chunks_info["handle"], "chunk": 1}})
     if can_emit_positions:
         if first_position is not None:
-            next_candidates.append({"kind": "comment_line", "command": f"t-gitlab comment-line --url {canonical} --position-file <pos.json> --body <comment>", "reason": "Publish inline comment using ready position from diff chunk inline_positions", "args": {"url": canonical, "position": first_position}})
+            pos_arg = json.dumps(first_position, ensure_ascii=True, separators=(",", ":"))
+            pos_b64 = base64.urlsafe_b64encode(pos_arg.encode("utf-8")).decode("ascii")
+            next_candidates.append(
+                {
+                    "kind": "comment_line",
+                    "command": f"t-gitlab comment-line --url {canonical} --position-b64 {pos_b64} --body <comment>",
+                    "reason": "Publish inline comment using ready position",
+                    "args": {"url": canonical, "position_b64": pos_b64, "position": first_position},
+                }
+            )
         next_candidates.append({"kind": "approve", "command": f"t-gitlab approve --url {canonical} --expected-sha {sha}", "reason": "Approve MR at this reviewed head SHA", "args": {"url": canonical, "expected_sha": sha}})
 
     exit_code = EXIT_OK if completeness["comprehensive"] else EXIT_INCOMPLETE

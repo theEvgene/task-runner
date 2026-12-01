@@ -247,6 +247,11 @@ class FixesAndBridgeTests(unittest.TestCase):
         self.assertEqual(line_map[12]["kind"], "added")
         self.assertEqual(_strip_draft_prefix("[Draft] (WIP) Fix bug"), "Fix bug")
 
+        stored_position = {
+            "position_type": "text", "old_path": "src/api.py", "new_path": "./src/api.py",
+            "new_line": 6, "base_sha": SHA_B, "start_sha": SHA_B, "head_sha": SHA_A,
+        }
+
         class _FakeClient:
             def __init__(self) -> None:
                 self.mr = {
@@ -262,9 +267,11 @@ class FixesAndBridgeTests(unittest.TestCase):
                 if path.endswith("/merge_requests/15"):
                     return self.mr
                 if "/diffs?" in path:
-                    return [{"new_path": "src/api.py", "old_path": "src/api.py"}] if "page=1" in path else []
+                    return [{"new_path": "src/api.py", "old_path": "src/api.py"}] if "&page=1" in path else []
+                if path.endswith("/user"):
+                    return {"username": "dev"}
                 if path.endswith("/discussions"):
-                    return [{"id": "d-pos", "notes": [{"id": 9, "body": "inline note", "position": {"new_path": "src/api.py", "new_line": 6, "head_sha": SHA_A}}]}]
+                    return [{"id": "d-pos", "notes": [{"id": 9, "body": "inline note", "author": {"username": "dev"}, "position": {**stored_position, "new_path": "src/api.py"}}]}]
                 return []
 
             def paginate(self, host: str, path: str, **kwargs: Any) -> dict[str, Any]:
@@ -275,11 +282,11 @@ class FixesAndBridgeTests(unittest.TestCase):
         self.assertEqual(c_mix, 5)
         self.assertFalse(out_mix["applied"])
 
-        out_img, c_img = reconcile_mutation_readback(fc, {"command": "append-image", "params": {"url": MR_URL}, "pre_write": {"pre_description": "body"}})
+        out_img, c_img = reconcile_mutation_readback(fc, {"command": "append-image", "params": {"url": MR_URL}, "pre_write": {"pre_description": "body", "uploaded_markdown": "![a](/uploads/1/a.png)", "upload_url": "/uploads/1/a.png"}})
         self.assertEqual(c_img, 0)
         self.assertEqual(out_img["upload_url"], "/uploads/1/a.png")
 
-        out_cl, c_cl = reconcile_mutation_readback(fc, {"command": "comment-line", "params": {"url": MR_URL, "path": "./src/api.py", "new_line": 6, "expected_sha": SHA_A, "body": "inline note"}})
+        out_cl, c_cl = reconcile_mutation_readback(fc, {"command": "comment-line", "params": {"url": MR_URL, "path": "./src/api.py", "new_line": 6, "expected_sha": SHA_A, "body": "inline note"}, "pre_write": {"baseline_complete": True, "actor": "dev", "head_sha": SHA_A, "position": stored_position, "existing_note_ids": []}})
         self.assertEqual(c_cl, 0)
         self.assertEqual(out_cl["discussion_id"], "d-pos")
 
@@ -338,7 +345,8 @@ class FixesAndBridgeTests(unittest.TestCase):
         wf = json.loads(proc.stdout)
         self.assertTrue(any("rebase" in str(step) for w in wf["workflows"] for step in (w.get("steps") or [])))
         doc = (REPO_ROOT / "docs" / "t-gitlab.md").read_text(encoding="utf-8")
-        self.assertIn("t-gitlab.py workflows", doc)
+        self.assertIn("t-gitlab.py", doc)
+        self.assertIn("$cli workflows", doc)
         self.assertIn("rebase", doc)
 
 

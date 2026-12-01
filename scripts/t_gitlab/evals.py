@@ -143,11 +143,11 @@ class EvalGitLabHarness:
             self.approved_by = [{"user": self.user}]
             return _ok({"id": 12})
         if "/versions?" in path:
-            return _ok([{"id": 1, "overflow": False}] if "page=1" in path else [])
+            return _ok([{"id": 1, "overflow": False}] if "&page=1" in path else [])
         if "/diffs?" in path:
-            return _ok(self.diffs if "page=1" in path else [])
+            return _ok(self.diffs if "&page=1" in path else [])
         if "/discussions?" in path and method == "GET":
-            return _ok(self.discussions if "page=1" in path else [])
+            return _ok(self.discussions if "&page=1" in path else [])
         if path.endswith("/discussions/d-open-1") and method == "GET":
             return _ok(self.discussions[0])
         if path.endswith("/discussions/d-open-1") and method == "PUT":
@@ -193,11 +193,11 @@ class EvalGitLabHarness:
             did = path.rsplit("/", 1)[-1]
             return _ok(next((d for d in self.discussions if d["id"] == did), {}))
         if "/pipelines?" in path:
-            return _ok([{"id": 90, "sha": self.head_sha, "status": "failed"}] if "page=1" in path else [])
+            return _ok([{"id": 90, "sha": self.head_sha, "status": "failed"}] if "&page=1" in path else [])
         if path.endswith("/pipelines/90") and method == "GET":
             return _ok({"id": 90, "sha": self.head_sha, "status": "failed"})
         if "/pipelines/90/jobs" in path:
-            return _ok(self.jobs if "page=1" in path else [])
+            return _ok(self.jobs if "&page=1" in path else [])
         if "/trigger_jobs" in path or "/bridges" in path:
             return _ok([])
         if path.endswith("/jobs/300") and method == "GET":
@@ -220,7 +220,7 @@ def _load_baseline_pass_rate(baseline_path: str) -> float:
         raise TGitlabError("eval_baseline_missing", f"Eval baseline file not found: {baseline_path}", exit_code=EXIT_INVALID)
     try:
         raw = bfile.read_text(encoding="utf-8-sig")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise TGitlabError("eval_baseline_malformed", f"Cannot read eval baseline: {exc}", exit_code=EXIT_INVALID) from exc
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     if not lines:

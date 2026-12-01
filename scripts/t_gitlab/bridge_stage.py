@@ -95,7 +95,7 @@ def load_bridge_config(
             )
         try:
             raw = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise TGitlabError("bridge_config_invalid", f"Cannot read {path}: {exc}", exit_code=EXIT_INVALID) from exc
         if not isinstance(raw, dict):
             raise TGitlabError("bridge_config_invalid", f"Expected JSON object in {path}", exit_code=EXIT_INVALID)

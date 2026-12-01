@@ -108,10 +108,10 @@ class FakeLifecycleAPI:
                 stderr="",
             )
         if "/versions?" in path:
-            rows = self.versions if "page=1" in path else []
+            rows = self.versions if "&page=1" in path else []
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         if "/diffs?" in path:
-            rows = self.diffs if "page=1" in path else []
+            rows = self.diffs if "&page=1" in path else []
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         if path.endswith("/approvals"):
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"approved_by": self.approved_by}), stderr="")

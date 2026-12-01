@@ -229,7 +229,7 @@ class StateStore:
             return {"schema": STATE_SCHEMA_VERSION, "operations": {}}
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise TGitlabError(
                 "state_unreadable",
                 f"Cannot read state file {self.path}: {exc}",

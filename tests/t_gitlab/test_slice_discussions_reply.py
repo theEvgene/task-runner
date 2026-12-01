@@ -116,7 +116,7 @@ class FakeGitLabAPI:
         if "/discussions?" in path and method == "GET":
             if self.force_partial_pagination and "page=2" in path:
                 return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 503 Service Unavailable")
-            if self.force_partial_pagination and "page=1" in path:
+            if self.force_partial_pagination and "&page=1" in path:
                 # Emit 100 entries to force page 2 attempt
                 hundred = [
                     {
@@ -136,7 +136,7 @@ class FakeGitLabAPI:
                     for i in range(100)
                 ]
                 return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(hundred), stderr="")
-            if "page=1" in path:
+            if "&page=1" in path:
                 return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.discussions), stderr="")
             return subprocess.CompletedProcess(argv, 0, stdout="[]", stderr="")
 

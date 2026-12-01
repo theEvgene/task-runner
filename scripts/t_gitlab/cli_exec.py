@@ -1,28 +1,34 @@
 """Local execution and cross-host resume helpers for t-gitlab CLI."""
-
 from __future__ import annotations
-
 import argparse
 import base64
 import json
 import os
 from pathlib import Path
 from typing import Any
-
 from .bridge_runner import (
     MUTATING_COMMANDS,
     default_config_path,
     fetch_and_reconcile_job,
+    fetch_pending_reconcile_job,
     load_bridge_config,
     mask_in_flight_unknown,
     reconcile_via_bridge,
 )
+from .bridge_stage import _cleanup_staged_files
 from .core_ci import prewrite_snapshot_job_retry, read_job_log, read_overview, retry_job
 from .core_mr import append_image, close_mr, create_mr, prewrite_snapshot_append_image, set_draft
 from .core_read import read_diff, read_discussions
 from .core_rebase import prewrite_snapshot_rebase, rebase_mr
 from .core_reconcile import reconcile_mutation_readback
-from .core_write import approve_mr, comment_line, prewrite_snapshot_reply, reply_discussion, resolve_discussion
+from .core_write import (
+    approve_mr,
+    comment_line,
+    prewrite_snapshot_comment_line,
+    prewrite_snapshot_reply,
+    reply_discussion,
+    resolve_discussion,
+)
 from .gitlab_client import GitLabClient
 from .models import (
     EXIT_INVALID,
@@ -36,14 +42,10 @@ from .state import (
     compute_op_request_digest,
     operation_matches_request,
 )
-
-
 def resolve_mode(args: argparse.Namespace) -> str:
     if args.mode != "auto":
         return args.mode
     return "bridge"
-
-
 def bridge_cfg_from_args(args: argparse.Namespace) -> dict[str, Any]:
     return load_bridge_config(
         config_path=args.config,
@@ -63,8 +65,6 @@ def bridge_cfg_from_args(args: argparse.Namespace) -> dict[str, Any]:
             )
         },
     )
-
-
 def resolve_shared_dell_dir(args: argparse.Namespace) -> str | None:
     if getattr(args, "shared_dell_dir", None):
         return str(args.shared_dell_dir)
@@ -76,11 +76,9 @@ def resolve_shared_dell_dir(args: argparse.Namespace) -> str | None:
             raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
             if isinstance(raw, dict) and raw.get("shared_dell_dir"):
                 return str(raw["shared_dell_dir"])
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             pass
     return None
-
-
 def load_remote_reconcile_record(args: argparse.Namespace) -> dict[str, Any] | None:
     rec_file = getattr(args, "reconcile_file", None)
     rec_b64 = getattr(args, "reconcile_b64", None)
@@ -89,7 +87,10 @@ def load_remote_reconcile_record(args: argparse.Namespace) -> dict[str, Any] | N
         p = Path(str(rec_file))
         if not p.is_file():
             raise TGitlabError("reconcile_file_missing", f"Reconcile snapshot not found: {rec_file}", exit_code=EXIT_INVALID)
-        raw_text = p.read_text(encoding="utf-8-sig")
+        try:
+            raw_text = p.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise TGitlabError("reconcile_file_unreadable", f"Cannot read reconcile snapshot {rec_file}: {exc}", exit_code=EXIT_INVALID) from exc
     elif rec_b64:
         try:
             raw_text = base64.urlsafe_b64decode(str(rec_b64).encode("ascii")).decode("utf-8")
@@ -104,8 +105,6 @@ def load_remote_reconcile_record(args: argparse.Namespace) -> dict[str, Any] | N
     if not isinstance(parsed, dict) or not parsed.get("command"):
         raise TGitlabError("reconcile_payload_invalid", "Reconcile snapshot must be a JSON object with command", exit_code=EXIT_INVALID)
     return parsed
-
-
 def _run_read_command(
     command: str,
     params: dict[str, Any],
@@ -114,7 +113,7 @@ def _run_read_command(
     op_id: str,
 ) -> tuple[dict[str, Any], int]:
     if command == "overview":
-        return read_overview(client, mr_url=params["url"])
+        return read_overview(client, mr_url=params["url"], chunk_dir=chunk_dir, handle_prefix=op_id)
     if command == "diff":
         return read_diff(client, mr_url=params["url"], chunk_dir=chunk_dir, handle_prefix=op_id)
     if command == "discussions":
@@ -136,8 +135,6 @@ def _run_read_command(
         chunk_dir=chunk_dir,
         handle_prefix=op_id,
     )
-
-
 def execute_local(
     command: str,
     params: dict[str, Any],
@@ -150,7 +147,6 @@ def execute_local(
     chunk_dir = args.chunk_dir
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))
-
     if command in ("overview", "diff", "discussions", "job-log"):
         if explicit_op:
             with store.operation_lock(op_id):
@@ -181,14 +177,11 @@ def execute_local(
                     "status": "completed" if code == EXIT_OK else "blocked",
                     "target": params.get("url") or params.get("project") or "",
                 }
-
             store.transition(op_id, _save_read)
         return res, code
-
     plan_only = bool(params.get("plan"))
     if plan_only:
-        return _execute_local_mutation(command, params, client, op_id, {}, plan_only=True)
-
+        return _mutate(command, params, client, op_id, {}, plan_only=True)
     with store.operation_lock(op_id):
         existing = store.get_operation(op_id)
         if existing:
@@ -216,10 +209,11 @@ def execute_local(
                 elif rec_res.get("applied") is False and existing.get("original_could_run"):
                     rec_res = mask_in_flight_unknown(op_id, command, rec_res)
                 return rec_res, rec_code
-
         pre: dict[str, Any] = {}
         if command == "reply":
             pre = prewrite_snapshot_reply(client, mr_url=params["url"], discussion_id=params["discussion_id"])
+        elif command == "comment-line":
+            pre = prewrite_snapshot_comment_line(client, mr_url=params["url"])
         elif command == "append-image":
             pre = prewrite_snapshot_append_image(client, mr_url=params["url"])
         elif command == "rebase":
@@ -232,7 +226,6 @@ def execute_local(
                 host=params.get("host"),
                 project=params.get("project"),
             )
-
         store.upsert_operation(
             op_id,
             {
@@ -245,11 +238,28 @@ def execute_local(
                 "target": params.get("url") or params.get("project") or "",
             },
         )
-
-        res, code = _execute_local_mutation(command, params, client, op_id, pre, plan_only=False)
-        if command == "rebase" and pre:
+        def _uploaded(upload_meta: dict[str, Any]) -> None:
+            pre.update(upload_meta)
             store.upsert_operation(op_id, {"pre_write": pre})
-
+        def _sent(new_jid: int) -> None:
+            pre["new_job_id"] = int(new_jid)
+            store.upsert_operation(op_id, {"pre_write": pre})
+        def _before(snapshot: dict[str, Any]) -> None:
+            pre.update(snapshot)
+            store.upsert_operation(op_id, {"pre_write": pre})
+        res, code = _mutate(
+            command,
+            params,
+            client,
+            op_id,
+            pre,
+            plan_only=False,
+            on_uploaded=_uploaded,
+            on_sent=_sent,
+            on_before=_before,
+        )
+        if pre and command in ("rebase", "append-image", "job-retry"):
+            store.upsert_operation(op_id, {"pre_write": pre})
         next_status = (
             "completed"
             if code == EXIT_OK
@@ -257,9 +267,7 @@ def execute_local(
         )
         store.upsert_operation(op_id, {"status": next_status, "result": res})
         return res, code
-
-
-def _execute_local_mutation(
+def _mutate(
     command: str,
     params: dict[str, Any],
     client: GitLabClient,
@@ -267,6 +275,9 @@ def _execute_local_mutation(
     pre: dict[str, Any],
     *,
     plan_only: bool,
+    on_uploaded: Any | None = None,
+    on_sent: Any | None = None,
+    on_before: Any | None = None,
 ) -> tuple[dict[str, Any], int]:
     if command == "reply":
         return reply_discussion(
@@ -287,6 +298,7 @@ def _execute_local_mutation(
             position=params.get("position"),
             body=params["body"],
             plan_only=plan_only,
+            on_before_post=on_before,
         )
     if command == "create-mr":
         return create_mr(
@@ -300,14 +312,15 @@ def _execute_local_mutation(
         return close_mr(client, mr_url=params["url"], plan_only=plan_only)
     if command == "append-image":
         return append_image(
-            client, mr_url=params["url"], image_file=params["image_file"], alt=params.get("alt"), plan_only=plan_only
+            client, mr_url=params["url"], image_file=params["image_file"], alt=params.get("alt"), plan_only=plan_only, on_uploaded=on_uploaded
         )
     if command == "approve":
         return approve_mr(client, mr_url=params["url"], expected_sha=params["expected_sha"], plan_only=plan_only)
     if command == "job-retry":
         return retry_job(
             client, job_id=params["job_id"], mr_url=params.get("url"),
-            host=params.get("host"), project=params.get("project"), plan_only=plan_only,
+            host=params.get("host"), project=params.get("project"), plan_only=plan_only, on_submitted=on_sent,
+            on_before_post=on_before,
         )
     if command == "rebase":
         return rebase_mr(
@@ -315,8 +328,6 @@ def _execute_local_mutation(
             plan_only=plan_only, pre_write=pre if not plan_only else None, op_id=op_id,
         )
     raise TGitlabError("unknown_command", f"Unsupported command: {command}", exit_code=EXIT_INVALID)
-
-
 def execute_resume(
     *,
     op_id: str,
@@ -348,21 +359,46 @@ def execute_resume(
                 {"command": merged["command"], "params": merged.get("params") or {}, "pre_write": merged_pre, "status": "completed", "result": result_payload},
             )
         return result_payload, exit_code, None
-
     rec = store.get_operation(op_id)
     if rec is None:
         raise TGitlabError("op_not_found", f"No saved operation for --op-id {op_id}", exit_code=EXIT_INVALID)
     if rec.get("status") == "completed" and isinstance(rec.get("result"), dict):
         return {**rec["result"], "resumed": True}, EXIT_OK, rec.get("job_id")
-
     if rec.get("mode") == "bridge" and client_override is None:
         cfg = bridge_cfg_from_args(args)
         queue_dir = Path(str(cfg["queue_dir"]))
         job_id_logged: str | None = str(rec["job_id"]) if rec.get("job_id") else None
-
         def _reconcile_after_bridge(*, original_could_run: bool = False) -> tuple[dict[str, Any], int]:
             return reconcile_via_bridge(op_record=rec, cfg=cfg, store=store, original_could_run=original_could_run)
-
+        pending_rec_id = str(rec.get("reconcile_job_id") or "").strip()
+        if pending_rec_id and rec.get("command") in MUTATING_COMMANDS:
+            could_run = (job_id_logged is None) or bool(rec.get("original_could_run"))
+            try:
+                result_payload, exit_code = fetch_pending_reconcile_job(
+                    rec_job_id=pending_rec_id,
+                    op_record=rec,
+                    cfg=cfg,
+                    store=store,
+                    original_could_run=could_run,
+                )
+                return result_payload, exit_code, pending_rec_id
+            except TGitlabError as rec_err:
+                lan_status = (rec_err.details or {}).get("lan_job_status") or {}
+                outcome = lan_status.get("outcome")
+                proof = lan_status.get("proof") or {}
+                job_absent = proof.get("job") == "absent" and proof.get("result") == "absent"
+                should_resubmit_rec = (
+                    rec_err.code in ("bridge_job_timed_out", "bridge_empty_stdout", "bridge_invalid_receipt", "bridge_output_truncated")
+                    or (rec_err.code == "bridge_reconcile_timeout" and outcome == "unknown" and job_absent)
+                )
+                if not should_resubmit_rec:
+                    raise
+                if rec.get("reconcile_staged_files"):
+                    _cleanup_staged_files(rec.get("reconcile_staged_files"))
+                store.upsert_operation(op_id, {"reconcile_job_id": None, "reconcile_staged_files": []})
+                rec = store.get_operation(op_id) or rec
+                result_payload, exit_code = _reconcile_after_bridge(original_could_run=could_run)
+                return result_payload, exit_code, str(result_payload.get("reconcile_job_id") or pending_rec_id)
         dead_terminal = rec.get("status") == "failed" and rec.get("terminal_outcome") in (
             "worker_timeout", "truncated", "worker_failure", "unknown_status"
         )
@@ -404,7 +440,6 @@ def execute_resume(
                 exit_code=EXIT_UNKNOWN_MUTATION,
             )
         return result_payload, exit_code, job_id_logged
-
     if mode == "bridge" and client_override is None:
         bridge_cfg_from_args(args)
         raise TGitlabError(
@@ -413,7 +448,6 @@ def execute_resume(
             exit_code=EXIT_INVALID,
             hint="Run on Lenovo with --mode lenovo-local",
         )
-
     result_payload, exit_code = reconcile_mutation_readback(active_client, rec)
     if exit_code == EXIT_OK:
         result_payload["resumed"] = True
