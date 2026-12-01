@@ -75,19 +75,24 @@ class ProfileValidationTests(unittest.TestCase):
         key.write_bytes(b"k" * 32)
         profile = self.root / "profile.json"
         common = [*MR_ARGS, "--profile-file", str(profile), "--queue", str(queue), "--key-file", str(key)]
-        for required in ([], ["unit"]):
-            profile.write_text(json.dumps({"schema": "pipeline-observer-checks/1", "required_jobs": required}))
+        for fields, valid in (
+            ({"required_jobs": []}, False),
+            ({"required_jobs": False, "required_child_pipelines": ["child"]}, False),
+            ({"required_jobs": ["unit"]}, True),
+            ({"child_pipelines": ["child"]}, True),
+        ):
+            profile.write_text(json.dumps({"schema": "pipeline-observer-checks/1", **fields}))
             for argv in (["pipeline-verify", "--plan"], ["validate", "--target-command", "pipeline-verify"]):
-                with self.subTest(argv=argv, required=required):
+                with self.subTest(argv=argv, fields=fields):
                     self.log.unlink(missing_ok=True)
                     proc = self.cli([*argv, *common])
-                    self.assertEqual(proc.returncode, 0 if required else 2, proc.stdout + proc.stderr)
+                    self.assertEqual(proc.returncode, 0 if valid else 2, proc.stdout + proc.stderr)
                     result = json.loads(proc.stdout)
-                    self.assertEqual(result["ok"], bool(required))
+                    self.assertEqual(result["ok"], valid)
                     entry, = self.log.read_text(encoding="utf-8").splitlines()
                     record = json.loads(entry)
                     self.assertEqual(record["exit_code"], proc.returncode)
-                    if not required:
+                    if not valid:
                         self.assertEqual(result["error"]["code"], "invalid_profile")
                         self.assertEqual(record["error_code"], "invalid_profile")
                         self.assertFalse(result.get("next_actions"))

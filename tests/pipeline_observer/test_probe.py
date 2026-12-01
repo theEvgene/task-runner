@@ -14,6 +14,33 @@ import probe as probe_mod
 
 
 class ProbeTests(unittest.TestCase):
+    def test_explicit_profile_lists_reject_falsey_non_lists(self):
+        for value in (False, 0, "", {}, None):
+            cases = [
+                {"required_jobs": value, "required_child_pipelines": ["child"]},
+                {"required_jobs": ["unit"], "required_child_pipelines": value},
+                {"required_jobs": ["unit"], "child_pipelines": value},
+                {"required_child_pipelines": value, "child_pipelines": ["alias"]},
+                {"required_child_pipelines": ["child"], "child_pipelines": value},
+            ]
+            for key in ("required_child_pipelines", "child_pipelines"):
+                cases.append({"required_jobs": ["unit"], key: [{"name": "child", "required_jobs": value}]})
+            for profile in cases:
+                with self.subTest(profile=profile), self.assertRaises(gate.GateInputError):
+                    gate.normalize_profile(profile)
+
+    def test_omitted_lists_and_supported_child_names(self):
+        for key in ("required_child_pipelines", "child_pipelines"):
+            with self.subTest(key=key):
+                profile = gate.normalize_profile({key: ["one", {"name": "two", "required_jobs": []}]})
+                self.assertEqual(profile["required_jobs"], [])
+                self.assertEqual(profile["child_pipelines"], [
+                    {"name": "one", "required_jobs": []}, {"name": "two", "required_jobs": []},
+                ])
+        self.assertEqual(gate.normalize_profile({"required_jobs": ["unit"]})["child_pipelines"], [])
+        both = {"child_pipelines": ["alias"], "required_child_pipelines": ["canonical"]}
+        self.assertEqual(gate.normalize_profile(both)["child_pipelines"][0]["name"], "canonical")
+
     def test_completed_pipeline_passed_for_expected_sha(self) -> None:
         fake = FakeGitlab(heads=[SHA1],
                           pipelines=[pipe(1, SHA1, "success")],
