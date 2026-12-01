@@ -280,6 +280,13 @@ def build_lenovo_argv(
                 staged_out.append(dell_txt)
             argv.extend([file_flag, lenovo_txt])
 
+    if params.get("position") is not None:
+        pos_json = json.dumps(params["position"], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        dell_pos, lenovo_pos = _stage_text_file(content=pos_json, prefix="position", cfg=cfg, op_id=op_id)
+        if staged_out is not None:
+            staged_out.append(dell_pos)
+        argv.extend(["--position-file", lenovo_pos])
+
     if params.get("image_file"):
         dell_img, lenovo_img = stage_binary_file(local_file=Path(str(params["image_file"])), cfg=cfg, op_id=op_id)
         if staged_out is not None:

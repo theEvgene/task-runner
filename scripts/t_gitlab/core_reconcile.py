@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import quote
 
 from . import SCHEMA_VERSION
+from .ci_retry import reconcile_job_retry
 from .core_mr import _extract_remove_source
 from .core_rebase import reconcile_rebase_readback
 from .diff_parser import _norm_path
@@ -266,9 +267,24 @@ def reconcile_mutation_readback(
         ident = parse_mr_url(str(params.get("url") or ""))
         host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
         body = str(params.get("body") or "")
-        want_line = int(params.get("new_line") or 0)
-        want_path = _norm_path(str(params.get("path") or ""))
-        expected_sha = str(params.get("expected_sha") or "").lower()
+        pos_param = params.get("position") if isinstance(params.get("position"), dict) else None
+        if pos_param is not None:
+            want_line = int(pos_param.get("new_line") or 0)
+            want_path = _norm_path(str(pos_param.get("new_path") or ""))
+            want_old_path = _norm_path(str(pos_param.get("old_path") or ""))
+            want_old_line = pos_param.get("old_line")
+            expected_sha = str(pos_param.get("head_sha") or "").lower()
+            want_base_sha = str(pos_param.get("base_sha") or "").lower()
+            want_start_sha = str(pos_param.get("start_sha") or "").lower()
+        else:
+            want_line = int(params.get("new_line") or 0)
+            want_path = _norm_path(str(params.get("path") or ""))
+            want_old_path = ""
+            want_old_line = None
+            expected_sha = str(params.get("expected_sha") or "").lower()
+            want_base_sha = ""
+            want_start_sha = ""
+
         user = client.get(host, "/user")
         actor = str(user.get("username") or "") if isinstance(user, dict) else ""
         mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}") if expected_sha else {}
@@ -283,9 +299,22 @@ def reconcile_mutation_readback(
                 actor_ok = (not actor) or (note_author == actor)
                 pos_head = str(pos.get("head_sha") or "").lower()
                 sha_ok = not expected_sha or (pos_head == expected_sha if pos_head else mr_sha == expected_sha)
+                refs_ok = True
+                old_ok = True
+                if pos_param is not None:
+                    if pos.get("base_sha") and str(pos["base_sha"]).lower() != want_base_sha:
+                        refs_ok = False
+                    if pos.get("start_sha") and str(pos["start_sha"]).lower() != want_start_sha:
+                        refs_ok = False
+                    if pos.get("old_path") is not None and _norm_path(str(pos["old_path"])) != want_old_path:
+                        old_ok = False
+                    if "old_line" in pos:
+                        old_ok = old_ok and (pos["old_line"] == want_old_line)
                 if (
                     actor_ok
                     and sha_ok
+                    and refs_ok
+                    and old_ok
                     and _norm_path(str(pos.get("new_path") or "")) == want_path
                     and pos.get("new_line") == want_line
                     and _norm(str(note.get("body") or "")) == _norm(body)
@@ -302,38 +331,22 @@ def reconcile_mutation_readback(
                         "note_id": note.get("id"),
                         "next_actions": [],
                     }, EXIT_OK
+        if not paged["completeness"]["comprehensive"]:
+            return {
+                "schema": SCHEMA_VERSION,
+                "ok": False,
+                "reconciled": True,
+                "applied": None,
+                "op_id": op_id,
+                "command": "comment-line",
+                "target": canonical,
+                "error": {"code": "reconcile_incomplete", "message": "Discussion pagination incomplete during comment-line reconciliation"},
+                "next_actions": [],
+            }, EXIT_UNKNOWN_MUTATION
         return _not_observed(op_id, cmd, canonical)
 
     if cmd == "job-retry":
-        old_jid = int(params.get("job_id") or 0)
-        if params.get("url"):
-            ident = parse_mr_url(str(params["url"]))
-            host, proj_enc, target = ident["host"], ident["project_encoded"], ident["url"]
-        else:
-            host = validate_host(str(params.get("host") or ""))
-            proj_enc = encode_project(validate_project_path(str(params.get("project") or "")))
-            target = f"https://{host}/{params.get('project')}"
-        old_job = client.get(host, f"/projects/{proj_enc}/jobs/{old_jid}")
-        pid = (old_job or {}).get("pipeline", {}).get("id")
-        jname = (old_job or {}).get("name")
-        if pid is not None and jname:
-            jobs = client.paginate(host, f"/projects/{proj_enc}/pipelines/{pid}/jobs?include_retried=true")["items"]
-            newer = [j for j in jobs if j.get("name") == jname and type(j.get("id")) is int and j["id"] > old_jid]
-            if newer:
-                newest = max(newer, key=lambda j: int(j["id"]))
-                return {
-                    "schema": SCHEMA_VERSION,
-                    "ok": True,
-                    "verified": True,
-                    "reconciled": True,
-                    "op_id": op_id,
-                    "command": "job-retry",
-                    "old_job_id": old_jid,
-                    "new_job_id": newest["id"],
-                    "status": newest.get("status"),
-                    "next_actions": [],
-                }, EXIT_OK
-        return _not_observed(op_id, cmd, target)
+        return reconcile_job_retry(client, op_record)
 
     if cmd == "rebase":
         return reconcile_rebase_readback(client, op_record)

@@ -25,12 +25,13 @@
    - `append-image` uploads via `POST /projects/:id/uploads`, re-reads fresh actual description, appends markdown at the end, and verifies via readback.
    - `rebase` rebases the MR onto the latest commit of its existing target branch (`PUT /merge_requests/:iid/rebase`), preserves source/target branch names, polls async `rebase_in_progress`, verifies target tip ancestry (`merge_base`/`compare`) and observed source head, and detects conflicts/drift without duplicate submissions.
 4. **Strict inline comments & approvals (`diff`, `comment-line`, `approve`)**:
-   - `comment-line` requires `--expected-sha` and anchors ONLY on existing added (`+`) or context (` `) hunk lines (`old_line`+`new_line` for context, `new_line` only for `+`). Ambiguous/deleted/non-hunk lines fail closed (exit `1`) and are **never** moved/snapped.
+   - `diff` pins MR head `sha` + `diff_refs` before and after pagination, checks `/versions` (`overflow`, `without_files`, `timeout`, availability, commit SHA) and `collapsed`/`too_large` files, and attaches compact ready-made `inline_positions` inside chunks only when comprehensive/pinned (never offering stale positions or stale actions).
+   - `comment-line` accepts `--position` / `--position-file` (staged automatically over the signed bridge) alongside `--path`/`--new-line`/`--expected-sha`, verifies current MR/`diff_refs`/hunk line (`old_line` forbidden on `+`, exact on context ` `), refuses ambiguity/removal or stale SHAs with both SHAs + `diff` action, and checks readback.
    - `approve` checks active Lenovo account (`GET /user` + `/approvals`) AND `--expected-sha`; if the MR moved, returns both `expected_sha` and `observed_sha` plus a ready `diff` action in `next_actions`.
 5. **CI investigation & retry (`overview`, `job-log`, `job-retry`)**:
-   - `overview` returns current-SHA pipeline status, pagination `completeness`, and failed job IDs (including failed trigger/bridge jobs, or suggests re-checking if no pipeline exists yet) without fetching logs.
+   - `overview` returns current-SHA pinned pipeline status, compact `discussions` unresolved resolvable count across all pages (`unknown` + exit `6` on incomplete evidence, zero note bodies), and failed job IDs without fetching logs.
    - `job-log` fetches trace separately, verifies `job.commit.id` (failing closed if absent or mismatched), strips ANSI escapes, redacts secrets, and writes chunk files.
-   - `job-retry` retries the job and confirms via readback that a newer attempt job ID appeared.
+   - `job-retry` proves pre-POST that the job is `failed`, not retried, latest attempt for its name, and (when `--url` passed) belongs to the exact requested MR's current pipeline and SHA; verifies returned attempt identity/pipeline/SHA separately from execution outcome and handles ambiguous `resume` conservatively.
 6. **Large outputs & crash reconciliation (`read-chunk`, `status`, `resume`)**:
    - `diff`, `discussions`, and `job-log` return compact summaries, `completeness`, and chunk handles (`t-gitlab read-chunk --handle <H> --chunk 1`).
    - On exit `3` or `5` (timeout/interruption), **never resubmit** — run `t-gitlab resume --op-id <OP_ID>` to re-read the same queue job ID or dispatch read-only readback reconciliation on Lenovo without duplicate writes.
@@ -41,7 +42,7 @@
 | ---- | -------------------------------------------------------------------- |
 | `0`  | Success (read complete or write verified via readback)               |
 | `1`  | Terminal mismatch / blocker (SHA drift, bad diff line, auth 401/403) |
-| `2`  | Invalid offline input, URL, SHA, or bridge configuration             |
+| `2`  | Invalid offline input, URL, SHA, baseline, or bridge configuration   |
 | `3`  | Bridge wait timeout / unknown worker outcome (`resume --op-id`)      |
 | `4`  | GitLab conflict (`409` / `422`)                                      |
 | `5`  | Mutation outcome uncertain; readback reconciliation required         |
@@ -50,5 +51,5 @@
 Run standalone offline agent evals on demand (not part of CI or `test:affected`):
 
 ```powershell
-python scripts/t-gitlab.py eval --metrics-out <path>/eval-metrics.jsonl
+python scripts/t-gitlab.py eval --metrics-out <path>/eval-metrics.jsonl --baseline <path>/eval-metrics.jsonl
 ```

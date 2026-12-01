@@ -83,12 +83,14 @@ COMMAND_SPECS: list[dict[str, Any]] = [
     {
         "name": "comment-line",
         "kind": "write",
-        "summary": "Publish inline review comment on existing added/context new-side line only",
+        "summary": "Publish inline review comment on existing added/context line via ready position or path/line",
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
-            {"name": "--path", "type": "string", "required": True, "help": "New-side file path in MR diff"},
-            {"name": "--new-line", "type": "integer", "required": True, "help": "1-based new-side line number"},
-            {"name": "--expected-sha", "type": "string", "required": True, "help": "Expected 40-hex MR head SHA"},
+            {"name": "--position", "type": "string", "help": "Ready-made inline position JSON emitted by diff chunks"},
+            {"name": "--position-file", "type": "string", "help": "UTF-8 JSON file containing ready-made inline position"},
+            {"name": "--path", "type": "string", "help": "New-side file path in MR diff (when --position/--position-file omitted)"},
+            {"name": "--new-line", "type": "integer", "help": "1-based new-side line number (when --position/--position-file omitted)"},
+            {"name": "--expected-sha", "type": "string", "help": "Expected 40-hex MR head SHA (when --position/--position-file omitted)"},
             {"name": "--body", "type": "string", "help": "Comment markdown text"},
             {"name": "--body-file", "type": "string", "help": "UTF-8 file with comment markdown text"},
         ],
@@ -173,12 +175,12 @@ COMMAND_SPECS: list[dict[str, Any]] = [
     {
         "name": "job-retry",
         "kind": "write",
-        "summary": "Retry a failed/canceled CI job and confirm the new attempt job ID appeared",
+        "summary": "Retry a failed CI job (MR/SHA-pinned when --url passed) and confirm new attempt",
         "options": [
             {"name": "--job-id", "type": "integer", "required": True, "help": "Numeric CI job ID to retry"},
-            {"name": "--url", "type": "string", "help": "MR URL identifying host/project"},
-            {"name": "--host", "type": "string", "help": "GitLab host (when --url is omitted)"},
-            {"name": "--project", "type": "string", "help": "GitLab project path (when --url is omitted)"},
+            {"name": "--url", "type": "string", "help": "MR URL pinning exact MR, current SHA, and pipeline"},
+            {"name": "--host", "type": "string", "help": "GitLab host (project-only mode when --url is omitted)"},
+            {"name": "--project", "type": "string", "help": "GitLab project path (project-only mode when --url is omitted)"},
         ],
     },
     {
@@ -227,7 +229,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "kind": "local",
         "summary": "Run standalone on-demand agent eval scenarios offline (not run in CI)",
         "options": [
-            {"name": "--baseline", "type": "string", "help": "Baseline metrics JSON file for comparison"},
+            {"name": "--baseline", "type": "string", "help": "Baseline metrics JSON or JSONL file for comparison"},
             {"name": "--metrics-out", "type": "string", "help": "JSONL path to append eval metrics"},
         ],
     },
@@ -305,7 +307,7 @@ def render_human_help(command: str | None = None) -> str:
         "  3. All stdout payloads are compact JSON with `next_actions` (<= 1 per kind).",
         "  4. Every write verifies actual GitLab state via readback before returning ok=true.",
         "  5. On timeout/interruption (exit 3 or 5), NEVER resubmit; run `t-gitlab resume --op-id <id>`.",
-        "  6. Inline comments allow existing added (+) or context ( ) new-side lines only; never snapped.",
+        "  6. Inline comments reuse ready `inline_positions` from `diff` chunks (--position/--position-file) or strict added/context path/line.",
         "  7. Large outputs (diff, discussions, job-log) write chunk handles; inspect with `read-chunk`.",
         "",
         "COMMANDS:",
@@ -343,7 +345,8 @@ def render_workflows() -> dict[str, Any]:
                 "steps": [
                     "t-gitlab overview --url <MR_URL>",
                     "t-gitlab diff --url <MR_URL>",
-                    "t-gitlab comment-line --url <MR_URL> --path <FILE> --new-line <N> --expected-sha <SHA> --body <TEXT>",
+                    "t-gitlab read-chunk --handle <DIFF_HANDLE> --chunk 1",
+                    "t-gitlab comment-line --url <MR_URL> --position-file <POS_JSON> --body <TEXT>",
                     "t-gitlab approve --url <MR_URL> --expected-sha <SHA>",
                 ],
             },

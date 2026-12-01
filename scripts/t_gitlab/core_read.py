@@ -7,7 +7,7 @@ from typing import Any
 
 from . import SCHEMA_VERSION
 from .chunks import read_chunk as _read_chunk, write_chunks
-from .diff_parser import summarize_diff_item
+from .diff_parser import build_inline_positions, summarize_diff_item
 from .gitlab_client import GitLabClient
 from .models import (
     EXIT_BLOCKED,
@@ -22,6 +22,7 @@ from .models import (
 
 DISCUSSION_PREVIEW_LIMIT = 5
 DIFF_PREVIEW_LIMIT = 15
+_VERSION_LIMIT_STATES = frozenset({"overflow", "without_files", "timeout"})
 
 
 def _note_summary(note: dict[str, Any]) -> dict[str, Any]:
@@ -49,6 +50,80 @@ def _note_summary(note: dict[str, Any]) -> dict[str, Any]:
 
 def _is_discussion_unresolved(notes: list[dict[str, Any]]) -> bool:
     return any(bool(n.get("resolvable")) and n.get("resolved") is False for n in notes)
+
+
+def summarize_discussion_threads(
+    raw_discussions: list[dict[str, Any]],
+    pagination_completeness: dict[str, Any],
+) -> tuple[dict[str, Any], bool, list[str]]:
+    """Compute compact unresolved resolvable-thread presence/count with zero note bodies."""
+    extra_reasons: list[str] = []
+    ambiguous = False
+    unresolved_count = 0
+    resolvable_count = 0
+
+    for disc in raw_discussions:
+        if not isinstance(disc, dict):
+            ambiguous = True
+            continue
+        notes_raw = [n for n in (disc.get("notes") or []) if isinstance(n, dict)]
+        resolvable = [n for n in notes_raw if bool(n.get("resolvable"))]
+        if not resolvable:
+            continue
+        resolvable_count += 1
+        states = [n.get("resolved") for n in resolvable]
+        if any(type(st) is not bool for st in states):
+            ambiguous = True
+            continue
+        if any(st is False for st in states):
+            unresolved_count += 1
+
+    if ambiguous:
+        extra_reasons.append("non_boolean_resolved_state")
+    complete = bool(pagination_completeness.get("comprehensive", False)) and not ambiguous
+    if not complete:
+        return (
+            {
+                "status": "unknown",
+                "complete": False,
+                "has_unresolved": None,
+                "unresolved_count": None,
+                "resolvable_count": None,
+                "total_discussions_seen": len(raw_discussions),
+            },
+            False,
+            extra_reasons,
+        )
+    return (
+        {
+            "status": "known",
+            "complete": True,
+            "has_unresolved": unresolved_count > 0,
+            "unresolved_count": unresolved_count,
+            "resolvable_count": resolvable_count,
+            "total_discussions": len(raw_discussions),
+        },
+        True,
+        extra_reasons,
+    )
+
+
+def _norm_diff_refs(refs: Any) -> dict[str, str]:
+    if not isinstance(refs, dict):
+        return {"base_sha": "", "start_sha": "", "head_sha": ""}
+    return {k: str(refs.get(k) or "").lower() for k in ("base_sha", "start_sha", "head_sha")}
+
+
+def _merge_sub_completeness(target: dict[str, Any], part: dict[str, Any], prefix: str) -> None:
+    if not part.get("comprehensive", True):
+        target["comprehensive"] = False
+    if part.get("truncated"):
+        target["truncated"] = True
+    if part.get("server_limits_hit"):
+        target["server_limits_hit"] = True
+    reasons = target.setdefault("reasons", [])
+    for r in part.get("reasons") or []:
+        reasons.append(f"{prefix}:{r}")
 
 
 def read_discussions(
@@ -136,55 +211,129 @@ def read_diff(
     chunk_dir: str | Path | None = None,
     handle_prefix: str | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """Fetch full paginated MR diff with explicit server limit/overflow checks and chunk handle."""
+    """Fetch pinned paginated MR diff with version/limit checks and compact ready inline positions."""
     ident = parse_mr_url(mr_url)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
-    mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
-    if not isinstance(mr, dict) or not mr.get("sha"):
+    mr_before = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
+    if not isinstance(mr_before, dict) or not mr_before.get("sha"):
         raise TGitlabError("mr_unavailable", f"MR !{iid} unavailable", exit_code=EXIT_BLOCKED)
-    sha = str(mr["sha"]).lower()
-    diff_refs = mr.get("diff_refs") or {}
+    sha = str(mr_before["sha"]).lower()
+    diff_refs = dict(mr_before.get("diff_refs") or {})
+    norm_before_refs = _norm_diff_refs(diff_refs)
 
     versions_paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/versions")
     diffs_paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/diffs?unidiff=true")
+    mr_after = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
+    if not isinstance(mr_after, dict) or not mr_after.get("sha"):
+        raise TGitlabError("mr_unavailable", f"MR !{iid} became unavailable during diff read", exit_code=EXIT_BLOCKED)
+    after_sha = str(mr_after["sha"]).lower()
+    norm_after_refs = _norm_diff_refs(mr_after.get("diff_refs") or {})
+
     completeness = dict(diffs_paged["completeness"])
-    reasons = list(completeness.get("reasons") or [])
+    completeness["reasons"] = [f"diffs:{r}" for r in (completeness.get("reasons") or [])]
+    completeness["pinned"] = True
+    completeness["revision_changed"] = False
     collapsed_files: list[str] = []
 
-    if versions_paged["items"]:
-        latest_ver = max(versions_paged["items"], key=lambda v: int(v.get("id") or 0))
-        if latest_ver.get("overflow") or latest_ver.get("without_files") or latest_ver.get("timeout"):
+    if not all(norm_before_refs.values()) or norm_before_refs["head_sha"] != sha:
+        completeness["comprehensive"] = False
+        completeness["pinned"] = False
+        completeness["reasons"].append("mr_diff_refs_incomplete_or_unpinned")
+
+    if after_sha != sha or norm_after_refs != norm_before_refs:
+        completeness["comprehensive"] = False
+        completeness["pinned"] = False
+        completeness["revision_changed"] = True
+        completeness["expected_sha"] = sha
+        completeness["observed_sha"] = after_sha
+        completeness["reasons"].append(f"mr_revision_changed_during_diff:{sha}->{after_sha}")
+
+    if not versions_paged["completeness"]["comprehensive"]:
+        _merge_sub_completeness(completeness, versions_paged["completeness"], "versions")
+        completeness["versions_unavailable"] = True
+
+    if not versions_paged["items"]:
+        completeness["comprehensive"] = False
+        completeness["versions_unavailable"] = True
+        completeness["reasons"].append("gitlab_diff_versions_unavailable")
+    else:
+        latest_ver = max(
+            versions_paged["items"],
+            key=lambda v: int(v["id"]) if type(v.get("id")) is int else 0,
+        )
+        ver_state = str(latest_ver.get("state") or "").strip().lower()
+        if (
+            latest_ver.get("overflow")
+            or latest_ver.get("without_files")
+            or latest_ver.get("timeout")
+            or ver_state in _VERSION_LIMIT_STATES
+        ):
             completeness["comprehensive"] = False
             completeness["server_limits_hit"] = True
-            reasons.append("gitlab_diff_version_overflow_or_timeout")
+            completeness["reasons"].append(
+                f"gitlab_diff_version_limit:{ver_state or 'overflow_or_timeout'}"
+            )
+        ver_head = str(latest_ver.get("head_commit_sha") or "").lower()
+        ver_base = str(latest_ver.get("base_commit_sha") or "").lower()
+        ver_start = str(latest_ver.get("start_commit_sha") or "").lower()
+        if (
+            (ver_head and ver_head != sha)
+            or (ver_base and norm_before_refs["base_sha"] and ver_base != norm_before_refs["base_sha"])
+            or (ver_start and norm_before_refs["start_sha"] and ver_start != norm_before_refs["start_sha"])
+        ):
+            completeness["comprehensive"] = False
+            completeness["pinned"] = False
+            completeness["reasons"].append("gitlab_diff_version_sha_mismatch")
 
-    items = [
+    raw_items = [
         {**item, "diff": redact_secrets(str(item.get("diff") or ""))}
         if isinstance(item, dict) and isinstance(item.get("diff"), str)
         else item
         for item in diffs_paged["items"]
     ]
-    for item in items:
-        if bool(item.get("collapsed")) or bool(item.get("too_large")):
+    for item in raw_items:
+        if isinstance(item, dict) and (bool(item.get("collapsed")) or bool(item.get("too_large"))):
             collapsed_files.append(str(item.get("new_path") or item.get("old_path") or "unknown"))
     if collapsed_files:
         completeness["comprehensive"] = False
         completeness["server_limits_hit"] = True
-        reasons.append("gitlab_diff_collapsed_or_too_large_files")
-    completeness["reasons"] = reasons
+        completeness["reasons"].append("gitlab_diff_collapsed_or_too_large_files")
     completeness["collapsed_files"] = collapsed_files
 
+    can_emit_positions = bool(completeness["comprehensive"] and completeness["pinned"])
+    items: list[dict[str, Any]] = []
+    total_positions = 0
+    first_position: dict[str, Any] | None = None
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        positions = build_inline_positions(item, diff_refs=norm_before_refs, mr_url=canonical) if can_emit_positions else []
+        if positions and first_position is None:
+            first_position = positions[0]
+        total_positions += len(positions)
+        enriched = {**item}
+        if positions:
+            enriched["inline_positions"] = positions
+        items.append(enriched)
+
     summaries = [summarize_diff_item(d) for d in items]
-    chunks_info = write_chunks(kind="diff", payload=items, chunk_dir=chunk_dir, handle=f"diff-{handle_prefix}" if handle_prefix else None, metadata={"mr_url": canonical, "sha": sha, "diff_refs": diff_refs})
+    chunks_info = write_chunks(
+        kind="diff",
+        payload=items,
+        chunk_dir=chunk_dir,
+        handle=f"diff-{handle_prefix}" if handle_prefix else None,
+        metadata={"mr_url": canonical, "sha": sha, "diff_refs": diff_refs, "pinned": completeness["pinned"]},
+    )
 
     next_candidates: list[dict[str, Any]] = []
-    if chunks_info["total_chunks"] > 0:
-        next_candidates.append({"kind": "read_chunk", "command": f"t-gitlab read-chunk --handle {chunks_info['handle']} --chunk 1", "reason": "Read full unidiff file hunks chunk by chunk", "args": {"handle": chunks_info["handle"], "chunk": 1}})
-    if summaries:
-        first_file = next((s["new_path"] for s in summaries if not s["deleted_file"] and s["new_path"]), None)
-        if first_file:
-            next_candidates.append({"kind": "comment_line", "command": f"t-gitlab comment-line --url {canonical} --path {first_file} --new-line <line> --expected-sha {sha} --body <comment>", "reason": "Add inline review comment on an added or context line", "args": {"url": canonical, "path": first_file, "expected_sha": sha}})
-    next_candidates.append({"kind": "approve", "command": f"t-gitlab approve --url {canonical} --expected-sha {sha}", "reason": "Approve MR at this reviewed head SHA", "args": {"url": canonical, "expected_sha": sha}})
+    if completeness["revision_changed"] or "gitlab_diff_version_sha_mismatch" in completeness["reasons"]:
+        next_candidates.append({"kind": "diff", "command": f"t-gitlab diff --url {canonical}", "reason": "MR revision changed during diff collection; fetch fresh diff", "args": {"url": canonical}})
+    elif chunks_info["total_chunks"] > 0:
+        next_candidates.append({"kind": "read_chunk", "command": f"t-gitlab read-chunk --handle {chunks_info['handle']} --chunk 1", "reason": "Read full unidiff hunks and ready inline_positions chunk by chunk", "args": {"handle": chunks_info["handle"], "chunk": 1}})
+    if can_emit_positions:
+        if first_position is not None:
+            next_candidates.append({"kind": "comment_line", "command": f"t-gitlab comment-line --url {canonical} --position-file <pos.json> --body <comment>", "reason": "Publish inline comment using ready position from diff chunk inline_positions", "args": {"url": canonical, "position": first_position}})
+        next_candidates.append({"kind": "approve", "command": f"t-gitlab approve --url {canonical} --expected-sha {sha}", "reason": "Approve MR at this reviewed head SHA", "args": {"url": canonical, "expected_sha": sha}})
 
     exit_code = EXIT_OK if completeness["comprehensive"] else EXIT_INCOMPLETE
     payload: dict[str, Any] = {
@@ -194,14 +343,21 @@ def read_diff(
         "mr_url": canonical,
         "sha": sha,
         "diff_refs": diff_refs,
-        "summary": {"total_files": len(summaries), "total_added_lines": sum(s["added_lines"] for s in summaries), "total_removed_lines": sum(s["removed_lines"] for s in summaries), "collapsed_count": len(collapsed_files)},
+        "summary": {
+            "total_files": len(summaries),
+            "total_added_lines": sum(s["added_lines"] for s in summaries),
+            "total_removed_lines": sum(s["removed_lines"] for s in summaries),
+            "collapsed_count": len(collapsed_files),
+            "inline_positions_count": total_positions,
+        },
         "files": summaries[:DIFF_PREVIEW_LIMIT],
+        "first_inline_position": first_position,
         "completeness": completeness,
         "chunks": chunks_info,
         "next_actions": build_next_actions(next_candidates),
     }
     if not completeness["comprehensive"]:
-        payload["error"] = {"code": "incomplete_diff", "message": "MR diff hit pagination or GitLab server diff limits", "hint": "Inspect completeness.collapsed_files and completeness.reasons", "details": completeness}
+        payload["error"] = {"code": "incomplete_diff", "message": "MR diff is incomplete, unpinned, or hit GitLab server diff limits", "hint": "Inspect completeness.collapsed_files and completeness.reasons", "details": completeness}
     return payload, exit_code
 
 

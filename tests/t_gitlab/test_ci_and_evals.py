@@ -28,6 +28,19 @@ class FakeCIAPI:
         self.mr_sha = SHA_A
         self.has_pipeline = True
         self.diff_overflow = False
+        self.discussions = [
+            {
+                "id": "d1",
+                "notes": [
+                    {
+                        "id": 901,
+                        "resolvable": True,
+                        "resolved": False,
+                        "body": "Secret body note Bearer should_never_appear_in_overview",
+                    }
+                ],
+            }
+        ]
         self.jobs = [
             {"id": 100, "name": "build", "stage": "build", "status": "failed", "allow_failure": False, "pipeline": {"id": 55}, "commit": {"id": SHA_A}},
             {"id": 101, "name": "build", "stage": "build", "status": "success", "allow_failure": False, "pipeline": {"id": 55}, "commit": {"id": SHA_A}},
@@ -57,6 +70,9 @@ class FakeCIAPI:
             )
         if path.endswith("/approvals"):
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"approved_by": []}), stderr="")
+        if "/discussions?" in path and method == "GET":
+            rows = self.discussions if "page=1" in path else []
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         if "/pipelines?" in path:
             rows = [{"id": 55, "sha": self.mr_sha, "status": "failed"}] if self.has_pipeline and "page=1" in path else []
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
@@ -106,6 +122,8 @@ class CIAndEvalTests(unittest.TestCase):
             c0, o0 = _cli(["overview", "--url", MR_URL, *common], client)
             self.assertEqual(c0, 0)
             self.assertIsNone(o0["pipeline"])
+            self.assertEqual(o0["discussions"]["unresolved_count"], 1)
+            self.assertNotIn("should_never_appear_in_overview", json.dumps(o0))
             self.assertEqual(o0["next_actions"][0]["kind"], "overview")
 
             # Pipeline appears: build#100 was superseded by green build#101, so only e2e#102 fails
@@ -114,6 +132,7 @@ class CIAndEvalTests(unittest.TestCase):
             self.assertEqual(c1, 0)
             self.assertEqual(o1["pipeline"]["failed_job_ids"], [102])
             self.assertNotIn("Bearer", json.dumps(o1))
+            self.assertNotIn("should_never_appear_in_overview", json.dumps(o1))
 
             # job-log verifies SHA mismatch fails closed
             c_sha, o_sha = _cli(["job-log", "--url", MR_URL, "--job-id", "102", "--expected-sha", SHA_B, *common], client)

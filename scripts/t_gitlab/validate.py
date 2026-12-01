@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+from .diff_parser import parse_inline_position_input
 from .models import (
     EXIT_INVALID,
     TGitlabError,
@@ -62,14 +63,28 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
 
     if command == "comment-line":
         url = parse_mr_url(args.url or "")["url"]
-        if not (args.path or "").strip():
-            raise TGitlabError("missing_path", "--path is required for comment-line", exit_code=EXIT_INVALID)
-        if args.new_line is None or args.new_line < 1:
-            raise TGitlabError("invalid_new_line", "--new-line must be >= 1", exit_code=EXIT_INVALID)
-        sha = validate_sha(args.expected_sha or "")
         body = read_text_or_file(args.body, args.body_file, "body")
         if not (body or "").strip():
             raise TGitlabError("empty_body", "--body or --body-file with non-empty text is required", exit_code=EXIT_INVALID)
+        pos_inline = getattr(args, "position", None)
+        pos_file = getattr(args, "position_file", None)
+        has_pos = pos_inline is not None or pos_file is not None
+        has_legacy = bool((args.path or "").strip()) or args.new_line is not None or bool((args.expected_sha or "").strip())
+        if has_pos:
+            if has_legacy:
+                raise TGitlabError(
+                    "conflicting_position_options",
+                    "Pass either --position/--position-file or --path/--new-line/--expected-sha, not both",
+                    exit_code=EXIT_INVALID,
+                )
+            pos_raw = read_text_or_file(pos_inline, pos_file, "position")
+            pos_obj = parse_inline_position_input(pos_raw, mr_url=url)
+            return {"url": url, "position": pos_obj, "body": body, "plan": bool(args.plan)}
+        if not (args.path or "").strip():
+            raise TGitlabError("missing_path", "--path or --position/--position-file is required for comment-line", exit_code=EXIT_INVALID)
+        if args.new_line is None or args.new_line < 1:
+            raise TGitlabError("invalid_new_line", "--new-line must be >= 1", exit_code=EXIT_INVALID)
+        sha = validate_sha(args.expected_sha or "")
         return {"url": url, "path": args.path.strip(), "new_line": int(args.new_line), "expected_sha": sha, "body": body, "plan": bool(args.plan)}
 
     if command == "create-mr":

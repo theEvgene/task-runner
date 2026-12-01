@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import subprocess
 import tempfile
 from contextlib import redirect_stdout
@@ -13,6 +14,7 @@ from typing import Any
 
 from . import EVAL_SCHEMA_VERSION
 from .gitlab_client import GitLabClient
+from .models import EXIT_INVALID, TGitlabError
 from .spec import COMMAND_SPECS, MAX_COMMANDS_THRESHOLD
 
 EVAL_MR_URL = "https://gitlab.corp.internal/team/app/-/merge_requests/12"
@@ -105,57 +107,54 @@ class EvalGitLabHarness:
         if method == "POST":
             self.post_count += 1
 
+        def _ok(payload: Any) -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
+
         if path == "/user":
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.user), stderr="")
+            return _ok(self.user)
         if path.endswith("/projects/team%2Fapp") and method == "GET":
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.project_info), stderr="")
+            return _ok(self.project_info)
         if "/repository/branches/main" in path:
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"commit": {"id": self.target_tip_sha}}), stderr="")
+            return _ok({"commit": {"id": self.target_tip_sha}})
         if "/repository/branches/" in path:
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"commit": {"id": self.branch_commit_id}}), stderr="")
+            return _ok({"commit": {"id": self.branch_commit_id}})
         if "/repository/merge_base" in path:
             anc = self.target_tip_sha if (self.mr["sha"] == EVAL_REBASED_SHA and self.target_tip_sha in path and EVAL_REBASED_SHA in path) else EVAL_BASE_SHA
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"id": anc}), stderr="")
+            return _ok({"id": anc})
         if "/merge_requests?state=opened" in path:
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([self.mr]), stderr="")
+            return _ok([self.mr])
         if "/merge_requests/12/rebase" in path and method == "PUT":
             self.rebase_put_count += 1
             self.rebase_in_progress = True
             self.mr["rebase_in_progress"] = True
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"rebase_in_progress": True}), stderr="")
+            return _ok({"rebase_in_progress": True})
         if "/merge_requests/12" in path and method == "GET" and not any(s in path for s in ("/approvals", "/versions", "/diffs", "/discussions", "/pipelines")):
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.mr), stderr="")
+            return _ok(self.mr)
         if path.endswith("/merge_requests/12") and method == "PUT":
             if "title" in body:
                 self.mr["title"] = body["title"]
                 self.mr["draft"] = body["title"].lower().startswith("draft:")
             if body.get("state_event") == "close":
                 self.mr["state"] = "closed"
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.mr), stderr="")
+            return _ok(self.mr)
         if path.endswith("/approvals"):
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"approved_by": self.approved_by}), stderr="")
+            return _ok({"approved_by": self.approved_by})
         if path.endswith("/approve") and method == "POST":
             self.approved_by = [{"user": self.user}]
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"id": 12}), stderr="")
+            return _ok({"id": 12})
         if "/versions?" in path:
-            return subprocess.CompletedProcess(
-                argv, 0, stdout=json.dumps([{"id": 1, "overflow": False}] if "page=1" in path else []), stderr=""
-            )
+            return _ok([{"id": 1, "overflow": False}] if "page=1" in path else [])
         if "/diffs?" in path:
-            return subprocess.CompletedProcess(
-                argv, 0, stdout=json.dumps(self.diffs if "page=1" in path else []), stderr=""
-            )
+            return _ok(self.diffs if "page=1" in path else [])
         if "/discussions?" in path and method == "GET":
-            return subprocess.CompletedProcess(
-                argv, 0, stdout=json.dumps(self.discussions if "page=1" in path else []), stderr=""
-            )
+            return _ok(self.discussions if "page=1" in path else [])
         if path.endswith("/discussions/d-open-1") and method == "GET":
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.discussions[0]), stderr="")
+            return _ok(self.discussions[0])
         if path.endswith("/discussions/d-open-1") and method == "PUT":
             for n in self.discussions[0]["notes"]:
                 if n.get("resolvable"):
                     n["resolved"] = bool(body.get("resolved"))
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.discussions[0]), stderr="")
+            return _ok(self.discussions[0])
         if path.endswith("/discussions/d-open-1/notes") and method == "POST":
             self.next_id += 1
             note = {
@@ -170,7 +169,7 @@ class EvalGitLabHarness:
             if self.drop_next_reply_error:
                 self.drop_next_reply_error = False
                 return subprocess.CompletedProcess(argv, 1, stdout="", stderr="connection dropped")
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(note), stderr="")
+            return _ok(note)
         if path.endswith("/discussions") and method == "POST":
             self.next_id += 1
             disc = {
@@ -189,33 +188,62 @@ class EvalGitLabHarness:
                 ],
             }
             self.discussions.append(disc)
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(disc), stderr="")
+            return _ok(disc)
         if "/discussions/d-inline-" in path and method == "GET":
             did = path.rsplit("/", 1)[-1]
-            found = next((d for d in self.discussions if d["id"] == did), {})
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(found), stderr="")
+            return _ok(next((d for d in self.discussions if d["id"] == did), {}))
         if "/pipelines?" in path:
-            rows = [{"id": 90, "sha": self.head_sha, "status": "failed"}] if "page=1" in path else []
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
+            return _ok([{"id": 90, "sha": self.head_sha, "status": "failed"}] if "page=1" in path else [])
         if path.endswith("/pipelines/90") and method == "GET":
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"id": 90, "sha": self.head_sha, "status": "failed"}), stderr="")
+            return _ok({"id": 90, "sha": self.head_sha, "status": "failed"})
         if "/pipelines/90/jobs" in path:
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.jobs if "page=1" in path else []), stderr="")
+            return _ok(self.jobs if "page=1" in path else [])
         if "/trigger_jobs" in path or "/bridges" in path:
-            return subprocess.CompletedProcess(argv, 0, stdout="[]", stderr="")
+            return _ok([])
         if path.endswith("/jobs/300") and method == "GET":
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.jobs[0]), stderr="")
+            return _ok(self.jobs[0])
         if path.endswith("/jobs/300/trace") and method == "GET":
             trace = "\x1b[31mFAIL\x1b[0m token glpat-secret12345678\nline 2\n"
             return subprocess.CompletedProcess(argv, 0, stdout=trace, stderr="")
         if path.endswith("/jobs/300/retry") and method == "POST":
             retried = dict(self.jobs[0], id=301, status="pending")
             self.jobs.append(retried)
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(retried), stderr="")
+            return _ok(retried)
         if path.endswith("/jobs/301") and method == "GET":
-            found = next((j for j in self.jobs if j["id"] == 301), {})
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(found), stderr="")
+            return _ok(next((j for j in self.jobs if j["id"] == 301), {}))
         return subprocess.CompletedProcess(argv, 1, stdout="", stderr=f"HTTP 404 mock {method} {path}")
+
+
+def _load_baseline_pass_rate(baseline_path: str) -> float:
+    bfile = Path(baseline_path)
+    if not bfile.is_file():
+        raise TGitlabError("eval_baseline_missing", f"Eval baseline file not found: {baseline_path}", exit_code=EXIT_INVALID)
+    try:
+        raw = bfile.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise TGitlabError("eval_baseline_malformed", f"Cannot read eval baseline: {exc}", exit_code=EXIT_INVALID) from exc
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if not lines:
+        raise TGitlabError("eval_baseline_malformed", f"Eval baseline is empty: {baseline_path}", exit_code=EXIT_INVALID)
+    try:
+        obj = json.loads(raw)
+    except json.JSONDecodeError:
+        try:
+            obj = json.loads(lines[-1])
+        except json.JSONDecodeError as exc:
+            raise TGitlabError("eval_baseline_malformed", f"Malformed eval baseline JSON/JSONL: {exc}", exit_code=EXIT_INVALID) from exc
+    if not isinstance(obj, dict):
+        raise TGitlabError("eval_baseline_malformed", "Eval baseline entry must be a JSON object", exit_code=EXIT_INVALID)
+    metrics = obj.get("metrics")
+    if isinstance(metrics, dict) and "pass_rate" in metrics:
+        rate_raw = metrics["pass_rate"]
+    elif "pass_rate" in obj:
+        rate_raw = obj["pass_rate"]
+    else:
+        raise TGitlabError("eval_baseline_malformed", "Eval baseline missing metrics.pass_rate or pass_rate", exit_code=EXIT_INVALID)
+    if type(rate_raw) is bool or not isinstance(rate_raw, (int, float)) or not math.isfinite(float(rate_raw)) or not (0.0 <= float(rate_raw) <= 1.0):
+        raise TGitlabError("eval_baseline_malformed", f"Invalid baseline pass_rate: {rate_raw!r}", exit_code=EXIT_INVALID)
+    return float(rate_raw)
 
 
 def run_evals(
@@ -345,17 +373,14 @@ def run_evals(
     regressed = False
 
     if baseline_path:
-        bfile = Path(baseline_path)
-        if bfile.is_file():
-            base = json.loads(bfile.read_text(encoding="utf-8"))
-            base_rate = float(base.get("pass_rate", 0.0))
-            regressed = pass_rate < base_rate
-            baseline_comparison = {
-                "baseline_pass_rate": base_rate,
-                "current_pass_rate": pass_rate,
-                "delta": round(pass_rate - base_rate, 4),
-                "regressed": regressed,
-            }
+        base_rate = _load_baseline_pass_rate(baseline_path)
+        regressed = pass_rate < base_rate
+        baseline_comparison = {
+            "baseline_pass_rate": base_rate,
+            "current_pass_rate": pass_rate,
+            "delta": round(pass_rate - base_rate, 4),
+            "regressed": regressed,
+        }
 
     report = {
         "schema": EVAL_SCHEMA_VERSION,

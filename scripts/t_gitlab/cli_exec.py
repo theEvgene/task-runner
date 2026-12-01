@@ -17,7 +17,7 @@ from .bridge_runner import (
     mask_in_flight_unknown,
     reconcile_via_bridge,
 )
-from .core_ci import read_job_log, read_overview, retry_job
+from .core_ci import prewrite_snapshot_job_retry, read_job_log, read_overview, retry_job
 from .core_mr import append_image, close_mr, create_mr, prewrite_snapshot_append_image, set_draft
 from .core_read import read_diff, read_discussions
 from .core_rebase import prewrite_snapshot_rebase, rebase_mr
@@ -229,6 +229,14 @@ def execute_local(
             pre = prewrite_snapshot_append_image(client, mr_url=params["url"])
         elif command == "rebase":
             pre = prewrite_snapshot_rebase(client, mr_url=params["url"])
+        elif command == "job-retry":
+            pre = prewrite_snapshot_job_retry(
+                client,
+                job_id=params["job_id"],
+                mr_url=params.get("url"),
+                host=params.get("host"),
+                project=params.get("project"),
+            )
 
         store.upsert_operation(
             op_id,
@@ -276,8 +284,14 @@ def _execute_local_mutation(
         )
     if command == "comment-line":
         return comment_line(
-            client, mr_url=params["url"], path=params["path"], new_line=params["new_line"],
-            expected_sha=params["expected_sha"], body=params["body"], plan_only=plan_only,
+            client,
+            mr_url=params["url"],
+            path=params.get("path"),
+            new_line=params.get("new_line"),
+            expected_sha=params.get("expected_sha"),
+            position=params.get("position"),
+            body=params["body"],
+            plan_only=plan_only,
         )
     if command == "create-mr":
         return create_mr(

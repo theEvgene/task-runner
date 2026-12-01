@@ -5,7 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from . import SCHEMA_VERSION
-from .diff_parser import resolve_new_side_position
+from .diff_parser import (
+    _norm_path,
+    parse_inline_position_input,
+    resolve_new_side_position,
+    validate_ready_position,
+)
 from .gitlab_client import GitLabClient
 from .models import (
     EXIT_BLOCKED,
@@ -157,36 +162,133 @@ def resolve_discussion(client: GitLabClient, *, mr_url: str, discussion_id: str,
     }, EXIT_OK
 
 
-def comment_line(client: GitLabClient, *, mr_url: str, path: str, new_line: int, expected_sha: str, body: str, plan_only: bool = False) -> tuple[dict[str, Any], int]:
+def _verify_inline_readback_position(rb_pos: dict[str, Any], sent_pos: dict[str, Any], clean_sha: str) -> None:
+    if _norm_path(str(rb_pos.get("new_path") or "")) != _norm_path(str(sent_pos["new_path"])) or rb_pos.get("new_line") != sent_pos["new_line"]:
+        raise TGitlabError("readback_position_mismatch", f"Inline readback position {rb_pos} mismatch", exit_code=EXIT_UNKNOWN_MUTATION)
+    rb_sha = str(rb_pos.get("head_sha") or "").lower()
+    if rb_sha != clean_sha:
+        raise TGitlabError(
+            "readback_sha_mismatch",
+            f"Inline readback head_sha {rb_sha!r} != expected {clean_sha!r}",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+            details={"expected_sha": clean_sha, "observed_head_sha": rb_sha},
+        )
+    if rb_pos.get("old_path") is not None and _norm_path(str(rb_pos["old_path"])) != _norm_path(str(sent_pos["old_path"])):
+        raise TGitlabError("readback_position_mismatch", f"Inline readback old_path {rb_pos.get('old_path')!r} mismatch", exit_code=EXIT_UNKNOWN_MUTATION)
+    for ref_key in ("base_sha", "start_sha"):
+        if rb_pos.get(ref_key) and str(rb_pos[ref_key]).lower() != str(sent_pos[ref_key]).lower():
+            raise TGitlabError("readback_position_mismatch", f"Inline readback {ref_key} mismatch", exit_code=EXIT_UNKNOWN_MUTATION)
+    if "old_line" in rb_pos:
+        expected_old = sent_pos.get("old_line")
+        if expected_old is None and rb_pos["old_line"] is not None:
+            raise TGitlabError("readback_position_mismatch", f"Inline readback unexpected old_line={rb_pos['old_line']!r} on added line", exit_code=EXIT_UNKNOWN_MUTATION)
+        if expected_old is not None and rb_pos["old_line"] != expected_old:
+            raise TGitlabError("readback_position_mismatch", f"Inline readback old_line {rb_pos['old_line']!r} != {expected_old!r}", exit_code=EXIT_UNKNOWN_MUTATION)
+
+
+def comment_line(
+    client: GitLabClient,
+    *,
+    mr_url: str,
+    path: str | None = None,
+    new_line: int | None = None,
+    expected_sha: str | None = None,
+    position: dict[str, Any] | str | None = None,
+    body: str,
+    plan_only: bool = False,
+) -> tuple[dict[str, Any], int]:
     """Publish an inline review comment ONLY on an existing added/context new-side line."""
     ident = parse_mr_url(mr_url)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
-    clean_sha = validate_sha(expected_sha)
     clean_body = (body or "").strip()
     if not clean_body:
         raise TGitlabError("empty_body", "Inline comment body must be non-empty", exit_code=EXIT_INVALID)
 
-    if plan_only:
-        return {"schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": "comment-line", "mr_url": canonical, "path": path, "new_line": int(new_line), "expected_sha": clean_sha, "endpoint": f"POST /projects/{proj}/merge_requests/{iid}/discussions", "next_actions": []}, EXIT_OK
+    parsed_pos: dict[str, Any] | None = None
+    if position is not None:
+        if any(v is not None and v != "" for v in (path, new_line, expected_sha)):
+            raise TGitlabError(
+                "conflicting_position_options",
+                "Pass either position or path/new_line/expected_sha, not both",
+                exit_code=EXIT_INVALID,
+            )
+        parsed_pos = parse_inline_position_input(position, mr_url=canonical)
+        clean_sha = parsed_pos["head_sha"]
+    else:
+        if not (path or "").strip() or new_line is None or expected_sha is None:
+            raise TGitlabError("missing_position", "Provide either ready position or path, new_line, and expected_sha", exit_code=EXIT_INVALID)
+        clean_sha = validate_sha(expected_sha)
 
+    if plan_only:
+        plan_out: dict[str, Any] = {
+            "schema": SCHEMA_VERSION,
+            "ok": True,
+            "planned": True,
+            "command": "comment-line",
+            "mr_url": canonical,
+            "expected_sha": clean_sha,
+            "endpoint": f"POST /projects/{proj}/merge_requests/{iid}/discussions",
+            "next_actions": [],
+        }
+        if parsed_pos is not None:
+            plan_out["position"] = parsed_pos
+        else:
+            plan_out["path"] = str(path).strip()
+            plan_out["new_line"] = int(new_line)  # type: ignore[arg-type]
+        return plan_out, EXIT_OK
+
+    diff_action = [{"kind": "diff", "command": f"t-gitlab diff --url {canonical}", "reason": "Read updated diff and ready positions", "args": {"url": canonical}}]
     mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
     observed_sha = str((mr or {}).get("sha") or "").lower()
     if not observed_sha:
         raise TGitlabError("mr_unavailable", f"MR !{iid} head SHA unavailable", exit_code=EXIT_BLOCKED)
     if observed_sha != clean_sha:
-        raise TGitlabError("sha_mismatch", f"MR revision changed: expected {clean_sha}, observed {observed_sha}", exit_code=EXIT_BLOCKED, details={"expected_sha": clean_sha, "observed_sha": observed_sha}, next_actions=[{"kind": "diff", "command": f"t-gitlab diff --url {canonical}", "reason": "Read updated diff", "args": {"url": canonical}}])
+        raise TGitlabError(
+            "sha_mismatch",
+            f"MR revision changed: expected {clean_sha}, observed {observed_sha}",
+            exit_code=EXIT_BLOCKED,
+            details={"expected_sha": clean_sha, "observed_sha": observed_sha},
+            next_actions=diff_action,
+        )
+    diff_refs = (mr or {}).get("diff_refs") or {}
+    if parsed_pos is not None:
+        for rk in ("base_sha", "start_sha", "head_sha"):
+            obs_ref = str(diff_refs.get(rk) or "").lower()
+            if obs_ref and obs_ref != parsed_pos[rk]:
+                raise TGitlabError(
+                    "sha_mismatch",
+                    f"MR diff_refs.{rk} changed: expected {parsed_pos[rk]}, observed {obs_ref}",
+                    exit_code=EXIT_BLOCKED,
+                    details={"ref": rk, "expected_sha": clean_sha, "observed_sha": observed_sha, "expected_diff_refs": {k: parsed_pos[k] for k in ("base_sha", "start_sha", "head_sha")}, "observed_diff_refs": diff_refs},
+                    next_actions=diff_action,
+                )
 
     diffs_paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/diffs?unidiff=true")
     if not diffs_paged["completeness"]["comprehensive"]:
         raise TGitlabError("incomplete_diff", "Cannot validate diff line: incomplete pagination", exit_code=EXIT_INCOMPLETE, details=diffs_paged["completeness"])
 
-    position = resolve_new_side_position(diffs=diffs_paged["items"], diff_refs=(mr or {}).get("diff_refs") or {}, target_path=path, new_line=new_line, mr_url=canonical)
+    mr_after = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
+    after_sha = str((mr_after or {}).get("sha") or "").lower()
+    after_refs = (mr_after or {}).get("diff_refs") or {}
+    if after_sha != observed_sha or after_refs != diff_refs:
+        raise TGitlabError(
+            "sha_mismatch",
+            f"MR revision moved while loading diff: expected {clean_sha}, observed {after_sha or observed_sha}",
+            exit_code=EXIT_BLOCKED,
+            details={"expected_sha": clean_sha, "observed_sha": after_sha or observed_sha, "expected_diff_refs": diff_refs, "observed_diff_refs": after_refs},
+            next_actions=diff_action,
+        )
+
+    if parsed_pos is not None:
+        gitlab_pos = validate_ready_position(diffs=diffs_paged["items"], diff_refs=diff_refs, ready_position=parsed_pos, mr_url=canonical)
+    else:
+        gitlab_pos = resolve_new_side_position(diffs=diffs_paged["items"], diff_refs=diff_refs, target_path=str(path), new_line=int(new_line), mr_url=canonical)  # type: ignore[arg-type]
 
     user = client.get(host, "/user")
     if not isinstance(user, dict) or not user.get("username"):
         raise TGitlabError("gitlab_user_unconfirmed", "Could not verify active Lenovo GitLab account", exit_code=EXIT_BLOCKED)
     actor = str(user["username"])
-    created = client.post(host, f"/projects/{proj}/merge_requests/{iid}/discussions", {"body": clean_body, "position": position})
+    created = client.post(host, f"/projects/{proj}/merge_requests/{iid}/discussions", {"body": clean_body, "position": gitlab_pos})
     disc_id = str((created or {}).get("id") or "")
     notes = [n for n in ((created or {}).get("notes") or []) if isinstance(n, dict)]
     note_id = notes[0].get("id") if notes else None
@@ -203,16 +305,7 @@ def comment_line(client: GitLabClient, *, mr_url: str, path: str, new_line: int,
     if _normalize_body(str(matched.get("body") or "")) != _normalize_body(clean_body):
         raise TGitlabError("readback_body_mismatch", f"Readback body mismatch for inline note {note_id}", exit_code=EXIT_UNKNOWN_MUTATION)
     rb_pos = matched.get("position") if isinstance(matched.get("position"), dict) else {}
-    if rb_pos.get("new_path") != position["new_path"] or rb_pos.get("new_line") != position["new_line"]:
-        raise TGitlabError("readback_position_mismatch", f"Inline readback position {rb_pos} mismatch", exit_code=EXIT_UNKNOWN_MUTATION)
-    rb_sha = str(rb_pos.get("head_sha") or "").lower()
-    if rb_sha != clean_sha:
-        raise TGitlabError(
-            "readback_sha_mismatch",
-            f"Inline readback head_sha {rb_sha!r} != expected {clean_sha!r}",
-            exit_code=EXIT_UNKNOWN_MUTATION,
-            details={"expected_sha": clean_sha, "observed_head_sha": rb_sha},
-        )
+    _verify_inline_readback_position(rb_pos, gitlab_pos, clean_sha)
 
     return {
         "schema": SCHEMA_VERSION,
@@ -223,7 +316,7 @@ def comment_line(client: GitLabClient, *, mr_url: str, path: str, new_line: int,
         "discussion_id": disc_id,
         "note_id": note_id,
         "author": actor,
-        "position": position,
+        "position": gitlab_pos,
         "next_actions": build_next_actions([{"kind": "discussions", "command": f"t-gitlab discussions --url {canonical} --unresolved", "reason": "Inspect unresolved discussions", "args": {"url": canonical, "unresolved": True}}]),
     }, EXIT_OK
 

@@ -41,17 +41,62 @@ def _split_oversized_item(item: Any, max_bytes: int) -> list[Any]:
     if _json_size([item]) <= max_bytes:
         return [item]
 
-    if isinstance(item, dict) and isinstance(item.get("diff"), str) and item["diff"]:
-        shell = {**item, "diff": "", "chunked_part": 9999, "chunked_total_parts": 9999}
-        overhead = _json_size([shell]) + 16
-        budget = max(256, max_bytes - overhead)
-        parts = _chunk_text(item["diff"], budget)
-        # Ensure JSON escaping overhead didn't push any chunk over max_bytes
-        while any(_json_size([{**item, "diff": part, "chunked_part": idx, "chunked_total_parts": len(parts)}]) > max_bytes for idx, part in enumerate(parts, 1)) and budget > 128:
-            budget = max(128, budget // 2)
-            parts = _chunk_text(item["diff"], budget)
-        total = len(parts)
-        return [{**item, "diff": part, "chunked_part": idx, "chunked_total_parts": total} for idx, part in enumerate(parts, 1)]
+    if isinstance(item, dict) and (
+        (isinstance(item.get("diff"), str) and item["diff"])
+        or (isinstance(item.get("inline_positions"), list) and item["inline_positions"])
+    ):
+        positions = list(item.get("inline_positions") or []) if isinstance(item.get("inline_positions"), list) else []
+        base_item = {k: v for k, v in item.items() if k != "inline_positions"}
+        out_entries: list[Any] = []
+        if isinstance(base_item.get("diff"), str) and base_item["diff"]:
+            if _json_size([base_item]) <= max_bytes:
+                out_entries.append(base_item)
+            else:
+                shell = {**base_item, "diff": "", "chunked_part": 9999, "chunked_total_parts": 9999}
+                overhead = _json_size([shell]) + 16
+                budget = max(256, max_bytes - overhead)
+                parts = _chunk_text(base_item["diff"], budget)
+                while (
+                    any(
+                        _json_size([{**base_item, "diff": part, "chunked_part": idx, "chunked_total_parts": len(parts)}])
+                        > max_bytes
+                        for idx, part in enumerate(parts, 1)
+                    )
+                    and budget > 128
+                ):
+                    budget = max(128, budget // 2)
+                    parts = _chunk_text(base_item["diff"], budget)
+                total = len(parts)
+                out_entries.extend(
+                    {**base_item, "diff": part, "chunked_part": idx, "chunked_total_parts": total}
+                    for idx, part in enumerate(parts, 1)
+                )
+        elif _json_size([base_item]) <= max_bytes:
+            out_entries.append(base_item)
+
+        if positions:
+            pos_shell = {
+                "old_path": item.get("old_path"),
+                "new_path": item.get("new_path"),
+                "inline_positions": [],
+                "positions_part": 9999,
+                "positions_total_parts": 9999,
+            }
+            pos_overhead = _json_size([pos_shell]) + 16
+            pos_pages = _chunk_items(positions, max(256, max_bytes - pos_overhead))
+            pos_total = len(pos_pages)
+            for idx, pos_slice in enumerate(pos_pages, 1):
+                out_entries.append(
+                    {
+                        "old_path": item.get("old_path"),
+                        "new_path": item.get("new_path"),
+                        "inline_positions": pos_slice,
+                        "positions_part": idx,
+                        "positions_total_parts": pos_total,
+                    }
+                )
+        if out_entries and all(_json_size([e]) <= max_bytes for e in out_entries):
+            return out_entries
 
     if isinstance(item, dict) and isinstance(item.get("notes"), list) and item["notes"]:
         notes = item["notes"]

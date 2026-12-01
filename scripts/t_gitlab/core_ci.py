@@ -7,13 +7,14 @@ from typing import Any
 
 from . import SCHEMA_VERSION
 from .chunks import write_chunks
+from .ci_retry import prewrite_snapshot_job_retry, reconcile_job_retry, retry_job
+from .core_read import summarize_discussion_threads
 from .gitlab_client import GitLabClient, encode_project
 from .models import (
     EXIT_BLOCKED,
     EXIT_INCOMPLETE,
     EXIT_INVALID,
     EXIT_OK,
-    EXIT_UNKNOWN_MUTATION,
     TGitlabError,
     build_next_actions,
     parse_mr_url,
@@ -60,7 +61,7 @@ def _merge_completeness(target: dict[str, Any], part: dict[str, Any], prefix: st
 
 
 def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any], int]:
-    """Return compact MR summary, approvals, current-SHA pipeline, completeness, and failed job IDs."""
+    """Return compact MR summary, approvals, pinned CI pipeline, and unresolved thread count (no bodies)."""
     ident = parse_mr_url(mr_url)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
     mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
@@ -76,7 +77,16 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
             if isinstance(u, dict) and u.get("username"):
                 approved_by.append(str(u["username"]))
 
-    completeness: dict[str, Any] = {"comprehensive": True, "truncated": False, "server_limits_hit": False, "reasons": []}
+    completeness: dict[str, Any] = {"comprehensive": True, "truncated": False, "server_limits_hit": False, "pinned": True, "reasons": []}
+
+    disc_paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/discussions")
+    _merge_completeness(completeness, disc_paged["completeness"], "discussions")
+    disc_summary, disc_ok, disc_reasons = summarize_discussion_threads(disc_paged["items"], disc_paged["completeness"])
+    for r in disc_reasons:
+        completeness["reasons"].append(f"discussions:{r}")
+    if not disc_ok:
+        completeness["comprehensive"] = False
+
     pipe_paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/pipelines")
     _merge_completeness(completeness, pipe_paged["completeness"], "pipelines")
     pipelines = [
@@ -102,10 +112,21 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
     else:
         pid = int(latest_pipe["id"])
         pdetail = client.get(host, f"/projects/{proj}/pipelines/{pid}")
+        if isinstance(pdetail, dict) and pdetail.get("sha") and str(pdetail["sha"]).lower() != sha:
+            completeness["comprehensive"] = False
+            completeness["pinned"] = False
+            completeness["reasons"].append("pipeline:sha_mismatch")
+
         jobs_paged = client.paginate(host, f"/projects/{proj}/pipelines/{pid}/jobs?include_retried=true")
         _merge_completeness(completeness, jobs_paged["completeness"], "jobs")
         newest = _newest_jobs(jobs_paged["items"])
         for job in newest.values():
+            j_sha = str(((job.get("commit") or {}).get("id")) or "").lower() if isinstance(job.get("commit"), dict) else ""
+            if j_sha and j_sha != sha:
+                completeness["comprehensive"] = False
+                completeness["pinned"] = False
+                completeness["reasons"].append(f"job_{job.get('id')}:sha_mismatch")
+                continue
             if str(job.get("status") or "").lower() == "failed":
                 failed_jobs.append(
                     {
@@ -157,7 +178,7 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
             "failed_job_ids": [j["id"] for j in failed_jobs if type(j.get("id")) is int],
         }
         first_fail = next((j for j in failed_jobs if type(j.get("id")) is int), None)
-        if first_fail is not None:
+        if first_fail is not None and completeness["pinned"]:
             fid = int(first_fail["id"])
             next_candidates.append(
                 {
@@ -175,6 +196,24 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
                     "args": {"url": canonical, "job_id": fid},
                 }
             )
+
+    mr_after = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
+    after_sha = str((mr_after or {}).get("sha") or "").lower() if isinstance(mr_after, dict) else ""
+    if not after_sha or after_sha != sha:
+        completeness["comprehensive"] = False
+        completeness["pinned"] = False
+        completeness["reasons"].append(f"mr_sha_changed_during_overview:{sha}->{after_sha}")
+        disc_summary = {
+            "status": "unknown",
+            "complete": False,
+            "has_unresolved": None,
+            "unresolved_count": None,
+            "resolvable_count": None,
+            "total_discussions_seen": len(disc_paged["items"]),
+        }
+        next_candidates = [
+            {"kind": "overview", "command": f"t-gitlab overview --url {canonical}", "reason": "MR revision changed during overview; re-fetch overview", "args": {"url": canonical}}
+        ]
 
     next_candidates.extend(
         [
@@ -202,6 +241,7 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
             "remove_source_branch": mr.get("force_remove_source_branch", mr.get("remove_source_branch")),
             "approved_by": approved_by,
         },
+        "discussions": disc_summary,
         "pipeline": pipeline_summary,
         "failed_jobs": failed_jobs,
         "completeness": completeness,
@@ -210,7 +250,7 @@ def read_overview(client: GitLabClient, *, mr_url: str) -> tuple[dict[str, Any],
     if not completeness["comprehensive"]:
         payload["error"] = {
             "code": "incomplete_overview",
-            "message": "Pipeline or job pagination did not complete within bounds",
+            "message": "MR overview discussions, pipeline, or job evidence is incomplete or unpinned",
             "hint": "Inspect completeness.reasons",
             "details": completeness,
         }
@@ -289,7 +329,7 @@ def read_job_log(
             "args": {"handle": chunks_info["handle"], "chunk": 1},
         }
     ]
-    if str(job.get("status") or "").lower() in ("failed", "canceled"):
+    if str(job.get("status") or "").lower() == "failed":
         target_arg = f"--url {canonical_mr}" if canonical_mr else f"--host {resolved_host} --project {project}"
         next_candidates.append(
             {
@@ -309,82 +349,5 @@ def read_job_log(
         "tail_preview": tail_preview,
         "completeness": {"comprehensive": True, "truncated": False, "server_limits_hit": False, "reasons": []},
         "chunks": chunks_info,
-        "next_actions": build_next_actions(next_candidates),
-    }, EXIT_OK
-
-
-def retry_job(
-    client: GitLabClient,
-    *,
-    job_id: int,
-    mr_url: str | None = None,
-    host: str | None = None,
-    project: str | None = None,
-    plan_only: bool = False,
-) -> tuple[dict[str, Any], int]:
-    """Retry a CI job and confirm via readback that a new job attempt ID appeared."""
-    old_jid = validate_job_id(job_id)
-    canonical_mr: str | None = None
-    if mr_url:
-        ident = parse_mr_url(mr_url)
-        resolved_host, proj_enc, canonical_mr = ident["host"], ident["project_encoded"], ident["url"]
-    else:
-        if not host or not project:
-            raise TGitlabError("missing_project_scope", "Pass --url or both --host and --project for job-retry", exit_code=EXIT_INVALID)
-        resolved_host = validate_host(host)
-        proj_enc = encode_project(validate_project_path(project))
-
-    if plan_only:
-        return {
-            "schema": SCHEMA_VERSION,
-            "ok": True,
-            "planned": True,
-            "command": "job-retry",
-            "old_job_id": old_jid,
-            "endpoint": f"POST /projects/{proj_enc}/jobs/{old_jid}/retry",
-            "next_actions": [],
-        }, EXIT_OK
-
-    old_job = client.get(resolved_host, f"/projects/{proj_enc}/jobs/{old_jid}")
-    if not isinstance(old_job, dict) or not old_job.get("id"):
-        raise TGitlabError("job_not_found", f"Job {old_jid} not found", exit_code=EXIT_BLOCKED)
-    job_name = str(old_job.get("name") or "")
-    pipeline_id = (old_job.get("pipeline") or {}).get("id")
-
-    retried = client.post(resolved_host, f"/projects/{proj_enc}/jobs/{old_jid}/retry", {})
-    new_jid = retried.get("id") if isinstance(retried, dict) else None
-    if isinstance(new_jid, bool) or type(new_jid) is not int or new_jid <= old_jid:
-        raise TGitlabError("retry_unconfirmed", f"Retry of job {old_jid} returned no newer job ID ({new_jid!r})", exit_code=EXIT_UNKNOWN_MUTATION)
-
-    verified_job = client.get(resolved_host, f"/projects/{proj_enc}/jobs/{new_jid}")
-    if not isinstance(verified_job, dict) or verified_job.get("id") != new_jid:
-        raise TGitlabError("retry_readback_missing", f"New job attempt {new_jid} not found on readback", exit_code=EXIT_UNKNOWN_MUTATION)
-    if pipeline_id is not None:
-        jobs_paged = client.paginate(resolved_host, f"/projects/{proj_enc}/pipelines/{pipeline_id}/jobs?include_retried=true")
-        if not any(j.get("id") == new_jid for j in jobs_paged["items"]):
-            raise TGitlabError("retry_pipeline_readback_missing", f"New job {new_jid} missing in pipeline {pipeline_id}", exit_code=EXIT_UNKNOWN_MUTATION)
-
-    target_arg = f"--url {canonical_mr}" if canonical_mr else f"--host {resolved_host} --project {project}"
-    next_candidates = [
-        {
-            "kind": "job_log",
-            "command": f"t-gitlab job-log {target_arg} --job-id {new_jid}",
-            "reason": "Inspect trace of the new retried job attempt",
-            "args": {"job_id": new_jid, **({"url": canonical_mr} if canonical_mr else {"host": resolved_host, "project": project})},
-        }
-    ]
-    if canonical_mr:
-        next_candidates.append({"kind": "overview", "command": f"t-gitlab overview --url {canonical_mr}", "reason": "Check updated MR pipeline", "args": {"url": canonical_mr}})
-    return {
-        "schema": SCHEMA_VERSION,
-        "ok": True,
-        "verified": True,
-        "command": "job-retry",
-        "old_job_id": old_jid,
-        "new_job_id": new_jid,
-        "job_name": verified_job.get("name") or job_name,
-        "pipeline_id": pipeline_id,
-        "status": verified_job.get("status"),
-        "web_url": verified_job.get("web_url"),
         "next_actions": build_next_actions(next_candidates),
     }, EXIT_OK
