@@ -39,7 +39,7 @@ Corporate routing and the signed queue apply where those docs state them. Do not
 
 ### Issue tracker
 
-Issues live in GitHub Issues for `theEvgene/task-runner`. See `docs/agents/issue-tracker.md`.
+For GitHub on Dell, use the official `gh` skill and the project rules in `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
