@@ -41,12 +41,7 @@ from .state import (
 def resolve_mode(args: argparse.Namespace) -> str:
     if args.mode != "auto":
         return args.mode
-    if any(getattr(args, a, None) for a in ("queue", "key_file", "lenovo_python", "lenovo_checkout")):
-        return "bridge"
-    cfg_path = Path(args.config) if args.config else default_config_path()
-    if cfg_path.is_file() and os.environ.get("T_GITLAB_LOCAL") != "1":
-        return "bridge"
-    return "lenovo-local"
+    return "bridge"
 
 
 def bridge_cfg_from_args(args: argparse.Namespace) -> dict[str, Any]:
@@ -329,10 +324,19 @@ def execute_resume(
     store: StateStore,
     active_client: GitLabClient,
     client_override: GitLabClient | None,
+    mode: str = "lenovo-local",
 ) -> tuple[dict[str, Any], int, str | None]:
     """Execute `t-gitlab resume` locally or over the signed bridge without duplicate writes."""
     remote_snap = load_remote_reconcile_record(args)
     if remote_snap is not None:
+        if mode == "bridge" and client_override is None:
+            bridge_cfg_from_args(args)
+            raise TGitlabError(
+                "local_execution_disallowed",
+                "Refusing local GitLab readback in bridge mode without --mode lenovo-local",
+                exit_code=EXIT_INVALID,
+                hint="Run --reconcile-file/--reconcile-b64 on Lenovo with --mode lenovo-local",
+            )
         local_rec = store.get_operation(op_id) or {}
         merged_pre = {**(remote_snap.get("pre_write") or {}), **(local_rec.get("pre_write") or {})}
         merged = {**remote_snap, "op_id": op_id, "pre_write": merged_pre}
@@ -400,6 +404,15 @@ def execute_resume(
                 exit_code=EXIT_UNKNOWN_MUTATION,
             )
         return result_payload, exit_code, job_id_logged
+
+    if mode == "bridge" and client_override is None:
+        bridge_cfg_from_args(args)
+        raise TGitlabError(
+            "local_execution_disallowed",
+            "Refusing local GitLab readback in bridge mode without --mode lenovo-local",
+            exit_code=EXIT_INVALID,
+            hint="Run on Lenovo with --mode lenovo-local",
+        )
 
     result_payload, exit_code = reconcile_mutation_readback(active_client, rec)
     if exit_code == EXIT_OK:

@@ -306,6 +306,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("release", leaves)
         self.assertIn("dell-lan-local-dev", leaves)
         self.assertIn("lan-task-bridge", leaves)
+        self.assertIn("t-gitlab", leaves)
 
 
 class TokenBudgetTests(unittest.TestCase):
@@ -314,7 +315,8 @@ class TokenBudgetTests(unittest.TestCase):
                      MIGRATION_PS1, VERIFY_PS1,
                      MANIFEST, UPDATE_MD, Path(__file__),
                      ROOT / "skills" / "dell-lan-local-dev" / "SKILL.md",
-                     ROOT / "skills" / "lan-task-bridge" / "SKILL.md"):
+                     ROOT / "skills" / "lan-task-bridge" / "SKILL.md",
+                     ROOT / "skills" / "t-gitlab" / "SKILL.md"):
             size = path.stat().st_size
             self.assertLessEqual(size, MAX_BYTES, f"{path.name}: {size} bytes")
 

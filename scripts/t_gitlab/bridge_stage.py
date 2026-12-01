@@ -87,7 +87,12 @@ def load_bridge_config(
     loaded: dict[str, Any] = {}
     if config_path or (not all_required_supplied and path.is_file()):
         if not path.is_file():
-            raise TGitlabError("bridge_config_missing", f"Config file not found: {path}", exit_code=EXIT_INVALID)
+            raise TGitlabError(
+                "bridge_config_missing",
+                f"Config file not found: {path}",
+                exit_code=EXIT_INVALID,
+                hint="Configure lan-bridge.json per docs/lan-bridge-config.md, pass --queue/--key-file/--lenovo-python/--lenovo-checkout, or pass --mode lenovo-local on Lenovo",
+            )
         try:
             raw = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -140,7 +145,7 @@ def load_bridge_config(
             "bridge_config_missing",
             f"Missing signed bridge configuration: {', '.join(missing)}",
             exit_code=EXIT_INVALID,
-            hint="Pass --queue, --key-file, --lenovo-python, --lenovo-checkout or configure lan-bridge.json",
+            hint="Configure %USERPROFILE%\\.config\\task-runner\\lan-bridge.json per docs/lan-bridge-config.md, pass --queue/--key-file/--lenovo-python/--lenovo-checkout, or pass --mode lenovo-local on Lenovo",
         )
     return cfg
 

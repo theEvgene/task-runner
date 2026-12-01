@@ -213,6 +213,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                 store=store,
                 active_client=active_client,
                 client_override=client,
+                mode=mode,
             )
         elif command == "read-chunk":
             shared_dell = resolve_shared_dell_dir(args)
@@ -226,7 +227,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     )
                 else:
                     raise
-        elif params.get("plan"):
+        elif args.plan:
             if command in ("overview", "diff", "discussions", "job-log"):
                 result_payload = {
                     "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,

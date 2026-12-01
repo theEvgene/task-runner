@@ -12,6 +12,14 @@ another GitLab client. History preparation, current-head pipeline checks,
 bounded failed-job retry, and the Ready write are all owned by
 `mr_ready_run.py` and happen within the single submitted user request.
 
+For a **single** Ready/Draft toggle (`t-gitlab set-draft --ready|--draft`)
+without full history/gate preparation, or for single CI inspection/retry
+(`overview`, `job-log`, `job-retry`) and MR review/rebase operations, route first
+to `skills/t-gitlab/SKILL.md` (`docs/t-gitlab.md` + `scripts/t-gitlab.py`). Keep
+branch transfer/publish in `docs/dell-lan.md` / `docs/dell-lan-standalone.md`,
+strict SHA+profile verdicts in `docs/pipeline-observer.md`, and private GitHub
+mirroring in `docs/mirror-mr.md` (`skills/mirror-mr/SKILL.md`).
+
 ## Build and submit on Dell
 
 All Lenovo paths below are absolute paths as seen on Lenovo. The checkout must
@@ -69,12 +77,12 @@ python scripts/mr_ready/readback.py \
 
 Outcomes:
 
-| Verdict | Meaning | Exit |
-| --- | --- | --- |
-| `ready` | Ready is confirmed for the receipt's MR, head SHA, target branch/SHA, and passed current-SHA gate | 0 |
-| `blocked` | The MR remains Draft; `reason`, `detail`, and `next_action` identify the stop | 1 |
-| `mismatch` | MR identity, SHA binding, schema, or Ready evidence is inconsistent | 1 |
-| `unknown` | Timeout/truncation, runner failure, unreadable result, or an ambiguous write outcome | 3 |
+| Verdict    | Meaning                                                                                           | Exit |
+| ---------- | ------------------------------------------------------------------------------------------------- | ---- |
+| `ready`    | Ready is confirmed for the receipt's MR, head SHA, target branch/SHA, and passed current-SHA gate | 0    |
+| `blocked`  | The MR remains Draft; `reason`, `detail`, and `next_action` identify the stop                     | 1    |
+| `mismatch` | MR identity, SHA binding, schema, or Ready evidence is inconsistent                               | 1    |
+| `unknown`  | Timeout/truncation, runner failure, unreadable result, or an ambiguous write outcome              | 3    |
 
 If preparation rewrites history, the runner returns `prepared_new_head` and
 the readback stays `blocked`: publish that new SHA through the separately
