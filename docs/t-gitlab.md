@@ -4,6 +4,16 @@
 
 ## Security & Host Boundaries
 
+### Add one local commit to an open MR
+
+From the project checkout on Dell, run `t-gitlab apply-commit --url <MR_URL> --commit <LOCAL_COMMIT>`. The offline `--plan` resolves the local commit. Execution proves the source project, branch and current head through Lenovo. Dell obtains a missing source head through signed first-import, prepares the selected change in an isolated clone, and records the prepared SHA before branch publication. The Lenovo branch driver verifies its parent, pushes with an exact lease, then reads the remote ref. Dell confirms the MR head with a fresh signed read. The installed branch transport needs the configured Lenovo share path to be accessible from Dell.
+
+Repeat the command with the original `--op-id` after an interrupted call. A completed operation returns its saved receipt. A pending branch publication reuses the original job. A conflict or an already-applied change stops before push.
+
+### Read approval and merge evidence
+
+`overview` returns `approval_evidence.approvers`, `required_rules`, and `mergeability.mergeable` on the observed SHA. A blocked verdict carries GitLab's `block_reason`. Each unavailable field is null with a reason in its evidence object. The discussion summary has its own completeness. On head drift, discard the collected evidence and read a new overview.
+
 - **Auth on Lenovo only**: all GitLab REST calls execute via `dp glab api --hostname <host> --method <METHOD> <relative_path>` with `DP_NO_WARNINGS="true"` and a single proxy-strip retry on `127.0.0.1:9` refusal. Never place tokens or URLs with embedded credentials in Dell CLI inputs or the queue.
 - **Fail-closed `--mode auto` on Dell**: default `--mode auto` always targets the signed LAN bridge and refuses live operations on Dell when LAN configuration is missing (`bridge_config_missing`, exit `2` actionable JSON) — never falling back to local `dp glab` even if `T_GITLAB_LOCAL=1` is set. Lenovo worker executions explicitly pass `--mode lenovo-local`; offline `--help`, `--help --json`, `workflows`, `validate`, `eval`, `--plan`/`--dry-run`, `status`, local `read-chunk`, and completed `resume` readback run without bridge config.
 - **Transport**: Dell builds one Lenovo argv rendered strictly with `scripts/dell_lan/shell_command.py` (`--dialect powershell`). Multiline/quote-heavy free text (`--body`, `--title`, `--description`) and uploaded images (`--image-file`) are staged onto the owner-provided SMB shared folder (`--shared-dell-dir` -> `--shared-lenovo-dir`), never interpolated inline.
@@ -22,9 +32,9 @@ if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Encoding utf8 
 Acceptance: root human and JSON help must show the actual effective path, and successful and unsuccessful calls, including help and no-argument discovery, must be logged without changing their exits or requiring network access.
 
 - **Installable skill pointer**: agents invoking from any caller cwd resolve `scripts/t-gitlab.py` and Dell Python through `skills/t-gitlab/SKILL.md` (`%USERPROFILE%\.agents\skills\t-gitlab` + `docs/lan-bridge-config.md`).
-- **Single Ready vs full prep**: use `t-gitlab set-draft --url <MR_URL> --ready|--draft` for a single Draft/Ready toggle; use `docs/mr-ready.md` (`mr_ready_run.py`) only for full history rewrite checks + current-head pipeline gate + bounded retry + Ready preparation.
-- **Single CI status/log/retry vs strict gate verdict**: use `t-gitlab overview`, `job-log`, and `job-retry` for CI checks, failed job logs, and targeted retries; use `docs/pipeline-observer.md` (`probe.py`) strictly for a `pipeline-observer-checks/1` SHA + required-check-profile verdict.
-- **Push a branch through Lenovo**: use the branch-only workflow to return the verified remote SHA and leave MR creation to the caller. [Branch-only publication](dell-lan-branch.md)
+- **Single Ready vs full prep**: use `t-gitlab set-draft --url <MR_URL> --ready|--draft` for a Draft/Ready toggle after Dell-side history, gate, and description checks pass. The retired `mr_ready_run.py` runner is gone; there is no separate full-prep route.
+- **Single CI status/log/retry vs strict gate verdict**: use `t-gitlab overview`, `job-log`, and `job-retry` for CI checks, failed job logs, and targeted retries; use `t-gitlab pipeline-verify --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON>` strictly for a `pipeline-observer-checks/1` SHA + required-check-profile verdict (legacy `docs/pipeline-observer.md` `probe.py` uses the same strict gate through the t-gitlab transport).
+- **Push a branch through Lenovo**: use the branch-only workflow to return the verified remote SHA and leave MR creation to the caller (`t-gitlab create-mr`/`set-draft`). [Branch-only publication](dell-lan-branch.md)
 - **Transfer/publish & GitHub mirroring**: use `docs/dell-lan.md` / `docs/dell-lan-standalone.md` for Dell-to-Lenovo branch transfer or combined publication, and `docs/mirror-mr.md` (`skills/mirror-mr/SKILL.md`) for explicit private GitHub mirroring.
 
 ## Core Workflows
@@ -40,7 +50,7 @@ Acceptance: root human and JSON help must show the actual effective path, and su
    - `& $py -X utf8 $cli --help` (human guide; pass `--help --json` for derived machine schema + constraints)
    - `& $py -X utf8 $cli workflows` (structured JSON examples + `invocation` mapping)
    - `& $py -X utf8 $cli validate --target-command reply --url <MR_URL> --discussion-id <ID> --body <TEXT>`
-   - Pass `--plan` / `--dry-run` on GitLab read/write commands only (`overview`..`job-retry`; unsupported on local/reconcile commands `read-chunk`, `validate`, `status`, `resume`, `workflows`, `eval`). `close-mr` runs immediately without a mandatory second confirmation.
+   - Pass `--plan` / `--dry-run` on GitLab read/write commands only (`overview`, `diff`, `discussions`, `reply`, `resolve`, `comment-line`, `create-mr`, `set-draft`, `close-mr`, `append-image`, `rebase`, `approve`, `job-log`, `job-retry`, `pipeline-verify`; unsupported on local/reconcile commands `read-chunk`, `validate`, `status`, `resume`, `workflows`, `eval`). `close-mr` runs immediately without a mandatory second confirmation.
 2. **Triage discussions & reply (`discussions -> reply -> resolve`)**:
    - `& $py -X utf8 $cli discussions --url <MR_URL> --unresolved` (full paginated threads, humans + bots included, system events opt-in via `--include-system`; oversized previews enforce a byte budget and link `read-chunk`).
    - `& $py -X utf8 $cli reply --url <MR_URL> --discussion-id <ID> --body-file <PATH> --op-id <OP_ID>` (requires non-empty actor, complete baseline IDs, exact body, and single readback match).

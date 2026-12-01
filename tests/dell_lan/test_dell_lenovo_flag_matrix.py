@@ -54,13 +54,13 @@ class LenovoFlagMatrixTests(unittest.TestCase):
         self.assertNotIn("--lenovo-flow-dir", opts)
         self.assertNotIn("--lenovo-client-dir", opts)
 
-    def test_publish_and_publish_existing_have_worktree_and_flow(self):
+    def test_publish_and_publish_existing_have_worktree_without_flow(self):
         for command in ("publish", "publish-existing"):
             with self.subTest(command=command):
                 opts = options(command)
                 self.assertIn("--lenovo-checkout", opts)
                 self.assertIn("--lenovo-worktree", opts)
-                self.assertIn("--lenovo-flow-dir", opts)
+                self.assertNotIn("--lenovo-flow-dir", opts)
                 self.assertNotIn("--lenovo-client-dir", opts)
 
     def test_first_has_neither_checkout_nor_worktree(self):

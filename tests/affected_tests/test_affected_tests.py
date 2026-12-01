@@ -33,7 +33,7 @@ class AffectedTestsSelectorTests(unittest.TestCase):
         ids = [s["id"] for s in plan["selected_suites"]]
         self.assertIn("tests/lan_bridge", ids)
         self.assertIn("tests/t_gitlab", ids)
-        self.assertIn("tests/mr_ready", ids)
+        self.assertIn("tests/dell_lan", ids)
 
     def test_all_repo_suites_discovered_and_real_targets_selected(self) -> None:
         _fwd, _rev, files, disk_files = build_dependency_graph(REPO_ROOT)

@@ -43,9 +43,6 @@ def parse(argv=None):
                              "(default: this script's directory)")
     parser.add_argument("--python", required=True,
                         help="absolute interpreter path on the Lenovo machine")
-    parser.add_argument("--lenovo-flow-dir", default=None,
-                        help="absolute GitLab reader seam dir on Lenovo "
-                             "(default: the driver's glab fallback)")
     parser.add_argument("--out-dir", default=None,
                         help="where to write the request (default: the shared dir)")
     parser.add_argument("--request-name", required=True,
@@ -79,8 +76,6 @@ def validated(args) -> tuple[dict, Path, Path]:
         if not value or not is_absolute_lenovo_path(value):
             raise Stop("usage", code=2,
                        detail=f"{label} must be the absolute path on the Lenovo machine")
-    if args.lenovo_flow_dir and not is_absolute_lenovo_path(args.lenovo_flow_dir):
-        raise Stop("usage", code=2, detail="--lenovo-flow-dir must be absolute on Lenovo")
     driver_dir = Path(args.lenovo_driver_dir) if args.lenovo_driver_dir \
         else Path(__file__).resolve().parent
     if args.lenovo_driver_dir and not is_absolute_lenovo_path(args.lenovo_driver_dir):
@@ -117,7 +112,7 @@ def validated(args) -> tuple[dict, Path, Path]:
         "--request", str(out_dir / args.request_name),
         "--request-sha256", sha256_bytes((json.dumps(
             request, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")),
-    ] + (["--flow-dir", args.lenovo_flow_dir] if args.lenovo_flow_dir else [])
+    ]
     try:
         command = build_for_transport(command_parts, "powershell")
     except ShellDialectError as error:

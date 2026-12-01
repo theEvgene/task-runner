@@ -36,18 +36,19 @@ class TaskRunnerHomeTests(unittest.TestCase):
             self.assertEqual(common.default_bridge_dir(),
                              Path(str(ROOT / "elsewhere")))
 
-    def test_flow_dir_env_override_is_honored(self):
+    def test_flow_dir_is_retired(self):
+        from dell_lan_common import Stop
+        with self.assertRaises(Stop) as ctx:
+            common.default_flow_dir()
+        self.assertEqual(ctx.exception.reason, "flow-retired")
+
+    def test_flow_dir_env_override_is_retired(self):
+        from dell_lan_common import Stop
         with mock.patch.dict(os.environ,
                              {"DELL_LAN_FLOW_DIR": str(ROOT / "flow-elsewhere")}):
-            self.assertEqual(common.default_flow_dir(),
-                             Path(str(ROOT / "flow-elsewhere")))
-
-    def test_default_flow_dir_is_external_not_vendored(self):
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("DELL_LAN_FLOW_DIR", None)
-            flow = common.default_flow_dir()
-        self.assertNotEqual(flow.parents[1].name, "dell_lan",
-                            "the publication flow must not resolve inside the moved drivers")
+            with self.assertRaises(Stop) as ctx:
+                common.default_flow_dir()
+        self.assertEqual(ctx.exception.reason, "flow-retired")
 
     def test_legacy_skill_dir_construction_is_preserved(self):
         root = Path(tempfile.mkdtemp(prefix="dell-home-legacy-"))

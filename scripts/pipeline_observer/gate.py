@@ -15,6 +15,7 @@ callable; there is no network or mutation here.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -124,13 +125,16 @@ def normalize_profile(profile: dict[str, Any] | None) -> dict[str, Any]:
             "child_pipelines": children}
 
 
-def load_profile(path: Path) -> dict[str, Any]:
+def load_profile(path: Path, *, expected_digest: str | None = None) -> dict[str, Any]:
     try:
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        raw = Path(path).read_bytes()
+        if expected_digest is not None and hashlib.sha256(raw).hexdigest() != expected_digest:
+            raise GateInputError("required-check profile digest mismatch")
+        payload = json.loads(raw.decode("utf-8"))
     except OSError as error:
         raise GateInputError(
             f"cannot read required-check profile {path}: {error}") from error
-    except json.JSONDecodeError as error:
+    except (UnicodeError, json.JSONDecodeError) as error:
         raise GateInputError(
             f"required-check profile {path} is not valid JSON: "
             f"{error}") from error

@@ -32,7 +32,6 @@ def history_request(ws: Workspace, token: str = "0123456789abcdef") -> dict:
                 "--token", token, "--shared", str(ws.shared),
                 "--lenovo-checkout", str(ws.lenovo),
                 "--lenovo-driver-dir", str(SCRIPTS),
-                "--lenovo-flow-dir", str(TESTS_DIR),
                 "--python", sys.executable,
                 "--request-name", f"mirror-request-{token}.json",
                 "--command-file", str(command_file)], env=ws.env())

@@ -18,6 +18,13 @@ from lenovo_remote import preflight, branch_preflight, push, remote_head, verify
 
 
 class PushBoundaries(unittest.TestCase):
+    def test_missing_push_consent_stops_before_git(self):
+        with patch('lenovo_remote.run') as run, self.assertRaises(Stop) as raised:
+            push({'authorized': ['import']}, Path('.'), {})
+        self.assertEqual(raised.exception.reason, 'consent-missing')
+        self.assertEqual(raised.exception.code, 2)
+        run.assert_not_called()
+
     def test_generated_powershell_preserves_unc(self):
         path = r'\\server\share\request.json'
         parts = [sys.executable, str(Path(sys.executable).parent / 'lenovo_publish.py'),
@@ -43,14 +50,11 @@ class PushBoundaries(unittest.TestCase):
              patch.object(lenovo_publish, 'verify_bundle', return_value=Path('bundle')), \
              patch.object(lenovo_publish, 'bundle_tip', return_value='a' * 40), \
              patch.object(lenovo_publish, 'import_once', return_value=Path('.')), \
-             patch.object(lenovo_publish, 'preflight') as mr_preflight, \
              patch.object(lenovo_publish, 'branch_preflight'), \
              patch.object(lenovo_publish, 'verify_push_destination'), \
-             patch.object(lenovo_publish, 'push', side_effect=lambda req, worktree, result: result.update(push={'branch': 'topic', 'localSha': 'a' * 40, 'observedRemoteSha': 'a' * 40, 'exitCode': 0})), \
-             patch.object(lenovo_publish, 'publish') as mr:
+             patch.object(lenovo_publish, 'push', side_effect=lambda req, worktree, result: result.update(push={'branch': 'topic', 'localSha': 'a' * 40, 'observedRemoteSha': 'a' * 40, 'exitCode': 0})):
             self.assertEqual(lenovo_publish.main(['--request', 'x', '--request-sha256', 'a']), 0)
-            mr.assert_not_called()
-            mr_preflight.assert_not_called()
+            self.assertFalse(hasattr(lenovo_publish, 'publish'))
 
     def test_resume_flags_without_job_never_submit(self):
         for flag in ('--reconcile', '--request', '--request-sha256'):
@@ -68,10 +72,9 @@ class PushBoundaries(unittest.TestCase):
              patch.object(lenovo_publish, 'verify_bundle', return_value=Path('bundle')), \
              patch.object(lenovo_publish, 'bundle_tip', return_value='a' * 40), \
              patch.object(lenovo_publish, 'verify_push_destination'), \
-             patch.object(lenovo_publish, 'remote_head', return_value=None), \
-             patch.object(lenovo_publish, 'observe') as mr, redirect_stdout(StringIO()):
+             patch.object(lenovo_publish, 'remote_head', return_value=None), redirect_stdout(StringIO()):
             self.assertEqual(lenovo_publish.main(['--request', 'x', '--request-sha256', 'a']), 3)
-            mr.assert_not_called()
+            self.assertFalse(hasattr(lenovo_publish, 'observe'))
 
     def test_branch_preflight_checks_target_without_mr(self):
         request = {'targetBranch': 'origin/release', 'expectedBaseSha': 'a' * 40}
@@ -120,11 +123,11 @@ class PushBoundaries(unittest.TestCase):
             self.assertEqual(result['push']['observedRemoteSha'], selected)
             branch_preflight({'targetBranch':'topic', 'expectedBaseSha':selected}, repo, {})
 
-    def test_preflight_qualifies_whole_target(self):
-        with patch('lenovo_remote.run', return_value=SimpleNamespace(stdout='{}', stderr='', returncode=0)) as run:
+    def test_legacy_mr_preflight_is_retired(self):
+        from dell_lan_common import Stop
+        with self.assertRaises(Stop) as ctx:
             preflight({'targetBranch': 'team/base'}, Path('.'), Path('.'), {})
-        args = run.call_args.args[0]
-        self.assertEqual(args[args.index('--base') + 1], 'origin/team/base')
+        self.assertEqual(ctx.exception.reason, "retired-use-t-gitlab")
 
     def test_destination_requires_matching_fetch_and_push(self):
         request = {'host': 'git.example.test', 'project': 'group/example'}
@@ -135,11 +138,9 @@ class PushBoundaries(unittest.TestCase):
                                                         (True, 'https://other.example.test/group/example.git')]), self.assertRaises(Stop):
             verify_push_destination(request, Path('.'))
 
-    def test_origin_prefix_is_part_of_literal_target_name(self):
-        with patch('lenovo_remote.run', return_value=SimpleNamespace(stdout='{}', stderr='', returncode=0)) as run:
-            preflight({'targetBranch': 'origin/team/base'}, Path('.'), Path('.'), {})
-        args = run.call_args.args[0]
-        self.assertEqual(args[args.index('--base') + 1], 'origin/origin/team/base')
+    def test_branch_preflight_qualifies_whole_target(self):
+        with patch('lenovo_remote.remote_head', return_value='a' * 40):
+            branch_preflight({'targetBranch': 'origin/team/base', 'expectedBaseSha': 'a' * 40}, Path('.'), {})
 
     def test_remote_ref_is_exact(self):
         with patch('lenovo_remote.git_ok', return_value=(True, 'a' * 40 + '\trefs/heads/other/topic\n')) as git:

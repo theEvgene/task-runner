@@ -167,10 +167,8 @@ def documented_command_kind(command: str,
         return "transfer-driver"
     if script == "lenovo_publish_existing.py":
         return "publish-existing-driver"
-    if script == "mr_identity.py" and len(argv) > 2 and argv[2] == "capture":
-        return "direct-identity"
-    if script == "mr_ready_run.py":
-        return "mr-ready-runner"
+    if script in ("mr_identity.py", "mr_ready_run.py"):
+        return None
     return None
 
 
@@ -179,15 +177,30 @@ def _norm_sha(value: object) -> str:
 
 
 def identity_head(identity: object) -> str:
-    """The bound head SHA of an ``mr_identity`` receipt, or ``""``."""
+    """The bound head SHA of a legacy identity receipt, or ``""``."""
 
     if not isinstance(identity, dict):
         return ""
     return _norm_sha(identity.get("head_sha"))
 
 
+def push_head(driver_result: dict) -> str:
+    """The SHA-verified branch-only push head, or ``""``."""
+
+    push = driver_result.get("push") if isinstance(driver_result, dict) else None
+    if not isinstance(push, dict):
+        return ""
+    observed = _norm_sha(push.get("observedRemoteSha"))
+    local = _norm_sha(push.get("localSha"))
+    if not observed:
+        return ""
+    if local and observed != local:
+        return ""
+    return observed
+
+
 def is_published(driver_result: dict, expected_commit: str) -> bool:
-    """True only for ``ok`` + ``readback`` + matching ``head_sha``."""
+    """True for branch-only ``ok`` + ``readback`` + matching push head."""
 
     if not isinstance(driver_result, dict):
         return False
@@ -201,6 +214,8 @@ def is_published(driver_result: dict, expected_commit: str) -> bool:
     expected = _norm_sha(expected_commit)
     if not expected:
         return False
+    if push_head(driver_result) == expected:
+        return True
     identity = driver_result.get("identity")
     return identity_head(identity) == expected
 

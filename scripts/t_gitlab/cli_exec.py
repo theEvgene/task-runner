@@ -3,20 +3,20 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import os
 from pathlib import Path
 from typing import Any
 from .bridge_runner import (
     MUTATING_COMMANDS,
-    default_config_path,
     fetch_and_reconcile_job,
     fetch_pending_reconcile_job,
-    load_bridge_config,
     mask_in_flight_unknown,
     reconcile_via_bridge,
 )
-from .bridge_stage import _cleanup_staged_files
+from .bridge_stage import _cleanup_staged_files, bridge_cfg_from_args, resolve_shared_dell_dir
+from .apply_commit import resume_commit
 from .core_ci import prewrite_snapshot_job_retry, read_job_log, read_overview, retry_job
+from .core_gate import pipeline_verify
+from .core_source_identity import source_identity
 from .core_mr import append_image, close_mr, create_mr, prewrite_snapshot_append_image, set_draft
 from .core_read import read_diff, read_discussions
 from .core_rebase import prewrite_snapshot_rebase, rebase_mr
@@ -46,39 +46,6 @@ def resolve_mode(args: argparse.Namespace) -> str:
     if args.mode != "auto":
         return args.mode
     return "bridge"
-def bridge_cfg_from_args(args: argparse.Namespace) -> dict[str, Any]:
-    return load_bridge_config(
-        config_path=args.config,
-        overrides={
-            k: getattr(args, k, None)
-            for k in (
-                "queue",
-                "key_file",
-                "key_format",
-                "lenovo_python",
-                "lenovo_checkout",
-                "shared_dell_dir",
-                "shared_lenovo_dir",
-                "wait",
-                "poll",
-                "job_timeout",
-            )
-        },
-    )
-def resolve_shared_dell_dir(args: argparse.Namespace) -> str | None:
-    if getattr(args, "shared_dell_dir", None):
-        return str(args.shared_dell_dir)
-    if os.environ.get("T_GITLAB_SHARED_DELL_DIR"):
-        return str(os.environ["T_GITLAB_SHARED_DELL_DIR"])
-    cfg_path = Path(args.config) if getattr(args, "config", None) else default_config_path()
-    if cfg_path.is_file():
-        try:
-            raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
-            if isinstance(raw, dict) and raw.get("shared_dell_dir"):
-                return str(raw["shared_dell_dir"])
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            pass
-    return None
 def load_remote_reconcile_record(args: argparse.Namespace) -> dict[str, Any] | None:
     rec_file = getattr(args, "reconcile_file", None)
     rec_b64 = getattr(args, "reconcile_b64", None)
@@ -112,8 +79,19 @@ def _run_read_command(
     chunk_dir: str | None,
     op_id: str,
 ) -> tuple[dict[str, Any], int]:
+    if command == "source-identity":
+        return source_identity(client, params["url"])
     if command == "overview":
         return read_overview(client, mr_url=params["url"], chunk_dir=chunk_dir, handle_prefix=op_id)
+    if command == "pipeline-verify":
+        return pipeline_verify(
+            client,
+            mr_url=params["url"],
+            expected_sha=params["expected_sha"],
+            profile_file=params.get("profile_file"),
+            profile_sha256=params.get("profile_sha256"),
+            plan_only=bool(params.get("plan")),
+        )
     if command == "diff":
         return read_diff(client, mr_url=params["url"], chunk_dir=chunk_dir, handle_prefix=op_id)
     if command == "discussions":
@@ -147,7 +125,7 @@ def execute_local(
     chunk_dir = args.chunk_dir
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))
-    if command in ("overview", "diff", "discussions", "job-log"):
+    if command in ("overview", "diff", "discussions", "job-log", "pipeline-verify", "source-identity"):
         if explicit_op:
             with store.operation_lock(op_id):
                 existing = store.get_operation(op_id)
@@ -364,6 +342,8 @@ def execute_resume(
         raise TGitlabError("op_not_found", f"No saved operation for --op-id {op_id}", exit_code=EXIT_INVALID)
     if rec.get("status") == "completed" and isinstance(rec.get("result"), dict):
         return {**rec["result"], "resumed": True}, EXIT_OK, rec.get("job_id")
+    if rec.get("command") == "apply-commit":
+        return resume_commit(rec, bridge_cfg_from_args(args), store, op_id, mode)
     if rec.get("mode") == "bridge" and client_override is None:
         cfg = bridge_cfg_from_args(args)
         queue_dir = Path(str(cfg["queue_dir"]))

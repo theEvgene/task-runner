@@ -6,6 +6,7 @@ behavior is unchanged. The thin driver keeps only arg parsing and ``main``.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from dell_lan_common import (
@@ -52,8 +53,10 @@ def validated(request_path: Path, expected_digest: str, reconcile: bool) -> dict
     if unknown:
         raise Stop("request-malformed", detail=f"unknown authorization: {', '.join(unknown)}")
     if request.get("schema") == PUBLISH_REQUEST_SCHEMA:
-        if request.get("state") not in ("draft", "ready", "branch"):
-            raise Stop("request-malformed", detail="the request state must be draft, ready or branch")
+        if request.get("state") != "branch":
+            raise Stop("retired-use-t-gitlab", detail=(
+                "combined MR publish retired: push the branch via state=branch, "
+                "then run t-gitlab create-mr/set-draft via the signed transport"))
         if request.get("state") == "ready" and "undraft" not in (request.get("authorized") or []):
             raise Stop("consent-missing", code=2, detail=(
                 "the user has not authorized the Lenovo undraft action for this run; "
@@ -77,6 +80,24 @@ def validated(request_path: Path, expected_digest: str, reconcile: bool) -> dict
         if len(text) != 40 or any(char not in "0123456789abcdef" for char in text):
             raise Stop("request-malformed", detail="expectedPreviousCommit must be 40 hex")
         request["expectedPreviousCommit"] = text
+    remote = request.get("expectedRemoteSha")
+    if remote is not None:
+        if not isinstance(remote, str) or not re.fullmatch(r"[0-9a-f]{40}", remote):
+            raise Stop("request-malformed", detail="expectedRemoteSha must be 40 lowercase hex")
+    isolated = request.get("isolatedPush", False)
+    if not isinstance(isolated, bool):
+        raise Stop("request-malformed", detail="isolatedPush must be boolean")
+    if isolated:
+        host, project = request.get("host"), request.get("project")
+        if (not isinstance(host, str) or len(host) > 253 or
+                not re.fullmatch(r"[A-Za-z0-9]+(?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9]+(?:[A-Za-z0-9-]*[A-Za-z0-9])?)*", host) or
+                not isinstance(project, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)+", project) or
+                any(part in ('.', '..') or part.endswith('.git') for part in project.split('/'))):
+            raise Stop("request-malformed", detail="invalid host or project")
+        if (not remote or remote != request.get("expectedBaseSha") or
+                request.get("branch") != request.get("targetBranch") or
+                not re.fullmatch(r"[0-9a-f]{40}", str(request.get("expectedCommit", "")))):
+            raise Stop("request-malformed", detail="isolated push requires matching branch and base SHA")
     request["reconcileOnly"] = bool(reconcile or request.get("reconcileOnly"))
     return request
 

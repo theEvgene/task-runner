@@ -3,13 +3,17 @@
 
 Runs as the single command of a signed LAN job. It reads a request file from
 the shared LAN path, re-hashes it against the SHA-256 that travelled inside
-the MAC-bound job payload, observes the MR through the reader seam
-(``gitlab_mr_reader.read_open_mr`` from ``--flow-dir``, else the ``glab``
-CLI), resolves the exact source/target revisions against the Lenovo remote,
-exports both as one hashed git bundle plus its ``git-bundle-manifest/1``
-manifest, re-observes the MR, and refuses a moved MR instead of snapshotting
-it. The manifest is declared as a return file so a small MAC-bound artefact
-also comes back in-band while the bundle itself stays on the share.
+the MAC-bound job payload, observes the MR through the canonical t-gitlab
+transport (``GitLabClient`` over Lenovo ``dp glab api``), resolves the exact
+source/target revisions against the Lenovo remote, exports both as one
+hashed git bundle plus its ``git-bundle-manifest/1`` manifest, re-observes
+the MR, and refuses a moved MR instead of snapshotting it. The manifest is
+declared as a return file so a small MAC-bound artefact also comes back
+in-band while the bundle itself stays on the share.
+
+Hermetic tests set ``MIRROR_FIXTURE_GITLAB`` to a JSON stub file; the stub
+answers the same two reads (MR record, branch tip) from data. Production
+never sets it and always uses the live t-gitlab transport.
 
 Nothing here publishes, pushes, merges, or edits GitLab. A refusal deletes
 the bundle and manifest this run staged, so a failed observation leaves no
@@ -19,9 +23,8 @@ partial artefact behind.
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
-import subprocess
+import os
 import sys
 from pathlib import Path
 
@@ -33,7 +36,7 @@ from mirror_mr_common import (DETAIL_MAX, EXPORT_SCHEMA, REQUEST_SCHEMA, SHA_RE,
 from dell_lan_common import (git, git_ok, load_json, manifest_digest, now_iso,
                              safe_name, sha256_bytes, sha256_file,
                              write_json_atomic)  # noqa: E402
-from urllib.parse import quote as _quote
+from urllib.parse import quote as _quote, unquote as _unquote
 
 
 def parse(argv=None):
@@ -41,8 +44,8 @@ def parse(argv=None):
     parser.add_argument("--request", required=True)
     parser.add_argument("--request-sha256", required=True)
     parser.add_argument("--flow-dir", default=None,
-                        help="reader seam dir holding gitlab_mr_reader.py "
-                             "(default: the glab CLI fallback)")
+                        help="retired: MR reads use the t-gitlab transport "
+                             "(GitLabClient over dp glab api)")
     return parser.parse_args(argv)
 
 
@@ -65,27 +68,88 @@ def validated(request_path: Path, expected_digest: str) -> dict:
     return request
 
 
-def read_mr(request: dict, flow_dir: str | None) -> dict:
-    """The current MR identity: status, branches, and revisions."""
+def _fixture_transport(path: str):
+    """Data-only stub answering the MR + branch-tip reads for hermetic tests."""
+
+    try:
+        state = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise Stop("mr-unreadable",
+                   detail=f"fixture stub unreadable: {error}"[:DETAIL_MAX])
+    if not isinstance(state, dict):
+        raise Stop("mr-unreadable", detail="fixture stub is not a JSON object")
+    records = state.get("mrs")
+    if not isinstance(records, dict):
+        raise Stop("mr-unreadable", detail="fixture stub has no mrs object")
+    tips = state.get("liveTips")
+    if tips is not None and not isinstance(tips, dict):
+        raise Stop("mr-unreadable", detail="fixture stub liveTips is not an object")
+
+    def get(host: str, api_path: str):
+        if "/merge_requests/" in api_path and api_path.rstrip("/").rsplit("/", 1)[-1].isdigit():
+            iid = api_path.rstrip("/").rsplit("/", 1)[-1]
+            record = records.get(iid) or records.get(int(iid))
+            if not isinstance(record, dict):
+                raise Stop("mr-unreadable",
+                           detail=f"fixture stub has no MR !{iid}")
+            return dict(record)
+        if "/repository/branches/" in api_path:
+            branch = _unquote(api_path.rsplit("/", 1)[-1])
+            tip = (tips or {}).get(branch)
+            if not tip:
+                raise Stop("mr-unreadable", detail=(
+                    f"fixture stub has no live tip for {branch}"))
+            return {"commit": {"id": tip}}
+        raise Stop("mr-unreadable",
+                   detail=f"fixture stub cannot serve {api_path}"[:DETAIL_MAX])
+
+    return get
+
+
+def load_transport():
+    """The MR read callable: live t-gitlab transport, or the test stub."""
+
+    stub = os.environ.get("MIRROR_FIXTURE_GITLAB", "")
+    if stub:
+        return _fixture_transport(stub)
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from t_gitlab.gitlab_client import GitLabClient  # type: ignore[import-not-found]
+    except Exception as error:
+        raise Stop("reader-unavailable", detail=(
+            f"t-gitlab transport unavailable: {error}")[:DETAIL_MAX])
+    client = GitLabClient()
+
+    def get(host: str, api_path: str):
+        try:
+            return client.get(host, api_path.lstrip("/"))
+        except Exception as error:
+            raise Stop("mr-unreadable",
+                       detail=f"GitLab read failed: {error}"[:DETAIL_MAX])
+
+    return get
+
+
+def read_mr(request: dict, get) -> dict:
+    """The current MR identity: status, branches, and revisions.
+
+    ``get`` is the t-gitlab read callable ``(host, api_path) -> record``.
+    """
 
     host = request["gitlabHost"]
     project = request["gitlabProject"]
     iid = request["mrIid"]
-    if flow_dir:
-        sys.path.insert(0, flow_dir)
-        try:
-            reader = importlib.import_module("gitlab_mr_reader")
-        except Exception as error:
-            raise Stop("reader-unavailable",
-                       detail=f"{flow_dir}: {error}"[:DETAIL_MAX])
-        try:
-            observed = reader.read_open_mr(host, project, iid)
-        except getattr(reader, "ReaderError", Exception) as error:
-            raise Stop("mr-unreadable", detail=str(error)[:DETAIL_MAX])
-        if not isinstance(observed, dict):
-            raise Stop("mr-unreadable", detail="reader returned no MR record")
-        return normalise(observed, request)
-    return via_glab(request)
+    endpoint = (f"projects/{_enc_project(project)}"
+                f"/merge_requests/{int(iid)}")
+    record = get(host, endpoint)
+    if not isinstance(record, dict):
+        raise Stop("mr-unreadable", detail="GitLab API returned no MR record")
+    target_branch = str(record.get("target_branch") or "")
+    if not target_branch:
+        # Legacy flat fixture shape without branch names cannot route here.
+        return normalise(record, request)
+    live_tip = fetch_branch_tip(request, get, target_branch)
+    return normalise(record, request, live_tip)
 
 
 def normalise(record: dict, request: dict | None = None,
@@ -152,46 +216,19 @@ def _enc_project(project: str) -> str:
     return _quote(project, safe="")
 
 
-def glab_api(endpoint: str, host: str) -> dict:
-    proc = subprocess.run(
-        ["glab", "api", endpoint, "--hostname", host],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        check=False)
-    if proc.returncode != 0:
-        raise Stop("mr-unreadable",
-                   detail=(proc.stderr or proc.stdout).strip()[:DETAIL_MAX])
-    try:
-        data = json.loads(proc.stdout or "{}")
-    except json.JSONDecodeError as error:
-        raise Stop("mr-unreadable", detail=str(error)[:DETAIL_MAX])
-    if not isinstance(data, dict):
-        raise Stop("mr-unreadable", detail="GitLab API returned no MR record")
-    return data
-
-
-def fetch_branch_tip(request: dict, branch: str) -> str:
+def fetch_branch_tip(request: dict, get, branch: str) -> str:
     endpoint = (f"projects/{_enc_project(request['gitlabProject'])}"
                 f"/repository/branches/{_quote(branch, safe='')}")
-    data = glab_api(endpoint, request["gitlabHost"])
-    tip = ""
+    data = get(request["gitlabHost"], endpoint)
+    if not isinstance(data, dict):
+        raise Stop("mr-unreadable", detail=(
+            f"live target branch {branch} has no commit id"))
     commit = data.get("commit") if isinstance(data.get("commit"), dict) else {}
     tip = str(commit.get("id") or data.get("commit_id") or "").lower()
     if not SHA_RE.match(tip):
         raise Stop("mr-unreadable", detail=(
             f"live target branch {branch} has no commit id"))
     return tip
-
-
-def via_glab(request: dict) -> dict:
-    endpoint = (f"projects/{_enc_project(request['gitlabProject'])}"
-                f"/merge_requests/{int(request['mrIid'])}")
-    record = glab_api(endpoint, request["gitlabHost"])
-    target_branch = str(record.get("target_branch") or "")
-    if not target_branch:
-        # Legacy flat fixture shape without branch names cannot route here.
-        return normalise(record, request)
-    live_tip = fetch_branch_tip(request, target_branch)
-    return normalise(record, request, live_tip)
 
 
 def resolve(request: dict, observed: dict) -> dict:
@@ -268,16 +305,21 @@ def export(request: dict, observed: dict) -> dict:
         git_ok(checkout, "update-ref", "-d", tgt_ref)
 
 
-def main(argv=None) -> int:
+def main(argv=None, transport=None) -> int:
     args = parse(argv)
     staged: list[Path] = []
     try:
+        if args.flow_dir is not None:
+            raise Stop("usage", code=2, detail=(
+                "--flow-dir is retired; MR reads use the t-gitlab transport "
+                "(GitLabClient over dp glab api)"))
+        get = transport if transport is not None else load_transport()
         request = validated(Path(args.request), args.request_sha256)
-        observed = read_mr(request, args.flow_dir)
+        observed = read_mr(request, get)
         resolve(request, observed)
         exported = export(request, observed)
         staged = [exported["bundle"], exported["manifestPath"]]
-        rechecked = read_mr(request, args.flow_dir)
+        rechecked = read_mr(request, get)
         if rechecked["sourceSha"] != observed["sourceSha"] \
                 or rechecked["targetSha"] != observed["targetSha"]:
             raise Stop("mr-moved", detail=(

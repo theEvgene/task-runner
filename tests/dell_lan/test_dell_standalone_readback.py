@@ -61,10 +61,10 @@ class ReadbackCommandSchemaBindingTests(unittest.TestCase):
                          "publication-readback-malformed")
         self.assertIn("structured result envelope", caught.exception.detail)
 
-    def test_direct_identity_command_still_accepts_raw_identity_stdout(self):
-        result = self.run_check(IDENTITY_COMMAND, identity_receipt())
-        self.assertTrue(result["publication"]["bound"])
-        self.assertIsNone(result["publication"]["driver"])
+    def test_direct_identity_command_is_retired(self):
+        with self.assertRaises(Stop) as caught:
+            self.run_check(IDENTITY_COMMAND, identity_receipt())
+        self.assertEqual(caught.exception.reason, "queue-job-mismatch")
 
     def test_publish_driver_accepts_gated_structured_stdout(self):
         identity = identity_receipt()

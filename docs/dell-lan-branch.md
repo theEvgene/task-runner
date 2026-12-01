@@ -4,8 +4,11 @@
 submits one reservation-backed signed import and push. It does not create an
 MR. The user must authorize both import and push for this run. Prerequisites,
 key custody and Lenovo worker are the same as [the Dell loop](dell-lan.md).
-This route reads the exact remote target ref and does not require the external
-MR preflight or inspect MR metadata.
+This route reads the exact remote target ref and performs no MR
+operation. It never consults another checkout: the retired
+`lenovo_flow_dir`/`DELL_LAN_FLOW_DIR` wiring is removed. Create or update
+the MR afterwards with `t-gitlab create-mr`/`set-draft` via the signed
+transport; verify CI with `t-gitlab pipeline-verify`.
 
 Create a UTF-8 JSON config outside the checkout with explicit values:
 
@@ -25,7 +28,6 @@ Create a UTF-8 JSON config outside the checkout with explicit values:
   "dialect": "powershell",
   "lenovo_skill_dir": "C:/tools/task-runner",
   "lenovo_driver_dir": "C:/tools/task-runner/scripts/dell_lan",
-  "lenovo_flow_dir": "C:/tools/flow",
   "lenovo_python": "C:/tools/Python/python.exe",
   "lenovo_checkout": "C:/work/source",
   "lenovo_worktree": "C:/work/task"

@@ -47,7 +47,6 @@ def parse(argv=None):
     parser.add_argument("--lenovo-checkout", required=True)
     parser.add_argument("--python", required=True)
     parser.add_argument("--lenovo-driver-dir", default=None)
-    parser.add_argument("--lenovo-flow-dir", default=None)
     parser.add_argument("--state", required=True)
     parser.add_argument("--receipt", required=True)
     parser.add_argument("--mode", default="auto", choices=("auto", "open", "merged"))
@@ -111,8 +110,6 @@ def attempt_once(args, mode: str, token: str, env) -> tuple[int, dict | None]:
         req_cmd += ["--lenovo-driver-dir", args.lenovo_driver_dir]
     else:
         req_cmd += ["--lenovo-driver-dir", str(here)]
-    if args.lenovo_flow_dir:
-        req_cmd += ["--lenovo-flow-dir", args.lenovo_flow_dir]
     if out_dir:
         req_cmd += ["--out-dir", out_dir]
     proc = run(req_cmd, env=env)

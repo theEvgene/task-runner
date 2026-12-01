@@ -114,7 +114,14 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
     if get_command_spec(command) is None:
         raise TGitlabError("unknown_command", f"Unknown command: {command}", exit_code=EXIT_INVALID)
 
-    if command in ("overview", "diff", "close-mr"):
+    if command == "apply-commit":
+        url = parse_mr_url(args.url or "")["url"]
+        commit = (args.commit or "").strip()
+        if not commit or commit.startswith("-"):
+            raise TGitlabError("invalid_apply_commit", "--commit is required", exit_code=EXIT_INVALID)
+        return {"url": url, "commit": commit}
+
+    if command in ("overview", "diff", "close-mr", "source-identity"):
         return {"url": parse_mr_url(args.url or "")["url"], "plan": bool(args.plan)}
 
     if command == "discussions":
@@ -211,6 +218,22 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
     if command == "approve":
         return {"url": parse_mr_url(args.url or "")["url"], "expected_sha": validate_sha(args.expected_sha or ""), "plan": bool(args.plan)}
 
+    if command == "pipeline-verify":
+        profile_path = Path(args.profile_file)
+        try:
+            digest = hashlib.sha256(profile_path.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise TGitlabError("profile_unreadable", "Cannot read required-check profile", exit_code=EXIT_INVALID) from exc
+        if args.profile_sha256 and args.profile_sha256.lower() != digest:
+            raise TGitlabError("profile_digest_mismatch", "Required-check profile bytes have changed", exit_code=EXIT_INVALID)
+        return {
+            "url": parse_mr_url(args.url or "")["url"],
+            "expected_sha": validate_sha(args.expected_sha or ""),
+            "profile_file": str(args.profile_file or ""),
+            "profile_sha256": digest,
+            "plan": bool(args.plan),
+        }
+
     if command in ("job-log", "job-retry"):
         jid = validate_job_id(args.job_id)
         out: dict[str, Any] = {"job_id": jid, "plan": bool(args.plan)}
@@ -282,6 +305,7 @@ def build_validate_result(
         ("op_id", "--op-id"),
         ("path", "--path"),
         ("expected_sha", "--expected-sha"),
+        ("profile_file", "--profile-file"),
         ("reconcile_b64", "--reconcile-b64"),
     ):
         val = out_vp.get(key)

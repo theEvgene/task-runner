@@ -1,23 +1,24 @@
 """Producer timeout contract: every job producer stays within 1..600 (#168).
 
-Regression for the review blocker: the MR Ready default (1800) failed at
-submit time, and the release / pipeline-observer producers accepted values
-above 600 only to fail later. Managed submit defaulted to 900. This suite
-proves, without any ten-minute wait, that each producer default submits
-through the client contract and that 601+ is refused at build time while
-smaller timeouts pass through unchanged.
+Regression for the review blocker: retired producers once accepted values
+above 600 only to fail later. This suite proves, without any ten-minute
+wait, that each remaining producer default submits through the client
+contract and that 601+ is refused at build time while smaller timeouts
+pass through unchanged.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lan_bridge"))
 sys.path.insert(0, str(ROOT / "scripts" / "dell_lan"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import job_payload as payload  # noqa: E402
 
@@ -32,15 +33,12 @@ def _load(name: str, relative: str):
     return module
 
 
-mr_request = _load("mr_ready_request", "mr_ready/request.py")
-release_request = _load("release_request", "release/request.py")
 observer_request = _load("observer_request", "pipeline_observer/request.py")
 managed_submit = _load("dell_managed_submit", "dell_lan/dell_managed_submit.py")
 
 MR_URL = "https://gitlab.example/team/app/-/merge_requests/7"
 SHA = "1" * 40
 PY = "C:\\Python\\python.exe"
-CLIENT_DIR = "C:\\flow\\gitlab-mr-flow\\scripts"
 CHECKOUT = "C:\\repo"
 NODE = "C:/lenovo/node.exe"
 ENTRY = "C:/lenovo/release-tag.mjs"
@@ -53,30 +51,7 @@ def _submit(timeout_seconds: int) -> dict:
         working_directory="C:\\work", timeout_seconds=timeout_seconds)
 
 
-class MrReadyTimeoutTests(unittest.TestCase):
-    def _build(self, **overrides):
-        params = {
-            "mr_url": MR_URL, "python": PY, "client_dir": CLIENT_DIR,
-            "checkout": CHECKOUT, "change_type": "feat", "key": "ABC-1",
-            "subject": "Short subject", "scopes": ["src/**"],
-        }
-        params.update(overrides)
-        return mr_request.build_request(**params)
-
-    def test_default_submits_through_client_contract(self) -> None:
-        built, _ = self._build()
-        self.assertLessEqual(built["job"]["timeout_seconds"], 600)
-        sealed = _submit(built["job"]["timeout_seconds"])
-        self.assertEqual(sealed["timeout_seconds"],
-                         built["job"]["timeout_seconds"])
-
-    def test_boundaries_599_600_601(self) -> None:
-        for good in (1, 45, 599, 600):
-            built, _ = self._build(timeout_seconds=good)
-            self.assertEqual(built["job"]["timeout_seconds"], good)
-        for bad in (0, 601, 1800, 3600):
-            with self.assertRaises(Exception, msg=repr(bad)):
-                self._build(timeout_seconds=bad)
+release_request = _load("release_request", "release/request.py")
 
 
 class ReleaseTimeoutTests(unittest.TestCase):
@@ -103,11 +78,14 @@ class ReleaseTimeoutTests(unittest.TestCase):
 
 class PipelineObserverTimeoutTests(unittest.TestCase):
     def _build(self, **overrides):
-        params = {"mr_url": MR_URL, "expected_sha": SHA,
-                  "profile": "C:\\prof.json", "python": PY,
-                  "flow_dir": "C:\\flow", "checkout": CHECKOUT}
-        params.update(overrides)
-        return observer_request.build_request(**params)
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "checks.json"
+            profile.write_text('{"schema":"pipeline-observer-checks/1","required_jobs":["unit"]}', encoding="utf-8")
+            params = {"mr_url": MR_URL, "expected_sha": SHA, "profile_file": str(profile),
+                      "profile_lenovo": "C:\\stage\\checks.json", "python": PY,
+                      "skill_dir": CHECKOUT, "checkout": CHECKOUT, "stage_dir": tmp}
+            params.update(overrides)
+            return observer_request.build_request(**params)
 
     def test_default_submits_through_client_contract(self) -> None:
         req, _ = self._build()

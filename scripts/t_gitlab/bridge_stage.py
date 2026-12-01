@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import math
 import os
@@ -292,6 +294,20 @@ def build_lenovo_argv(
             staged_out.append(dell_pos)
         argv.extend(["--position-file", lenovo_pos])
 
+    if command == "pipeline-verify":
+        source = Path(params["profile_file"])
+        staged, remote = stage_binary_file(local_file=source, cfg=cfg, op_id=op_id)
+        try:
+            digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+            if digest != params["profile_sha256"]:
+                raise TGitlabError("profile_digest_mismatch", "Profile changed during staging", exit_code=EXIT_INVALID)
+        except (OSError, TGitlabError):
+            _cleanup_staged_files([staged])
+            raise
+        if staged_out is not None:
+            staged_out.append(staged)
+        argv.extend(["--profile-file", remote, "--profile-sha256", digest])
+
     if params.get("image_file"):
         dell_img, lenovo_img = stage_binary_file(local_file=Path(str(params["image_file"])), cfg=cfg, op_id=op_id)
         if staged_out is not None:
@@ -359,3 +375,38 @@ def _parse_receipt_from_payload(payload: dict[str, Any], job_id: str, op_id: str
     else:
         exit_code = 1
     return receipt, exit_code, classification
+
+
+def bridge_cfg_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    return load_bridge_config(
+        config_path=args.config,
+        overrides={
+            k: getattr(args, k, None)
+            for k in (
+                "queue",
+                "key_file",
+                "key_format",
+                "lenovo_python",
+                "lenovo_checkout",
+                "shared_dell_dir",
+                "shared_lenovo_dir",
+                "wait",
+                "poll",
+                "job_timeout",
+            )
+        },
+    )
+def resolve_shared_dell_dir(args: argparse.Namespace) -> str | None:
+    if getattr(args, "shared_dell_dir", None):
+        return str(args.shared_dell_dir)
+    if os.environ.get("T_GITLAB_SHARED_DELL_DIR"):
+        return str(os.environ["T_GITLAB_SHARED_DELL_DIR"])
+    cfg_path = Path(args.config) if getattr(args, "config", None) else default_config_path()
+    if cfg_path.is_file():
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict) and raw.get("shared_dell_dir"):
+                return str(raw["shared_dell_dir"])
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            pass
+    return None

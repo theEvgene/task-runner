@@ -337,7 +337,7 @@ class SkillDiscoveryAndRoutingContractTests(unittest.TestCase):
             "status",
             "resume",
             "bridge_config_missing",
-            "docs/mr-ready.md",
+            "pipeline-verify",
             "docs/pipeline-observer.md",
             "docs/dell-lan.md",
             "skills/mirror-mr/SKILL.md",
@@ -353,7 +353,6 @@ class SkillDiscoveryAndRoutingContractTests(unittest.TestCase):
         idx_tgit = entry_section.index("skills/t-gitlab/SKILL.md")
         for secondary in (
             "docs/pipeline-observer.md",
-            "docs/mr-ready.md",
             "docs/lan-bridge.md",
             "docs/dell-lan.md",
             "docs/dell-lan-standalone.md",
@@ -370,21 +369,21 @@ class SkillDiscoveryAndRoutingContractTests(unittest.TestCase):
         ):
             self.assertLess(skill_body.index("skills/t-gitlab/SKILL.md"), skill_body.index(marker))
             self.assertIn("docs/t-gitlab.md", skill_body)
-            self.assertIn("docs/mr-ready.md", skill_body)
             self.assertIn("docs/pipeline-observer.md", skill_body)
             self.assertIn("skills/mirror-mr/SKILL.md", skill_body)
+            self.assertNotIn("docs/mr-ready.md", skill_body)
 
         tgit_doc = (REPO_ROOT / "docs" / "t-gitlab.md").read_text(encoding="utf-8")
-        mr_ready_doc = (REPO_ROOT / "docs" / "mr-ready.md").read_text(encoding="utf-8")
         pipe_doc = (REPO_ROOT / "docs" / "pipeline-observer.md").read_text(encoding="utf-8")
-        for doc_body in (tgit_doc, mr_ready_doc, pipe_doc):
+        for doc_body in (tgit_doc, pipe_doc):
             self.assertIn("skills/t-gitlab/SKILL.md", doc_body)
             self.assertIn("docs/dell-lan.md", doc_body)
             self.assertIn("docs/mirror-mr.md", doc_body)
-        self.assertIn("set-draft", mr_ready_doc)
-        self.assertIn("docs/mr-ready.md", pipe_doc)
+        self.assertIn("pipeline-verify", tgit_doc)
+        self.assertIn("pipeline-verify", pipe_doc)
         self.assertIn("docs/pipeline-observer.md", tgit_doc)
-        self.assertIn("docs/mr-ready.md", tgit_doc)
+        self.assertNotIn("docs/mr-ready.md", tgit_doc)
+        self.assertNotIn("docs/mr-ready.md", pipe_doc)
 
 
 if __name__ == "__main__":

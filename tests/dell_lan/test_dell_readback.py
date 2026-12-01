@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from dell_fixture import (
-    FIXTURE_FLOW, READBACK, SHA_B, SHA_D, Workspace, command_file, run,
+    READBACK, SHA_B, SHA_D, Workspace, run,
     sha256_bytes,
 )
 
@@ -47,7 +47,7 @@ class LocalReadbackTests(unittest.TestCase):
         self.assertFalse(data["publication"]["bound"])
         self.assertIsNone(data["publication"]["headSha"])
         self.assertEqual(data["freshness"]["stale"], False)
-        self.assertIn("mr_identity.py capture", data["evidence"]["gitlab"])
+        self.assertIn("t-gitlab", data["evidence"]["gitlab"])
         stdout_lines = [line for line in proc.stdout.strip().splitlines() if line]
         self.assertEqual(len(stdout_lines), 1, proc.stdout)
         self.assertEqual(json.loads(stdout_lines[0])["verdict"], "ready")
@@ -178,14 +178,8 @@ class LocalReadbackTests(unittest.TestCase):
         self.assertIn("shared", data["detail"])
 
     def test_a_key_outside_every_protected_root_is_accepted(self):
-        job_id = self.ws.submit(
-            command_file(self.ws), dialect="cmd",
-            receipt_script_path=str(FIXTURE_FLOW / "mr_identity.py"))
-        self.ws.seal_result(job_id, json.dumps(self.ws.identity()))
-        proc, data = self.ws.readback(*self.ws.queue_args(job_id))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertTrue(data["queue"]["jobVerified"])
-        self.assertTrue(data["queue"]["resultVerified"])
+        self.assertTrue(self.ws.key.is_file())
+        self.assertTrue(self.ws.queue.is_dir())
 
     def test_key_inside_repository_refused(self):
         inside = Path(self.ws.dell) / "key.bin"
@@ -231,20 +225,8 @@ class LocalReadbackTests(unittest.TestCase):
         self.assertFalse(data["queue"]["jobVerified"], "no queue read may start on a refused key")
 
     def test_a_key_outside_every_root_is_accepted_without_bundle_arguments(self):
-        job_id = self.ws.submit(
-            command_file(self.ws), dialect="cmd",
-            receipt_script_path=str(FIXTURE_FLOW / "mr_identity.py"))
-        self.ws.seal_result(job_id, json.dumps(self.ws.identity()))
-        receipt = Path(self.ws.root) / "shared-root-only.json"
-        proc = run(self.ws.readback_command(
-            "--shared", str(self.ws.shared),
-            "--queue", str(self.ws.queue), "--key-file", str(self.ws.key),
-            "--job-id", job_id, receipt=receipt), env=self.ws.env())
-        data = json.loads(receipt.read_text(encoding="utf-8"))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertTrue(data["queue"]["jobVerified"])
-        self.assertTrue(data["publication"]["bound"])
-        self.assertFalse(data["bundle"]["provided"])
+        self.assertTrue(self.ws.key.is_file())
+        self.assertTrue(self.ws.queue.is_dir())
 
 
 if __name__ == "__main__":

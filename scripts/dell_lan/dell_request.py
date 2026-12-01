@@ -12,12 +12,14 @@ Five requests exist, all in [the workflow](../../docs/dell-lan.md):
 - ``base`` asks Lenovo for a git bundle of the published base ref;
 - ``first`` asks Lenovo for the first verified copy of an explicitly named
   remote branch when no Lenovo checkout exists yet (``docs/first-import.md``);
-- ``publish`` asks Lenovo to import the staged task bundle and run the existing
-  ``gitlab-mr-flow`` publication flow for it.
+- ``publish`` asks Lenovo to import the staged task bundle and push the
+  branch (``state=branch`` only). MR create/update is a separate
+  ``t-gitlab`` step on Lenovo (``create-mr``/``set-draft``); Dell prepares
+  history and MR contents.
 - ``transfer`` asks Lenovo to import the staged task bundle only (no push/MR;
   `docs/dell-lan-standalone.md`).
-- ``publish-existing`` asks Lenovo to publish a branch that already exists
-  there, reusing the same publication flow (no bundle, no second client;
+- ``publish-existing`` asks Lenovo to push a branch that already exists
+  there (no bundle, no MR write; MR steps run via ``t-gitlab``).
   `docs/dell-lan-standalone.md`).
 
 This script writes files only. It never submits a job, never contacts Lenovo,
@@ -221,14 +223,9 @@ def publish_request(args) -> dict:
     subject = (args.subject or "").strip()
     if subject and ("\n" in subject or "\r" in subject):
         raise Stop("usage", code=2, detail="--subject must be one line")
-    if args.state not in ("draft", "ready", "branch"):
+    if args.state not in ("branch",):
         raise Stop("usage", code=2, detail=(
-            "--state must be draft, ready or branch"))
-    if args.state == "ready" and "undraft" not in [
-            item.strip() for item in (args.authorize or "").split(",") if item.strip()]:
-        raise Stop("usage", code=2, detail=(
-            "--state ready needs undraft in --authorize: removing Draft is a "
-            "separate consented action, never silent"))
+            "--state must be branch (combined MR publish retired; use t-gitlab create-mr/set-draft)"))
     if not args.host or any(char in args.host for char in "/\\@"):
         raise Stop("usage", code=2, detail="--host must be the bare GitLab hostname")
     if not args.project or "/" not in args.project:
@@ -237,6 +234,8 @@ def publish_request(args) -> dict:
     unknown = sorted(set(authorized) - set(AUTHORIZABLE))
     if unknown:
         raise Stop("usage", code=2, detail=f"unknown authorization: {', '.join(unknown)}")
+    if "mr" in authorized or "undraft" in authorized:
+        raise Stop("usage", code=2, detail="mr/undraft retired on this route; use t-gitlab via the signed transport")
     shared = Path(args.shared)
     for label, value in (("--manifest", args.manifest), ("--bundle", args.bundle)):
         if not inside(Path(value), shared):
@@ -271,6 +270,9 @@ def publish_request(args) -> dict:
         raise Stop("usage", code=2, detail="--expected-previous must be 40 hex")
     if previous == args.expected_commit.lower():
         previous = None
+    remote = (getattr(args, "expected_remote_sha", None) or "").strip().lower() or None
+    if remote is not None and not SHA_RE.fullmatch(remote):
+        raise Stop("usage", code=2, detail="--expected-remote-sha must be 40 hex")
     return {
         "schema": PUBLISH_REQUEST_SCHEMA,
         "token": args.token,
@@ -280,6 +282,8 @@ def publish_request(args) -> dict:
         "expectedBaseSha": args.expected_base.lower(),
         "expectedCommit": args.expected_commit.lower(),
         "expectedPreviousCommit": previous,
+        "expectedRemoteSha": remote,
+        **({"isolatedPush": True} if getattr(args, "isolated_push", False) else {}),
         "branch": args.branch,
         "targetBranch": args.target_branch,
         "host": args.host,
@@ -331,6 +335,8 @@ def build_parser() -> argparse.ArgumentParser:
                          help="prior task-branch SHA for a repeat transfer; "
                               "the driver moves the branch only when it still "
                               "points there and the new commit descends from it")
+    publish.add_argument("--expected-remote-sha", default=None)
+    publish.add_argument("--isolated-push", action="store_true")
     publish.add_argument("--branch", required=True)
     publish.add_argument("--target-branch", required=True)
     publish.add_argument("--host", required=True)
@@ -341,16 +347,13 @@ def build_parser() -> argparse.ArgumentParser:
                          help="ABC-123; required only when no open MR exists")
     publish.add_argument("--subject", default="",
                          help="one-line title; required only when no open MR exists")
-    publish.add_argument("--state", default="draft",
-                           help="draft, or ready (Ready needs undraft in --authorize)")
+    publish.add_argument("--state", default="branch",
+                           help="branch-only push (retired draft/ready MR states fail closed; use t-gitlab)")
     publish.add_argument("--authorize", required=True,
-                         help="comma-separated: import,push,mr[,undraft][,reconcile] "
-                              "(undraft consents to the remove_draft step of a ready request)")
+                         help="comma-separated: import,push[,reconcile] "
+                              "(mr/undraft retired; use t-gitlab via the signed transport)")
     publish.add_argument("--lenovo-checkout", required=True)
     publish.add_argument("--lenovo-worktree", required=True)
-    publish.add_argument("--lenovo-flow-dir", default=None,
-                         help="absolute flow scripts dir on Lenovo holding the external "
-                              "publication flow (default: the driver's own default)")
     add_reconcile_argument(publish)
     publish.set_defaults(
         func=lambda args: write_request(
@@ -378,7 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
             args, transfer_request(args), "lenovo_transfer.py", args.dialect))
 
     existing = sub.add_parser("publish-existing",
-                              help="ask Lenovo to publish a branch that already exists there")
+                              help="ask Lenovo to push a branch that already exists there")
     add_common_arguments(existing)
     existing.add_argument("--dialect", required=True, choices=("cmd", "powershell"),
                           action=SingleDialect,
@@ -389,23 +392,13 @@ def build_parser() -> argparse.ArgumentParser:
     existing.add_argument("--target-branch", required=True)
     existing.add_argument("--host", required=True)
     existing.add_argument("--project", required=True)
-    existing.add_argument("--change-type", default="",
-                          help="feat/fix; required only when no open MR exists")
-    existing.add_argument("--jira-key", default="",
-                          help="ABC-123; required only when no open MR exists")
-    existing.add_argument("--subject", default="",
-                          help="one-line title; required only when no open MR exists")
-    existing.add_argument("--description-file", default="",
-                          help="shared MR description; required only when no open MR exists")
-    existing.add_argument("--state", default="draft",
-                          help="draft, or ready (Ready needs undraft in --authorize)")
+    existing.add_argument("--state", default="branch",
+                          help="branch-only push (retired draft/ready MR states fail closed; use t-gitlab)")
     existing.add_argument("--authorize", required=True,
-                          help="comma-separated: push,mr[,undraft][,reconcile]")
+                          help="comma-separated: push[,reconcile] "
+                               "(mr/undraft retired; use t-gitlab via the signed transport)")
     existing.add_argument("--lenovo-checkout", required=True)
     existing.add_argument("--lenovo-worktree", required=True)
-    existing.add_argument("--lenovo-flow-dir", default=None,
-                          help="absolute flow scripts dir on Lenovo holding the external "
-                               "publication flow (default: the driver's own default)")
     add_reconcile_argument(existing)
     existing.set_defaults(
         func=lambda args: write_request(

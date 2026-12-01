@@ -54,13 +54,12 @@ class PublishedGateTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(reason, "publication-head-mismatch")
 
-    def test_absent_identity_is_not_success(self):
+    def test_absent_identity_with_push_proof_is_branch_published(self):
         doc = driver()
         doc["identity"] = None
-        self.assertFalse(is_published(doc, TASK))
-        verdict, code, reason = classify_driver(doc, TASK)
-        self.assertEqual(code, 1)
-        self.assertEqual(reason, "publication-absent")
+        self.assertTrue(is_published(doc, TASK))
+        verdict, code, _ = classify_driver(doc, TASK)
+        self.assertEqual((verdict, code), ("published", 0))
 
     def test_wrong_stage_is_not_success(self):
         doc = driver(stage="mr")
@@ -101,11 +100,10 @@ class AuthenticatedCommandTests(unittest.TestCase):
         self.assertIsNone(documented_command_kind(
             'echo lenovo_publish.py', r"C:\skill\lenovo_publish.py"))
 
-    def test_identity_capture_binds_script_and_subcommand_positions(self):
-        self.assertEqual(documented_command_kind(
+    def test_identity_capture_is_retired(self):
+        self.assertIsNone(documented_command_kind(
             r'python C:\flow\mr_identity.py capture --url "https://example/mr/1"',
-            r"C:\flow\mr_identity.py"),
-            "direct-identity")
+            r"C:\flow\mr_identity.py"))
         self.assertIsNone(documented_command_kind(
             'python evil.py mr_identity.py capture', r"C:\flow\mr_identity.py"))
 
@@ -140,27 +138,26 @@ class UnwrapDriverStageTests(unittest.TestCase):
 
 
 class PublishDriverGateTests(unittest.TestCase):
-    """Exercise the receipt gate through ``lenovo_publish.main`` itself."""
+    """Exercise the branch-only receipt gate through ``lenovo_publish.main``."""
 
-    def _run(self, publish_effect):
+    def _run_branch(self, push_sha: str, outcome: str = "ok"):
         request = {
-            "token": "fixture-token", "authorized": ["push", "mr"],
+            "token": "fixture-token", "authorized": ["push"],
             "reconcileOnly": False, "lenovoCheckout": ".",
             "lenovoWorktree": ".", "expectedCommit": TASK,
-            "project": "sample/project", "branch": "topic", "targetBranch": "main",
+            "project": "sample/project", "branch": "topic",
+            "targetBranch": "main", "state": "branch",
+            "host": "git.example.test",
         }
         args = SimpleNamespace(request="request.json", request_sha256="a" * 64,
-                               reconcile=False, flow_dir=Path("."))
+                               reconcile=False, flow_dir=None)
         stdout, stderr = io.StringIO(), io.StringIO()
-        def publish_fixture(request, worktree, flow_dir, result):
-            if isinstance(publish_effect, BaseException):
-                raise publish_effect
-            url = "https://git.example.test/sample/project/-/merge_requests/3"
-            result["mr"] = {"iid": 3, "url": url}
-            return {"project_path": "sample/project", "source_branch": "topic",
-                    "target_branch": "main", "iid": 3, "mr_url": url, **publish_effect}
 
-        publish_patch = mock.patch.object(lenovo_publish, "publish", side_effect=publish_fixture)
+        def _push(request, worktree, result):
+            result["push"] = {"remote": "origin", "branch": "topic",
+                              "localSha": TASK, "observedRemoteSha": push_sha,
+                              "exitCode": 0}
+
         patches = (
             mock.patch.object(lenovo_publish, "parse", return_value=args),
             mock.patch.object(lenovo_publish, "validated", return_value=request),
@@ -169,9 +166,9 @@ class PublishDriverGateTests(unittest.TestCase):
             mock.patch.object(lenovo_publish, "verify_bundle", return_value={}),
             mock.patch.object(lenovo_publish, "bundle_tip", return_value=TASK),
             mock.patch.object(lenovo_publish, "import_once", return_value=Path(".")),
-            mock.patch.object(lenovo_publish, "preflight"),
-            mock.patch.object(lenovo_publish, "push"),
-            publish_patch,
+            mock.patch.object(lenovo_publish, "branch_preflight"),
+            mock.patch.object(lenovo_publish, "verify_push_destination"),
+            mock.patch.object(lenovo_publish, "push", side_effect=_push),
         )
         with patches[0], patches[1], patches[2], patches[3], patches[4], \
                 patches[5], patches[6], patches[7], patches[8], \
@@ -179,27 +176,37 @@ class PublishDriverGateTests(unittest.TestCase):
             code = lenovo_publish.main([])
         return code, json.loads(stdout.getvalue())
 
-    def test_matching_readback_is_the_only_success(self):
-        code, result = self._run({"head_sha": TASK})
+    def test_matching_branch_push_is_the_only_success(self):
+        code, result = self._run_branch(TASK)
         self.assertEqual(code, 0)
         self.assertEqual((result["outcome"], result["stage"]),
                          ("ok", "readback"))
 
-    def test_mismatched_readback_is_not_success(self):
-        code, result = self._run({"head_sha": OTHER})
+    def test_mismatched_branch_push_is_not_success(self):
+        code, result = self._run_branch(OTHER)
         self.assertNotEqual(code, 0)
-        self.assertEqual(result["outcome"], "refused")
-        self.assertEqual(result["error"]["reason"],
-                         "publication-head-mismatch")
-
-    def test_unavailable_readback_stays_unknown_exit_three(self):
-        unavailable = lenovo_publish.Stop("mr-readback-unavailable",
-                                          verdict="unknown", code=3)
-        code, result = self._run(unavailable)
-        self.assertEqual(code, 3)
         self.assertEqual(result["outcome"], "unknown")
-        self.assertEqual(result["error"]["reason"],
-                         "mr-readback-unavailable")
+        self.assertEqual(result["error"]["reason"], "push-unknown")
+
+    def test_retired_mr_state_is_refused(self):
+        request = {
+            "token": "fixture-token", "authorized": ["push", "mr"],
+            "reconcileOnly": False, "lenovoCheckout": ".",
+            "lenovoWorktree": ".", "expectedCommit": TASK,
+            "project": "sample/project", "branch": "topic",
+            "targetBranch": "main", "state": "draft",
+            "host": "git.example.test",
+        }
+        args = SimpleNamespace(request="request.json", request_sha256="a" * 64,
+                               reconcile=False, flow_dir=None)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(lenovo_publish, "parse", return_value=args), \
+                mock.patch.object(lenovo_publish, "validated", return_value=request), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            code = lenovo_publish.main([])
+        result = json.loads(stdout.getvalue())
+        self.assertNotEqual(code, 0)
+        self.assertEqual(result["error"]["reason"], "retired-use-t-gitlab")
 
 
 if __name__ == "__main__":

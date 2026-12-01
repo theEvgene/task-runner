@@ -2,15 +2,15 @@
 
 Everything is local: two Git repositories standing in for the Dell copy and the
 Lenovo checkout, one bare repository standing in for the external Git remote,
-the real signed queue (HMAC sealing, immutable publish), and fixture doubles
-for the external publication flow (``tests/dell_lan/fixture_flow``) at its
-documented seams. The worker stand-in executes the submitted command exactly
+and the real signed queue (HMAC sealing, immutable publish). The worker
+stand-in executes the submitted command exactly
 as the queue would, so both directions run through the real CLIs. Task bundles
 are staged with plain ``git bundle`` plus a ``git-bundle-manifest/1`` manifest
 written directly; no separate stager is required.
 
 The external remote is explicitly simulated: no network, no real Git hosting,
-no Lenovo host, and no invented user task.
+no Lenovo host, and no invented user task. Branch-only transport: the fixture
+pushes the exact branch SHA; MR steps run via ``t-gitlab`` (not exercised here).
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ BASE_IMPORT = SCRIPTS / "dell_base_import.py"
 REQUEST_CLI = SCRIPTS / "dell_request.py"
 STAGE_BUNDLE = SCRIPTS / "stage_bundle.py"
 BRIDGE_CLI = ROOT / "scripts" / "lan_bridge" / "lan_bridge.py"
-FIXTURE_FLOW = TESTS_DIR / "fixture_flow"
 
 sys.path.insert(0, str(BRIDGE_CLI.parent))
 sys.path.insert(0, str(SCRIPTS))
@@ -124,7 +123,6 @@ class Workspace:
     def env(self) -> dict:
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
-        env["DELL_LAN_FLOW_DIR"] = str(FIXTURE_FLOW)
         env["DELL_FIXTURE_STATE"] = str(self.state_path)
         env["DELL_FIXTURE_ORIGIN"] = str(self.origin)
         env.update(self.extra_env)
@@ -286,14 +284,14 @@ class Workspace:
         return self
 
     # -- direction two: Dell -> Lenovo -> remote --------------------------
-    def publish_request(self, authorize: str = "import,push,mr",
+    def publish_request(self, authorize: str = "import,push",
                         token: str = "fedcba9876543210",
-                        subject: str = "fixture task", state: str = "draft",
+                        subject: str = "fixture task", state: str = "branch",
                         request_name: str | None = None,
                         previous: str | None = None,
                         description: str | None = None,
                         dialect: str = "cmd",
-                        include_metadata: bool = True) -> dict:
+                        include_metadata: bool = False) -> dict:
         text = (description if description is not None
                 else "Fixture change for the LAN local-dev flow.\n")
         description_path = self.shared / "mr-description.md"
@@ -305,7 +303,6 @@ class Workspace:
             "--dialect", dialect,
             "--token", token, "--lenovo-skill-dir", str(ROOT),
             "--lenovo-driver-dir", str(SCRIPTS), "--python", sys.executable,
-            "--lenovo-flow-dir", str(FIXTURE_FLOW),
             "--manifest", str(self.manifest_file),
             "--bundle", str(self.bundle_file),
             "--expected-base", self.base, "--expected-commit", self.task,
@@ -397,28 +394,6 @@ class Workspace:
     def queue_args(self, job_id: str) -> list[str]:
         return ["--queue", str(self.queue), "--key-file", str(self.key), "--job-id", job_id]
 
-    # -- helpers for the read-only capture path ------------------------
-    def identity(self, head: str | None = None, simulated: bool = True,
-                 local_head: str | None = None, iid: int = 7) -> dict:
-        head = head or self.task
-        local_head = local_head or head
-        receipt = {
-            "schema_version": 1, "captured_at": now_iso(), "gitlab_host": GITLAB_HOST,
-            "project_path": PROJECT, "project_path_encoded": PROJECT.replace("/", "%2F"),
-            "iid": iid, "mr_url": f"https://{GITLAB_HOST}/{PROJECT}/-/merge_requests/{iid}",
-            "title": "Draft: feat(ABC-1): fixture task", "state": "opened",
-            "source_branch": TASK_BRANCH, "target_branch": BASE_BRANCH,
-            "head_sha": head, "target_sha": SHA_C, "changes_count": "1",
-            "changed_files": ["work.txt"],
-            "links": {"mr": f"https://{GITLAB_HOST}/{PROJECT}/-/merge_requests/{iid}"},
-            "local": {"repo": str(self.lenovo), "matching_remotes": ["origin"],
-                      "source_branch_head": local_head,
-                      "head_matches_receipt": local_head == head},
-        }
-        if simulated:
-            receipt["simulated"] = True
-        return receipt
-
     def seal_result(self, job_id: str, stdout: str, status: str = "ok",
                     exit_code: int = 0, timed_out: bool = False,
                     truncated: bool = False, stderr: str = "") -> Path:
@@ -443,17 +418,3 @@ class Workspace:
                 except OSError:
                     pass
         shutil.rmtree(self.root, ignore_errors=True)
-
-
-def command_file(workspace: Workspace, text: str | None = None) -> Path:
-    """One command file for the read-only capture path."""
-
-    identity = FIXTURE_FLOW / "mr_identity.py"
-    default = (
-        f'"{sys.executable}" "{identity}" capture '
-        f"--url https://{GITLAB_HOST}/{PROJECT}/-/merge_requests/7 "
-        f'--repo "{workspace.lenovo}"'
-    )
-    path = workspace.root / f"command-{os.urandom(4).hex()}.txt"
-    path.write_text((text or default) + "\n", encoding="utf-8")
-    return path

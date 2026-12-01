@@ -53,8 +53,9 @@ class SkillIdentityTests(unittest.TestCase):
         dell = read_text(ROOT / "skills" / "dell-lan-local-dev" / "SKILL.md")
         for token in ("docs/readiness.md", "docs/dell-lan.md",
                       "docs/dell-lan-standalone.md", "transfer",
-                      "publish-existing", "docs/mr-ready.md"):
+                      "publish-existing"):
             self.assertIn(token, dell)
+        self.assertNotIn("docs/mr-ready.md", dell)
         bridge = read_text(ROOT / "skills" / "lan-task-bridge" / "SKILL.md")
         self.assertIn("scripts/lan_bridge/lan_bridge.py", bridge)
         self.assertIn("docs/lan-bridge-config.md", bridge)

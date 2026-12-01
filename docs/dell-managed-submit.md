@@ -17,7 +17,7 @@ python scripts/dell_lan/dell_managed_submit.py \
 ## Footprint: the request, never the operator's directory
 
 The claim set is derived only from the digest-bound request file: the Lenovo
-task worktree *and* the Lenovo checkout whose ref store the route writes
+task worktree _and_ the Lenovo checkout whose ref store the route writes
 (`lenovo_bundle.import_once` runs `update-ref`/`fetch`/`worktree add` there).
 The job's working directory is that same checkout, so an admitted job's
 reservation and its real write target cannot diverge.
@@ -42,7 +42,7 @@ invocation:
 - `<driver>` must be the one that owns the request schema:
   `lenovo_transfer.py`, `lenovo_publish.py`, or `lenovo_publish_existing.py`.
 - `--request` must name this request file and `--request-sha256` its digest.
-- Only the documented `--flow-dir <absolute>` and `--reconcile` may follow.
+- Only the documented `--reconcile` may follow (`--flow-dir` is retired).
 
 A substring marker, a second statement or operator, an extra argument, or
 another request's command refuses with exit `1` (`command-unbound`) before any
@@ -81,12 +81,10 @@ proof-bound release (`docs/lan-bridge.md`).
 The single command runs the schema's driver, which re-hashes the request,
 re-verifies the staged bundle, imports the task commit once with a
 compare-and-swap on `refs/heads/<task-branch>` (a repeat names the prior SHA;
-mismatch, dirty tree, or rewrite is refused), runs the external freshness
-gate, pushes the branch, creates or updates the Draft MR (never a second MR
-for one branch), and reads the identity back. A `ready` request then runs the
-Ready route in `docs/dell-lan.md`: the external `remove_draft.py` marks the
-same MR Ready, and the driver re-captures the identity and proves the title
-and description still match the request input.
+mismatch, dirty tree, or rewrite is refused), runs the branch preflight
+against the exact remote target ref, and pushes the exact commit with a
+SHA-verified readback. MR create/update and Ready run separately through
+`t-gitlab` (see `docs/dell-lan.md`).
 
 A submit without a claim keeps the legacy sequential fallback and its
 `exclusive:global` worker behaviour; the managed entry above is the supported

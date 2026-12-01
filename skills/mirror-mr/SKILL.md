@@ -28,14 +28,13 @@ python scripts/mirror_mr/mirror_mr.py --mr-url <url> \
   --key-file <key-path> --lenovo-checkout <abs-lenovo-checkout> \
   --python <abs-lenovo-python> --state <outside-mirror-state> \
   --receipt <outside-mirror-receipt> [--mode auto|open|merged] \
-  [--lenovo-flow-dir <dir>] [--github-dir <dir>] [--provenance live]
+  [--github-dir <dir>] [--provenance live]
 ```
 
 `--mode auto` (default) determines live status through the signed export:
 an open MR completes the open route, a merged MR completes the historical
 route. `--mode open|merged` pins one route and refuses the other status.
-Fixture doubles ride on `--lenovo-flow-dir`/`--github-dir`; live runs use
-`provenance live` with the operator's `gh` context.
+Live runs use the Lenovo t-gitlab client and the operator's `gh` context.
 
 4. Report missing mapping or inputs as a blocker: no mirror configured,
    non-absolute paths, state/receipt inside the mirror, or an unreadable

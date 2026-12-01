@@ -2,19 +2,21 @@
 
 > Agent entry. Use ONLY this scenario when: you edit on a host that cannot
 > reach the remote (Dell), and a second host (Lenovo) must export the
-> published base, then import your task commit and publish it through the
-> external publication flow. It gives you a MAC-verified base SHA, a
+> published base, then import your task commit and push the branch
+> SHA-verified. It gives you a MAC-verified base SHA, a
 > one-writer task worktree, per-action consent for every Lenovo-side write,
-> and a readback that binds the exact SHA and merge request. Do NOT use it
+> and a readback that binds the exact SHA. MR create/update runs separately
+> through `t-gitlab` on Lenovo. Do NOT use it
 > for: base-only work without publication (that is `docs/fresh-base.md`),
-> a read-only pipeline check (that is `docs/pipeline-observer.md`), or any
+> a read-only pipeline check (that is `t-gitlab pipeline-verify` /
+> `docs/pipeline-observer.md`), or any
 > push, retry, or MR edit outside the per-action consent below.
 
 Dell is where the agent edits; Lenovo is the host that reaches the remote.
 The loop runs in both directions over the one channel that already exists
 (`docs/lan-bridge.md`): Lenovo exports the published base, Dell imports it
 once, works and checks locally, then Lenovo imports the task commit and
-publishes it through the owner-provided external flow. Content crosses on the
+pushes the exact branch SHA. Content crosses on the
 owner-provided LAN share that also hosts the queue; authenticity travels
 inside the HMAC-signed job payload as SHA-256 values.
 
@@ -22,8 +24,7 @@ The commands below use the existing transport and one writer.
 
 Canonical drivers: `scripts/dell_lan/` (stdlib only). Tests:
 `<python> -m unittest discover -s tests/dell_lan -v` (disposable fixtures:
-two local Git repositories, one bare remote, the real signed queue, fixture
-doubles for the external flow at its documented seams; no network).
+two local Git repositories, one bare remote, the real signed queue; no network).
 
 ## Consent boundary
 
@@ -32,18 +33,18 @@ action and recorded before the job is written:
 
 1. the base request job (Lenovo reads its checkout and writes a bundle);
 2. the task import (Lenovo writes a task worktree and a branch ref);
-3. the push (Lenovo writes the remote branch);
-4. the merge-request create or update (Lenovo writes remote metadata);
-5. the undraft step (Lenovo runs the external `remove_draft.py` once against
-   the same MR) — only for a `ready` request;
-6. the read-only reconciliation probe (Lenovo reads the remote branch and the
-   merge-request list).
+3. the push (Lenovo writes the remote branch, SHA-verified branch-only);
+4. the read-only reconciliation probe (Lenovo reads the remote branch).
+
+MR create/update/Ready and CI verdicts are separate `t-gitlab` steps on
+Lenovo via the signed transport (`create-mr`/`set-draft`/`pipeline-verify`);
+Dell prepares branch history and MR contents. The retired combined
+MR publish and `remove_draft` undraft steps are gone.
 
 `dell_request.py publish --authorize` lists exactly the actions that were
 authorized, and `lenovo_publish.py` refuses any action that is not listed. A
-request without `push` or `mr` cannot publish even if it is submitted,
-a `--state ready` request without `undraft` is refused before any write
-(exit 2, `consent-missing`), and a `--reconcile` run needs `reconcile`
+request without `push` cannot publish even if it is submitted, and a
+`--reconcile` run needs `reconcile`
 in the list before any Lenovo read starts.
 
 ## Preconditions (owner-provided, never guessed)
@@ -53,13 +54,9 @@ in the list before any Lenovo read starts.
 - one LAN share both machines read and write — the same share that hosts the
   queue, not a new mount;
 - a Lenovo checkout of this repository plus Python and Git on both sides;
-- the external publication flow checkout on Lenovo (preflight, writer,
-  readback), named per run via `--lenovo-flow-dir` or `DELL_LAN_FLOW_DIR`;
-  without it the driver fails closed with `flow-unavailable` and publishes
-  nothing;
-- working remote credentials on Lenovo for that external flow (its own
-  credential setup, e.g. an authenticated CLI or token in the Lenovo user
-  context). No credential ever travels the queue or the share: Dell holds
+- working remote credentials on Lenovo for Git push and `t-gitlab`
+  (`dp glab api` in the Lenovo user context). No credential ever travels
+  the queue or the share: Dell holds
   only the queue key, and the signed jobs carry digests, never secrets.
 
 If any item is missing, stop and name that item. Do not substitute another
@@ -173,7 +170,6 @@ python scripts/dell_lan/dell_request.py publish \
   --dialect <cmd|powershell> \
   --lenovo-skill-dir <abs-dir-on-lenovo> \
   --lenovo-driver-dir <abs-dell-lan-dir-on-lenovo> \
-  --lenovo-flow-dir <abs-flow-scripts-dir-on-lenovo> \
   --python <abs-python-on-lenovo> \
   --manifest <lan-share>\transfer-<16hex>.manifest.json \
   --bundle <lan-share>\transfer-<16hex>.bundle \
@@ -181,16 +177,20 @@ python scripts/dell_lan/dell_request.py publish \
   [--expected-previous <prior-task-sha>] \
   --branch <task-branch> --target-branch <base-branch> \
   --host <remote-host> --project <group/project> \
-  [--change-type <feat|fix> --jira-key <KEY-1> --subject "<one line>" \
-   --description-file <lan-share>\mr-description.md] \
-  --state <draft|ready> \
-  --authorize <import,push,mr[,undraft][,reconcile]> \
+  --state branch \
+  --authorize <import,push[,reconcile]> \
   [--reconcile] \
   --lenovo-checkout <abs-lenovo-checkout> \
   --lenovo-worktree <abs-lenovo-task-worktree> \
   --request-name publish-request-<16hex>.json --command-file <command-file> \
   --repo <source-copy>
 ```
+
+`--state branch` is the only publish state: import plus SHA-verified
+branch-only push, no MR write. Prepare the MR title, description, and
+target branch on Dell, then create or update the MR with
+`t-gitlab create-mr`/`set-draft` via the signed transport after the push
+lands (see `docs/t-gitlab.md`).
 
 `--dialect` is mandatory and names the shell that will execute the generated
 command file. The writer never infers it: an omitted or unsupported value
@@ -208,24 +208,13 @@ would close the supported launcher's script quote. Diagnostics name only the
 dialect and fixed reason.
 
 Only the actions the user authorized go in `--authorize`; `reconcile` only
-when the read-only probe was authorized too, and `undraft` only when the
-user consented to marking the MR Ready. `--lenovo-flow-dir` names the
-external flow checkout on Lenovo (or set `DELL_LAN_FLOW_DIR` there); without
-either, the driver fails closed before any write. A `draft` request
-publishes a Draft MR and never runs the undraft step; a repeat transfer
+when the read-only probe was authorized too. A repeat transfer
 names `--expected-previous` so the branch moves only while it still holds
-the prior SHA. A `ready` request follows the Ready route below instead of
-stopping at Draft.
+the prior SHA.
 
-The four bracketed MR metadata options are required only when no open MR
-exists. The combined driver first completes and records the transfer, pushes
-the exact SHA, then searches by project and source branch. If creation is
-needed and metadata is absent, it returns `missing-data` with `missing` plus
-the completed `import` and `push` facts. Supply the named fields in a new
-signed request for the same branch and commit; the transfer is safely reused,
-and the find-before-create check prevents a duplicate. When an MR already
-exists, omitted metadata is not requested and its Draft/Ready state is not
-changed.
+The driver completes and records the transfer and pushes
+the exact SHA with a SHA-verified readback. MR creation or update is a
+separate `t-gitlab` step; the branch-only receipt carries no MR identity.
 
 ## 6. Submit and let Lenovo publish; read back the exact SHA and MR
 
@@ -233,7 +222,7 @@ Submit through `scripts/dell_lan/dell_managed_submit.py` with the request,
 `requestSha256`, `commandFile`, `receiptScriptPath`, and `--cwd
 <expectedCwd>` (contract: `docs/dell-managed-submit.md`).
 
-The footprint is the request's task worktree *and* the checkout whose ref
+The footprint is the request's task worktree _and_ the checkout whose ref
 store the route writes; job and reservation publish together. A digest,
 schema, path, revision, or command-binding failure refuses before any queue
 write (exit `1`, `command-unbound`); a conflicting footprint refuses with exit
@@ -248,11 +237,8 @@ owner). An unreadable proof keeps that `JOBID`, exits `3`, and writes
 resubmit the footprint (the slot stays held until a proof-bound release). A
 submit without a claim keeps the legacy sequential fallback.
 
-For a metadata stop, do not treat the non-zero result as if transfer failed:
-retain its `import.worktree`, `import.branch`, `import.commit`, and
-`push.observedRemoteSha`, then resume only with the missing fields. For a
-timeout or exit-3 unknown, use the same-id reconciliation below before any
-new writer; never guess whether MR creation landed.
+For a timeout or exit-3 unknown, use the same-id reconciliation below before any
+new writer; never guess whether the push landed.
 
 Back on Dell, verify the bound result:
 
@@ -268,48 +254,32 @@ python scripts/dell_lan/dell_readback.py \
 ```
 
 Verdicts: `ready` (transfer-ready only), `published` (a live, unmarked
-result whose MR head, Lenovo branch head, and observed remote head all equal
+result whose Lenovo branch head and observed remote head both equal
 the task commit), `simulated` (the same chain labelled a fixture), `stale`,
 `unknown` (exit 3), `rejected` (exit 1), `mismatch` (exit 1). Only
-`published` asserts remote publication.
+`published` asserts remote branch publication. MR state is verified
+separately via `t-gitlab overview`/`create-mr` readbacks.
 
-### Draft MR description: exact full-text round-trip
+### MR description: prepare exact bytes on Dell, verify via t-gitlab
 
-The request binds the exact UTF-8 description bytes, and live readback binds
-only when the publication driver proves that the complete served description
-matches them. A direct identity capture has no such proof and cannot establish
-live publication. See
+Prepare the exact UTF-8 MR title and description bytes on Dell and pass
+them to `t-gitlab create-mr` (via `--title-file`/`--description-file`);
+`t-gitlab` verifies the served MR state via readback. See
 [`scripts/dell_lan/references/description-proof.md`](../scripts/dell_lan/references/description-proof.md)
-for the writer, reconciliation, and failure contracts.
+for the byte-exactness contract.
 
-## 6b. Ready route: consented undraft with readback, no pipeline wait
+## 6b. Ready route: mark Ready through t-gitlab, no pipeline wait
 
-A `ready` request is the same publish with one extra consented step.
-A `draft` request is unchanged and never runs the undraft step, so Draft stays
-the silent default and is never lifted by accident.
-
-With consent, the driver runs, in order: push → Draft MR create/update
-(never a second MR for one branch; every update converges to the complete
-signed description with `replace_description=True`) →
-`remove_draft.py --mr-url <url> --host <host> --project <project>` from
-`--lenovo-flow-dir` → identity re-capture. The
-result then proves three things: the re-captured head SHA still equals the
-task commit, the MR is no longer Draft, and the served title and
-description still match the request input byte-for-byte — the Ready title
-built the same way the writer builds the Draft title (without the
-`Draft: ` prefix), and the description file bytes (UTF-8). Exact equality
-is required on the Ready path because the request supplies the intended
-description under `mr`+`undraft` consent.
-Any mismatch, or any undraft failure, is `unknown` (exit 3,
-`readback-mismatch` / `undraft-unknown`): the write may have landed, so the
-run reconciles through the read-only probe instead of retrying blind, and a
-later publish updates the same MR.
+There is no Ready step in the branch-only driver. After the push lands
+and the MR exists (created or updated via `t-gitlab create-mr`), mark it
+Ready with `t-gitlab set-draft --url <MR_URL> --ready` once Dell-side
+history, gate (`t-gitlab pipeline-verify`), and description checks pass.
 
 The driver never waits for or polls a pipeline on any path: no pipeline
 observer is imported or executed, and every publish result carries
 `pipeline: {waited: false, polled: false}` as the visible fact. A pipeline
 read, when the user explicitly asks for one, stays a separate
-`docs/pipeline-observer.md` run and is never part of publication.
+`t-gitlab pipeline-verify` run and is never part of publication.
 
 ## 6c. Executor truth and receipt gate (issues #33/#36)
 
@@ -326,13 +296,13 @@ read, when the user explicitly asks for one, stays a separate
   a disguised PowerShell executable into an unwrapped launch, while an
   ordinary command merely mentioning PowerShell still runs normally.
 - Receipt: `published` requires the structured driver receipt
-  (`outcome: ok`, `stage: readback`, matching `identity.head_sha`), checked
-  by `publish_receipt_gate.py` in the driver and Dell readback.
+  (`outcome: ok`, `stage: readback`, matching `push.observedRemoteSha`),
+  checked by `publish_receipt_gate.py` in the driver and Dell readback.
   Strict argv parsing binds it to the signed `receipt_script_path` by exact
-  normalized path, not basename; `C:\attacker\lenovo_publish.py` and
-  `C:\attacker\mr_identity.py` cannot forge accepted evidence.
+  normalized path, not basename; `C:\attacker\lenovo_publish.py`
+  cannot forge accepted evidence.
   Mismatch or absent readback is not success; `unknown` stays exit 3
-  with a same-id reconcile, never a blind retry and never a second MR.
+  with a same-id reconcile, never a blind retry.
 
 ## 7. Reconcile an unknown or rejected outcome before any retry
 
@@ -344,18 +314,10 @@ read, when the user explicitly asks for one, stays a separate
   and an additional `--reconcile`, then submit the regenerated command file.
   The builder places the flag inside the PowerShell script (or as one quoted
   cmd argument); never append text to an existing command file. The read-only
-  probe observes the remote branch and MR list and writes nothing. It needs
+  probe observes the remote branch and writes nothing. It needs
   `reconcile` in the request's `--authorize`.
-- **Unknown MR write** (`stage: mr`, exit 3): the write may have landed. The
-  probe reports the existing MR only after its complete description exactly
-  matches the signed request; mismatch is refused and unavailable evidence is
-  unknown. The probe never writes or creates a second MR. Never re-drive blind.
-  While an outcome is unknown, the slot stays occupied and no second writer
-  starts.
-- **Unknown undraft** (`stage: mr`, exit 3, `undraft-unknown` or
-  `readback-mismatch`): the same rule as an unknown MR write — the undraft
-  may have landed, so reconcile the same job id and let a later publish
-  update the same MR. Never a second MR, never a blind retry.
+- **Unknown MR write via t-gitlab** (exit 3/5): never resubmit; inspect
+  `t-gitlab status --op-id <OP_ID>` and run `t-gitlab resume --op-id <OP_ID>`.
 - **Rejected** (exit 1): read the carried exit code and stderr, fix on the
   anchored base, and submit a new job id. The queue refuses to reuse an id.
 - **Stale**: keep working offline on the anchored base and re-sync before the
@@ -364,15 +326,15 @@ read, when the user explicitly asks for one, stays a separate
 ## Standalone transfer and publication
 
 Two narrower runs reuse this loop: a transfer-only
-import with no push or MR (#42), and the publication of a branch that
-already exists on Lenovo with no bundle and no second GitLab client
-(#43). The combined `publish` route composes the same import and publication
-helpers and supports the metadata stop/resume described above (#45). All
+import with no push or MR (#42), and the push of a branch that
+already exists on Lenovo with no bundle and no MR write
+(#43). The combined `publish` route is branch-only (import + push). All
 three routes live in `docs/dell-lan-standalone.md`.
 
-Preparing an already identified MR for Ready is independent of all three
-publication routes. Use `docs/mr-ready.md`; that signed route accepts the MR
-URL and existing checks, and does not transfer a branch or create an MR.
+Marking an already identified MR Ready is independent of all three
+branch routes. After the push lands, run
+`t-gitlab set-draft --url <MR_URL> --ready` once Dell-side history,
+gate, and description checks pass.
 
 ## Boundaries
 
@@ -381,8 +343,8 @@ URL and existing checks, and does not transfer a branch or create an MR.
 - Secrets: the key travels through `--key-file` only, and every driver
   refuses a key it cannot prove is outside the checkout, the queue, and the
   shared folder. Those roots are mandatory arguments, never optional hints.
-  Remote credentials live only in the Lenovo user context for the external
-  flow; they are never written to a request, a command file, or a receipt.
+  Remote credentials live only in the Lenovo user context for Git push and
+  `t-gitlab`; they are never written to a request, a command file, or a receipt.
 - Receipt labels keep the task-runner path spellings (`scripts/dell_lan/…`,
   `scripts/lan_bridge/…`) so receipts from this home stay comparable.
 - A receipt marked `provenance: fixture` is never live evidence.
@@ -403,6 +365,5 @@ quote.
 - `docs/fresh-base.md` stages the same base-export/import mechanics in
   JavaScript for base-only work; it never pushes or opens a merge request.
 - `docs/pipeline-observer.md` is the read-only pipeline check for one MR and
-  one SHA; it supersedes the older corporate Dell pipeline probe scripts,
-  which stay in the toolkit and are not moved here because they vendor
-  corporate flow modules.
+  one SHA; prefer `t-gitlab pipeline-verify` on Lenovo, which reuses the
+  same strict gate through the t-gitlab transport.

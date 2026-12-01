@@ -14,12 +14,21 @@ Use this scenario — and only this scenario — when all of these hold:
 - no push, retry, rebase, MR edit, or network change is requested.
 
 Anything else belongs to a different scenario: general CI status (`overview`),
-failed job trace reads (`job-log`), failed job retries (`job-retry`), and MR
+failed job trace reads (`job-log`), failed job retries (`job-retry`),
+strict SHA + profile verdicts (`t-gitlab pipeline-verify`), and MR
 review/Ready/rebase operations belong to `skills/t-gitlab/SKILL.md`
-(`docs/t-gitlab.md` + `scripts/t-gitlab.py`) first; full Ready preparation
-belongs to `docs/mr-ready.md`; branch transfer/publish belongs to
+(`docs/t-gitlab.md` + `scripts/t-gitlab.py`) first; branch transfer/publish belongs to
 `docs/dell-lan.md` / `docs/dell-lan-standalone.md`; private GitHub mirroring
 belongs to `docs/mirror-mr.md` (`skills/mirror-mr/SKILL.md`).
+
+Preferred strict verdict: on Lenovo (GitLab-reachable side), run
+
+```text
+t-gitlab pipeline-verify --url <MR_URL> --expected-sha <sha> --profile-file <required-checks.json>
+```
+
+which reuses the same strict gate (`scripts/pipeline_observer/gate.py`)
+through the t-gitlab transport with no legacy client.
 
 ## Required inputs
 
@@ -30,9 +39,10 @@ belongs to `docs/mirror-mr.md` (`skills/mirror-mr/SKILL.md`).
   (empty profiles are refused: strict `passed` must confirm a
   mandatory check).
 - Owner-provided absolute Lenovo paths: interpreter, flow dir
-  (`<checkout>/scripts/pipeline_observer`, holds `probe.py`),
-  checkout, and the existing gitlab-mr-flow `scripts` dir
-  (provides `gitlab_api` + recover support for live reads).
+  (`<checkout>/scripts/pipeline_observer`, holds `probe.py`), and
+  checkout. Live GitLab reads use the t-gitlab transport on Lenovo
+  (`dp glab api`); there is no gitlab-mr-flow client dir and no
+  `--lenovo-client-dir`/`--client-dir`.
 - Queue dir + key file outside any repository (key via `--key-file` only).
 
 ## Exact commands
@@ -42,11 +52,11 @@ Dell builds the request (no network, no key):
 ```text
 python scripts/pipeline_observer/request.py \
   --mr-url <MR URL> --expected-sha <sha> \
-  --profile <profile as spelled on Lenovo> \
+  --profile-file <Dell profile JSON> --stage-dir <Dell staging directory> \
+  --profile <staged profile as spelled on Lenovo> \
   --python <absolute Lenovo interpreter> \
-  --lenovo-flow-dir <absolute flow dir on Lenovo> \
+  --lenovo-skill-dir <absolute task-runner checkout on Lenovo> \
   --lenovo-checkout <absolute Lenovo checkout> \
-  --lenovo-client-dir <existing gitlab-mr-flow scripts dir on Lenovo> \
   --request-file <request.json> --command-file <command.txt>
 ```
 
@@ -67,7 +77,8 @@ python scripts/pipeline_observer/readback.py \
 ```
 
 Lenovo runs the single probed command from the request
-(`probe.py --url … --profile … --expected-sha … --client-dir …`).
+(`probe.py --url … --profile … --expected-sha …`, live reads via the
+t-gitlab transport).
 
 ## Outcomes
 

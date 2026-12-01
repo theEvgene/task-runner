@@ -12,10 +12,11 @@ from pathlib import Path
 
 import dell_request
 import stage_bundle
-from branch_operation import locked, write_record
+from branch_operation import locked, write_record, intent_of
 from dell_lan_common import (Stop, default_bridge_dir, git, load_bridge, read_key,
                              sha256_bytes, PUBLISH_REQUEST_SCHEMA)
-from dell_managed_submit import Unproven, submit_managed, bind_command, driver_argv, same_path
+from dell_managed_submit import (Unproven, submit_managed, bind_command, driver_argv,
+                                 extra_argv, is_legacy_flow_tail, same_path)
 from shell_command import build_for_transport
 from publish_receipt_gate import _wrapped_powershell_command_argv, _command_argv
 
@@ -42,13 +43,33 @@ class TerminalUnknown(Exception):
     """A verified terminal result cannot prove or refuse the push."""
 
 
+def _request_state_ok(request, legacy_command):
+    """The request names a branch-only publication, new or legacy.
+
+    New requests carry ``state == 'branch'`` (the combined MR publish is
+    retired). A job sealed before the retirement carries a legacy
+    ``--flow-dir`` tail and a draft/ready state; it stays readable under
+    the same signed id, but every push SHA check below still applies, so
+    a changed SHA, branch, or project (any digest change) refuses.
+    """
+
+    state = request.get("state")
+    if state == "branch":
+        return
+    if legacy_command and state in ("draft", "ready"):
+        return
+    raise Stop("request-mismatch")
+
+
 def observe(bridge, queue, key, job_id, request_path, digest, timeout):
     raw = bridge.read(str(queue / 'jobs'), job_id)
     job = bridge.open_envelope(raw, key, 'job', job_id)
     request = json.loads(request_path.read_text(encoding='utf-8'))
-    if sha256_bytes(request_path.read_bytes()) != digest or request.get('state') != 'branch':
+    if sha256_bytes(request_path.read_bytes()) != digest:
         raise Stop('request-mismatch')
     bind_command(job['command'], request_path, digest, PUBLISH_REQUEST_SCHEMA, job['dialect'])
+    legacy = is_legacy_flow_tail(extra_argv(job['command'], job['dialect']))
+    _request_state_ok(request, legacy)
     if not same_path(driver_argv(job['command'], job['dialect'])[1], job.get('receipt_script_path')):
         raise Stop('result-mismatch', verdict='unknown', code=3)
     payload = bridge.fetch_result(str(queue), key, job_id, timeout_seconds=timeout, poll_seconds=min(30, timeout))
@@ -92,6 +113,8 @@ def main():
         if bool(args.request) != bool(args.request_sha256):
             raise Stop('resume-requires-request-and-digest', code=2)
         c = json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
+        if 'isolated_push' in c and not isinstance(c['isolated_push'], bool):
+            raise Stop('request-malformed', detail='isolated_push must be boolean')
         queue, shared = Path(c['queue']), Path(c['shared'])
         bridge = load_bridge(Path(c.get('bridge_dir') or default_bridge_dir()))
         key = read_key(bridge, queue, Path(c['key_file']), c.get('key_format', 'raw'),
@@ -120,8 +143,12 @@ def main():
                         '--state', 'branch', '--authorize', 'import,push,reconcile', '--lenovo-checkout', c['lenovo_checkout'],
                         '--lenovo-worktree', c['lenovo_worktree'], '--request-name', request_path.name,
                         '--command-file', str(command_file), '--repo', c['worktree']]
-                    for key_name, flag in [('lenovo_driver_dir', '--lenovo-driver-dir'), ('lenovo_flow_dir', '--lenovo-flow-dir'), ('expected_previous', '--expected-previous')]:
+                    for key_name, flag in [('lenovo_driver_dir', '--lenovo-driver-dir'), ('expected_previous', '--expected-previous'), ('expected_remote_sha', '--expected-remote-sha')]:
                         if c.get(key_name): argv += [flag, c[key_name]]
+                    if c.get('isolated_push'): argv.append('--isolated-push')
+                    # Retired: lenovo_flow_dir is ignored when present and never
+                    # forwarded. The binding excludes it (branch_operation), so
+                    # an upgraded config keeps the same operation and job id.
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out):
                         code = dell_request.main(argv)
@@ -130,6 +157,7 @@ def main():
                     digest = req['requestSha256']
                     job_id = secrets.token_hex(16)
                     record = {'schema': 'branch-operation/1', 'binding': binding,
+                              'intent': intent_of(c),
                               'phase': 'prepared', 'jobId': job_id, 'request': str(request_path),
                               'requestSha256': digest, 'commandFile': str(command_file),
                               'receiptScriptPath': req['receiptScriptPath']}
@@ -183,15 +211,21 @@ def main():
                 print(json.dumps(known))
                 return 0 if known['outcome'] == 'published' else 1
             request_bytes = request_path.read_bytes()
-            if sha256_bytes(request_bytes) != digest or json.loads(request_bytes).get('state') != 'branch':
+            if sha256_bytes(request_bytes) != digest:
                 raise Stop('request-mismatch', verdict='unknown', code=3)
             raw = bridge.read(str(queue / 'jobs'), job_id)
             original = bridge.open_envelope(raw, key, 'job', job_id)
             bind_command(original['command'], request_path, digest, PUBLISH_REQUEST_SCHEMA, original['dialect'])
+            legacy_tail = is_legacy_flow_tail(extra_argv(original['command'], original['dialect']))
+            _request_state_ok(json.loads(request_bytes), legacy_tail)
             parts = (_wrapped_powershell_command_argv(original['command'])
                      if original['dialect'] == 'powershell' else _command_argv(original['command']))
             if not parts or '--reconcile' in parts:
                 raise Stop('reconcile-command-invalid')
+            if legacy_tail:
+                # The retired pair is refused by current Lenovo drivers;
+                # drop it so the read-only probe stays executable.
+                parts = parts[:-2]
             command = build_for_transport(parts + ['--reconcile'], original['dialect'])
             original_id = job_id
             probe = hashlib.sha256(('branch-reconcile/1:' + original_id).encode('ascii')).hexdigest()[:32]
@@ -217,12 +251,15 @@ def main():
         print(json.dumps(result))
         return 0 if result['outcome'] == 'published' else 1
     except Exception as error:  # report bounded recovery even on malformed input or bridge failures
-        unknown = bool(job_id)
+        candidates = getattr(error, 'candidates', [])
+        if not job_id and len(candidates) == 1:
+            job_id = candidates[0].get('jobId')
+        unknown = bool(job_id or candidates)
         print(json.dumps({'outcome':'unknown' if unknown else 'refused', 'jobId':job_id,
               'request':str(request_path) if request_path else None, 'requestSha256':digest,
-              'reason':getattr(error, 'reason', type(error).__name__),
+              'reason':getattr(error, 'reason', type(error).__name__), 'candidates': candidates,
               'resubmit':'forbidden' if unknown else None,
-              'nextAction':'resume the same job id; after a terminal unknown use --reconcile' if unknown else 'fix the refusal before submitting'}))
+              'nextAction':'use --job-id for read-only readback of the original job' if candidates else 'resume the same job id; after a terminal unknown use --reconcile' if unknown else 'fix the refusal before submitting'}))
         return 3 if unknown else 1
 
 

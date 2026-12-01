@@ -15,7 +15,8 @@ keeps the one queue slot: reconcile before any retry.
 
 Evidence sources, composed as-is:
 - ``scripts/lan_bridge/lan_bridge.py`` verifies the sealed result;
-- the external flow's ``mr_identity.py capture`` produced the receipt;
+- the branch-only push proof (``push.observedRemoteSha``) plus
+  ``t-gitlab`` MR readbacks (``create-mr``/``overview``) carry GitLab state;
 - ``scripts/dell_lan/stage_bundle.py`` produced the staged bundle and manifest.
 """
 

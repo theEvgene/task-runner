@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import contextlib
 import json
 import math
 import subprocess
@@ -264,7 +265,7 @@ def run_evals(
         chunk_dir = str(Path(tmp) / "chunks")
         log_file = str(Path(tmp) / "logs" / "eval.jsonl")
         common = ["--state-dir", state_dir, "--chunk-dir", chunk_dir, "--log-file", log_file]
-        scen_calls = {"n": 0, "err": 0}
+        scen_calls = {"n": 0, "err": 0, "bytes": 0}
 
         def call(argv: list[str]) -> tuple[int, Any]:
             buf = io.StringIO()
@@ -277,7 +278,8 @@ def run_evals(
             else:
                 scen_calls["err"] += 1
                 call_counters["error"] += 1
-            raw = buf.getvalue().strip()
+            raw = buf.getvalue()
+            scen_calls["bytes"] += len(raw.encode("utf-8"))
             try:
                 return code, json.loads(raw)
             except json.JSONDecodeError:
@@ -292,6 +294,7 @@ def run_evals(
                     "passed": passed,
                     "cli_calls": scen_calls["n"],
                     "cli_errors": scen_calls["err"],
+                    "response_bytes": scen_calls["bytes"],
                     "expected_calls": expected_calls,
                     "extra_actions": extra,
                     "error_recovery": error_recovery,
@@ -299,6 +302,7 @@ def run_evals(
             )
             scen_calls["n"] = 0
             scen_calls["err"] = 0
+            scen_calls["bytes"] = 0
 
         # 1. Help & command cap
         c_hj, hj = call(["--help", "--json"])
@@ -337,6 +341,21 @@ def run_evals(
         log_chunk_code, log_chunk = call(["read-chunk", "--handle", lg_out["chunks"]["handle"], "--chunk", "1"])
         secret_leaked = "glpat-secret12345678" in json.dumps(lg_out) or "glpat-secret12345678" in json.dumps(log_chunk)
         record("ci_overview_log_and_retry", c_ov == 0 and ov_out["pipeline"]["failed_job_ids"] == [300] and c_lg == 0 and log_chunk_code == 0 and not secret_leaked and c_rt == 0 and rt_out["new_job_id"] == 301, expected_calls=4)
+
+        harness.mr["detailed_merge_status"] = "status_checks_must_pass"
+        c_block, block_out = call(["overview", "--url", EVAL_MR_URL])
+        record("overview_status_checks_block", c_block == 0 and block_out["mergeability"]["block_reason"] == "status_checks_must_pass", expected_calls=1)
+
+        temp_repo = Path(tmp) / "repo"
+        temp_repo.mkdir()
+        subprocess.run(["git", "init"], cwd=temp_repo, check=True, capture_output=True)
+        for i in range(2):
+            (temp_repo / "fixture.txt").write_text(str(i), encoding="utf-8")
+            subprocess.run(["git", "add", "fixture.txt"], cwd=temp_repo, check=True, capture_output=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-m", f"fixture {i}"], cwd=temp_repo, check=True, capture_output=True)
+        with contextlib.chdir(temp_repo):
+            c_plan, plan_out = call(["apply-commit", "--url", EVAL_MR_URL, "--commit", "HEAD", "--plan"])
+        record("apply_commit_plan", c_plan == 0 and plan_out.get("planned") is True, expected_calls=1)
 
         # 8. Interruption reconciliation by op-id without duplicate POST
         harness.discussions[0]["notes"][0]["resolved"] = False
