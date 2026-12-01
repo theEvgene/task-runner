@@ -112,6 +112,41 @@ def _cli(argv: list[str], client: GitLabClient | None = None) -> tuple[int, dict
 
 
 class CIAndEvalTests(unittest.TestCase):
+    def test_overview_handles_non_string_and_known_merge_statuses(self) -> None:
+        cases = [
+            *[(value, value, None, "merge_status_unknown") for value in ([], {}, None, 0, False)],
+            ([], {}, None, "merge_status_changed"),
+            ("mergeable", "mergeable", True, None),
+            ("status_checks_must_pass", "status_checks_must_pass", False, None),
+            ("discussions_not_resolved", "discussions_not_resolved", False, None),
+        ]
+        for before, after, mergeable, reason in cases:
+            with self.subTest(before=before, after=after), tempfile.TemporaryDirectory() as tmp:
+                statuses = iter((before, after))
+                api = FakeCIAPI()
+
+                def runner(argv, **kwargs):
+                    result = api(argv, **kwargs)
+                    if argv[-1].endswith("/merge_requests/22"):
+                        detail = json.loads(result.stdout)
+                        detail["detailed_merge_status"] = next(statuses)
+                        result.stdout = json.dumps(detail)
+                    return result
+
+                log = Path(tmp) / "overview.jsonl"
+                code, out = _cli(["overview", "--url", MR_URL, "--state-dir", tmp,
+                                  "--log-file", str(log)], GitLabClient(runner=runner))
+                self.assertEqual(code, 0)
+                self.assertEqual(out["mergeability"], {
+                    "sha": SHA_A, "mergeable": mergeable, "reason": reason,
+                    "block_reason": before if mergeable is False else None,
+                })
+                self.assertEqual(out["mr"]["sha"], SHA_A)
+                self.assertEqual(out["approval_evidence"]["approvers"], [])
+                self.assertEqual(out["pipeline"]["id"], 55)
+                line, = log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(json.loads(line)["exit_code"], code)
+
     def test_incomplete_discussions_preserve_stable_server_verdict(self) -> None:
         api = FakeCIAPI()
         api.discussions.append(None)

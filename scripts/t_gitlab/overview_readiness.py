@@ -25,7 +25,7 @@ def readiness(mr, mr_after, sha, after_sha, approvals_raw, approved_by, rules_ra
         mergeability = {"mergeable": None, "block_reason": None, "reason": "mr_sha_changed"}
     elif status != mr_after.get("detailed_merge_status"):
         mergeability = {"mergeable": None, "block_reason": None, "reason": "merge_status_changed"}
-    elif status in known_blockers:
+    elif isinstance(status, str) and status in known_blockers:
         mergeability = {"mergeable": False, "block_reason": status, "reason": None}
     elif status == "mergeable":
         mergeability = {"mergeable": True, "block_reason": None, "reason": None}
