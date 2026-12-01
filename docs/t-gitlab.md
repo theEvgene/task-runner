@@ -8,6 +8,12 @@
 
 From the project checkout on Dell, run `t-gitlab apply-commit --url <MR_URL> --commit <LOCAL_COMMIT>`. The offline `--plan` resolves the local commit. Execution proves the source project, branch and current head through Lenovo. Dell obtains a missing source head through signed first-import, prepares the selected change in an isolated clone, and records the prepared SHA before branch publication. The Lenovo branch driver verifies its parent, pushes with an exact lease, then reads the remote ref. Dell confirms the MR head with a fresh signed read. The installed branch transport needs the configured Lenovo share path to be accessible from Dell.
 
+From the Dell project in cmd.exe, run the installed launcher.
+
+```cmd
+"%USERPROFILE%\.agents\skills\t-gitlab\t-gitlab.cmd" apply-commit --url <URL> --commit <commit>
+```
+
 Repeat the command with the original `--op-id` after an interrupted call. A completed operation returns its saved receipt. A pending branch publication reuses the original job. A conflict or an already-applied change stops before push.
 
 ### Read approval and merge evidence

@@ -361,6 +361,7 @@ def render_human_help(command: str | None = None) -> str:
             f"t-gitlab {spec['name']} - {spec['summary']}", "",
             f"Kind: {spec['kind']} | Supports --plan/--dry-run: {bool(spec.get('supports_plan'))}",
             f"Invoke: {INVOCATION_SPEC['powershell_prefix']} {spec['name']} ...",
+            f"Windows cmd: {INVOCATION_SPEC['windows_cmd_prefix']} {spec['name']} ...",
         ]
         if spec.get("constraints"):
             lines.extend(["", "Constraints:", *[f"  - {c}" for c in spec["constraints"]]])
@@ -373,6 +374,7 @@ def render_human_help(command: str | None = None) -> str:
         "t-gitlab - Agent-First GitLab CLI (Dell <-> Signed LAN Bridge <-> Lenovo dp glab)",
         f"Invoke from any cwd via `skills/t-gitlab/scripts/resolve.ps1` (`{INVOCATION_SPEC['powershell_prefix']} <command> ...`).",
         "",
+        f"Windows cmd: {INVOCATION_SPEC['windows_cmd_prefix']} <command> ...",
         "AGENT WORKFLOW GUIDE:",
         "  1. Auth runs ONLY on Lenovo (`dp glab api`); never pass tokens on Dell.",
         "  2. Validate offline (`validate --target-command <cmd> ...`) or preview (`--plan`/`--dry-run` on reads/writes).",

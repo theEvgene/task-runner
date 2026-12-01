@@ -7,6 +7,12 @@ description: Corporate GitLab MR and CI operations from Dell over the signed LAN
 
 From the Dell project checkout, use `apply-commit --url <MR_URL> --commit <LOCAL_COMMIT>` to add one commit to an open MR. Use `--plan` for an offline preview. For an interrupted operation, repeat the same command with the returned `--op-id`.
 
+From the Dell project in cmd.exe, run the installed launcher.
+
+```cmd
+"%USERPROFILE%\.agents\skills\t-gitlab\t-gitlab.cmd" apply-commit --url <URL> --commit <commit>
+```
+
 For approvals and merge blockers use `overview --url <MR_URL>`. Read `approval_evidence` and `mergeability` alongside their SHA and reason fields.
 
 Thin pointer. [docs/t-gitlab.md](../../docs/t-gitlab.md) and `scripts/t-gitlab.py` inside the installed `task-runner` checkout own command schemas, `--plan` applicability, chunking, exit codes, and safety gates; [docs/lan-bridge-config.md](../../docs/lan-bridge-config.md) owns LAN config. Auth (`dp glab api`) stays on Lenovo only.

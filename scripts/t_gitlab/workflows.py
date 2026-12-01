@@ -10,6 +10,7 @@ BRANCH_PUSH_COMMAND = "& $py -X utf8 (Join-Path $checkout 'scripts/dell_lan/bran
 
 INVOCATION_SPEC: dict[str, Any] = {
     "logical_command": "t-gitlab",
+    "windows_cmd_prefix": r'"%USERPROFILE%\.agents\skills\t-gitlab\t-gitlab.cmd"',
     "powershell_resolver": "skills/t-gitlab/scripts/resolve.ps1",
     "powershell_prefix": "& $py -X utf8 $cli",
     "mapping_rule": "Replace leading `t-gitlab` in command/workflow/next_actions strings with `& $py -X utf8 $cli` (or call resolve.ps1 <args>) from any cwd.",
