@@ -1,0 +1,80 @@
+# `t-gitlab` — Agent-First GitLab CLI over Signed LAN Bridge
+
+`scripts/t-gitlab.py` provides an intent-oriented GitLab CLI designed for coding agents running on Dell while all corporate GitLab authentication (`dp glab api`) stays isolated on Lenovo behind the existing HMAC-signed LAN bridge (`scripts/lan_bridge/lan_bridge.py`).
+
+## Security & Host Boundaries
+
+- **Auth on Lenovo only**: all GitLab REST calls execute via `dp glab api --hostname <host> --method <METHOD> <relative_path>` with `DP_NO_WARNINGS="true"` and a single proxy-strip retry on `127.0.0.1:9` refusal. Never place tokens or URLs with embedded credentials in Dell CLI inputs or the queue.
+- **Fail-closed `--mode auto` on Dell**: default `--mode auto` always targets the signed LAN bridge and refuses live operations on Dell when LAN configuration is missing (`bridge_config_missing`, exit `2` actionable JSON) — never falling back to local `dp glab` even if `T_GITLAB_LOCAL=1` is set. Lenovo worker executions explicitly pass `--mode lenovo-local`; offline `--help`, `--help --json`, `workflows`, `validate`, `eval`, `--plan`/`--dry-run`, `status`, local `read-chunk`, and completed `resume` readback run without bridge config.
+- **Transport**: Dell builds one Lenovo argv rendered strictly with `scripts/dell_lan/shell_command.py` (`--dialect powershell`). Multiline/quote-heavy free text (`--body`, `--title`, `--description`) and uploaded images (`--image-file`) are staged onto the owner-provided SMB shared folder (`--shared-dell-dir` -> `--shared-lenovo-dir`), never interpolated inline.
+- **No live writes from worker tests**: automated tests and `t-gitlab eval` use offline HTTP/CLI doubles and disposable local queues only. Manager owns live corporate GitLab acceptance on Lenovo against test branches/MRs.
+
+## Agent Discovery & Route Boundaries
+
+Root `--help` and `--help --json` report the effective absolute path to the local JSONL call log (`log_file` in JSON). `--log-file` takes precedence over `T_GITLAB_LOG_FILE`, then the user default. Relative overrides resolve from the invocation's working directory. To read that log after switching directories, keep its absolute path in `$log` or copy the command printed by human help. Successful and failed calls, including help, append one record when the file is writable. After the PowerShell bootstrap below, get the path using the original call's working directory and log override:
+
+```powershell
+$logArgs = @() # For an explicit override use @('--log-file', $originalLogPath).
+$log = (& $py -X utf8 $cli --help --json @logArgs | ConvertFrom-Json).log_file
+if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Encoding utf8 -Tail 20 } else { 'No log yet' }
+```
+
+Acceptance: root human and JSON help must show the actual effective path, and successful and unsuccessful calls, including help and no-argument discovery, must be logged without changing their exits or requiring network access.
+
+- **Installable skill pointer**: agents invoking from any caller cwd resolve `scripts/t-gitlab.py` and Dell Python through `skills/t-gitlab/SKILL.md` (`%USERPROFILE%\.agents\skills\t-gitlab` + `docs/lan-bridge-config.md`).
+- **Single Ready vs full prep**: use `t-gitlab set-draft --url <MR_URL> --ready|--draft` for a single Draft/Ready toggle; use `docs/mr-ready.md` (`mr_ready_run.py`) only for full history rewrite checks + current-head pipeline gate + bounded retry + Ready preparation.
+- **Single CI status/log/retry vs strict gate verdict**: use `t-gitlab overview`, `job-log`, and `job-retry` for CI checks, failed job logs, and targeted retries; use `docs/pipeline-observer.md` (`probe.py`) strictly for a `pipeline-observer-checks/1` SHA + required-check-profile verdict.
+- **Push a branch through Lenovo**: use the branch-only workflow to return the verified remote SHA and leave MR creation to the caller. [Branch-only publication](dell-lan-branch.md)
+- **Transfer/publish & GitHub mirroring**: use `docs/dell-lan.md` / `docs/dell-lan-standalone.md` for Dell-to-Lenovo branch transfer or combined publication, and `docs/mirror-mr.md` (`skills/mirror-mr/SKILL.md`) for explicit private GitHub mirroring.
+
+## Core Workflows
+
+1. **Discover, invoke from any cwd, & validate offline (Dell)**:
+   - Bootstrap `$cli` (`<checkout>\scripts\t-gitlab.py`) and `$py` once in PowerShell from any caller working directory:
+     ```powershell
+     $link = Get-Item (Join-Path $env:USERPROFILE '.agents\skills\t-gitlab') -Force -ErrorAction Stop
+     $skillDir = if (@($link.Target)[0]) { [string]@($link.Target)[0] } else { $link.FullName }
+     . (Join-Path $skillDir 'scripts\resolve.ps1')
+     ```
+   - Mapping rule: every logical `t-gitlab <subcommand> ...` command string in `workflows` / `next_actions` executes as `& $py -X utf8 $cli <subcommand> ...` (for example `& $py -X utf8 $cli workflows`, equivalent to `& $py -X utf8 "<checkout>\scripts\t-gitlab.py" workflows`), or directly via `& (Join-Path $skillDir 'scripts\resolve.ps1') <subcommand> ...`.
+   - `& $py -X utf8 $cli --help` (human guide; pass `--help --json` for derived machine schema + constraints)
+   - `& $py -X utf8 $cli workflows` (structured JSON examples + `invocation` mapping)
+   - `& $py -X utf8 $cli validate --target-command reply --url <MR_URL> --discussion-id <ID> --body <TEXT>`
+   - Pass `--plan` / `--dry-run` on GitLab read/write commands only (`overview`..`job-retry`; unsupported on local/reconcile commands `read-chunk`, `validate`, `status`, `resume`, `workflows`, `eval`). `close-mr` runs immediately without a mandatory second confirmation.
+2. **Triage discussions & reply (`discussions -> reply -> resolve`)**:
+   - `& $py -X utf8 $cli discussions --url <MR_URL> --unresolved` (full paginated threads, humans + bots included, system events opt-in via `--include-system`; oversized previews enforce a byte budget and link `read-chunk`).
+   - `& $py -X utf8 $cli reply --url <MR_URL> --discussion-id <ID> --body-file <PATH> --op-id <OP_ID>` (requires non-empty actor, complete baseline IDs, exact body, and single readback match).
+   - `& $py -X utf8 $cli resolve --url <MR_URL> --discussion-id <ID> --resolved` (or `--unresolve`).
+3. **Create / update / rebase MR (`create-mr`, `set-draft`, `append-image`, `rebase`, `close-mr`)**:
+   - `create-mr` verifies pushed `--expected-sha`, defaults `--target-branch` to project `default_branch`, enforces `squash=true` and `remove_source_branch=true`, and reports exact `differences` if an open MR already exists.
+   - `append-image` uploads via `POST /projects/:id/uploads`, durably persists the upload markdown before updating description, appends markdown at the end, and verifies exact marker via readback.
+   - `rebase` rebases the MR onto the latest commit of its existing target branch (`PUT /merge_requests/:iid/rebase`), preserves source/target branch names, polls async `rebase_in_progress`, verifies target tip ancestry (`merge_base` or non-timed-out `compare`) and observed source head, and detects conflicts/drift without duplicate submissions.
+4. **Strict inline comments & approvals (`diff`, `comment-line`, `approve`)**:
+   - `diff` pins MR head `sha` + `diff_refs` before and after pagination, checks `/versions` (`overflow`, `without_files`, `timeout`, availability, commit SHA) and `collapsed`/`too_large` files, and attaches compact ready `inline_positions` inside chunks only when comprehensive/pinned.
+   - `comment-line` accepts `--position` / `--position-file` alongside `--path`/`--new-line`/`--expected-sha`, verifies current MR/`diff_refs`/hunk line (`old_line` forbidden on `+`, exact on context ` `), refuses ambiguity/removal or stale SHAs, and verifies unambiguous single-candidate readback using pre-write note IDs + actor.
+   - `approve` checks active Lenovo account (`GET /user` + `/approvals`) AND `--expected-sha`; if the MR moved, returns both `expected_sha` and `observed_sha` plus a ready `diff` action.
+5. **CI investigation & retry (`overview`, `job-log`, `job-retry`)**:
+   - `overview` returns current-SHA pinned pipeline status, compact `discussions` unresolved resolvable count across all pages, bounded regular failed job summaries/IDs (with `failed_jobs_chunks` + `read-chunk` when many fail), and separate `failed_triggers` without emitting unsupported `job-log`/`job-retry` actions for trigger bridges or unpinned jobs.
+   - `job-log --url <MR_URL>` ALWAYS pins the job commit against the current MR head SHA (plus `--expected-sha` if also supplied), strips ANSI escapes, redacts secrets, caps `tail_preview` bytes, and writes chunks; `--host <H> --project <P>` without `--url` runs historical/project-only mode (`sha_verified: false` unless `--expected-sha` is passed).
+   - `job-retry` proves pre-POST that the job is `failed`, not retried, latest attempt for its name, and (when `--url` passed) belongs to the exact requested MR's current pipeline and SHA; it persists the baseline before POST and verifies the returned `new_job_id`. Without that identity, recovery remains unknown.
+6. **Large outputs, chunk split protocol, & crash reconciliation (`read-chunk`, `status`, `resume`)**:
+   - Every chunk stored via `write_chunks` bounds serialized `ensure_ascii=True` output (including `read-chunk` envelope overhead) to `<= 16,384` bytes. Oversized discussion notes split into parts retaining `note.id` + `author` plus `body_part`/`body_total_parts` inside `chunked_part`/`chunked_total_parts` slices so callers reconstruct full threads by joining ordered parts.
+   - On exit `3` or `5` (timeout/interruption), **never resubmit** — run `& $py -X utf8 $cli resume --op-id <OP_ID>` to poll an in-flight queue/reconcile job (retaining staged inputs until terminal) or dispatch read-only GitLab readback reconciliation without duplicate writes. (`status --op-id <OP_ID>` returns compact status/identity fields without echoing request bodies.)
+
+## Exit Codes & Standalone Evals
+
+| Exit | Meaning                                                              |
+| ---- | -------------------------------------------------------------------- |
+| `0`  | Success (read complete or write verified via readback)               |
+| `1`  | Terminal mismatch / blocker (SHA drift, bad diff line, auth 401/403) |
+| `2`  | Invalid offline input, URL, SHA, baseline, or bridge configuration   |
+| `3`  | Bridge wait timeout / unknown worker outcome (`resume --op-id`)      |
+| `4`  | GitLab conflict (`409` / `422`)                                      |
+| `5`  | Mutation outcome uncertain; readback reconciliation required         |
+| `6`  | Incomplete pagination or GitLab diff/server limit hit                |
+
+Run standalone offline agent evals on demand (not part of CI or `test:affected`):
+
+```powershell
+& $py -X utf8 $cli eval --metrics-out <path>/eval-metrics.jsonl --baseline <path>/eval-metrics.jsonl
+```

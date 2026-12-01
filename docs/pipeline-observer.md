@@ -13,8 +13,13 @@ Use this scenario — and only this scenario — when all of these hold:
 - the existing signed queue and its standard client are available;
 - no push, retry, rebase, MR edit, or network change is requested.
 
-Anything else (publish, diagnose-and-fix, freshness preflight) belongs
-to a different scenario.
+Anything else belongs to a different scenario: general CI status (`overview`),
+failed job trace reads (`job-log`), failed job retries (`job-retry`), and MR
+review/Ready/rebase operations belong to `skills/t-gitlab/SKILL.md`
+(`docs/t-gitlab.md` + `scripts/t-gitlab.py`) first; full Ready preparation
+belongs to `docs/mr-ready.md`; branch transfer/publish belongs to
+`docs/dell-lan.md` / `docs/dell-lan-standalone.md`; private GitHub mirroring
+belongs to `docs/mirror-mr.md` (`skills/mirror-mr/SKILL.md`).
 
 ## Required inputs
 
@@ -66,12 +71,12 @@ Lenovo runs the single probed command from the request
 
 ## Outcomes
 
-| Readback verdict | Meaning | Exit |
-| --- | --- | --- |
-| `passed` | strict gate passed for this SHA (every required check green) | 0 |
-| `failed` / `missing_required_check` / `pending` / `canceled` / `skipped` / `policy_blocked` | terminal or waiting state, carried with evidence; never `passed` | 1 |
-| `mismatch` | wrong MR/SHA, bad MAC/kind/ID, unreadable success stdout, or inconsistency (e.g. `passed` with no pipeline/SHA) | 1 |
-| `unknown` | timeout, truncation, untrusted status/exit, unreadable failure stdout, or SHA-less non-passed receipt (e.g. Lenovo-side outage) | 3 |
+| Readback verdict                                                                            | Meaning                                                                                                                         | Exit |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| `passed`                                                                                    | strict gate passed for this SHA (every required check green)                                                                    | 0    |
+| `failed` / `missing_required_check` / `pending` / `canceled` / `skipped` / `policy_blocked` | terminal or waiting state, carried with evidence; never `passed`                                                                | 1    |
+| `mismatch`                                                                                  | wrong MR/SHA, bad MAC/kind/ID, unreadable success stdout, or inconsistency (e.g. `passed` with no pipeline/SHA)                 | 1    |
+| `unknown`                                                                                   | timeout, truncation, untrusted status/exit, unreadable failure stdout, or SHA-less non-passed receipt (e.g. Lenovo-side outage) | 3    |
 
 `unknown` keeps the slot: re-fetch the same job id on the same 30 s /
 10-minute watch per `docs/lan-bridge.md` "Observation rule" (short expiry is

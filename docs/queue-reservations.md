@@ -52,8 +52,9 @@ so two producers cannot both admit one footprint. The operating system owns
 that lock and drops it when its holder exits, so elapsed age never breaks a
 live lock and a contender never steals one.
 
-A refused attempt publishes nothing, and a failed job publish removes only
-its own provisional reservation. An already published job stays `owned` on
+A refused admission publishes nothing. If the share loses its acknowledgement,
+the signed reservation remains bound to the job ID. Inspect that ID to learn
+whether the job landed. An already published job stays `owned` on
 re-submit even after the quota file changed, because that decision is made
 before the quota authority is read: a retry publishes nothing and is never
 re-admitted. A new footprint still fails closed on a broken authority.

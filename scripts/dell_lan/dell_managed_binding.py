@@ -20,6 +20,7 @@ import shlex
 from pathlib import Path
 
 from dell_lan_common import DETAIL_MAX, PUBLISH_REQUEST_SCHEMA, Stop
+from publish_receipt_gate import _wrapped_powershell_command_argv
 from dell_standalone_common import (
     PUBLISH_EXISTING_REQUEST_SCHEMA, TRANSFER_REQUEST_SCHEMA,
 )
@@ -87,22 +88,13 @@ def driver_argv(command: str, dialect: str) -> list[str]:
     before publication.
     """
 
-    argv = _split(command)
     if dialect == "powershell":
-        name = (argv[0].replace("/", "\\").rsplit("\\", 1)[-1].lower()
-                if argv else "")
-        if name not in LAUNCHER_NAMES:
-            raise _refuse("--dialect powershell needs the explicit "
-                          "powershell -Command launcher")
-        if len(argv) < 3 or argv[-2].lower() != "-command":
-            raise _refuse("the launcher must end with one -Command script")
-        if not {token.lower() for token in argv[1:-2]} <= LAUNCHER_FLAGS:
-            raise _refuse("unsupported powershell launcher flag")
-        script = _split(argv[-1])
-        if not script or script[0] != "&":
-            raise _refuse("the -Command script must be one '&' call")
-        argv = script[1:]
-    elif dialect != "cmd":
+        argv = _wrapped_powershell_command_argv(command)
+        if argv is None:
+            raise _refuse("expected one literal PowerShell driver invocation")
+    elif dialect == "cmd":
+        argv = _split(command)
+    else:
         raise _refuse("explicit dialect required: cmd|powershell")
     for token in argv:
         if not token or any(char in token for char in SHELL_META):

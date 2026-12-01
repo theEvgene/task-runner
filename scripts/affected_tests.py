@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Dependency-aware affected-test selector (default: fast unit checks only)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Any
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from affected_tests_graph import (  # noqa: E402
+    _index_repo_files,
+    _normalize_rel,
+    _resolve_js_imports,
+    _resolve_py_imports,
+)
+
+HEAVY_CHECKS: list[dict[str, str]] = [
+    {
+        "id": "token-guard",
+        "tier": "heavy",
+        "command": "node scripts/check-file-tokens.mjs",
+        "uncovered_risk": "Fast unit tests do not measure file byte/token size and cannot catch files exceeding the 5,500-token pre-commit ceiling.",
+    },
+    {
+        "id": "lint-staged",
+        "tier": "heavy",
+        "command": "npx lint-staged",
+        "uncovered_risk": "Fast unit tests do not verify formatting or prettier rules enforced by the Husky pre-commit hook.",
+    },
+    {
+        "id": "evals",
+        "tier": "heavy",
+        "command": "python scripts/t-gitlab.py eval",
+        "uncovered_risk": "Isolated unit fixtures test component contracts, whereas standalone evals score end-to-end multi-step agent CLI journeys and detect baseline pass-rate regressions.",
+    },
+    {
+        "id": "live-lenovo",
+        "tier": "manual-live",
+        "command": "manager-owned live acceptance via Lenovo signed queue + test GitLab MR",
+        "uncovered_risk": "Offline API doubles cannot verify live corporate GitLab server behavior, permission boundaries, or real Lenovo dp glab + SMB queue transport.",
+    },
+]
+
+
+def build_dependency_graph(
+    root: Path,
+    *,
+    virtual_files: list[str] | None = None,
+) -> tuple[dict[str, set[str]], dict[str, set[str]], list[str], set[str]]:
+    """Build forward (file -> deps) and reverse (dep -> dependents) dependency graphs."""
+    mod_map, leaf_map, files, disk_files = _index_repo_files(root, virtual_files=virtual_files)
+    all_set = set(files)
+    forward: dict[str, set[str]] = {f: set() for f in files}
+    reverse: dict[str, set[str]] = defaultdict(set)
+
+    for rel in files:
+        if rel not in disk_files:
+            continue
+        if rel.endswith(".py"):
+            deps = _resolve_py_imports(rel, root, mod_map, leaf_map, all_set)
+        elif rel.endswith((".js", ".mjs")):
+            deps = _resolve_js_imports(rel, root, all_set)
+        else:
+            deps = set()
+        deps.discard(rel)
+        forward[rel] = deps
+        for d in deps:
+            reverse[d].add(rel)
+
+    # Wire selector metadata files cleanly
+    for meta in ("scripts/affected_tests.py", "scripts/affected_tests_graph.py", "scripts/affected-tests.mjs", "package.json"):
+        if meta in all_set:
+            for t in files:
+                if t.startswith("tests/affected_tests/") and t.endswith(".py"):
+                    forward[t].add(meta)
+                    reverse[meta].add(t)
+
+    return forward, reverse, files, disk_files
+
+
+def _suite_for_test_file(rel: str) -> dict[str, Any] | None:
+    if not rel.startswith("tests/"):
+        return None
+    parts = rel.split("/")
+    name = Path(rel).name
+    if len(parts) == 2 and name.endswith(".test.mjs"):
+        return {"id": rel, "runner": "node", "target": rel, "tier": "fast-unit"}
+    if len(parts) >= 3:
+        area = f"tests/{parts[1]}"
+        if name.startswith("test_") and name.endswith(".py"):
+            return {"id": area, "runner": "python", "target": area, "tier": "fast-unit"}
+        if name.endswith(".test.mjs"):
+            return {"id": area, "runner": "node", "target": area, "tier": "fast-unit"}
+    return None
+
+
+def _all_suites(files: list[str], disk_files: set[str] | None = None) -> dict[str, dict[str, Any]]:
+    suites: dict[str, dict[str, Any]] = {}
+    for rel in files:
+        if disk_files is not None and rel not in disk_files:
+            continue
+        s = _suite_for_test_file(rel)
+        if s:
+            entry = suites.setdefault(s["id"], {**s, "all_test_files": []})
+            if rel not in entry["all_test_files"]:
+                entry["all_test_files"].append(rel)
+    return suites
+
+
+def select_affected(
+    root: Path,
+    changed_files: list[str],
+    *,
+    select_all: bool = False,
+    include_heavy: bool = False,
+) -> dict[str, Any]:
+    """Compute affected fast-unit suites via transitive reverse-dependency traversal."""
+    normalized_changed = [_normalize_rel(f) for f in changed_files if f and f.strip()]
+    _forward, reverse, files, disk_files = build_dependency_graph(root, virtual_files=normalized_changed)
+    suites_catalog = _all_suites(files, disk_files=disk_files)
+
+    selected_suites: dict[str, dict[str, Any]] = {}
+
+    if select_all:
+        for sid, s in sorted(suites_catalog.items()):
+            selected_suites[sid] = {
+                "id": s["id"],
+                "runner": s["runner"],
+                "target": s["target"],
+                "tier": s["tier"],
+                "test_files": sorted(s.get("all_test_files") or []),
+                "reasons": ["all_flag"],
+            }
+    else:
+        for start in normalized_changed:
+            queue: deque[tuple[str, list[str]]] = deque([(start, [start])])
+            visited: set[str] = {start}
+            while queue:
+                cur, chain = queue.popleft()
+                suite = _suite_for_test_file(cur)
+                if suite and suite["id"] in suites_catalog:
+                    base = suites_catalog[suite["id"]]
+                    entry = selected_suites.setdefault(
+                        suite["id"],
+                        {
+                            "id": base["id"],
+                            "runner": base["runner"],
+                            "target": base["target"],
+                            "tier": base["tier"],
+                            "test_files": [],
+                            "reasons": [],
+                        },
+                    )
+                    if cur in base.get("all_test_files", []) and cur not in entry["test_files"]:
+                        entry["test_files"].append(cur)
+                    reason = " -> ".join(chain)
+                    if reason not in entry["reasons"]:
+                        entry["reasons"].append(reason)
+                for nxt in sorted(reverse.get(cur, set())):
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        queue.append((nxt, [*chain, nxt]))
+        for entry in selected_suites.values():
+            entry["test_files"].sort()
+
+    heavy_selected = [h for h in HEAVY_CHECKS if include_heavy and h["tier"] == "heavy"]
+    heavy_skipped = [h for h in HEAVY_CHECKS if h not in heavy_selected]
+
+    return {
+        "schema": "affected-tests/1",
+        "default_tier": "fast-unit",
+        "changed_files": normalized_changed,
+        "selected_suites": [selected_suites[k] for k in sorted(selected_suites)],
+        "selected_heavy_checks": heavy_selected,
+        "skipped_heavy_checks": heavy_skipped,
+    }
+
+
+def _git_changed_files(root: Path, base: str | None = None, head: str | None = None) -> list[str]:
+    if base and head:
+        out = subprocess.check_output(["git", "-C", str(root), "diff", "--name-only", base, head], text=True, encoding="utf-8")
+        return [line.strip() for line in out.splitlines() if line.strip()]
+    out = subprocess.check_output(["git", "-C", str(root), "status", "--porcelain", "-uall"], text=True, encoding="utf-8")
+    paths: list[str] = []
+    for line in out.splitlines():
+        if len(line) >= 4:
+            entry = line[3:].strip()
+            if " -> " in entry:
+                old_p, new_p = entry.split(" -> ", 1)
+                paths.append(old_p.strip())
+                paths.append(new_p.strip())
+            else:
+                paths.append(entry)
+    return paths
+
+
+def _default_node_exe() -> str:
+    which = shutil.which("node")
+    if which:
+        return which
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        shim = Path(local_app) / "mise" / "shims" / "node.exe"
+        if shim.is_file():
+            return str(shim)
+        installs = Path(local_app) / "mise" / "installs" / "node"
+        if installs.is_dir():
+            for cand in sorted(installs.glob("*/node.exe"), reverse=True):
+                return str(cand)
+    return "node"
+
+
+def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str) -> dict[str, Any]:
+    test_files = [str(f) for f in (suite.get("test_files") or [])]
+    if suite["runner"] == "python":
+        target_path = root / suite["target"]
+        all_area_files = sorted(
+            p.relative_to(root).as_posix() for p in target_path.rglob("test_*.py")
+        ) if target_path.is_dir() else []
+        if test_files and all_area_files and len(test_files) < len(all_area_files):
+            if len(test_files) == 1 and Path(test_files[0]).parent.as_posix() == suite["target"]:
+                argv = [python_exe, "-m", "unittest", "discover", "-s", suite["target"], "-p", Path(test_files[0]).name, "-v"]
+            else:
+                runner_code = (
+                    "import json, sys, unittest; from pathlib import Path; "
+                    "root, top = Path(sys.argv[1]), Path(sys.argv[1]) / sys.argv[2]; "
+                    "s = unittest.TestSuite([unittest.defaultTestLoader.discover(str((root / f).parent), pattern=Path(f).name, top_level_dir=str(top)) for f in json.loads(sys.argv[3])]); "
+                    "r = unittest.TextTestRunner(verbosity=2).run(s); sys.exit(0 if r.wasSuccessful() else 1)"
+                )
+                argv = [python_exe, "-c", runner_code, str(root), suite["target"], json.dumps(test_files)]
+        else:
+            argv = [python_exe, "-m", "unittest", "discover", "-s", suite["target"], "-v"]
+    else:
+        target_path = root / suite["target"]
+        if target_path.is_dir():
+            files_to_run = test_files or sorted(p.relative_to(root).as_posix() for p in target_path.rglob("*.test.mjs"))
+            argv = [node_exe, "--test", *files_to_run]
+        else:
+            argv = [node_exe, "--test", suite["target"]]
+    proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return {
+        "id": suite["id"],
+        "runner": suite["runner"],
+        "test_files": test_files,
+        "exit_code": proc.returncode,
+        "passed": proc.returncode == 0,
+        "output_tail": "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-15:]),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="affected_tests.py", description="Dependency-aware affected-test selector (fast unit default)")
+    parser.add_argument("--files", nargs="*", help="Explicit list of changed repo-relative paths")
+    parser.add_argument("--base", help="Base git revision")
+    parser.add_argument("--head", help="Head git revision")
+    parser.add_argument("--all", action="store_true", help="Select all fast-unit suites")
+    parser.add_argument("--include-heavy", action="store_true", help="List additional non-default checks in the selection plan")
+    parser.add_argument("--dry-run", action="store_true", help="Print selection plan only without running tests")
+    parser.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--python", default=sys.executable)
+    parser.add_argument("--node", default=_default_node_exe())
+    args = parser.parse_args(argv)
+
+    root = args.root.resolve()
+    changed = list(args.files) if args.files is not None else _git_changed_files(root, args.base, args.head)
+    plan = select_affected(root, changed, select_all=bool(args.all), include_heavy=bool(args.include_heavy))
+
+    if args.dry_run:
+        print(json.dumps(plan, ensure_ascii=False, indent=2 if not args.json else None))
+        return 0
+
+    results = [_run_suite(root, s, args.python, args.node) for s in plan["selected_suites"]]
+    all_ok = all(r["passed"] for r in results)
+    summary = {**plan, "ok": all_ok, "results": results}
+    print(json.dumps(summary, ensure_ascii=False, indent=2 if not args.json else None))
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,332 @@
+"""Dependency graph extraction helpers for affected_tests (Python AST/imports & JS/ESM)."""
+
+from __future__ import annotations
+
+import ast
+import posixpath
+import re
+from collections import defaultdict
+from pathlib import Path
+
+JS_IMPORT_RE = re.compile(
+    r"""(?:import|export)\s+[^'"]*?from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|import\(\s*['"]([^'"]+)['"]\s*\)"""
+)
+JS_JOIN_RE = re.compile(r"""\b(?:join|resolve)\s*\(((?:[^()]|\([^)]*\)){1,500})\)""", re.S)
+JS_URL_RE = re.compile(r"""new\s+URL\(\s*['"]([^'"]+)['"]""", re.S)
+PATH_MENTION_RE = re.compile(r"""['"]([A-Za-z0-9_./-]+\.(?:py|mjs|js|ps1|md|json|sh))['"]""")
+PLAIN_REPO_PATH_RE = re.compile(r"""(?<![A-Za-z0-9_.-])((?:scripts|docs|skills|tests)/[A-Za-z0-9_./\\-]+\.(?:py|mjs|js|ps1|md|json|sh))""")
+
+REPO_ANCHOR_NAMES = {
+    "ROOT": "",
+    "REPO_ROOT": "",
+    "PROJECT_ROOT": "",
+    "BASE_ROOT": "",
+    "SCRIPTS_DIR": "scripts",
+    "DOCS_DIR": "docs",
+    "SKILLS_DIR": "skills",
+    "TESTS_DIR": "tests",
+}
+
+
+def _posix(path: Path, root: Path) -> str:
+    return path.resolve().relative_to(root.resolve()).as_posix()
+
+
+def _normalize_rel(raw: str) -> str:
+    cleaned = (raw or "").strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned.lstrip("/")
+
+
+def _index_repo_files(root: Path, virtual_files: list[str] | None = None) -> tuple[dict[str, str], dict[str, list[str]], list[str], set[str]]:
+    """Return (module_name_to_relpath, leaf_map, all_sorted_files, disk_files_set)."""
+    disk_files: set[str] = set()
+    for base_name in ("scripts", "tests", "docs", "skills"):
+        base = root / base_name
+        if not base.exists():
+            continue
+        for p in base.rglob("*"):
+            if not p.is_file():
+                continue
+            if any(part in ("__pycache__", "node_modules", ".git") for part in p.parts):
+                continue
+            disk_files.add(_posix(p, root))
+    for top in ("package.json", "AGENTS.md"):
+        if (root / top).is_file():
+            disk_files.add(top)
+
+    all_files = set(disk_files)
+    for vf in virtual_files or []:
+        norm = _normalize_rel(vf)
+        if norm and ".." not in norm.split("/"):
+            all_files.add(norm)
+
+    sorted_files = sorted(all_files)
+    mod_map: dict[str, str] = {}
+    leaf_map: dict[str, list[str]] = defaultdict(list)
+    for rel in sorted_files:
+        if not rel.endswith(".py"):
+            continue
+        no_ext = rel[:-3]
+        parts = no_ext.split("/")
+        leaf = parts[-2] if parts[-1] == "__init__" and len(parts) >= 2 else parts[-1]
+        if leaf and rel.startswith(("scripts/", "skills/", "tests/")):
+            leaf_map[leaf].append(rel)
+        for start in range(len(parts)):
+            if parts[start] in ("scripts", "tests", "skills"):
+                sub = parts[start + 1 :]
+                if sub:
+                    dotted = ".".join(sub[:-1]) if sub[-1] == "__init__" else ".".join(sub)
+                    if dotted:
+                        mod_map.setdefault(dotted, rel)
+            dotted_full = ".".join(parts[:-1]) if parts[-1] == "__init__" else ".".join(parts)
+            if dotted_full:
+                mod_map.setdefault(dotted_full, rel)
+    return mod_map, leaf_map, sorted_files, disk_files
+
+
+def _match_leaf(mod: str, rel: str, src: str, leaf_map: dict[str, list[str]]) -> list[str]:
+    cands = leaf_map.get(mod, [])
+    if not cands:
+        return []
+    if len(cands) == 1:
+        return cands
+    rel_parts = set(rel.split("/"))
+    matched = [c for c in cands if Path(c).parent.name in src or Path(c).parent.name in rel_parts]
+    return matched or cands
+
+
+def _const_str(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _const_int(node: ast.AST) -> int | None:
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    return None
+
+
+def _is_path_file_expr(node: ast.AST) -> bool:
+    if isinstance(node, ast.Call):
+        func_name = node.func.id if isinstance(node.func, ast.Name) else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+        if func_name == "Path" and len(node.args) == 1 and isinstance(node.args[0], ast.Name) and node.args[0].id == "__file__":
+            return True
+        if func_name == "resolve" and isinstance(node.func, ast.Attribute) and not node.args:
+            return _is_path_file_expr(node.func.value)
+    return False
+
+
+def _eval_repo_path(node: ast.AST, anchors: dict[str, str], dir_parts: list[str]) -> str | None:
+    if isinstance(node, ast.Name):
+        return anchors.get(node.id)
+    if isinstance(node, ast.Subscript):
+        idx = _const_int(node.slice)
+        if idx is not None and idx >= 0 and isinstance(node.value, ast.Attribute) and node.value.attr == "parents":
+            if _is_path_file_expr(node.value.value) and idx <= len(dir_parts):
+                return "/".join(dir_parts[: len(dir_parts) - idx])
+            base = _eval_repo_path(node.value.value, anchors, dir_parts)
+            if base is not None:
+                base_parts = [p for p in base.split("/") if p]
+                if idx + 1 <= len(base_parts):
+                    return "/".join(base_parts[: len(base_parts) - (idx + 1)])
+        return None
+    if isinstance(node, ast.Attribute):
+        if node.attr == "parent":
+            if _is_path_file_expr(node.value):
+                return "/".join(dir_parts)
+            parent_base = _eval_repo_path(node.value, anchors, dir_parts)
+            if parent_base:
+                return "/".join(parent_base.split("/")[:-1])
+        return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _eval_repo_path(node.left, anchors, dir_parts)
+        seg_raw = _const_str(node.right)
+        if left is None or seg_raw is None:
+            return None
+        seg = _normalize_rel(seg_raw)
+        if not seg or ".." in seg.split("/"):
+            return None
+        return f"{left}/{seg}".strip("/") if left else seg
+    if isinstance(node, ast.Call):
+        func_name = node.func.id if isinstance(node.func, ast.Name) else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+        if func_name == "resolve" and isinstance(node.func, ast.Attribute) and not node.args:
+            return _eval_repo_path(node.func.value, anchors, dir_parts)
+        if func_name in ("Path", "join") and node.args:
+            base = _eval_repo_path(node.args[0], anchors, dir_parts)
+            if base is None:
+                return None
+            cur = base
+            for arg in node.args[1:]:
+                seg_raw = _const_str(arg)
+                if seg_raw is None:
+                    return None
+                seg = _normalize_rel(seg_raw)
+                if ".." in seg.split("/"):
+                    return None
+                if seg:
+                    cur = f"{cur}/{seg}".strip("/") if cur else seg
+            return cur
+    return None
+
+
+def _resolve_py_imports(
+    rel: str,
+    root: Path,
+    mod_map: dict[str, str],
+    leaf_map: dict[str, list[str]],
+    all_set: set[str],
+) -> set[str]:
+    deps: set[str] = set()
+    p = root / rel
+    try:
+        src = p.read_text(encoding="utf-8-sig")
+    except OSError:
+        return deps
+    try:
+        tree = ast.parse(src, filename=rel)
+    except SyntaxError:
+        tree = None
+
+    pkg_parts = rel.split("/")[:-1]
+    anchors: dict[str, str] = dict(REPO_ANCHOR_NAMES)
+    if tree is not None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    hit = False
+                    for prefix_match in (alias.name, alias.name.split(".")[0]):
+                        if prefix_match in mod_map:
+                            deps.add(mod_map[prefix_match])
+                            hit = True
+                    if not hit:
+                        deps.update(_match_leaf(alias.name.split(".")[0], rel, src, leaf_map))
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if node.level > 0:
+                    anchor = pkg_parts[: len(pkg_parts) - (node.level - 1)]
+                    if anchor and anchor[0] in ("scripts", "tests", "skills"):
+                        anchor = anchor[1:]
+                    candidates = [".".join([*anchor, mod]).strip(".")] if mod else [".".join(anchor)]
+                    for alias in node.names:
+                        candidates.append(".".join([*anchor, *(mod.split(".") if mod else []), alias.name]).strip("."))
+                else:
+                    candidates = [mod] + [f"{mod}.{alias.name}" for alias in node.names if mod]
+                hit = False
+                for cand in candidates:
+                    if cand in mod_map:
+                        deps.add(mod_map[cand])
+                        hit = True
+                if not hit and node.level == 0 and mod:
+                    deps.update(_match_leaf(mod.split(".")[0], rel, src, leaf_map))
+
+        if rel not in ("scripts/affected_tests.py", "scripts/affected_tests_graph.py") and not rel.startswith("tests/affected_tests/"):
+            for stmt in tree.body:
+                target_name: str | None = None
+                val_node: ast.AST | None = None
+                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                    target_name = stmt.targets[0].id
+                    val_node = stmt.value
+                elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+                    target_name = stmt.target.id
+                    val_node = stmt.value
+                if target_name and val_node is not None:
+                    resolved = _eval_repo_path(val_node, anchors, pkg_parts)
+                    if resolved is not None:
+                        anchors[target_name] = resolved
+                    elif target_name in anchors:
+                        anchors.pop(target_name, None)
+
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.BinOp, ast.Call)):
+                    cand = _eval_repo_path(node, anchors, pkg_parts)
+                    if cand and cand in all_set and cand != rel:
+                        deps.add(cand)
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    m = PATH_MENTION_RE.fullmatch(f'"{node.value}"')
+                    if m:
+                        token = _normalize_rel(m.group(1))
+                        if "/" in token and token in all_set and token != rel:
+                            deps.add(token)
+
+    # Resolve explicit multi-segment repo paths in docstrings/comments (never bare temp fixture names like "package.json")
+    if rel not in ("scripts/affected_tests.py", "scripts/affected_tests_graph.py") and not rel.startswith("tests/affected_tests/"):
+        for m in PATH_MENTION_RE.finditer(src):
+            token = _normalize_rel(m.group(1))
+            if "/" not in token:
+                continue
+            if token in all_set and token != rel:
+                deps.add(token)
+            elif f"scripts/{token}" in all_set:
+                deps.add(f"scripts/{token}")
+            elif f"docs/{token}" in all_set:
+                deps.add(f"docs/{token}")
+        for m in PLAIN_REPO_PATH_RE.finditer(src):
+            token = _normalize_rel(m.group(1).replace("\\/", "/"))
+            if token in all_set and token != rel:
+                deps.add(token)
+    return deps
+
+
+def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
+    deps: set[str] = set()
+    p = root / rel
+    try:
+        src = p.read_text(encoding="utf-8-sig")
+    except OSError:
+        return deps
+    parent_posix = Path(rel).parent.as_posix()
+
+    def _add_candidate(cand: str) -> None:
+        cleaned = _normalize_rel(posixpath.normpath(cand))
+        for ext in ("", ".mjs", ".js", ".py", ".ps1", "/index.mjs", "/index.js"):
+            target = f"{cleaned}{ext}"
+            if target in all_set and target != rel:
+                deps.add(target)
+
+    for m in JS_IMPORT_RE.finditer(src):
+        spec = m.group(1) or m.group(2) or m.group(3) or ""
+        if not spec.startswith("."):
+            continue
+        joined = spec if parent_posix in ("", ".") else f"{parent_posix}/{spec}"
+        _add_candidate(joined)
+
+    url_bases: list[str] = [""]
+    for m in JS_URL_RE.finditer(src):
+        url_spec = m.group(1).strip()
+        if url_spec.startswith("."):
+            joined = url_spec if parent_posix in ("", ".") else f"{parent_posix}/{url_spec}"
+            norm = _normalize_rel(posixpath.normpath(joined))
+        else:
+            norm = _normalize_rel(url_spec)
+        if norm in all_set and norm != rel:
+            deps.add(norm)
+        elif norm and not norm.startswith(".."):
+            url_bases.append(norm.rstrip("/"))
+
+    for m in JS_JOIN_RE.finditer(src):
+        segs = re.findall(r"""['"]([^'"]+)['"]""", m.group(1))
+        cleaned_segs = [s.strip("/\\") for s in segs if s.strip("/\\")]
+        if len(cleaned_segs) >= 2:
+            joined = "/".join(cleaned_segs)
+            _add_candidate(joined)
+            if parent_posix not in ("", "."):
+                _add_candidate(f"{parent_posix}/{joined}")
+
+    for m in PATH_MENTION_RE.finditer(src):
+        token = _normalize_rel(m.group(1))
+        for base in url_bases:
+            cand = f"{base}/{token}" if base else token
+            if "/" not in cand:
+                continue
+            if cand in all_set and cand != rel:
+                deps.add(cand)
+
+    for m in PLAIN_REPO_PATH_RE.finditer(src):
+        token = _normalize_rel(m.group(1).replace("\\/", "/"))
+        if token in all_set and token != rel:
+            deps.add(token)
+
+    return deps

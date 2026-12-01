@@ -47,7 +47,8 @@ def main(argv=None) -> int:
                           "stop_reasons": ["remote-unreadable"]},
                          ensure_ascii=False, separators=(",", ":")))
         return 3
-    ok, listed = run_git("ls-remote", url, f"refs/heads/{args.base}")
+    branch = args.base.removeprefix(args.remote + "/")
+    ok, listed = run_git("ls-remote", url, f"refs/heads/{branch}")
     remote = listed.split()[0].lower() if ok and listed.split() else None
     if remote and remote == local.lower():
         print(json.dumps({"freshness": "fresh", "target_sha": remote,

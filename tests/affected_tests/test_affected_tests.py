@@ -1,0 +1,160 @@
+"""Tests for dependency-aware affected-test selector (AC8 & P1-BLK-01)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from affected_tests import _all_suites, build_dependency_graph, select_affected  # noqa: E402
+
+
+class AffectedTestsSelectorTests(unittest.TestCase):
+    def test_transitive_dependency_selects_only_affected_fast_unit_suites(self) -> None:
+        plan = select_affected(REPO_ROOT, ["scripts/t_gitlab/models.py"])
+        ids = [s["id"] for s in plan["selected_suites"]]
+        self.assertIn("tests/t_gitlab", ids)
+        self.assertNotIn("tests/fresh_base", ids)
+        self.assertNotIn("tests/release", ids)
+        self.assertEqual(plan["default_tier"], "fast-unit")
+        self.assertTrue(all(s["tier"] == "fast-unit" for s in plan["selected_suites"]))
+        self.assertEqual(plan["selected_heavy_checks"], [])
+        self.assertTrue(all(bool(h.get("uncovered_risk")) for h in plan["skipped_heavy_checks"]))
+
+    def test_shared_bridge_change_propagates_to_multiple_dependent_suites(self) -> None:
+        plan = select_affected(REPO_ROOT, ["scripts/lan_bridge/lan_bridge.py"])
+        ids = [s["id"] for s in plan["selected_suites"]]
+        self.assertIn("tests/lan_bridge", ids)
+        self.assertIn("tests/t_gitlab", ids)
+        self.assertIn("tests/mr_ready", ids)
+
+    def test_all_repo_suites_discovered_and_real_targets_selected(self) -> None:
+        _fwd, _rev, files, disk_files = build_dependency_graph(REPO_ROOT)
+        suites = _all_suites(files, disk_files=disk_files)
+        suite_ids = set(suites.keys())
+        for expected in (
+            "tests/affected_tests",
+            "tests/dco_feature_flags",
+            "tests/file_token_guard",
+            "tests/jira_protocol_skills",
+            "tests/lenovo_hosted_scripts",
+            "tests/two_host_rollout",
+            "tests/dell-env.test.mjs",
+            "tests/t_gitlab",
+        ):
+            self.assertIn(expected, suite_ids)
+
+        for target, expected_suite in (
+            ("scripts/check-file-tokens.mjs", "tests/file_token_guard"),
+            ("scripts/two_host_rollout/lib.mjs", "tests/two_host_rollout"),
+            ("skills/create-dco-feature-flags-protocol/scripts/dco-feature-flags.mjs", "tests/dco_feature_flags"),
+            ("docs/t-gitlab.md", "tests/t_gitlab"),
+            ("scripts/t-gitlab.py", "tests/t_gitlab"),
+            ("scripts/t_gitlab/core_rebase.py", "tests/t_gitlab"),
+        ):
+            ids = [s["id"] for s in select_affected(REPO_ROOT, [target])["selected_suites"]]
+            self.assertIn(expected_suite, ids, msg=f"{target} missed {expected_suite}: {ids}")
+
+    def test_selector_self_change_and_package_json_mechanism(self) -> None:
+        ids = [s["id"] for s in select_affected(REPO_ROOT, ["scripts/affected_tests.py"])["selected_suites"]]
+        self.assertIn("tests/affected_tests", ids)
+
+        pkg = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(pkg["scripts"]["test:affected"], "node scripts/affected-tests.mjs")
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            cand = Path.home() / "AppData/Local/mise/installs/node/24.22.3/node.exe"
+            if cand.is_file():
+                node_bin = str(cand)
+        if node_bin:
+            proc = subprocess.run(
+                [node_bin, str(REPO_ROOT / "scripts" / "affected-tests.mjs"), "--files", "scripts/t_gitlab/models.py", "--dry-run", "--json"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+            out = json.loads(proc.stdout)
+            self.assertIn("tests/t_gitlab", [s["id"] for s in out["selected_suites"]])
+
+    def test_deleted_module_avoids_false_negative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts" / "mod").mkdir(parents=True)
+            (root / "tests" / "mod").mkdir(parents=True)
+            (root / "scripts" / "mod" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "scripts" / "mod" / "keep.py").write_text("from .gone import val\n", encoding="utf-8")
+            (root / "tests" / "mod" / "test_mod.py").write_text(
+                "import unittest\nfrom mod.keep import val\nclass T(unittest.TestCase):\n    def test_x(self): pass\n",
+                encoding="utf-8",
+            )
+            # Notice scripts/mod/gone.py is ALREADY deleted from disk!
+            plan = select_affected(root, ["scripts/mod/gone.py"])
+            ids = [s["id"] for s in plan["selected_suites"]]
+            self.assertIn("tests/mod", ids)
+
+    def test_cli_dry_run_and_real_execution(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "affected_tests.py"),
+                "--files",
+                "scripts/t_gitlab/diff_parser.py",
+                "--json",
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+        out = json.loads(proc.stdout)
+        self.assertTrue(out["ok"])
+        self.assertEqual([r["id"] for r in out["results"]], ["tests/t_gitlab"])
+
+    def test_package_json_excludes_temp_fixture_dell_lan_and_agents_md_granularity(self) -> None:
+        pkg_plan = select_affected(REPO_ROOT, ["package.json"])
+        pkg_ids = [s["id"] for s in pkg_plan["selected_suites"]]
+        self.assertIn("tests/affected_tests", pkg_ids)
+        self.assertNotIn("tests/dell_lan", pkg_ids)
+
+        agents_plan = select_affected(REPO_ROOT, ["AGENTS.md"])
+        by_id = {s["id"]: s for s in agents_plan["selected_suites"]}
+        for expected in ("tests/mirror_mr", "tests/release", "tests/runbook", "tests/start_here"):
+            self.assertIn(expected, by_id)
+        self.assertEqual(
+            by_id["tests/mirror_mr"]["test_files"],
+            ["tests/mirror_mr/test_mirror_mr_skill.py"],
+        )
+
+        # File-level execution selects only test_mirror_mr_skill.py without running test_mirror_mr_cli.py
+        proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / "affected_tests.py"), "--files", "AGENTS.md", "--dry-run", "--json"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+        cli_plan = json.loads(proc.stdout)
+        mirror = next(s for s in cli_plan["selected_suites"] if s["id"] == "tests/mirror_mr")
+        self.assertEqual(mirror["test_files"], ["tests/mirror_mr/test_mirror_mr_skill.py"])
+
+
+if __name__ == "__main__":
+    unittest.main()

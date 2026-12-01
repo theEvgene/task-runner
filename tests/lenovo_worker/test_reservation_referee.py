@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,6 +66,24 @@ class ReservationRefereeTests(unittest.TestCase):
     def live(self) -> set[str]:
         return {record["id"] for record in job_reservations.live_records(
             self.queue, self.key, lan_bridge)}
+
+    def test_lost_publish_acknowledgement_retains_the_signed_footprint(self):
+        job_id = "a" * 32
+        original_publish = lan_bridge.publish
+
+        def lose_job_ack(directory, identity, data):
+            target = original_publish(directory, identity, data)
+            if Path(directory).name == "jobs":
+                raise OSError("acknowledgement lost after publish")
+            return target
+
+        with patch.object(lan_bridge, "publish", side_effect=lose_job_ack):
+            with self.assertRaises(OSError):
+                self.reserve(job_id, [f"file:{self.root / 'checkout'}"], "checkout")
+        reservation = job_reservations.read(
+            self.queue, self.key, lan_bridge, job_id, self.job_digest(job_id))
+        self.assertIsNotNone(reservation)
+        self.assertIn(job_id, self.live())
 
     def job_digest(self, job_id: str) -> str:
         return hashlib.sha256(

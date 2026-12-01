@@ -10,6 +10,15 @@ task-runner checkout. Both LAN skills use the same
 `%USERPROFILE%\.config\task-runner\lan-bridge.json` settings. The instruction
 covers discovery, missing components, and managed Jira reads.
 
+For supported corporate GitLab MR and CI operations (single `set-draft`
+Ready/Draft toggle, CI `overview`/`job-log`/`job-retry`, `diff`, `discussions`,
+`reply`, `resolve`, `comment-line`, `create-mr`, `close-mr`, `append-image`,
+`approve`, `rebase`), route **first** to `skills/t-gitlab/SKILL.md`
+(`docs/t-gitlab.md` + `scripts/t-gitlab.py`) rather than building generic
+`lan_bridge.py` commands. Keep specialized `docs/mr-ready.md` (full prep),
+`docs/pipeline-observer.md` (strict SHA+profile verdict), and
+`skills/mirror-mr/SKILL.md` (GitHub mirroring) on their dedicated routes.
+
 Follow the selected scenario and `docs/lan-bridge.md` using
 `scripts/lan_bridge/lan_bridge.py`. Submit its exact command file, then
 observe the SAME JOBID every 30 s for 10 minutes until a MAC-verified

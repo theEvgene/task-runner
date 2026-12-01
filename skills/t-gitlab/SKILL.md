@@ -1,0 +1,43 @@
+---
+name: t-gitlab
+description: Corporate GitLab MR and CI operations from Dell over the signed LAN bridge (`scripts/t-gitlab.py`). Use for MR overview, diff, discussions, replies, resolves, inline comments, create-mr, set-draft/ready, close-mr, append-image, approve, rebase, CI job logs, and failed job retries, including Russian requests («открой/создай MR», «сделай MR Ready», «убери Draft», «переведи в Draft», «посмотри diff/комментарии/треды», «ответь/зарезолвь тред», «оставь inline-комментарий», «апрувни MR», «сделай rebase MR», «прикрепи картинку в MR», «проверь CI/пайплайн», «посмотри лог джобы», «перезапусти/ретрай упавшую джобу», «закрой MR», «дочитай/продолжи по op-id»).
+---
+
+# t-gitlab
+
+Thin pointer. [docs/t-gitlab.md](../../docs/t-gitlab.md) and `scripts/t-gitlab.py` inside the installed `task-runner` checkout own command schemas, `--plan` applicability, chunking, exit codes, and safety gates; [docs/lan-bridge-config.md](../../docs/lan-bridge-config.md) owns LAN config. Auth (`dp glab api`) stays on Lenovo only.
+
+## Discover CLI and Python from any cwd (PowerShell)
+
+Resolve the installed `t-gitlab` skill link (`scripts/resolve.ps1` sets `$checkout`, `$cli` -> `scripts/t-gitlab.py`, and `$py` without relying on caller cwd or `python` on `PATH`):
+
+```powershell
+$link = Get-Item (Join-Path $env:USERPROFILE '.agents\skills\t-gitlab') -Force -ErrorAction Stop
+$skillDir = if (@($link.Target)[0]) { [string]@($link.Target)[0] } else { $link.FullName }
+. (Join-Path $skillDir 'scripts\resolve.ps1')
+```
+
+Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab` in `workflows`/`next_actions` with `& $py -X utf8 $cli`, or call `scripts\resolve.ps1 <command> ...` directly). Pass absolute `--image-file`, `--body-file`, and `--position-file` paths from caller cwd.
+
+## Russian intent triggers
+
+- «покажи/проверь MR, статус, апрувы, CI, упавшие джобы» -> `overview --url <MR_URL>`
+- «сделай MR Ready / убери Draft / переведи в Draft» -> `set-draft --url <MR_URL> --ready|--draft`
+- «открой/создай MR», «закрой MR», «добавь/прикрепи картинку в MR», «сделай ребейз/rebase MR» -> `create-mr`, `close-mr`, `append-image`, `rebase`
+- «посмотри diff / комментарии / обсуждения / треды» -> `diff`, `discussions [--unresolved]`
+- «ответь в тред», «резолвь/закрой/открой тред», «inline-комментарий», «апрувни MR» -> `reply`, `resolve`, `comment-line`, `approve`
+- «лог упавшей джобы», «перезапусти/ретрай упавшую джобу» -> `job-log`, `job-retry`
+- «проверь статус / продолжи / дочитай по op-id» -> `status --op-id <OP_ID>`, `resume --op-id <OP_ID>`
+
+## Discovery & recovery pointers
+
+- Machine schema & workflows (offline): `& $py -X utf8 $cli --help --json`, `& $py -X utf8 $cli workflows`, `& $py -X utf8 $cli validate --target-command <cmd> ...`, plus `--plan`/`--dry-run` on read/write commands only.
+- Live `--mode auto` fails closed on Dell when bridge config is absent (`bridge_config_missing`, exit `2`). On writes pass `--op-id <OP_ID>`; on exit `3`/`5` inspect `status --op-id <OP_ID>` and recover via `resume --op-id <OP_ID>`. See [docs/t-gitlab.md](../../docs/t-gitlab.md).
+
+## Route boundaries
+
+- Single Ready/Draft toggle -> `set-draft --ready|--draft`; full history prep + current-head gate + Ready -> [docs/mr-ready.md](../../docs/mr-ready.md).
+- Single CI overview / job log / job retry -> `overview|job-log|job-retry`; strict SHA + `pipeline-observer-checks/1` verdict -> [docs/pipeline-observer.md](../../docs/pipeline-observer.md).
+- Dell-to-Lenovo branch transfer / publish -> [docs/dell-lan.md](../../docs/dell-lan.md) or [docs/dell-lan-standalone.md](../../docs/dell-lan-standalone.md); explicit private GitHub mirroring -> [skills/mirror-mr/SKILL.md](../mirror-mr/SKILL.md).
+
+- Branch-only push through the signed Dell transport -> [docs/dell-lan-branch.md](../../docs/dell-lan-branch.md).

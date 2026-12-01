@@ -221,9 +221,9 @@ def publish_request(args) -> dict:
     subject = (args.subject or "").strip()
     if subject and ("\n" in subject or "\r" in subject):
         raise Stop("usage", code=2, detail="--subject must be one line")
-    if args.state not in ("draft", "ready"):
+    if args.state not in ("draft", "ready", "branch"):
         raise Stop("usage", code=2, detail=(
-            "--state must be draft or ready"))
+            "--state must be draft, ready or branch"))
     if args.state == "ready" and "undraft" not in [
             item.strip() for item in (args.authorize or "").split(",") if item.strip()]:
         raise Stop("usage", code=2, detail=(

@@ -14,15 +14,28 @@ task-runner checkout. Both LAN skills use
 
 Choose one canonical route:
 
+- Supported corporate GitLab MR and CI operations (single Ready/Draft toggle
+  `set-draft --ready|--draft`, CI `overview`/`job-log`/`job-retry`, `diff`,
+  `discussions`, `reply`, `resolve`, `comment-line`, `create-mr`, `close-mr`,
+  `append-image`, `approve`, `rebase`): use `skills/t-gitlab/SKILL.md`
+  (`docs/t-gitlab.md` + `scripts/t-gitlab.py`) **first** (before generic LAN,
+  full Ready prep, or branch transfer/publish).
 - Check the selected scenario before a live run: `docs/readiness.md` and
   `scripts/readiness/check.py`.
+- Push a branch through Lenovo when the caller will open the MR: use
+  `scripts/dell_lan/branch_push.py`. [Branch-only publication](../../docs/dell-lan-branch.md)
+  covers the verified remote SHA and recovery by job ID.
 - Transfer and publish in one consent-bound run: `docs/dell-lan.md` and
   `scripts/dell_lan/dell_request.py publish`.
 - Transfer without publication, or publish an already transferred Lenovo
   branch: `docs/dell-lan-standalone.md` and the `transfer` or
   `publish-existing` request subcommand.
-- Prepare a specific existing merge request for Ready without transferring or
-  creating a branch: `docs/mr-ready.md` and `scripts/mr_ready/`.
+- Prepare a specific existing merge request for Ready with full history rewrite
+  check + current-head pipeline gate + bounded retry (beyond a single
+  `t-gitlab set-draft --ready`): `docs/mr-ready.md` and `scripts/mr_ready/`.
+- Strict SHA + required-check-profile pipeline verdict (`probe.py`, read-only):
+  `docs/pipeline-observer.md`; explicit private GitHub mirroring:
+  `skills/mirror-mr/SKILL.md` (`docs/mirror-mr.md`).
 - Operate or recover the signed queue itself: `docs/lan-bridge.md` and
   `scripts/lan_bridge/`.
 

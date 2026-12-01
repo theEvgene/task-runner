@@ -1,0 +1,193 @@
+"""Tests for CI overview, separate SHA-pinned job-log, retry verification, diff limits, and evals."""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from t_gitlab.cli import main  # noqa: E402
+from t_gitlab.gitlab_client import GitLabClient  # noqa: E402
+
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+MR_URL = "https://gitlab.corp.internal/org/svc/-/merge_requests/22"
+
+
+class FakeCIAPI:
+    def __init__(self) -> None:
+        self.mr_sha = SHA_A
+        self.has_pipeline = True
+        self.diff_overflow = False
+        self.discussions = [
+            {
+                "id": "d1",
+                "notes": [
+                    {
+                        "id": 901,
+                        "resolvable": True,
+                        "resolved": False,
+                        "body": "Secret body note Bearer should_never_appear_in_overview",
+                    }
+                ],
+            }
+        ]
+        self.jobs = [
+            {"id": 100, "name": "build", "stage": "build", "status": "failed", "allow_failure": False, "pipeline": {"id": 55}, "commit": {"id": SHA_A}},
+            {"id": 101, "name": "build", "stage": "build", "status": "success", "allow_failure": False, "pipeline": {"id": 55}, "commit": {"id": SHA_A}},
+            {"id": 102, "name": "e2e", "stage": "test", "status": "failed", "allow_failure": False, "pipeline": {"id": 55}, "commit": {"id": SHA_A}},
+        ]
+
+    def __call__(self, argv: list[str], *, input=None, **kwargs) -> subprocess.CompletedProcess:
+        method = argv[argv.index("--method") + 1]
+        path = argv[-1]
+
+        if path.endswith("/merge_requests/22") and method == "GET":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                stdout=json.dumps({
+                    "iid": 22,
+                    "web_url": MR_URL,
+                    "state": "opened",
+                    "draft": False,
+                    "title": "feat: ci checks",
+                    "sha": self.mr_sha,
+                    "source_branch": "feat/ci",
+                    "target_branch": "main",
+                    "diff_refs": {"base_sha": "0" * 40, "start_sha": "1" * 40, "head_sha": self.mr_sha},
+                }),
+                stderr="",
+            )
+        if path.endswith("/approvals"):
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"approved_by": []}), stderr="")
+        if "/discussions?" in path and method == "GET":
+            rows = self.discussions if "&page=1" in path else []
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
+        if "/pipelines?" in path:
+            rows = [{"id": 55, "sha": self.mr_sha, "status": "failed"}] if self.has_pipeline and "&page=1" in path else []
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
+        if path.endswith("/pipelines/55"):
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"id": 55, "sha": self.mr_sha, "status": "failed", "web_url": "https://x/p/55"}), stderr="")
+        if "/pipelines/55/jobs" in path:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.jobs if "&page=1" in path else []), stderr="")
+        if "/trigger_jobs" in path:
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 404 Not Found")
+        if "/bridges" in path:
+            return subprocess.CompletedProcess(argv, 0, stdout="[]", stderr="")
+        if path.endswith("/jobs/102") and method == "GET":
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.jobs[2]), stderr="")
+        if path.endswith("/jobs/102/trace") and method == "GET":
+            trace = "\x1b[31mERROR\x1b[0m Bearer supersecretjwtvalue12345\nline two\n"
+            return subprocess.CompletedProcess(argv, 0, stdout=trace, stderr="")
+        if path.endswith("/jobs/102/retry") and method == "POST":
+            retried = dict(self.jobs[2], id=199, status="pending")
+            self.jobs.append(retried)
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(retried), stderr="")
+        if path.endswith("/jobs/199") and method == "GET":
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(next(j for j in self.jobs if j["id"] == 199)), stderr="")
+        if "/versions?" in path:
+            rows = [{"id": 1, "overflow": self.diff_overflow}] if "&page=1" in path else []
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
+        if "/diffs?" in path:
+            rows = [{"old_path": "a.txt", "new_path": "a.txt", "collapsed": self.diff_overflow, "diff": "@@ -1,1 +1,1 @@\n-a\n+b\n"}] if "&page=1" in path else []
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr=f"HTTP 404 {method} {path}")
+
+
+def _cli(argv: list[str], client: GitLabClient | None = None) -> tuple[int, dict[str, Any]]:
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        code = main(argv, client=client)
+    return code, json.loads(buf.getvalue().strip())
+
+
+class CIAndEvalTests(unittest.TestCase):
+    def test_overview_no_pipeline_then_failed_job_log_and_retry(self) -> None:
+        api = FakeCIAPI()
+        client = GitLabClient(runner=api)
+        with tempfile.TemporaryDirectory() as tmp:
+            common = ["--state-dir", str(Path(tmp) / "s"), "--chunk-dir", str(Path(tmp) / "c"), "--log-file", str(Path(tmp) / "l.jsonl")]
+
+            api.has_pipeline = False
+            c0, o0 = _cli(["overview", "--url", MR_URL, *common], client)
+            self.assertEqual(c0, 0)
+            self.assertIsNone(o0["pipeline"])
+            self.assertEqual(o0["discussions"]["unresolved_count"], 1)
+            self.assertNotIn("should_never_appear_in_overview", json.dumps(o0))
+            self.assertEqual(o0["next_actions"][0]["kind"], "overview")
+
+            # Pipeline appears: build#100 was superseded by green build#101, so only e2e#102 fails
+            api.has_pipeline = True
+            c1, o1 = _cli(["overview", "--url", MR_URL, *common], client)
+            self.assertEqual(c1, 0)
+            self.assertEqual(o1["pipeline"]["failed_job_ids"], [102])
+            self.assertNotIn("Bearer", json.dumps(o1))
+            self.assertNotIn("should_never_appear_in_overview", json.dumps(o1))
+
+            # job-log verifies SHA mismatch fails closed
+            c_sha, o_sha = _cli(["job-log", "--url", MR_URL, "--job-id", "102", "--expected-sha", SHA_B, *common], client)
+            self.assertEqual(c_sha, 1)
+            self.assertEqual(o_sha["error"]["code"], "job_sha_mismatch")
+
+            # job-log strips ANSI and redacts secrets + supports chunked read
+            c2, o2 = _cli(["job-log", "--url", MR_URL, "--job-id", "102", *common], client)
+            self.assertEqual(c2, 0)
+            self.assertNotIn("\x1b", o2["tail_preview"])
+            self.assertNotIn("supersecretjwtvalue12345", o2["tail_preview"])
+
+            # job-retry verifies new attempt 199 appeared
+            c3, o3 = _cli(["job-retry", "--url", MR_URL, "--job-id", "102", *common], client)
+            self.assertEqual(c3, 0)
+            self.assertEqual(o3["new_job_id"], 199)
+            self.assertEqual(o3["next_actions"][0]["args"]["job_id"], 199)
+
+    def test_diff_server_overflow_returns_exit_6(self) -> None:
+        api = FakeCIAPI()
+        api.diff_overflow = True
+        client = GitLabClient(runner=api)
+        with tempfile.TemporaryDirectory() as tmp:
+            common = ["--state-dir", str(Path(tmp) / "s"), "--chunk-dir", str(Path(tmp) / "c"), "--log-file", str(Path(tmp) / "l.jsonl")]
+            code, out = _cli(["diff", "--url", MR_URL, *common], client)
+            self.assertEqual(code, 6)
+            self.assertFalse(out["completeness"]["comprehensive"])
+            self.assertTrue(out["completeness"]["server_limits_hit"])
+
+    def test_standalone_eval_runs_cleanly_and_records_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics = Path(tmp) / "eval-metrics.jsonl"
+            baseline = Path(tmp) / "baseline.json"
+            baseline.write_text(json.dumps({"pass_rate": 1.0}), encoding="utf-8")
+            code, out = _cli(["eval", "--baseline", str(baseline), "--metrics-out", str(metrics), "--log-file", str(Path(tmp) / "l.jsonl")])
+            self.assertEqual(code, 0)
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["metrics"]["pass_rate"], 1.0)
+            self.assertFalse(out["baseline_comparison"]["regressed"])
+            self.assertTrue(metrics.is_file())
+
+    def test_plan_mode_runs_offline_without_bridge_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            common = ["--state-dir", str(Path(tmp) / "s"), "--log-file", str(Path(tmp) / "l.jsonl"), "--config", str(Path(tmp) / "missing.json")]
+            for args in (
+                ["overview", "--url", MR_URL, "--plan", *common],
+                ["reply", "--url", MR_URL, "--discussion-id", "d1", "--body", "hi", "--dry-run", *common],
+                ["close-mr", "--url", MR_URL, "--plan", *common],
+                ["approve", "--url", MR_URL, "--expected-sha", SHA_B, "--plan", *common],
+            ):
+                code, out = _cli(args, None)
+                self.assertEqual(code, 0, msg=args)
+                self.assertTrue(out["ok"])
+                self.assertTrue(out["planned"])
+
+
+if __name__ == "__main__":
+    unittest.main()

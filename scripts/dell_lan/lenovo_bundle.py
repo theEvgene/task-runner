@@ -52,8 +52,8 @@ def validated(request_path: Path, expected_digest: str, reconcile: bool) -> dict
     if unknown:
         raise Stop("request-malformed", detail=f"unknown authorization: {', '.join(unknown)}")
     if request.get("schema") == PUBLISH_REQUEST_SCHEMA:
-        if request.get("state") not in ("draft", "ready"):
-            raise Stop("request-malformed", detail="the request state must be draft or ready")
+        if request.get("state") not in ("draft", "ready", "branch"):
+            raise Stop("request-malformed", detail="the request state must be draft, ready or branch")
         if request.get("state") == "ready" and "undraft" not in (request.get("authorized") or []):
             raise Stop("consent-missing", code=2, detail=(
                 "the user has not authorized the Lenovo undraft action for this run; "
