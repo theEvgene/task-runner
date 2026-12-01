@@ -17,7 +17,7 @@ from .apply_commit import resume_commit
 from .core_ci import prewrite_snapshot_job_retry, read_job_log, read_overview, retry_job
 from .core_gate import pipeline_verify
 from .core_source_identity import source_identity
-from .core_mr import append_image, close_mr, create_mr, prewrite_snapshot_append_image, set_draft
+from .core_mr import append_image, close_mr, create_mr, prewrite_snapshot_append_image, requested_description, set_draft
 from .core_read import read_diff, read_discussions
 from .core_rebase import prewrite_snapshot_rebase, rebase_mr
 from .core_reconcile import reconcile_mutation_readback
@@ -281,7 +281,7 @@ def _mutate(
     if command == "create-mr":
         return create_mr(
             client, host=params["host"], project=params["project"], source_branch=params["source_branch"],
-            expected_sha=params["expected_sha"], title=params["title"], description=params["description"],
+            expected_sha=params["expected_sha"], title=params["title"], description=requested_description(params),
             target_branch=params["target_branch"], draft=params["draft"], plan_only=plan_only,
         )
     if command == "set-draft":

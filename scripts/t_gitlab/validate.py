@@ -90,7 +90,7 @@ def read_text_or_file(inline: str | None, file_path: str | None, label: str) -> 
         try:
             if not p.is_file():
                 raise TGitlabError("file_not_found", f"--{label}-file not found: {file_path}", exit_code=EXIT_INVALID)
-            return p.read_text(encoding="utf-8-sig")
+            return p.read_bytes().decode("utf-8") if label == "description" else p.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError as exc:
             raise TGitlabError(
                 "file_decode_error",
@@ -181,13 +181,14 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         title = read_text_or_file(args.title, args.title_file, "title")
         if not (title or "").strip():
             raise TGitlabError("empty_title", "--title or --title-file is required", exit_code=EXIT_INVALID)
-        desc = read_text_or_file(args.description, args.description_file, "description") or ""
+        desc = read_text_or_file(args.description, args.description_file, "description")
         if args.draft and args.ready:
             raise TGitlabError("conflicting_flags", "Pass either --draft or --ready, not both", exit_code=EXIT_INVALID)
         tgt = validate_branch(args.target_branch, "--target-branch") if args.target_branch else None
         return {
             "host": host, "project": project, "source_branch": src, "target_branch": tgt,
-            "expected_sha": sha, "title": title.strip(), "description": desc,
+            "expected_sha": sha, "title": title.strip(), "description": desc or "",
+            **({"explicit_empty_description": True} if desc == "" else {}),
             "draft": bool(args.draft), "ready": not bool(args.draft), "plan": bool(args.plan),
         }
 
@@ -219,8 +220,10 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         return {"url": parse_mr_url(args.url or "")["url"], "expected_sha": validate_sha(args.expected_sha or ""), "plan": bool(args.plan)}
 
     if command == "pipeline-verify":
-        profile_path = Path(args.profile_file)
+        if not args.profile_file:
+            raise TGitlabError("missing_profile", "--profile-file is required", exit_code=EXIT_INVALID)
         try:
+            profile_path = Path(args.profile_file).resolve()
             digest = hashlib.sha256(profile_path.read_bytes()).hexdigest()
         except OSError as exc:
             raise TGitlabError("profile_unreadable", "Cannot read required-check profile", exit_code=EXIT_INVALID) from exc
@@ -229,7 +232,7 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         return {
             "url": parse_mr_url(args.url or "")["url"],
             "expected_sha": validate_sha(args.expected_sha or ""),
-            "profile_file": str(args.profile_file or ""),
+            "profile_file": str(profile_path),
             "profile_sha256": digest,
             "plan": bool(args.plan),
         }
@@ -311,6 +314,7 @@ def build_validate_result(
         ("path", "--path"),
         ("expected_sha", "--expected-sha"),
         ("profile_file", "--profile-file"),
+        ("profile_sha256", "--profile-sha256"),
         ("reconcile_b64", "--reconcile-b64"),
     ):
         val = out_vp.get(key)
@@ -390,7 +394,7 @@ def build_validate_result(
             compact_args[f"{k}_sha256"] = digest
         elif k in out_vp and out_vp[k] is not None:
             val = str(out_vp[k])
-            if k == "description" and val == "":
+            if k == "description" and val == "" and not out_vp.get("explicit_empty_description"):
                 continue
             safe_inline = len(val) <= _INLINE_SAFE_MAX and val.isascii() and not val.endswith("\\") and not any(c in _INLINE_UNSAFE_CHARS for c in val)
             if safe_inline:

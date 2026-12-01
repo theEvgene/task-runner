@@ -281,7 +281,7 @@ def build_lenovo_argv(
 
     for text_key, file_flag in (("body", "--body-file"), ("title", "--title-file"), ("description", "--description-file")):
         val = params.get(text_key)
-        if val is not None and val != "":
+        if val is not None and (val != "" or (text_key == "description" and params.get("explicit_empty_description"))):
             dell_txt, lenovo_txt = _stage_text_file(content=str(val), prefix=text_key, cfg=cfg, op_id=op_id)
             if staged_out is not None:
                 staged_out.append(dell_txt)

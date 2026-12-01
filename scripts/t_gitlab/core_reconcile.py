@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from . import SCHEMA_VERSION
 from .ci_retry import reconcile_job_retry
-from .core_mr import _extract_remove_source
+from .core_mr import created_mr_mismatches
 from .core_rebase import reconcile_rebase_readback
 from .diff_parser import _norm_path
 from .gitlab_client import GitLabClient, encode_project
@@ -263,26 +263,14 @@ def reconcile_mutation_readback(
         mrs = client.get(host, f"/projects/{proj_enc}/merge_requests?state=opened&source_branch={src}{tgt_q}&per_page=100")
         if isinstance(mrs, list) and mrs:
             iid = mrs[0].get("iid")
-            mr = client.get(host, f"/projects/{proj_enc}/merge_requests/{iid}") if iid is not None else mrs[0]
+            mr = client.get(host, f"/projects/{proj_enc}/merge_requests/{iid}") if iid is not None else None
             if not isinstance(mr, dict):
                 return _not_observed(op_id, cmd, str(params.get("project") or ""))
-            mismatches: dict[str, Any] = {}
-            if want_source and mr.get("source_branch") != want_source:
-                mismatches["source_branch"] = {"expected": want_source, "actual": mr.get("source_branch")}
-            if resolved_target and mr.get("target_branch") != resolved_target:
-                mismatches["target_branch"] = {"expected": resolved_target, "actual": mr.get("target_branch")}
-            if mr.get("squash") is not True:
-                mismatches["squash"] = {"expected": True, "actual": mr.get("squash")}
-            if _extract_remove_source(mr) is not True:
-                mismatches["remove_source_branch"] = {"expected": True, "actual": _extract_remove_source(mr)}
-            if params.get("expected_sha") and str(mr.get("sha") or "").lower() != str(params["expected_sha"]).lower():
-                mismatches["sha"] = {"expected": str(params["expected_sha"]).lower(), "actual": mr.get("sha")}
-            if "draft" in params and bool(mr.get("draft")) != bool(params.get("draft")):
-                mismatches["draft"] = {"expected": bool(params.get("draft")), "actual": bool(mr.get("draft"))}
+            mismatches = created_mr_mismatches(mr, params, resolved_target)
             if mismatches:
                 raise TGitlabError(
                     "create_mr_readback_mismatch",
-                    f"Created MR !{iid} readback does not match requested target/flags/SHA",
+                    f"Created MR !{iid} readback does not match the requested target, flags, SHA or description",
                     exit_code=EXIT_UNKNOWN_MUTATION,
                     details={"mr_url": mr.get("web_url"), "mismatches": mismatches},
                 )

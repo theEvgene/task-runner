@@ -1,0 +1,68 @@
+import hashlib
+import json
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+CLI = Path(__file__).resolve().parents[2] / "scripts" / "t-gitlab.py"
+MR_ARGS = ["--url", "https://gitlab.example/group/project/-/merge_requests/7",
+           "--expected-sha", "a" * 40]
+
+
+class ProfileValidationTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.log = self.root / "calls.jsonl"
+
+    def cli(self, args, cwd=None):
+        return subprocess.run(
+            [sys.executable, str(CLI), *args, "--state-dir", str(self.root),
+             "--log-file", str(self.log)],
+            cwd=cwd or self.root, capture_output=True, text=True,
+        )
+
+    def test_both_actions_pin_profile_bytes_and_can_replay_from_another_directory(self):
+        profile = self.root / "required checks.json"
+        raw = b'{"schema":"pipeline-observer-checks/1","required_jobs":["unit"]}'
+        profile.write_bytes(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        proc = self.cli(["validate", "--target-command", "pipeline-verify", *MR_ARGS,
+                         "--profile-file", profile.name])
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        validated = json.loads(proc.stdout)
+        action, = validated["next_actions"]
+        self.assertEqual(validated["validated_params"]["profile_sha256"], digest)
+        self.assertEqual(action["args"]["profile_sha256"], digest)
+        self.assertEqual(Path(action["args"]["profile_file"]), profile.resolve())
+        structured = ["pipeline-verify"]
+        for key, value in action["args"].items():
+            structured.extend(["--" + key.replace("_", "-"), str(value)])
+        executable, *command = shlex.split(action["command"])
+        self.assertEqual(executable, "t-gitlab")
+        profile.write_bytes(raw.replace(b"unit", b"smoke"))
+        other = self.root / "other"
+        other.mkdir()
+        for argv in (command, structured):
+            with self.subTest(argv=argv):
+                replay = self.cli([*argv, "--plan"], cwd=other)
+                self.assertEqual(replay.returncode, 2, replay.stderr + replay.stdout)
+                self.assertEqual(json.loads(replay.stdout)["error"]["code"], "profile_digest_mismatch")
+
+    def test_missing_profile_is_structured_and_logged_once_per_invocation(self):
+        for argv in (["pipeline-verify", "--plan"], ["validate", "--target-command", "pipeline-verify"]):
+            with self.subTest(argv=argv):
+                self.log.unlink(missing_ok=True)
+                proc = self.cli([*argv, *MR_ARGS])
+                self.assertEqual(proc.returncode, 2, proc.stderr + proc.stdout)
+                error = json.loads(proc.stdout)["error"]
+                self.assertEqual(error["code"], "missing_profile")
+                self.assertIn("--profile-file", error["message"])
+                entry, = self.log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(json.loads(entry)["error_code"], "missing_profile")
+                self.assertEqual(json.loads(entry)["exit_code"], 2)
