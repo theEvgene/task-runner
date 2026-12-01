@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from pipeline_observer.gate import GateInputError, parse_profile
+
 from .diff_parser import parse_inline_position_input
 from .models import (
     EXIT_INVALID,
@@ -224,11 +226,16 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             raise TGitlabError("missing_profile", "--profile-file is required", exit_code=EXIT_INVALID)
         try:
             profile_path = Path(args.profile_file).resolve()
-            digest = hashlib.sha256(profile_path.read_bytes()).hexdigest()
+            raw = profile_path.read_bytes()
         except OSError as exc:
             raise TGitlabError("profile_unreadable", "Cannot read required-check profile", exit_code=EXIT_INVALID) from exc
+        digest = hashlib.sha256(raw).hexdigest()
         if args.profile_sha256 and args.profile_sha256.lower() != digest:
             raise TGitlabError("profile_digest_mismatch", "Required-check profile bytes have changed", exit_code=EXIT_INVALID)
+        try:
+            parse_profile(raw, profile_path)
+        except GateInputError as exc:
+            raise TGitlabError("invalid_profile", str(exc)[:300], exit_code=EXIT_INVALID) from exc
         return {
             "url": parse_mr_url(args.url or "")["url"],
             "expected_sha": validate_sha(args.expected_sha or ""),

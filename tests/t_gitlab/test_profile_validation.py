@@ -66,3 +66,29 @@ class ProfileValidationTests(unittest.TestCase):
                 entry, = self.log.read_text(encoding="utf-8").splitlines()
                 self.assertEqual(json.loads(entry)["error_code"], "missing_profile")
                 self.assertEqual(json.loads(entry)["exit_code"], 2)
+
+    def test_validate_and_plan_check_profile_contents_without_submitting(self):
+        queue = self.root / "queue"
+        jobs = queue / "jobs"
+        jobs.mkdir(parents=True)
+        key = self.root / "key"
+        key.write_bytes(b"k" * 32)
+        profile = self.root / "profile.json"
+        common = [*MR_ARGS, "--profile-file", str(profile), "--queue", str(queue), "--key-file", str(key)]
+        for required in ([], ["unit"]):
+            profile.write_text(json.dumps({"schema": "pipeline-observer-checks/1", "required_jobs": required}))
+            for argv in (["pipeline-verify", "--plan"], ["validate", "--target-command", "pipeline-verify"]):
+                with self.subTest(argv=argv, required=required):
+                    self.log.unlink(missing_ok=True)
+                    proc = self.cli([*argv, *common])
+                    self.assertEqual(proc.returncode, 0 if required else 2, proc.stdout + proc.stderr)
+                    result = json.loads(proc.stdout)
+                    self.assertEqual(result["ok"], bool(required))
+                    entry, = self.log.read_text(encoding="utf-8").splitlines()
+                    record = json.loads(entry)
+                    self.assertEqual(record["exit_code"], proc.returncode)
+                    if not required:
+                        self.assertEqual(result["error"]["code"], "invalid_profile")
+                        self.assertEqual(record["error_code"], "invalid_profile")
+                        self.assertFalse(result.get("next_actions"))
+                    self.assertEqual(list(jobs.iterdir()), [])

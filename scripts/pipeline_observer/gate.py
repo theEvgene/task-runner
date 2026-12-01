@@ -128,12 +128,17 @@ def normalize_profile(profile: dict[str, Any] | None) -> dict[str, Any]:
 def load_profile(path: Path, *, expected_digest: str | None = None) -> dict[str, Any]:
     try:
         raw = Path(path).read_bytes()
-        if expected_digest is not None and hashlib.sha256(raw).hexdigest() != expected_digest:
-            raise GateInputError("required-check profile digest mismatch")
-        payload = json.loads(raw.decode("utf-8"))
     except OSError as error:
         raise GateInputError(
             f"cannot read required-check profile {path}: {error}") from error
+    if expected_digest is not None and hashlib.sha256(raw).hexdigest() != expected_digest:
+        raise GateInputError("required-check profile digest mismatch")
+    return parse_profile(raw, path)
+
+
+def parse_profile(raw: bytes, path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(raw.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError) as error:
         raise GateInputError(
             f"required-check profile {path} is not valid JSON: "
