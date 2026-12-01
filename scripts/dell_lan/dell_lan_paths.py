@@ -137,7 +137,3 @@ def default_bridge_dir() -> Path:
         return Path(override)
     here = Path(__file__).resolve()
     return here.parent.parent / "lan_bridge"
-
-def default_flow_dir() -> Path:
-    """Retired: external gitlab-mr-flow discovery is removed."""
-    raise Stop("flow-retired", detail="gitlab-mr-flow is retired; use t-gitlab via the signed transport")

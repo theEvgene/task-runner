@@ -276,7 +276,11 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         target = args.target_command
         if not target or target == "validate":
             raise TGitlabError("missing_target_command", "--target-command must name a valid subcommand", exit_code=EXIT_INVALID)
-        return {"target_command": target, "validated_params": extract_and_validate_params(target, args)}
+        validated = extract_and_validate_params(target, args)
+        if target == "apply-commit":
+            from .apply_commit import local_input
+            validated["commit"] = local_input(Path.cwd(), validated["url"], validated["commit"])["inputCommit"]
+        return {"target_command": target, "validated_params": validated}
 
     return {"baseline": args.baseline, "metrics_out": args.metrics_out}
 
@@ -296,6 +300,7 @@ def build_validate_result(
 
     for key, flag in (
         ("url", "--url"),
+        ("commit", "--commit"),
         ("host", "--host"),
         ("project", "--project"),
         ("source_branch", "--source-branch"),

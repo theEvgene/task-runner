@@ -6,15 +6,12 @@ push destination, runs the branch preflight (exact remote target ref),
 pushes the exact commit with a SHA-verified readback, and stops. MR
 create/update/undraft and MR reconciliation now run through ``t-gitlab``
 on Lenovo (``create-mr``/``set-draft``/``overview`` via the signed
-transport); Dell prepares history and MR contents. The retired
-``gitlab-mr-flow`` freshness preflight, MR publish, and MR observe paths
-fail closed with ``retired-use-t-gitlab``.
+transport). Dell prepares history and MR contents.
 """
 
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -26,12 +23,6 @@ def require(request: dict, action: str) -> None:
         raise Stop("consent-missing", code=2, detail=(
             "the user has not authorized the Lenovo action for this run; "
             "ask once for that action and submit a new request that lists it"))
-
-
-def preflight(request: dict, worktree: Path, flow_dir: Path | None, result: dict) -> None:
-    raise Stop("retired-use-t-gitlab", detail=(
-        "mr_preflight via gitlab-mr-flow is retired; branch preflight uses "
-        "branch_preflight and MR steps run through t-gitlab")[:DETAIL_MAX])
 
 
 def branch_preflight(request: dict, worktree: Path, result: dict) -> None:
@@ -101,15 +92,3 @@ def remote_head(worktree: Path, branch: str) -> str | None:
         if len(parts) == 2 and parts[1] == f"refs/heads/{branch}":
             return parts[0].lower()
     return None
-
-
-def publish(request: dict, worktree: Path, flow_dir: Path | None = None, result: dict | None = None) -> dict:
-    raise Stop("retired-use-t-gitlab", verdict="refused", code=1, detail=(
-        "combined MR publish is retired: push the branch via the branch-only "
-        "route, then run t-gitlab create-mr/set-draft via the signed transport")[:DETAIL_MAX])
-
-
-def observe(request: dict, worktree: Path, flow_dir: Path | None = None, result: dict | None = None) -> dict | None:
-    raise Stop("retired-use-t-gitlab", verdict="refused", code=1, detail=(
-        "MR observe via gitlab-mr-flow is retired: reconcile the branch with "
-        "--reconcile and inspect MR state via t-gitlab overview")[:DETAIL_MAX])

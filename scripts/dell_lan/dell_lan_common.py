@@ -43,7 +43,6 @@ from dell_lan_paths import (
     canonical_identity,
     containment,
     default_bridge_dir,
-    default_flow_dir,
     inside,
     lexical_identity,
     resolve_bridge_file,

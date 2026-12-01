@@ -14,7 +14,7 @@ import branch_push
 from contextlib import redirect_stdout
 from io import StringIO
 from shell_command import build_for_transport
-from lenovo_remote import preflight, branch_preflight, push, remote_head, verify_push_destination
+from lenovo_remote import branch_preflight, push, remote_head, verify_push_destination
 
 
 class PushBoundaries(unittest.TestCase):
@@ -122,12 +122,6 @@ class PushBoundaries(unittest.TestCase):
             self.assertEqual(git('--git-dir', remote, 'tag', '--list'), '')
             self.assertEqual(result['push']['observedRemoteSha'], selected)
             branch_preflight({'targetBranch':'topic', 'expectedBaseSha':selected}, repo, {})
-
-    def test_legacy_mr_preflight_is_retired(self):
-        from dell_lan_common import Stop
-        with self.assertRaises(Stop) as ctx:
-            preflight({'targetBranch': 'team/base'}, Path('.'), Path('.'), {})
-        self.assertEqual(ctx.exception.reason, "retired-use-t-gitlab")
 
     def test_destination_requires_matching_fetch_and_push(self):
         request = {'host': 'git.example.test', 'project': 'group/example'}
