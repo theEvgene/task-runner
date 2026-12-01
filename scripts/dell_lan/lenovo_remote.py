@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
+import re
 
 from dell_lan_common import DETAIL_MAX, Stop, git_ok, run
 from lenovo_publish_flow import (
@@ -33,8 +35,9 @@ def require(request: dict, action: str) -> None:
 
 
 def preflight(request: dict, worktree: Path, flow_dir: Path, result: dict) -> None:
+    target = request["targetBranch"]
     proc = run([sys.executable, str(flow_dir / "mr_preflight.py"), "--repo", str(worktree),
-                "--base", request["targetBranch"], "--remote", "origin",
+                "--base", f"origin/{target}", "--remote", "origin",
                 "--mode", "refresh", "--format", "json"])
     try:
         receipt = json.loads(proc.stdout or "{}")
@@ -50,10 +53,44 @@ def preflight(request: dict, worktree: Path, flow_dir: Path, result: dict) -> No
         raise Stop("preflight-blocked", detail=(proc.stderr or proc.stdout).strip()[:DETAIL_MAX])
 
 
+def branch_preflight(request: dict, worktree: Path, result: dict) -> None:
+    """Read the exact Git target ref; never inspect merge requests."""
+    target = request["targetBranch"]
+    observed = remote_head(worktree, target)
+    result["preflight"] = {"targetSha": observed}
+    if observed != request["expectedBaseSha"]:
+        raise Stop("base-mismatch", detail="remote target differs from selected base")
+
+
+def verify_push_destination(request: dict, worktree: Path) -> None:
+    """Bind the actual push URL to the requested host and project without logging it."""
+    for flags in (("--all",), ("--push", "--all")):
+        ok, urls = git_ok(worktree, "remote", "get-url", *flags, "origin")
+        lines = urls.splitlines() if ok else []
+        if len(lines) != 1:
+            raise Stop("destination-unverified", detail="origin must have one fetch and push URL")
+        url = lines[0].strip()
+        parsed = urlsplit(url)
+        if parsed.scheme in ("https", "http", "ssh"):
+            host, path = parsed.hostname, parsed.path.lstrip("/")
+        else:
+            match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", url)
+            host, path = (match.group(1), match.group(2)) if match else (None, "")
+        path = path.removesuffix(".git").strip("/")
+        if not host or host.lower() != request["host"].lower() or path != request["project"]:
+            raise Stop("destination-unverified", detail="origin URL does not match the requested destination")
+
+
 def push(request: dict, worktree: Path, result: dict) -> str:
     require(request, "push")
     branch = request["branch"]
-    proc = run(["git", "-C", str(worktree), "push", "origin", branch])
+    if request.get("state") == "branch":
+        # A branch-only request also overrides push options inherited from Git config.
+        args = ["-c", "push.pushOption=", "push", "--no-follow-tags", "--recurse-submodules=no",
+                "origin", f"{request['expectedCommit']}:refs/heads/{branch}"]
+    else:
+        args = ["push", "origin", branch]
+    proc = run(["git", "-C", str(worktree), *args])
     observed = remote_head(worktree, branch)
     result["push"] = {"remote": "origin", "branch": branch,
                       "localSha": request["expectedCommit"], "observedRemoteSha": observed,
@@ -68,12 +105,12 @@ def push(request: dict, worktree: Path, result: dict) -> str:
 
 
 def remote_head(worktree: Path, branch: str) -> str | None:
-    ok, output = git_ok(worktree, "ls-remote", "--heads", "origin", branch)
+    ok, output = git_ok(worktree, "ls-remote", "--heads", "origin", f"refs/heads/{branch}")
     if not ok:
         return None
     for line in output.splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[1].endswith(f"/{branch}"):
+        if len(parts) == 2 and parts[1] == f"refs/heads/{branch}":
             return parts[0].lower()
     return None
 

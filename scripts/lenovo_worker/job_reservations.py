@@ -14,8 +14,8 @@ reservation plus the job envelope, so two producers with the same or
 nested footprint cannot both publish. The operating system releases the
 lock when its holder exits, so elapsed age can never break a live lock,
 and a same-host owner that provably died needs no heuristic takeover. A
-refused attempt publishes nothing; a failed job publish removes only its
-own provisional reservation.
+refused admission publishes nothing. Once publication starts, the signed
+reservation stays bound to its job even if the share loses the acknowledgement.
 
 An already published job is resolved first, before the quota authority is
 read, so an idempotent retry stays ``owned`` even after the configuration
@@ -215,14 +215,9 @@ def referee_publish(queue: Path, key: bytes, bridge: object, record: dict,
         assert_capacity_available(resources, limits, records, job_id)
         directory = Path(queue) / "reservations"
         bridge.publish(str(directory), job_id, bridge.seal(record, key))
-        try:
-            publish_job()
-        except Exception:
-            try:
-                (directory / f"{job_id}.json").unlink()
-            except OSError:
-                pass
-            raise
+        # A share can commit the job and lose the acknowledgement. Its footprint
+        # must survive that error until the existing release proof settles it.
+        publish_job()
         return "reserved"
 
 
@@ -236,9 +231,7 @@ def reserve_and_submit(queue: Path, key: bytes, bridge: object,
 
     The job envelope bytes are sealed first so the reservation binds the
     exact bytes a worker will verify. ``capacities`` is only an assertion
-    of the queue-local quota authority, never a ceiling of its own. A
-    failed job publish removes this attempt's own provisional reservation
-    only.
+    of the queue-local quota authority, never a ceiling of its own.
     """
 
     job_id = payload["id"]

@@ -39,3 +39,5 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - Single Ready/Draft toggle -> `set-draft --ready|--draft`; full history prep + current-head gate + Ready -> [docs/mr-ready.md](../../docs/mr-ready.md).
 - Single CI overview / job log / job retry -> `overview|job-log|job-retry`; strict SHA + `pipeline-observer-checks/1` verdict -> [docs/pipeline-observer.md](../../docs/pipeline-observer.md).
 - Dell-to-Lenovo branch transfer / publish -> [docs/dell-lan.md](../../docs/dell-lan.md) or [docs/dell-lan-standalone.md](../../docs/dell-lan-standalone.md); explicit private GitHub mirroring -> [skills/mirror-mr/SKILL.md](../mirror-mr/SKILL.md).
+
+- Branch-only push through the signed Dell transport -> [docs/dell-lan-branch.md](../../docs/dell-lan-branch.md).

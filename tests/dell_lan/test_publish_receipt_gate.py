@@ -147,15 +147,20 @@ class PublishDriverGateTests(unittest.TestCase):
             "token": "fixture-token", "authorized": ["push", "mr"],
             "reconcileOnly": False, "lenovoCheckout": ".",
             "lenovoWorktree": ".", "expectedCommit": TASK,
+            "project": "sample/project", "branch": "topic", "targetBranch": "main",
         }
         args = SimpleNamespace(request="request.json", request_sha256="a" * 64,
                                reconcile=False, flow_dir=Path("."))
         stdout, stderr = io.StringIO(), io.StringIO()
-        publish_patch = (mock.patch.object(lenovo_publish, "publish",
-                                           side_effect=publish_effect)
-                         if isinstance(publish_effect, BaseException)
-                         else mock.patch.object(lenovo_publish, "publish",
-                                                return_value=publish_effect))
+        def publish_fixture(request, worktree, flow_dir, result):
+            if isinstance(publish_effect, BaseException):
+                raise publish_effect
+            url = "https://git.example.test/sample/project/-/merge_requests/3"
+            result["mr"] = {"iid": 3, "url": url}
+            return {"project_path": "sample/project", "source_branch": "topic",
+                    "target_branch": "main", "iid": 3, "mr_url": url, **publish_effect}
+
+        publish_patch = mock.patch.object(lenovo_publish, "publish", side_effect=publish_fixture)
         patches = (
             mock.patch.object(lenovo_publish, "parse", return_value=args),
             mock.patch.object(lenovo_publish, "validated", return_value=request),

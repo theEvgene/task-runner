@@ -11,10 +11,11 @@
 
 ## Agent Discovery & Route Boundaries
 
-Root `--help` and `--help --json` report the effective absolute local JSONL call log path (`log_file` in JSON). `--log-file` takes precedence over `T_GITLAB_LOG_FILE`, then the user default; relative overrides resolve from the invocation cwd. Calls, including help and invalid calls, append success or error records when the file is writable. From any PowerShell cwd after the bootstrap below, inspect recent entries offline (include the same `--log-file` override if the call used one):
+Root `--help` and `--help --json` report the effective absolute path to the local JSONL call log (`log_file` in JSON). `--log-file` takes precedence over `T_GITLAB_LOG_FILE`, then the user default. Relative overrides resolve from the invocation's working directory. To read that log after switching directories, keep its absolute path in `$log` or copy the command printed by human help. Successful and failed calls, including help, append one record when the file is writable. After the PowerShell bootstrap below, get the path using the original call's working directory and log override:
 
 ```powershell
-$log = (& $py -X utf8 $cli --help --json | ConvertFrom-Json).log_file
+$logArgs = @() # For an explicit override use @('--log-file', $originalLogPath).
+$log = (& $py -X utf8 $cli --help --json @logArgs | ConvertFrom-Json).log_file
 if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Encoding utf8 -Tail 20 } else { 'No log yet' }
 ```
 
@@ -23,7 +24,8 @@ Acceptance: root human and JSON help must show the actual effective path, and su
 - **Installable skill pointer**: agents invoking from any caller cwd resolve `scripts/t-gitlab.py` and Dell Python through `skills/t-gitlab/SKILL.md` (`%USERPROFILE%\.agents\skills\t-gitlab` + `docs/lan-bridge-config.md`).
 - **Single Ready vs full prep**: use `t-gitlab set-draft --url <MR_URL> --ready|--draft` for a single Draft/Ready toggle; use `docs/mr-ready.md` (`mr_ready_run.py`) only for full history rewrite checks + current-head pipeline gate + bounded retry + Ready preparation.
 - **Single CI status/log/retry vs strict gate verdict**: use `t-gitlab overview`, `job-log`, and `job-retry` for CI checks, failed job logs, and targeted retries; use `docs/pipeline-observer.md` (`probe.py`) strictly for a `pipeline-observer-checks/1` SHA + required-check-profile verdict.
-- **Transfer/publish & GitHub mirroring**: use `docs/dell-lan.md` / `docs/dell-lan-standalone.md` for Dell-to-Lenovo branch transfer or publish, and `docs/mirror-mr.md` (`skills/mirror-mr/SKILL.md`) for explicit private GitHub mirroring.
+- **Push a branch through Lenovo**: use the branch-only workflow to return the verified remote SHA and leave MR creation to the caller. [Branch-only publication](dell-lan-branch.md)
+- **Transfer/publish & GitHub mirroring**: use `docs/dell-lan.md` / `docs/dell-lan-standalone.md` for Dell-to-Lenovo branch transfer or combined publication, and `docs/mirror-mr.md` (`skills/mirror-mr/SKILL.md`) for explicit private GitHub mirroring.
 
 ## Core Workflows
 

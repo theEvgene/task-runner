@@ -151,6 +151,9 @@ class RuntimeFailClosedAndPreservationTests(unittest.TestCase):
                 c_wf, o_wf = _cli(["workflows", *common])
                 self.assertEqual(c_wf, EXIT_OK)
                 self.assertTrue(o_wf["ok"])
+                branch_command = json.loads(proc_help.stdout)["push_branch_without_mr"]["command"]
+                self.assertIn("scripts/dell_lan/branch_push.py", branch_command)
+                self.assertTrue(any(branch_command in workflow["steps"] for workflow in o_wf["workflows"]))
 
                 c_val, o_val = _cli(["validate", "--target-command", "set-draft", "--url", MR_URL, "--ready", *common])
                 self.assertEqual(c_val, EXIT_OK)

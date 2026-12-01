@@ -250,7 +250,7 @@ def submit_managed(bridge, queue: Path, key: bytes, *, request_path: Path,
                    dialect: str, receipt_script_path: str,
                    timeout_seconds: int = 600,
                    max_output_bytes: int = 65536,
-                   published=None) -> dict:
+                   published=None, job_id: str | None = None) -> dict:
     """Reserve the proven footprint and publish the signed job atomically."""
 
     request, digest = load_request(Path(request_path), request_sha256)
@@ -260,16 +260,21 @@ def submit_managed(bridge, queue: Path, key: bytes, *, request_path: Path,
     bind_command(command, Path(request_path), digest, str(request["schema"]),
                  dialect)
     try:
+        submit_options = {"job_id": job_id} if job_id is not None else {}
         job_id = bridge.submit_job(
             str(queue), key, command, target, timeout_seconds, max_output_bytes,
             None, dialect, receipt_script_path,
-            resource_claims=claims, expected_working_directory=target)
+            resource_claims=claims, expected_working_directory=target, **submit_options)
     except bridge.BridgeError as error:
+        if job_id is not None and not isinstance(error.__cause__, _reservations()[1].ReservationRefused):
+            raise Stop("submit-outcome-unknown", verdict="unknown", code=3) from error
         # The referee refused before publishing: no job, no reservation, and
         # nothing to roll back. The caller may fix the footprint and resubmit.
         raise Stop("reservation-refused", code=2,
                    detail=str(error)[:DETAIL_MAX]) from error
     except (ValueError, TypeError, OSError) as error:
+        if job_id is not None and isinstance(error, OSError):
+            raise Stop("submit-outcome-unknown", verdict="unknown", code=3) from error
         raise Stop("submit-refused", code=2,
                    detail=str(error)[:DETAIL_MAX]) from error
     # Published. Announce the id at once and turn every later failure into one

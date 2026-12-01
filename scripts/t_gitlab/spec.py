@@ -5,15 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from . import SCHEMA_VERSION
+from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
 MAX_COMMANDS_THRESHOLD = 20
-
-INVOCATION_SPEC: dict[str, Any] = {
-    "logical_command": "t-gitlab",
-    "powershell_resolver": "skills/t-gitlab/scripts/resolve.ps1",
-    "powershell_prefix": "& $py -X utf8 $cli",
-    "mapping_rule": "Replace leading `t-gitlab` in command/workflow/next_actions strings with `& $py -X utf8 $cli` (or call resolve.ps1 <args>) from any cwd.",
-}
 
 COMMON_OPTIONS: list[dict[str, Any]] = [
     {"name": "--mode", "type": "string", "choices": ["auto", "bridge", "lenovo-local"], "default": "auto", "help": "Host mode"},
@@ -315,6 +309,7 @@ def render_json_help(command: str | None = None) -> dict[str, Any]:
     return {
         "schema": SCHEMA_VERSION, "ok": True, "program": "t-gitlab", "invocation": INVOCATION_SPEC,
         "description": "Agent-first GitLab MR & CI CLI executing GitLab calls on Lenovo via dp glab over the signed LAN bridge.",
+        "push_branch_without_mr": {"command": BRANCH_PUSH_COMMAND, "guide": "docs/dell-lan-branch.md"},
         "command_count": len(COMMAND_SPECS), "commands": COMMAND_SPECS, "common_options": COMMON_OPTIONS, "exit_codes": _exit_code_table(),
     }
 
@@ -360,6 +355,7 @@ def render_human_help(command: str | None = None) -> str:
         "  5. On exit 3 or 5 (timeout/unknown), NEVER resubmit; inspect `status --op-id <id>` and run `resume --op-id <id>`.",
         "  6. Inline comments reuse `inline_positions` (--position/--position-file UTF-8) or added/context path/line.",
         "  7. Large outputs (`diff`, `discussions`, `job-log`, `overview` failed-job overflow) return chunk handles (`read-chunk`).",
+        f"  Push a branch without an MR: {BRANCH_PUSH_COMMAND} (docs/dell-lan-branch.md).",
         "",
         "COMMANDS:",
         *[f"  {s['name']:<16} [{s['kind']:<9}] {s['summary']}" for s in COMMAND_SPECS],
@@ -370,40 +366,3 @@ def render_human_help(command: str | None = None) -> str:
         "Use `<command> --help` or `--help --json` for exact options and constraints.",
     ]
     return "\n".join(lines)
-
-
-def render_workflows() -> dict[str, Any]:
-    return {
-        "schema": SCHEMA_VERSION, "ok": True, "command": "workflows", "invocation": INVOCATION_SPEC,
-        "chunk_split_protocol": "Oversized discussion notes split into parts retaining note.id/author plus body_part/body_total_parts and chunked_part/chunked_total_parts; join body parts in order.",
-        "workflows": [
-            {"name": "Triage and reply to unresolved MR discussions", "steps": [
-                "t-gitlab discussions --url <MR_URL> --unresolved",
-                "t-gitlab read-chunk --handle <DISC_HANDLE> --chunk <N>  # repeat while has_more is true",
-                "t-gitlab reply --url <MR_URL> --discussion-id <ID> --body <TEXT> --op-id <OP_ID>",
-                "t-gitlab resolve --url <MR_URL> --discussion-id <ID> --resolved",
-            ]},
-            {"name": "Review diff, leave strict inline comment, and approve pinned SHA", "steps": [
-                "t-gitlab overview --url <MR_URL>",
-                "t-gitlab diff --url <MR_URL>",
-                "t-gitlab read-chunk --handle <DIFF_HANDLE> --chunk 1  # continue with next_chunk while has_more=true",
-                "Use the generated comment_line action for its position; for another line, save its inline_positions entry as UTF-8 JSON and run t-gitlab comment-line --url <MR_URL> --position-file <FILE> --body <TEXT> --op-id <OP_ID>",
-                "t-gitlab approve --url <MR_URL> --expected-sha <SHA> --op-id <OP_ID>",
-            ]},
-            {"name": "Inspect CI failure separately, retry failed job, and verify new attempt", "steps": [
-                "t-gitlab overview --url <MR_URL>",
-                "t-gitlab job-log --url <MR_URL> --job-id <JOB_ID>",
-                "t-gitlab job-retry --url <MR_URL> --job-id <JOB_ID> --op-id <OP_ID>",
-                "t-gitlab job-log --url <MR_URL> --job-id <NEW_JOB_ID>  # inspect returned new_job_id",
-            ]},
-            {"name": "Rebase MR onto latest target tip and conditionally resume", "steps": [
-                "t-gitlab rebase --url <MR_URL> --expected-sha <SHA> --plan",
-                "t-gitlab rebase --url <MR_URL> --expected-sha <SHA> --op-id <OP_ID>",
-                "t-gitlab resume --op-id <OP_ID>  # only if rebase exited 3/5 (rebase_in_progress or unknown)",
-            ]},
-            {"name": "Recover interrupted operation safely", "steps": [
-                "t-gitlab status --op-id <OP_ID>",
-                "t-gitlab resume --op-id <OP_ID>",
-            ]},
-        ],
-    }

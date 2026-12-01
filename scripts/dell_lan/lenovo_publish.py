@@ -27,7 +27,7 @@ from dell_lan_common import (
 )
 from lenovo_bundle import ACTIONS, bundle_tip, import_once, validated, verify_bundle
 from lenovo_publish_flow import load_description
-from lenovo_remote import observe, preflight, publish, push, require
+from lenovo_remote import observe, preflight, publish, push, require, remote_head, verify_push_destination, branch_preflight
 from publish_receipt_gate import is_published as _gate_published
 
 
@@ -66,15 +66,39 @@ def main(argv=None) -> int:
         tip = bundle_tip(Path(request["lenovoCheckout"]), bundle)
         if request["reconcileOnly"]:
             result["stage"] = "reconcile"
-            observe(request, Path(request["lenovoWorktree"]), args.flow_dir or default_flow_dir(), result)
+            if request.get("state") == "branch":
+                repo = Path(request["lenovoWorktree"])
+                if not repo.is_dir():
+                    repo = Path(request["lenovoCheckout"])
+                verify_push_destination(request, repo)
+                observed = remote_head(repo, request["branch"])
+                if observed != request["expectedCommit"]:
+                    raise Stop("push-unknown", verdict="unknown", code=3,
+                               detail="remote branch is absent, unreadable, or differs")
+                result["push"] = {"remote": "origin", "branch": request["branch"],
+                                  "localSha": request["expectedCommit"],
+                                  "observedRemoteSha": observed, "exitCode": None}
+            else:
+                observe(request, Path(request["lenovoWorktree"]), args.flow_dir or default_flow_dir(), result)
             result["outcome"] = "observed"
         else:
             result["stage"] = "import"
             worktree = import_once(request, bundle, tip, result)
             result["stage"] = "preflight"
-            preflight(request, worktree, args.flow_dir or default_flow_dir(), result)
+            if request.get("state") == "branch":
+                verify_push_destination(request, worktree)
+                branch_preflight(request, worktree, result)
+            else:
+                preflight(request, worktree, args.flow_dir or default_flow_dir(), result)
             result["stage"] = "push"
             push(request, worktree, result)
+            if request.get("state") == "branch":
+                result["stage"] = "readback"
+                result["outcome"] = "ok"
+                result["finishedAt"] = now_iso()
+                print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+                print("lenovo publish ok : readback", file=sys.stderr)
+                return 0
             result["stage"] = "mr"
             receipt = publish(request, worktree, args.flow_dir or default_flow_dir(), result)
             result["stage"] = "readback"

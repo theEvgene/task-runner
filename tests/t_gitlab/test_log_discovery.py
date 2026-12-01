@@ -19,7 +19,7 @@ class LogDiscoveryTest(unittest.TestCase):
 
             def run(*args):
                 return subprocess.run([sys.executable, str(CLI), *args], cwd=root, env=env,
-                                      text=True, capture_output=True)
+                                      encoding='utf-8', capture_output=True)
 
             human = run('--help', '--log-file', 'override/events.jsonl')
             self.assertEqual(human.returncode, 0)
@@ -73,7 +73,7 @@ class LogDiscoveryTest(unittest.TestCase):
             env = dict(os.environ, USERPROFILE=tmp, HOME=tmp)
             env.pop('T_GITLAB_LOG_FILE', None)
             proc = subprocess.run([sys.executable, str(CLI), '--help', '--json'], env=env,
-                                  text=True, capture_output=True)
+                                  encoding='utf-8', capture_output=True)
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(json.loads(proc.stdout)['log_file'], str(Path(tmp) / '.config' / 'task-runner' / 'logs' / 't-gitlab.jsonl'))
 

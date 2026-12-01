@@ -75,7 +75,8 @@ class LenovoFlagMatrixTests(unittest.TestCase):
         self.assertIn("scripts/jira-protocol.mjs", text)
         self.assertIn("nessy-jira-workflow", text)
         lowered = text.lower()
-        self.assertIn("no lan", lowered)
+        self.assertIn("generic signed-queue route", lowered)
+        self.assertIn("never route an existing `dp`", lowered)
         # The doc must never claim base takes a worktree.
         self.assertNotIn("take the same skill/driver/python", text)
         self.assertIn("`base` takes `--lenovo-checkout`", text)

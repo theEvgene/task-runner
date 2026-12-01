@@ -22,6 +22,9 @@ Choose one canonical route:
   full Ready prep, or branch transfer/publish).
 - Check the selected scenario before a live run: `docs/readiness.md` and
   `scripts/readiness/check.py`.
+- Push a branch through Lenovo when the caller will open the MR: use
+  `scripts/dell_lan/branch_push.py`. [Branch-only publication](../../docs/dell-lan-branch.md)
+  covers the verified remote SHA and recovery by job ID.
 - Transfer and publish in one consent-bound run: `docs/dell-lan.md` and
   `scripts/dell_lan/dell_request.py publish`.
 - Transfer without publication, or publish an already transferred Lenovo
