@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -14,7 +16,7 @@ from .cli_exec import bridge_cfg_from_args, execute_local, execute_resume, resol
 from .core_read import read_chunk_cmd
 from .evals import run_evals
 from .gitlab_client import GitLabClient
-from .logging_jsonl import log_event
+from .logging_jsonl import default_log_path, log_event
 from .models import (
     EXIT_BLOCKED,
     EXIT_INVALID,
@@ -74,9 +76,15 @@ def _add_spec_options(parser: argparse.ArgumentParser, opt_list: list[dict[str, 
         parser.add_argument(name, **kwargs)
 
 
+class _CliParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # The dispatcher returns a structured error. argparse's default echoes user input.
+        self.exit(EXIT_INVALID)
+
+
 def _build_parser(command: str | None = None, target_command: str | None = None) -> argparse.ArgumentParser:
     """Derive CLI parser options directly from spec.py (union or strict per-command)."""
-    parser = argparse.ArgumentParser(prog="t-gitlab", add_help=False, allow_abbrev=False)
+    parser = _CliParser(prog="t-gitlab", add_help=False, allow_abbrev=False)
     parser.add_argument("-h", "--help", action="store_true")
     parser.add_argument("--json", action="store_true")
 
@@ -100,37 +108,21 @@ def _build_parser(command: str | None = None, target_command: str | None = None)
     return parser
 
 
-def _raw_argv_sanitized(argv: list[str] | None) -> dict[str, Any]:
-    tokens = list(argv or [])
-    cleaned: list[str] = []
-    idx = 0
-    while idx < len(tokens):
-        tok = tokens[idx]
-        if tok in ("--body", "--title", "--description", "--alt") and idx + 1 < len(tokens):
-            cleaned.extend([tok, "<text>"])
-            idx += 2
-            continue
-        cleaned.append(tok)
-        idx += 1
-    return {"raw_argv": cleaned}
-
-
 def _emit_cli_parse_error(argv: list[str] | None, started: float, exit_val: int, message: str) -> int:
     op_id = generate_op_id("cli")
-    log_path: str | None = None
-    if argv and "--log-file" in argv:
-        i = argv.index("--log-file")
-        if i + 1 < len(argv):
-            log_path = argv[i + 1]
+    log_options = _CliParser(add_help=False, allow_abbrev=False)
+    log_options.add_argument("--log-file", nargs="?", action="append", default=[])
+    parsed, _ = log_options.parse_known_args(argv or [])
+    log_path = next((path for path in reversed(parsed.log_file) if path is not None), None)
     log_event(
         op_id=op_id,
-        command=argv[0] if argv and not str(argv[0]).startswith("-") else "cli",
+        command=next((token for token in (argv or []) if get_command_spec(token)), "cli"),
         mode="auto",
         status="ok" if exit_val == 0 else "error",
         exit_code=exit_val,
         duration_ms=int((time.monotonic() - started) * 1000),
         error_code="invalid_cli_args" if exit_val != 0 else None,
-        args=_raw_argv_sanitized(argv),
+        args={},
         log_path=log_path,
     )
     print(
@@ -149,6 +141,8 @@ def _emit_cli_parse_error(argv: list[str] | None, started: float, exit_val: int,
 
 def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -> int:
     started = time.monotonic()
+    if argv is None:
+        argv = sys.argv[1:]
     parser = _build_parser()
     try:
         args = parser.parse_args(argv)
@@ -158,8 +152,27 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
 
     if args.help or not args.command:
         unknown_help = bool(args.command and get_command_spec(args.command) is None)
-        print(_dump_json(render_json_help(args.command)) if args.json else render_human_help(args.command))
-        return EXIT_INVALID if unknown_help else EXIT_OK
+        exit_code = EXIT_INVALID if unknown_help else EXIT_OK
+        path = str(default_log_path(args.log_file))
+        if args.json:
+            help_payload = render_json_help(args.command)
+            if not args.command:
+                help_payload["log_file"] = path
+            print(_dump_json(help_payload))
+        else:
+            help_text = render_human_help(args.command)
+            if not args.command:
+                encoded_path = base64.b64encode(path.encode("utf-8")).decode("ascii")
+                help_text += f"\n\nLocal call log: {path}\n" + (
+                    f"PowerShell: $log = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_path}')); "
+                    "if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Encoding utf8 -Tail 20 } else { 'No log yet' }"
+                )
+            print(help_text)
+        log_event(op_id=generate_op_id("cli"), command=args.command if not unknown_help and args.command else "cli",
+                  mode="auto", status="ok" if exit_code == EXIT_OK else "error", exit_code=exit_code,
+                  duration_ms=int((time.monotonic() - started) * 1000),
+                  error_code="unknown_command" if unknown_help else None, log_path=args.log_file)
+        return exit_code
 
     command = args.command
     cmd_spec = get_command_spec(command)
@@ -193,7 +206,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
             exit_code=op_err.exit_code,
             duration_ms=int((time.monotonic() - started) * 1000),
             error_code=op_err.code,
-            args=_raw_argv_sanitized(argv),
+            args={},
             log_path=args.log_file,
         )
         print(_dump_json({"schema": SCHEMA_VERSION, "op_id": op_id, "command": command, **op_err.to_dict()}))
@@ -205,7 +218,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
     error_code: str | None = None
     job_id_logged: str | None = None
     target_logged: str | None = getattr(args, "url", None) or getattr(args, "project", None)
-    logged_args: dict[str, Any] = _raw_argv_sanitized(argv)
+    logged_args: dict[str, Any] = {}
 
     try:
         if cmd_spec is None:

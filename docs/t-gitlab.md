@@ -11,6 +11,15 @@
 
 ## Agent Discovery & Route Boundaries
 
+Root `--help` and `--help --json` report the effective absolute local JSONL call log path (`log_file` in JSON). `--log-file` takes precedence over `T_GITLAB_LOG_FILE`, then the user default; relative overrides resolve from the invocation cwd. Calls, including help and invalid calls, append success or error records when the file is writable. From any PowerShell cwd after the bootstrap below, inspect recent entries offline (include the same `--log-file` override if the call used one):
+
+```powershell
+$log = (& $py -X utf8 $cli --help --json | ConvertFrom-Json).log_file
+if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Encoding utf8 -Tail 20 } else { 'No log yet' }
+```
+
+Acceptance: root human and JSON help must show the actual effective path, and successful and unsuccessful calls, including help and no-argument discovery, must be logged without changing their exits or requiring network access.
+
 - **Installable skill pointer**: agents invoking from any caller cwd resolve `scripts/t-gitlab.py` and Dell Python through `skills/t-gitlab/SKILL.md` (`%USERPROFILE%\.agents\skills\t-gitlab` + `docs/lan-bridge-config.md`).
 - **Single Ready vs full prep**: use `t-gitlab set-draft --url <MR_URL> --ready|--draft` for a single Draft/Ready toggle; use `docs/mr-ready.md` (`mr_ready_run.py`) only for full history rewrite checks + current-head pipeline gate + bounded retry + Ready preparation.
 - **Single CI status/log/retry vs strict gate verdict**: use `t-gitlab overview`, `job-log`, and `job-retry` for CI checks, failed job logs, and targeted retries; use `docs/pipeline-observer.md` (`probe.py`) strictly for a `pipeline-observer-checks/1` SHA + required-check-profile verdict.

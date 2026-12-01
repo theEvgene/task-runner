@@ -14,11 +14,11 @@ from .models import redact_secrets
 
 def default_log_path(explicit: str | Path | None = None) -> Path:
     if explicit:
-        return Path(explicit)
+        return Path(explicit).absolute()
     env_path = os.environ.get("T_GITLAB_LOG_FILE")
     if env_path:
-        return Path(env_path)
-    return Path.home() / ".config" / "task-runner" / "logs" / "t-gitlab.jsonl"
+        return Path(env_path).absolute()
+    return (Path.home() / ".config" / "task-runner" / "logs" / "t-gitlab.jsonl").absolute()
 
 
 import re
