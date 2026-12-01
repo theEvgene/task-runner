@@ -112,6 +112,40 @@ def _cli(argv: list[str], client: GitLabClient | None = None) -> tuple[int, dict
 
 
 class CIAndEvalTests(unittest.TestCase):
+    def test_overview_distinguishes_unknown_approvers_from_empty_approvals(self) -> None:
+        user = {"user": {"username": "reviewer"}}
+        rule = {"name": "review", "approvals_required": 1, "approved": True}
+        cases = [
+            *[(value, None) for value in (1, False, {}, "reviewer", None)],
+            *[([user, entry], None) for entry in (None, {}, {"user": []}, {"user": {"username": 1}},
+                                                  {"user": {"username": ""}})],
+            ([], []), ([user], ["reviewer"]),
+        ]
+        for entries, expected in cases:
+            with self.subTest(entries=entries), tempfile.TemporaryDirectory() as tmp:
+                api = FakeCIAPI()
+
+                def runner(argv, **kwargs):
+                    if argv[-1].endswith("/approvals"):
+                        return subprocess.CompletedProcess(argv, 0, json.dumps({"approved_by": entries}), "")
+                    if argv[-1].endswith("/approval_state"):
+                        return subprocess.CompletedProcess(argv, 0, json.dumps({"rules": [rule]}), "")
+                    return api(argv, **kwargs)
+
+                log = Path(tmp) / "overview.jsonl"
+                code, out = _cli(["overview", "--url", MR_URL, "--state-dir", tmp,
+                                  "--log-file", str(log)], GitLabClient(runner=runner))
+                self.assertEqual(code, 0)
+                evidence = out["approval_evidence"]
+                self.assertEqual(evidence["approvers"], expected)
+                self.assertEqual(evidence["reason"], "approval_evidence_incomplete" if expected is None else None)
+                self.assertEqual(evidence["required_rules"], [{"name": "review", "satisfied": True}])
+                self.assertEqual(evidence["sha"], SHA_A)
+                self.assertEqual(out["mr"]["sha"], SHA_A)
+                self.assertEqual(out["pipeline"]["id"], 55)
+                line, = log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(json.loads(line)["exit_code"], code)
+
     def test_overview_handles_non_string_and_known_merge_statuses(self) -> None:
         cases = [
             *[(value, value, None, "merge_status_unknown") for value in ([], {}, None, 0, False)],

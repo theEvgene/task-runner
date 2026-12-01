@@ -1,17 +1,26 @@
 """Current-head approval rules and GitLab merge status for overview."""
 
 
-def readiness(mr, mr_after, sha, after_sha, approvals_raw, approved_by, rules_raw):
+def parse_approvers(payload):
+    entries = payload.get("approved_by") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        return [], False
+    names = []
+    for entry in entries:
+        user = entry.get("user") if isinstance(entry, dict) else None
+        name = user.get("username") if isinstance(user, dict) else None
+        if isinstance(name, str) and name.strip():
+            names.append(name)
+    return names, len(names) == len(entries)
+
+
+def readiness(mr, mr_after, sha, after_sha, approved_by, approvers_valid, rules_raw):
     stable = bool(after_sha and after_sha == sha)
     rules = rules_raw.get("rules") if isinstance(rules_raw, dict) else None
     rules_valid = isinstance(rules, list) and all(
         isinstance(r, dict) and isinstance(r.get("name"), str)
         and type(r.get("approvals_required")) is int and type(r.get("approved")) is bool
         for r in rules
-    )
-    approvers_valid = isinstance(approvals_raw, dict) and isinstance(approvals_raw.get("approved_by"), list) and all(
-        isinstance(e, dict) and isinstance(e.get("user"), dict) and isinstance(e["user"].get("username"), str)
-        for e in approvals_raw["approved_by"]
     )
     approval_evidence = {
         "sha": sha if stable else None,
