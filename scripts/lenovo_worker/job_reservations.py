@@ -217,7 +217,22 @@ def referee_publish(queue: Path, key: bytes, bridge: object, record: dict,
         bridge.publish(str(directory), job_id, bridge.seal(record, key))
         # A share can commit the job and lose the acknowledgement. Its footprint
         # must survive that error until the existing release proof settles it.
-        publish_job()
+        try:
+            publish_job()
+        except bridge.BridgeError as error:
+            # A local rejection before publication has no job to protect. I/O
+            # failures (including wrapped rename errors) are ambiguous on SMB.
+            if not isinstance(error.__cause__, OSError):
+                try:
+                    job_path.stat()
+                except FileNotFoundError:
+                    try:
+                        (directory / f"{job_id}.json").unlink()
+                    except OSError:
+                        pass
+                except OSError:
+                    pass
+            raise
         return "reserved"
 
 
