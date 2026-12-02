@@ -624,7 +624,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
     JIRA_SESSION_COOKIE: secretCookie,
   });
 
-  // 1. MissingRequiredFields returns nonzero exit 1 and logs MISSING_REQUIRED_FIELDS
   const missingReq = await runCliAsync(
     [
       "create-subtask",
@@ -642,7 +641,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
   assert.equal(missingReq.status, 1);
   assert.equal(missingReq.json.state, "MissingRequiredFields");
 
-  // 2. Single subtask with --issue-type-id and --fields completes and verifies readback
   const secretFieldVal = "SECRET_TEAM_TOKEN_VALUE";
   const subPlan = await runCliAsync(
     [
@@ -676,7 +674,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
     true
   );
 
-  // 3. Batch subtask with --issue-type-id and --allow-duplicate
   requireTeam = false;
   const batchPath = join(dir, "subtasks.json");
   writeFileSync(batchPath, JSON.stringify([{ summary: "Existing Child" }]));
@@ -713,7 +710,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
   assert.equal(batchConfirm.status, 0);
   assert.equal(batchConfirm.json.state, "Completed");
 
-  // 4. Stale transition state exits 1 and logs OPERATION_STALE
   const stalePlan = await runCliAsync(
     [
       "transition",
@@ -740,7 +736,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
   assert.equal(staleStatus.status, 1);
   assert.equal(staleStatus.json.state, "Stale");
 
-  // 5. Unknown transition state exits 1 and logs OPERATION_UNKNOWN
   const unkPlan = await runCliAsync(
     [
       "transition",
@@ -764,7 +759,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
   assert.equal(unkConfirm.status, 1);
   assert.equal(unkConfirm.json.state, "Unknown");
 
-  // 6. Verify JSONL log redaction, separate reason + stable code, and no bodies/paths/values
   const logRaw = readFileSync(env.T_JIRA_LOG_FILE, "utf8");
   assert.ok(!logRaw.includes(secretCookie));
   assert.ok(!logRaw.includes(secretFieldVal));

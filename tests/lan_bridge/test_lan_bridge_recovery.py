@@ -144,7 +144,7 @@ class ConfirmedVsUnknownTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.queue = str(self.root / "queue")
-        self.key, _ = make_key(self.root)
+        self.key, self.key_file = make_key(self.root)
 
     def tearDown(self):
         self.tmp.cleanup()
