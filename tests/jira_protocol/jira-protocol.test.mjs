@@ -1,10 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import test from "node:test";
-import {
-  errorReceipt,
-  serializeReceipt,
-} from "../../scripts/jira-protocol.mjs";
 import { defaultsFromEditHtml } from "../../scripts/jira_protocol/html-form.mjs";
 import {
   JiraAmbiguousOutcome,
@@ -364,7 +359,6 @@ test("assignment confirms an issue absent from top-level board issues", async ()
   assert.equal(result.readback.assignee, "new.user");
 });
 
-
 test("HTML defaults retain checked controls and selected options only", () => {
   const values = defaultsFromEditHtml(`
     <input name="hidden" value="x&amp;y">
@@ -434,58 +428,7 @@ test("transport pins production credentials to Jira and explicit loopback test m
   );
 });
 
-test("CLI has no credential command-line options", () => {
-  const result = spawnSync(
-    process.execPath,
-    [
-      "scripts/jira-protocol.mjs",
-      "detail-view",
-      "--issue",
-      "LEL-42",
-      "--cookie",
-      "secret",
-    ],
-    {
-      cwd: process.cwd(),
-      encoding: "utf8",
-      env: { ...process.env, JIRA_SESSION_COOKIE: "fixture" },
-    }
-  );
-  assert.equal(result.status, 2);
-  assert.match(result.stdout, /unknown option --cookie/);
-  assert.doesNotMatch(result.stdout, /secret/);
-});
-
-test("CLI rejects create-only field options before requiring a session", () => {
-  const result = spawnSync(
-    process.execPath,
-    [
-      "scripts/jira-protocol.mjs",
-      "detail-view",
-      "--issue",
-      "LEL-42",
-      "--field",
-      "summary=x",
-    ],
-    { cwd: process.cwd(), encoding: "utf8", env: { ...process.env } }
-  );
-  assert.equal(result.status, 2);
-  assert.match(result.stdout, /unknown option --field/);
-  assert.doesNotMatch(result.stdout, /JIRA_SESSION_COOKIE/);
-});
-
-test("CLI does not expose the old misleading get command", () => {
-  const result = spawnSync(
-    process.execPath,
-    ["scripts/jira-protocol.mjs", "get", "--issue", "LEL-42"],
-    { cwd: process.cwd(), encoding: "utf8", env: { ...process.env } }
-  );
-  assert.equal(result.status, 2);
-  assert.match(result.stdout, /unknown command get/);
-  assert.doesNotMatch(result.stdout, /JIRA_SESSION_COOKIE/);
-});
-
-test("CLI output redacts token inputs independent of attribute syntax", () => {
+test("Shared redaction covers token inputs independent of attribute syntax", () => {
   const result = redactSecrets({
     atl_token: "object-secret",
     action: "/secure/AssignIssue.jspa?id=42&atl_token=query-secret",
@@ -512,11 +455,13 @@ test("CLI output redacts token inputs independent of attribute syntax", () => {
     assert.doesNotMatch(redacted, /secret-[a-f]/);
   }
 
-  const serialized = serializeReceipt({
-    detailView: {
-      html: '<input value="cli-boundary-secret" name="formToken">',
-    },
-  });
+  const serialized = JSON.stringify(
+    redactSecrets({
+      detailView: {
+        html: '<input value="cli-boundary-secret" name="formToken">',
+      },
+    })
+  );
   assert.match(serialized, /\[REDACTED\]/);
   assert.doesNotMatch(serialized, /cli-boundary-secret/);
 });

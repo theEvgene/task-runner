@@ -16,8 +16,8 @@ Externally invoked agents start here explicitly; this repo assumes no global aut
 - Verify the target base and create a task worktree -> `docs/fresh-base.md`.
 - Roll out one published revision to Dell and Lenovo and verify both hosts -> `docs/two-host-rollout.md` (separate authorization required for any live run).
 - Send one generic signed command through the LAN queue (outside dedicated flows) -> `docs/lan-bridge.md`.
-- Corporate Jira locally on Lenovo (read, search, comment, plan, confirm, recovery; sole Jira skill) -> `skills/t-jira/SKILL.md` + `docs/t-jira.md` (CLI discovery via `--help --json`; keep `docs/lenovo-hosted-scripts.md` for Dell-to-Lenovo signed-queue `jira-protocol.mjs` and DCO runs).
-- Run Lenovo-hosted Jira/DCO scripts through the signed queue -> `docs/lenovo-hosted-scripts.md` (generic `lan_bridge` submit/fetch/observe; credentials stay in the Lenovo host environment; DCO plan/state stay Lenovo-local; `scripts/jira-protocol.mjs` kept for signed-queue/backward compatibility with two-phase confirm flow).
+- Corporate Jira locally on Lenovo (read, search, comment, plan, confirm, recovery; sole Jira skill) -> `skills/t-jira/SKILL.md` + `docs/t-jira.md` (CLI discovery via `--help --json`; see `docs/lenovo-hosted-scripts.md` for Dell-to-Lenovo signed-queue runs).
+- Run Lenovo-hosted Jira/DCO scripts through the signed queue -> `docs/lenovo-hosted-scripts.md` (generic `lan_bridge` submit/fetch/observe; credentials stay in the Lenovo host environment; DCO plan/state stay Lenovo-local; Jira uses `t-jira` on Lenovo).
 - Mute or read the default Windows playback mute state on Lenovo through the signed queue -> `docs/lenovo-audio.md`.
 - Diagnose a stuck/failed signed LAN queue job (same JOBID every 30 s for 10 min; timeout is unknown, never a resubmit) -> `docs/lan-queue-diagnosis.md`.
 - Admit an explicit managed-write footprint or a shared `capacity:<name>` quota (reservation referee, queue-local quota file, release proof) -> `docs/queue-reservations.md`.

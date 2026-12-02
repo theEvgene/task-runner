@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  errorReceipt,
-  serializeReceipt,
-} from "../../scripts/jira-protocol.mjs";
-import {
   JiraAmbiguousOutcome,
   JiraProtocolError,
 } from "../../scripts/jira_protocol/protocol.mjs";
@@ -253,10 +249,9 @@ test("Epic creation distinguishes form and submission denials without retry", as
     await assert.rejects(
       createEpic(transport, { ...input, confirm: preview.confirmation }),
       (error) => {
-        const receipt = JSON.parse(serializeReceipt(errorReceipt(error)));
-        assert.equal(receipt.state, "Failed");
-        assert.equal(receipt.httpStatus, 403);
-        assert.equal(receipt.stage, stage);
+        assert.ok(error instanceof JiraProtocolError);
+        assert.equal(error.status, 403);
+        assert.equal(error.stage, stage);
         return true;
       }
     );
@@ -282,10 +277,9 @@ test("ambiguous submission failures retain the safe stage", async () => {
   await assert.rejects(
     createEpic(transport, { ...input, confirm: preview.confirmation }),
     (error) => {
-      const receipt = errorReceipt(error);
-      assert.equal(receipt.state, "UnknownOutcome");
-      assert.equal(receipt.stage, "create_submission");
-      assert.equal(receipt.issueKey, undefined);
+      assert.ok(error instanceof JiraAmbiguousOutcome);
+      assert.equal(error.stage, "create_submission");
+      assert.equal(error.issueKey, undefined);
       return true;
     }
   );
@@ -524,9 +518,8 @@ test("Epic creation refuses Completed when board membership is not proven", asyn
     createEpic(transport, { ...input, confirm: preview.confirmation }),
     (error) => {
       assert.ok(error instanceof JiraAmbiguousOutcome);
-      const receipt = errorReceipt(error);
-      assert.equal(receipt.issueKey, "LEL-43");
-      assert.deepEqual(receipt.verification, {
+      assert.equal(error.issueKey, "LEL-43");
+      assert.deepEqual(error.verification, {
         isExpectedProject: true,
         isEpic: true,
         isOnBoard: false,
@@ -558,8 +551,8 @@ test("Epic creation is unknown when a requested field did not persist", async ()
     createEpic(transport, { ...input, confirm: preview.confirmation }),
     (error) => {
       assert.ok(error instanceof JiraAmbiguousOutcome);
-      assert.equal(errorReceipt(error).issueKey, "LEL-43");
-      assert.equal(errorReceipt(error).verification.fieldsPersisted, false);
+      assert.equal(error.issueKey, "LEL-43");
+      assert.equal(error.verification.fieldsPersisted, false);
       return true;
     }
   );
@@ -581,7 +574,10 @@ test("Epic readback errors retain the key without exposing the cause", async () 
   await assert.rejects(
     createEpic(transport, { ...input, confirm: preview.confirmation }),
     (error) => {
-      const receipt = serializeReceipt(errorReceipt(error));
+      const receipt = JSON.stringify({
+        issueKey: error.issueKey,
+        message: error.message,
+      });
       assert.equal(JSON.parse(receipt).issueKey, "LEL-43");
       assert.doesNotMatch(receipt, /sensitive fixture/);
       return true;

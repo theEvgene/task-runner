@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
 import test from "node:test";
-import { serializeReceipt } from "../../scripts/jira-protocol.mjs";
-import {
-  JiraProtocolError,
-} from "../../scripts/jira_protocol/protocol.mjs";
+import { redactSecrets } from "../../scripts/jira_protocol/protocol.mjs";
+import { JiraProtocolError } from "../../scripts/jira_protocol/protocol.mjs";
 import { assertHandoffClean } from "../../scripts/jira_protocol/handoff.mjs";
 import {
   BATCH_MAX_ITEMS,
@@ -15,9 +10,6 @@ import {
   parseBatchFile,
   planSubtaskBatch,
 } from "../../scripts/jira_protocol/batch.mjs";
-
-const here = dirname(fileURLToPath(import.meta.url));
-const cli = join(here, "..", "..", "scripts", "jira-protocol.mjs");
 
 function createmeta(extraFields = {}) {
   return {
@@ -47,7 +39,12 @@ function createmeta(extraFields = {}) {
 }
 
 class BatchFake {
-  constructor({ children = [], metaFields = {}, deny = null, deadReads = [] } = {}) {
+  constructor({
+    children = [],
+    metaFields = {},
+    deny = null,
+    deadReads = [],
+  } = {}) {
     this.children = children.map((entry) => ({ ...entry }));
     this.metaFields = metaFields;
     this.deny = deny;
@@ -81,7 +78,9 @@ class BatchFake {
           },
         },
       };
-    const createdMatch = /^\/rest\/api\/2\/issue\/(LEL-\d+)$/.exec(request.path ?? "");
+    const createdMatch = /^\/rest\/api\/2\/issue\/(LEL-\d+)$/.exec(
+      request.path ?? ""
+    );
     if (createdMatch) {
       const key = createdMatch[1];
       if (this.deadReads.has(key))
@@ -104,18 +103,26 @@ class BatchFake {
         },
       };
     }
-    throw new Error(`unexpected request ${request.method ?? "GET"} ${request.path}`);
+    throw new Error(
+      `unexpected request ${request.method ?? "GET"} ${request.path}`
+    );
   }
 }
 
 function items(summaries) {
-  return summaries.map((summary) => ({ summary, normalized: normalizeSummary(summary) }));
+  return summaries.map((summary) => ({
+    summary,
+    normalized: normalizeSummary(summary),
+  }));
 }
 
 test("batch file parsing keeps multiline UTF-8 and rejects bad shapes", () => {
   const parsed = parseBatchFile(
     JSON.stringify([
-      { summary: "  Заголовок «проверка»  ", description: "Строка 1\nСтрока 2\nКонец." },
+      {
+        summary: "  Заголовок «проверка»  ",
+        description: "Строка 1\nСтрока 2\nКонец.",
+      },
       { summary: "Second", fields: { customfield_1: "x" } },
     ])
   );
@@ -131,7 +138,9 @@ test("batch file parsing keeps multiline UTF-8 and rejects bad shapes", () => {
     JSON.stringify([{ description: "no summary" }]),
     JSON.stringify([{ summary: "x", fields: ["not-object"] }]),
     JSON.stringify(
-      Array.from({ length: BATCH_MAX_ITEMS + 1 }, (_, index) => ({ summary: `s${index}` }))
+      Array.from({ length: BATCH_MAX_ITEMS + 1 }, (_, index) => ({
+        summary: `s${index}`,
+      }))
     ),
   ])
     assert.throws(() => parseBatchFile(bad), JiraProtocolError);
@@ -185,9 +194,12 @@ test("confirmed batch creates only new entries with parent linkage", async () =>
   assert.equal(byIndex.get(1).state, "AlreadyExists");
   assert.equal(byIndex.get(1).key, "LEL-7");
   assert.equal(byIndex.get(2).state, "Created");
-  assert.match(byIndex.get(2).link, /^https:\/\/jira3\.tcsbank\.ru\/browse\/LEL-/);
+  assert.match(
+    byIndex.get(2).link,
+    /^https:\/\/jira3\.tcsbank\.ru\/browse\/LEL-/
+  );
   assert.equal(assertHandoffClean(done.handoff), true);
-  assert.doesNotMatch(serializeReceipt(done), /cookie/i);
+  assert.doesNotMatch(JSON.stringify(redactSecrets(done)), /cookie/i);
 });
 
 test("repeat run after success creates nothing", async () => {
@@ -334,10 +346,9 @@ test("missing live required fields return MissingRequiredFields without writes",
     { id: "summary", label: "Summary" },
     { id: "customfield_10481", label: "Team" },
   ]);
-  assert.deepEqual(
-    result.items[0].missingFields,
-    [{ id: "customfield_10481", label: "Team" }]
-  );
+  assert.deepEqual(result.items[0].missingFields, [
+    { id: "customfield_10481", label: "Team" },
+  ]);
   assert.equal(transport.posts.length, 0);
 });
 
@@ -372,8 +383,14 @@ test("unverifiable existing children fail the batch closed", async () => {
 
 test("parent outside LEL or a subtask is rejected before any write", async () => {
   for (const fields of [
-    { project: { id: "99999", key: "OTHER" }, issuetype: { id: "10100", name: "Task" } },
-    { project: { id: "10848", key: "LEL" }, issuetype: { id: "10101", name: "Sub-task" } },
+    {
+      project: { id: "99999", key: "OTHER" },
+      issuetype: { id: "10100", name: "Task" },
+    },
+    {
+      project: { id: "10848", key: "LEL" },
+      issuetype: { id: "10101", name: "Sub-task" },
+    },
   ]) {
     const transport = new BatchFake({ children: [] });
     const original = transport.request.bind(transport);
@@ -391,26 +408,6 @@ test("parent outside LEL or a subtask is rejected before any write", async () =>
     );
     assert.equal(transport.posts.length, 0);
   }
-});
-
-test("CLI rejects a missing batch file without a session", () => {
-  const result = spawnSync(
-    process.execPath,
-    [cli, "create-subtasks", "--parent", "LEL-1"],
-    { encoding: "utf8" }
-  );
-  assert.equal(result.status, 2);
-  assert.match(`${result.stdout}${result.stderr}`, /--file is required/);
-});
-
-test("CLI rejects an unreadable batch file", () => {
-  const result = spawnSync(
-    process.execPath,
-    [cli, "create-subtasks", "--parent", "LEL-1", "--file", "no-such-batch.json"],
-    { encoding: "utf8" }
-  );
-  assert.equal(result.status, 2);
-  assert.match(`${result.stdout}${result.stderr}`, /--file is unreadable/);
 });
 
 test("unknown item outcomes keep no secret and no retry marker", async () => {

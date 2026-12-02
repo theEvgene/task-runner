@@ -82,24 +82,16 @@ test("bridge doc is the single generic route and stays username-free", async () 
     "docs/lan-bridge.md",
     "JIRA_SESSION_COOKIE",
     "DCO_TEST_ACCESS_TOKEN",
-    "--comment-file",
+    "t-jira.mjs read-fields",
+    "t-jira.mjs create-subtask --op-id",
+    "t-jira.mjs confirm --op-id",
     "--description-file",
-    "--confirm",
     "same-id",
-    "never",
+    "original JOBID",
+    "original operation ID",
   ])
-    assert.match(doc, new RegExp(needle.replace(/[./-]/g, "\\$&")));
+    assert.ok(doc.includes(needle), needle);
   assert.doesNotMatch(doc, /C:\\Users\\/);
-  assert.doesNotMatch(doc, /jira-task\.py read/);
-  for (const needle of [
-    "has no `Duplicate` state",
-    "possibly-unknown",
-    "single unverified observation",
-    "never infer the exact CLI code survived",
-    "unparsable",
-    "never a mutation retry",
-  ])
-    assert.match(doc, new RegExp(needle.replace(/[./-]/g, "\\$&")));
   const bridge = await readFile(join(root, "docs", "lan-bridge.md"), "utf8");
   assert.match(bridge, /error.*stdout receipt/s);
   const ops = await readFile(

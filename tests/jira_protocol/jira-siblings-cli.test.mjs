@@ -7,7 +7,7 @@ function runSiblings(origin, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      ["scripts/jira-protocol.mjs", "siblings", ...args],
+      ["scripts/t-jira.mjs", "siblings", ...args],
       {
         cwd: process.cwd(),
         env: {

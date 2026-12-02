@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { serializeReceipt } from "../../scripts/jira-protocol.mjs";
+import { redactSecrets } from "../../scripts/jira_protocol/protocol.mjs";
 import { JiraProtocolError } from "../../scripts/jira_protocol/protocol.mjs";
 import { assertHandoffClean } from "../../scripts/jira_protocol/handoff.mjs";
 import {
@@ -131,7 +131,7 @@ test("direct route plans one step and completes with readback", async () => {
   assert.equal(done.steps.length, 1);
   assert.equal(done.steps[0].toStatus, "10217");
   assert.equal(assertHandoffClean(done.handoff), true);
-  assert.doesNotMatch(serializeReceipt(done), /cookie/i);
+  assert.doesNotMatch(JSON.stringify(redactSecrets(done)), /cookie/i);
 });
 
 test("multi-step route resolves each step live and verifies every hop", async () => {
