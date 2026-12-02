@@ -10,6 +10,7 @@ from typing import Any
 from . import SCHEMA_VERSION
 from .chunks import _json_size, read_chunk as _read_chunk, write_chunks
 from .diff_parser import build_inline_positions, summarize_diff_item
+from .discussion_selection import fetch_discussions
 from .gitlab_client import GitLabClient
 from .models import (
     EXIT_BLOCKED,
@@ -198,19 +199,7 @@ def read_discussions(
     ident = parse_mr_url(mr_url)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
     path = f"/projects/{proj}/merge_requests/{iid}/discussions"
-    if discussion_id:
-        raw = client.get(host, f"{path}/{discussion_id}")
-        raw_discussions = [raw] if isinstance(raw, dict) else []
-        completeness = {"comprehensive": isinstance(raw, dict), "truncated": False,
-                        "server_limits_hit": False, "reasons": [] if isinstance(raw, dict) else ["malformed_discussion"]}
-    else:
-        paged = client.paginate(host, path)
-        raw_discussions = paged["items"]
-        completeness = paged["completeness"]
-    if note_id is not None:
-        raw_discussions = [d for d in raw_discussions if any(
-            isinstance(n, dict) and isinstance(n.get("id"), int) and not isinstance(n.get("id"), bool)
-            and n["id"] > 0 and n["id"] == note_id for n in (d.get("notes") or []))]
+    raw_discussions, completeness = fetch_discussions(client, host, path, discussion_id, note_id)
 
     formatted: list[dict[str, Any]] = []
     unresolved_count = 0

@@ -20,6 +20,12 @@ class TargetedDiscussions(unittest.TestCase):
             args = ['discussions', '--url', url + '#note_101', '--op-id', 'exact'] + common
             code, first = _run_cli(args, GitLabClient(runner=fake))
             self.assertEqual(code, 0)
+            self.assertEqual(first['discussions'][0]['id'], 'disc-bot-1')
+            self.assertEqual(first['discussions'][0]['latest_note']['id'], 102)
+            self.assertEqual(first['discussions'][0]['note_url'], url + '#note_102')
+            code, explicit = _run_cli(['discussions', '--url', url, '--note-id', '101', '--op-id', 'explicit'] + common, GitLabClient(runner=fake))
+            self.assertEqual(code, 0)
+            self.assertEqual(explicit['discussions'], first['discussions'])
             count = len(fake.calls)
             self.assertEqual(_run_cli(args, GitLabClient(runner=fake))[0], 0)
             self.assertEqual(_run_cli(['resume', '--op-id', 'exact'] + common, GitLabClient(runner=fake))[0], 0)
@@ -50,3 +56,5 @@ class TargetedDiscussions(unittest.TestCase):
         self.assertEqual(len(selected["discussions"]), 1)
         self.assertEqual(selected["discussions"][0]["latest_note"]["id"], 102)
         self.assertEqual(selected["discussions"][0]["note_url"], url + "#note_102")
+        thread['id'] = 'wrong'
+        self.assertEqual(read_discussions(client, mr_url=url, discussion_id='abc')[1], 6)
