@@ -9,6 +9,7 @@ IDENTITY = re.compile(r'\[(.+?)\]\s*(?:›|â€º)\s*(.+)$')
 RESULT_RETRY = re.compile(r'\s+\(retry #(\d+)\)$', re.I)
 DETAIL_RETRY = re.compile(r'\s*Retry #(\d+)(?:\s+[-─━]+)?\s*', re.I)
 RESULT = re.compile(r'^\s*(ok|x|[-✓✘✔×])\s*\d+\s+')
+RESULT_DURATION = re.compile(r'\s*\([\d.]+(?:ms|s|m|h)\)\s*$', re.I)
 HEADING = re.compile(r'^\s*\d+\)\s+')
 UNNAMED = re.compile(r'([^\r\n]+?:\d+(?::\d+)?\s+(?:›|â€º)\s+.+)$')
 
@@ -24,23 +25,28 @@ def _complete_history(test: dict) -> bool:
             and all(retry < len(attempts) for retry in test["retries_seen"]))
 
 
-def _named_footer_tests(lines: list[str]) -> tuple[set[str], bool]:
+def _named_footer_tests(lines: list[str]) -> tuple[dict[str, str], bool]:
     """Footer entries preserve literal titles without reporter retry decorations."""
-    titles = set()
+    titles = {}
+    result_rows = set()
     listing = False
     expected = {}
     for line in lines:
+        result = RESULT.match(line)
+        if result:
+            result_rows.add(RESULT_DURATION.sub('', line[result.end():]).strip())
         total = TOTAL.match(line)
         if total:
             category = total.group(2)
             expected[category] = int(total.group(1))
             listing = category in ("failed", "flaky", "interrupted")
         elif listing and line.startswith("    ") and (IDENTITY.fullmatch(line.strip()) or UNNAMED.fullmatch(line.strip())):
-            titles.add(line.strip())
+            entry = line.strip()
+            titles[entry] = entry if entry in result_rows else re.sub(r'\s+─+$', '', entry)
         else:
             listing = False
     named_count = sum(expected.get(category, 0) for category in ("failed", "flaky", "interrupted"))
-    return titles, bool(expected) and len(titles) == named_count
+    return titles, bool(expected) and len(set(titles.values())) == named_count
 
 
 def parse_attempt_summary(trace: str) -> dict:
@@ -50,7 +56,8 @@ def parse_attempt_summary(trace: str) -> dict:
     current = None
     group = None
     lines = trace.splitlines()
-    footer_tests, names_complete = _named_footer_tests(lines)
+    footer_rows, names_complete = _named_footer_tests(lines)
+    footer_tests = set(footer_rows.values())
     for line in lines:
         match = TOTAL.match(line)
         if match:
@@ -64,10 +71,12 @@ def parse_attempt_summary(trace: str) -> dict:
         is_result = RESULT.match(line)
         row = is_result or heading
         content = line[row.end():] if row else line.strip()
-        if heading:
+        if not row and group in ("failed", "flaky", "interrupted"):
+            content = footer_rows.get(content, content)
+        if heading and content not in footer_tests:
             content = re.sub(r'\s+[─-]{2,}\s*$', '', content)
         if is_result:
-            content = re.sub(r'\s*\([\d.]+(?:ms|s|m|h)\)\s*$', '', content, flags=re.I)
+            content = RESULT_DURATION.sub('', content)
         identity = None
         if row or (group in ("failed", "flaky", "interrupted") and content in footer_tests):
             identity = IDENTITY.fullmatch(content) or UNNAMED.fullmatch(content)

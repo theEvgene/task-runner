@@ -20,7 +20,7 @@ class AttemptSummaryTests(unittest.TestCase):
         self.assertEqual(interrupted["tests"][1]["outcome"], "interrupted")
         repeated = parse_attempt_summary(f"  ✓ 1 {test} (8ms)\n  2 passed\n  1 passed")
         self.assertEqual(repeated["evidence"], "incomplete")
-        for suffix in (" (2s)", " --", " (retry #1)"):
+        for suffix in (" (2s)", " --", " ───", " (retry #1)"):
             title = test + suffix
             retry = parse_attempt_summary(f"  ✘ 1 {title} (8ms)\n  ✓ 2 {title} (retry #1) (9ms)\n  1 flaky\n    {title}")
             self.assertEqual(retry["evidence"], "observed")
@@ -73,6 +73,15 @@ class AttemptSummaryTests(unittest.TestCase):
         self.assertEqual(parse_attempt_summary(f"  1 failed\n    {alpha}")['evidence'], 'incomplete')
 
     def test_independent_reporter_fixtures(self):
+        flaky = "[desktop] › a.spec.js:1:1 › retry succeeds"
+        failed = "[desktop] › a.spec.js:2:1 › both fail"
+        trace = (f"  ✓ 1 [desktop] › a.spec.js:3:1 › passes (5ms)\n"
+                 f"  ✘ 2 {flaky} (5ms)\n  ✓ 3 {flaky} (retry #1) (5ms)\n"
+                 f"  ✘ 4 {failed} (5ms)\n  ✘ 5 {failed} (retry #1) (5ms)\n"
+                 f"  1 failed\n    {failed} ─────\n  1 flaky\n    {flaky} ───\n  1 passed (1s)")
+        summary = parse_attempt_summary(trace)
+        self.assertEqual(summary["evidence"], "observed")
+        self.assertEqual([t["outcome"] for t in summary["tests"]], ["passed", "passed_on_retry", "all_failed"])
         title = "sample.spec.js:2:43 › checkout [guest] › accepts order"
         for mark in ("ok", "✓"):
             result = parse_attempt_summary(f"  {mark} 1 [desktop] › {title} (5ms)\n  1 passed (1.0s)")
