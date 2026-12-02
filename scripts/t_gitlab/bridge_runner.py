@@ -147,6 +147,15 @@ def execute_via_bridge(
                 )
 
         if fetch_job_id is None:
+            if command == "pipeline-verify" and not params.get("plan"):
+                sleep_budget = (params.get("max_polls", 1) - 1) * params.get("interval_seconds", 5)
+                if sleep_budget + 30 > cfg["job_timeout"]:
+                    raise TGitlabError(
+                        "bridge_poll_budget_exceeded",
+                        "Polling sleeps plus 30 seconds for reads and receipt exceed the worker timeout",
+                        exit_code=EXIT_INVALID,
+                        hint="Reduce polling or increase --job-timeout",
+                    )
             reserved_job_id = reserved_job_id or bridge.generate_job_id()
             staged_paths: list[Path] = []
             argv, receipt_script = build_lenovo_argv(
