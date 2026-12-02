@@ -65,6 +65,9 @@ def execute_resume(
                 hint="Run --reconcile-file/--reconcile-b64 on Lenovo with --mode lenovo-local",
             )
         local_rec = store.get_operation(op_id) or {}
+        if (remote_snap.get("op_id") not in (None, op_id) or
+            (local_rec and not operation_matches_request(local_rec, str(remote_snap.get("command") or ""), remote_snap.get("params") or {}))):
+            raise TGitlabError("reply_identity_unconfirmed", "Staged snapshot identifies a different operation or request", exit_code=EXIT_INVALID)
         merged_pre = {**(remote_snap.get("pre_write") or {}), **(local_rec.get("pre_write") or {})}
         merged = {**remote_snap, "op_id": op_id, "pre_write": merged_pre}
         result_payload, exit_code = reconcile_mutation_readback(active_client, merged)
