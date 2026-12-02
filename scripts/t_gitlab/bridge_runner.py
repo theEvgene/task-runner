@@ -149,7 +149,7 @@ def execute_via_bridge(
         if fetch_job_id is None:
             if command == "pipeline-verify" and not params.get("plan"):
                 sleep_budget = (params.get("max_polls", 1) - 1) * params.get("interval_seconds", 5)
-                if sleep_budget + 30 > cfg["job_timeout"]:
+                if sleep_budget > 0 and sleep_budget + 30 > cfg["job_timeout"]:
                     raise TGitlabError(
                         "bridge_poll_budget_exceeded",
                         "Polling sleeps plus 30 seconds for reads and receipt exceed the worker timeout",
