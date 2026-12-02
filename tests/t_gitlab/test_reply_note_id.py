@@ -14,11 +14,39 @@ from t_gitlab.core_write import reply_discussion  # noqa: E402
 from t_gitlab.models import EXIT_UNKNOWN_MUTATION, TGitlabError  # noqa: E402
 from t_gitlab.state import StateStore  # noqa: E402
 from test_slice_discussions_reply import FakeGitLabAPI, _run_cli
-from t_gitlab.bridge_runner import fetch_pending_reconcile_job
+from t_gitlab.bridge_runner import fetch_and_reconcile_job, fetch_pending_reconcile_job
 
 
 class ReplyNoteIdTests(unittest.TestCase):
     MR_URL = "https://gitlab.corp.internal/platform/task-runner/-/merge_requests/88"
+
+    def test_plan_and_write_receipts_are_bound_to_the_requested_operation(self) -> None:
+        for pending in (False, True):
+            for requested_plan, received_plan, iid, expected in (
+                (False, True, 88, EXIT_UNKNOWN_MUTATION), (False, True, 89, EXIT_UNKNOWN_MUTATION),
+                (True, True, 88, 0), (True, True, 89, EXIT_UNKNOWN_MUTATION),
+                (True, False, 88, EXIT_UNKNOWN_MUTATION),
+            ):
+                with self.subTest(pending=pending, request=requested_plan, plan=received_plan, iid=iid), tempfile.TemporaryDirectory() as tmp:
+                    store = StateStore(tmp)
+                    job, op = "b" * 32, "reply-test"
+                    record = store.upsert_operation(op, {
+                        "command": "reply", "op_id": op, "status": "unknown",
+                        "params": {"url": self.MR_URL, "plan": requested_plan},
+                    })
+                    receipt = {"schema": "t-gitlab/1", "command": "reply", "ok": True,
+                               "mr_url": self.MR_URL.replace("/88", f"/{iid}")}
+                    receipt.update({"planned": True} if received_plan else {"verified": True, "note_id": 777})
+                    payload = {"status": "completed", "exit_code": 0, "stdout": json.dumps(receipt)}
+                    args = {"cfg": {"queue_dir": tmp, "wait": 1, "poll": 1}, "store": store, "key": b"test"}
+                    with mock.patch("t_gitlab.bridge_runner.bridge.fetch_result", return_value=payload):
+                        if pending:
+                            result, code = fetch_pending_reconcile_job(rec_job_id=job, op_record=record, **args)
+                        else:
+                            result, code = fetch_and_reconcile_job(job_id=job, op_id=op, **args)
+                    self.assertEqual(code, expected)
+                    self.assertNotIn("note_url", result)
+                    self.assertEqual(store.get_operation(op)["status"], "unknown" if expected else "completed")
 
     def test_pending_reply_receipt_must_match_saved_mr(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

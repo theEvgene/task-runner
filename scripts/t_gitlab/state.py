@@ -29,11 +29,10 @@ STATE_FILE_NAME = "t-gitlab-state.json"
 def completed_result(record: dict[str, Any]) -> dict[str, Any]:
     """Present verified replies saved by older CLI versions in the current format."""
     result = dict(record["result"])
-    if record.get("command") == "reply" and result.get("verified") is True:
-        note_id = result.get("note_id")
+    if record.get("command") == "reply":
         params = record.get("params") or {}
         urls = [url for url in (params.get("url"), result.get("mr_url")) if url is not None]
-        if not valid_note_id(note_id) or not urls or not all(isinstance(url, str) for url in urls):
+        if not urls or not all(isinstance(url, str) for url in urls):
             raise TGitlabError("reply_identity_unconfirmed", "Saved reply lacks a valid note identity", exit_code=EXIT_UNKNOWN_MUTATION)
         try:
             identities = {parse_mr_url(url)["url"] for url in urls}
@@ -45,6 +44,15 @@ def completed_result(record: dict[str, Any]) -> dict[str, Any]:
             ("command", "reply"), ("discussion_id", params.get("discussion_id")),
         ) if expected is not None):
             raise TGitlabError("reply_identity_unconfirmed", "Reply receipt identifies a different operation or discussion", exit_code=EXIT_UNKNOWN_MUTATION)
+        if result.get("ok") is not True:
+            raise TGitlabError("reply_identity_unconfirmed", "Reply receipt does not confirm success", exit_code=EXIT_UNKNOWN_MUTATION)
+        if params.get("plan") is True:
+            if result.get("planned") is True and not result.get("verified") and "note_id" not in result and "note_url" not in result:
+                return result
+            raise TGitlabError("reply_identity_unconfirmed", "Expected a reply plan receipt", exit_code=EXIT_UNKNOWN_MUTATION)
+        note_id = result.get("note_id")
+        if result.get("planned", False) is not False or result.get("verified") is not True or not valid_note_id(note_id):
+            raise TGitlabError("reply_identity_unconfirmed", "Expected a verified reply write receipt with a valid note ID", exit_code=EXIT_UNKNOWN_MUTATION)
         canonical = identities.pop()
         result["note_url"] = f"{canonical}#note_{note_id}"
     return result
