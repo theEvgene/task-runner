@@ -152,7 +152,9 @@ def execute_resume(
             try:
                 result_payload, exit_code = fetch_and_reconcile_job(job_id=job_id_logged, op_id=op_id, cfg=cfg, store=store)
                 result_payload["resumed"] = True
-                if exit_code == EXIT_UNKNOWN_MUTATION and rec.get("command") in MUTATING_COMMANDS:
+                error = result_payload.get("error")
+                refused_identity = isinstance(error, dict) and error.get("code") == "reply_identity_unconfirmed"
+                if exit_code == EXIT_UNKNOWN_MUTATION and rec.get("command") in MUTATING_COMMANDS and not refused_identity:
                     result_payload, exit_code = _reconcile_after_bridge(original_could_run=False)
             except TGitlabError as fetch_err:
                 lan_status = (fetch_err.details or {}).get("lan_job_status") or {}

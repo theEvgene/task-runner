@@ -86,6 +86,8 @@ def reply_discussion(
         raise TGitlabError("reply_unconfirmed", "GitLab POST reply returned no valid note ID", exit_code=EXIT_UNKNOWN_MUTATION)
 
     verified_disc = client.get(host, disc_path)
+    if not isinstance(verified_disc, dict) or verified_disc.get("id") != clean_disc:
+        raise TGitlabError("readback_verification_failed", "Reply readback did not identify the requested discussion", exit_code=EXIT_UNKNOWN_MUTATION)
     verified_notes = [n for n in ((verified_disc or {}).get("notes") or []) if isinstance(n, dict)]
     matched = next((n for n in verified_notes if valid_note_id(n.get("id")) and n["id"] == created_id), None)
     if matched is None:

@@ -162,7 +162,7 @@ class ReplyNoteIdTests(unittest.TestCase):
         actor = {"username": "agent-bot"}
         for id_fields in ({}, {"id": []}, {"id": True}):
             with self.subTest(id_fields=id_fields):
-                client.get.side_effect = [actor, {"notes": [{**id_fields, "author": actor, "body": "done"}]}]
+                client.get.side_effect = [actor, {"id": "discussion", "notes": [{**id_fields, "author": actor, "body": "done"}]}]
                 result, code = reconcile_mutation_readback(client, {
                     "command": "reply", "op_id": "interrupted",
                     "params": {"url": self.MR_URL, "discussion_id": "discussion", "body": "done"},
@@ -179,7 +179,7 @@ class ReplyNoteIdTests(unittest.TestCase):
                 client = mock.Mock(spec=GitLabClient)
                 client.post.return_value = {"id": posted}
                 client.get.side_effect = [actor, {"id": "discussion"}, {
-                    "notes": [{"id": observed, "author": actor, "body": "done"}],
+                    "id": "discussion", "notes": [{"id": observed, "author": actor, "body": "done"}],
                 }]
                 with self.assertRaises(TGitlabError) as raised:
                     reply_discussion(client, mr_url=self.MR_URL, discussion_id="discussion", body="done")

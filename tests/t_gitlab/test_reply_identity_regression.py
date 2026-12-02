@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from test_slice_discussions_reply import FakeGitLabAPI, _run_cli
 from t_gitlab.bridge_runner import fetch_and_reconcile_job, fetch_pending_reconcile_job
+from t_gitlab.core_reconcile import reconcile_mutation_readback
 from t_gitlab.gitlab_client import GitLabClient
 from t_gitlab.state import StateStore
 
@@ -13,6 +14,16 @@ URL = "https://gitlab.corp.internal/platform/task-runner/-/merge_requests/88"
 
 
 class ReplyIdentityRegressionTests(unittest.TestCase):
+    def test_foreign_discussion_cannot_verify_a_matching_reply(self):
+        actor = {"username": "agent-bot"}
+        note = {"id": 998, "author": actor, "body": "done"}
+        record = {"command": "reply", "op_id": "op-one", "params": {"url": URL, "discussion_id": "thread", "body": "done"},
+                  "pre_write": {"actor": actor["username"], "existing_note_ids": []}}
+        with patch.object(GitLabClient, "get", side_effect=[actor, {"id": "other", "notes": [note]}]):
+            result, code = reconcile_mutation_readback(GitLabClient(), record)
+        self.assertEqual(code, 5)
+        self.assertNotIn("note_url", result)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

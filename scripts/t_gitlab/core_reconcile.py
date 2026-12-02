@@ -55,6 +55,8 @@ def reconcile_mutation_readback(
         if "existing_note_ids" not in pre_write or not isinstance(pre_write.get("existing_note_ids"), list) or pre_write.get("baseline_complete") is False:
             return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_baseline_incomplete", "Pre-write reply note baseline missing or incomplete")
         disc = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{disc_id}")
+        if not isinstance(disc, dict) or disc.get("id") != disc_id or not isinstance(disc.get("notes"), list):
+            return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_discussion_unconfirmed", "Readback did not identify the requested discussion and its notes")
         if not all(valid_note_id(value) for value in pre_write["existing_note_ids"]):
             return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_baseline_incomplete", "Pre-write reply note baseline contains invalid IDs")
         existing_ids = set(pre_write["existing_note_ids"])
