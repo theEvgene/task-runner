@@ -355,3 +355,33 @@ def read_chunk(handle: str, chunk: int, *, chunk_dir: str | Path | None = None) 
         "data": payload.get("data"),
         "metadata": manifest.get("metadata") or {},
     }
+
+
+def bound_log_tail(lines: list[str], *, max_lines: int = 40, max_bytes: int = DEFAULT_CHUNK_BYTES) -> tuple[str, bool]:
+    tail = lines[-max_lines:]
+    truncated = len(tail) < len(lines)
+    if not tail:
+        return "", truncated
+    kept: list[str] = []
+    for line in reversed(tail):
+        candidate = "\n".join([line, *kept])
+        if _encoded_str_len(candidate) <= max_bytes:
+            kept.insert(0, line)
+            continue
+        truncated = True
+        if not kept:
+            marker = "... [truncated] "
+            budget = max(64, max_bytes - len(marker) - 16)
+            lo, hi = 0, len(line)
+            best = ""
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                piece = line[len(line) - mid :] if mid > 0 else ""
+                if _encoded_str_len(marker + piece) <= max_bytes:
+                    best = marker + piece
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            kept.insert(0, best or marker[:budget])
+        break
+    return "\n".join(kept), truncated

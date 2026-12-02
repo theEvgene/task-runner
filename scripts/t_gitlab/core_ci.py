@@ -8,7 +8,7 @@ from typing import Any
 from .attempt_summary import store_attempt_summary, store_job_trace
 from .overview_readiness import parse_approvers, readiness
 from . import SCHEMA_VERSION
-from .chunks import _encoded_str_len, write_chunks
+from .chunks import bound_log_tail, write_chunks
 from .ci_retry import prewrite_snapshot_job_retry, reconcile_job_retry, retry_job
 from .core_read import summarize_discussion_threads
 from .gitlab_client import GitLabClient, encode_project
@@ -28,8 +28,6 @@ from .models import (
     validate_sha,
 )
 
-LOG_TAIL_LINES = 40
-LOG_TAIL_BYTES = 16000
 FAILED_JOB_PREVIEW_LIMIT = 25
 FAILED_ID_PREVIEW_LIMIT = 50
 
@@ -63,36 +61,6 @@ def _merge_completeness(target: dict[str, Any], part: dict[str, Any], prefix: st
         target["server_limits_hit"] = True
     for r in part.get("reasons") or []:
         target["reasons"].append(f"{prefix}:{r}")
-
-
-def _bound_log_tail(lines: list[str], *, max_lines: int = LOG_TAIL_LINES, max_bytes: int = LOG_TAIL_BYTES) -> tuple[str, bool]:
-    tail = lines[-max_lines:]
-    truncated = len(tail) < len(lines)
-    if not tail:
-        return "", truncated
-    kept: list[str] = []
-    for line in reversed(tail):
-        candidate = "\n".join([line, *kept])
-        if _encoded_str_len(candidate) <= max_bytes:
-            kept.insert(0, line)
-            continue
-        truncated = True
-        if not kept:
-            marker = "... [truncated] "
-            budget = max(64, max_bytes - len(marker) - 16)
-            lo, hi = 0, len(line)
-            best = ""
-            while lo <= hi:
-                mid = (lo + hi) // 2
-                piece = line[len(line) - mid :] if mid > 0 else ""
-                if _encoded_str_len(marker + piece) <= max_bytes:
-                    best = marker + piece
-                    lo = mid + 1
-                else:
-                    hi = mid - 1
-            kept.insert(0, best or marker[:budget])
-        break
-    return "\n".join(kept), truncated
 
 
 def read_overview(
@@ -398,6 +366,8 @@ def read_job_log(
     job = client.get(resolved_host, f"/projects/{proj_enc}/jobs/{clean_jid}")
     if not isinstance(job, dict) or not job.get("id"):
         raise TGitlabError("job_not_found", f"Job {clean_jid} not found", exit_code=EXIT_BLOCKED)
+    if type(job["id"]) is not int or job["id"] != clean_jid:
+        raise TGitlabError("job_id_mismatch", f"GitLab did not return job {clean_jid}", exit_code=EXIT_BLOCKED)
     observed_sha = str(((job.get("commit") or {}).get("id")) or "").lower()
     if pinned_sha:
         next_c = [{"kind": "overview", "command": f"t-gitlab overview --url {canonical_mr}", "reason": "Inspect current head SHA pipeline", "args": {"url": canonical_mr}}] if canonical_mr else []
@@ -421,7 +391,7 @@ def read_job_log(
     raw_trace = client.get_text(resolved_host, f"/projects/{proj_enc}/jobs/{clean_jid}/trace")
     cleaned = redact_secrets(strip_ansi(raw_trace))
     lines = cleaned.splitlines()
-    tail_preview, tail_truncated = _bound_log_tail(lines)
+    tail_preview, tail_truncated = bound_log_tail(lines)
 
     chunk_key = handle_prefix or str(clean_jid)
     chunks_info = store_job_trace(cleaned, chunk_dir, chunk_key, clean_jid, observed_sha, job.get("name"))

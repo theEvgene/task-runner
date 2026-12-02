@@ -7,7 +7,8 @@ from .chunks import write_chunks
 
 TOTAL = re.compile(r'^\s*(\d+) (failed|passed|flaky|skipped|did not run)(?:\s+\([^)]*\))?\s*$')
 IDENTITY = re.compile(r'\[([^]]+)\]\s*(?:›|â€º)\s*(.+?)(?:\s+[─-]{2,}\s*)?$')
-RETRY = re.compile(r'Retry #(\d+)', re.I)
+RESULT_RETRY = re.compile(r'\s+\(retry #(\d+)\)$', re.I)
+DETAIL_RETRY = re.compile(r'\s*Retry #(\d+)(?:\s+[-─━]+)?\s*', re.I)
 RESULT = re.compile(r'^\s*[✓✘✔×]\s*\d+\s+')
 
 
@@ -22,12 +23,12 @@ def parse_attempt_summary(trace: str) -> dict:
             totals[match.group(2)] = int(match.group(1))
             group, current = match.group(2), None
             continue
-        retry = RETRY.search(line)
         identity = IDENTITY.search(line)
         if identity:
             project, title = identity.groups()
             title = re.sub(r'\s*\([\d.]+(?:ms|s|m|h)\)\s*$', '', title, flags=re.I)
-            title = re.sub(r'\s*\(retry #\d+\)\s*$', '', title, flags=re.I).strip()
+            retry = RESULT_RETRY.search(title) if RESULT.match(line) else None
+            title = (title[:retry.start()] if retry else title).strip()
             if '›' not in title and 'â€º' not in title:
                 current = None
                 continue
@@ -49,6 +50,7 @@ def parse_attempt_summary(trace: str) -> dict:
             else:
                 group = None
             continue
+        retry = DETAIL_RETRY.fullmatch(line)
         if retry and current is not None:
             number = int(retry.group(1))
             if number not in tests[current]['retries_seen']:
