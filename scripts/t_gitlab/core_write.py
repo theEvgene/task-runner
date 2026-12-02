@@ -146,6 +146,7 @@ def reply_discussion(
         "mr_url": canonical,
         "discussion_id": clean_disc,
         "note_id": created_id,
+        "note_url": f"{canonical}#note_{created_id}",
         "author": actor,
         "next_actions": build_next_actions([
             {"kind": "resolve", "command": f"t-gitlab resolve --url {canonical} --discussion-id {clean_disc} --resolved", "reason": "Mark discussion resolved", "args": {"url": canonical, "discussion_id": clean_disc, "resolved": True}},

@@ -85,6 +85,7 @@ def reconcile_mutation_readback(
                 "mr_url": canonical,
                 "discussion_id": disc_id,
                 "note_id": winner.get("id"),
+                "note_url": f"{canonical}#note_{winner.get('id')}",
                 "author": actor,
                 "next_actions": build_next_actions(
                     [

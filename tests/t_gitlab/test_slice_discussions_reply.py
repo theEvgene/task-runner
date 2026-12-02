@@ -284,6 +284,7 @@ class Slice1DiscussionsReplyTests(unittest.TestCase):
             self.assertTrue(rep_out["ok"])
             self.assertTrue(rep_out["verified"])
             self.assertEqual(rep_out["note_id"], 901)
+            self.assertEqual(rep_out["note_url"], f"{self.MR_URL}#note_901")
             self.assertEqual(rep_out["author"], "agent-bot")
 
             # Verify JSONL log exists and recorded ok events without secrets
@@ -341,6 +342,7 @@ class Slice1DiscussionsReplyTests(unittest.TestCase):
             self.assertTrue(rec_out["verified"])
             self.assertTrue(rec_out["reconciled"])
             self.assertEqual(rec_out["note_id"], 901)
+            self.assertEqual(rec_out["note_url"], f"{self.MR_URL}#note_901")
             self.assertEqual(post_calls_after, post_calls_before)
 
     def test_incomplete_pagination_returns_exit_6_and_chunks_work(self) -> None:
