@@ -9,67 +9,32 @@
 // reverifies via its authenticated fetch immediately before any rollout.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   DIAGNOSE_SCHEMA,
   SHA_RE,
   assertNoSecrets,
   classifyCheckout,
+  parseHostLabel,
   selectCheckout,
 } from "./lib.mjs";
-import { assessAllSkills } from "./skills-assess.mjs";
-
-const RUNTIME_FILES = [
-  "scripts/jira-protocol.mjs",
-  "scripts/jira_protocol/protocol.mjs",
-  "scripts/jira_protocol/operations.mjs",
-  "scripts/jira_protocol/operations-shared.mjs",
-  "scripts/jira_protocol/operations-transition.mjs",
-  "scripts/jira_protocol/operations-assign.mjs",
-  "scripts/jira_protocol/operations-epic.mjs",
-  "scripts/jira_protocol/operations-subtask.mjs",
-  "scripts/jira_protocol/operations-flag.mjs",
-  "scripts/jira_protocol/route.mjs",
-  "scripts/jira_protocol/batch.mjs",
-  "scripts/jira_protocol/batch-parse.mjs",
-  "scripts/jira_protocol/batch-journal.mjs",
-  "scripts/jira_protocol/batch-plan.mjs",
-  "scripts/jira_protocol/batch-execute.mjs",
-  "scripts/jira_protocol/handoff.mjs",
-  "scripts/jira_protocol/extract.mjs",
-  "scripts/jira_protocol/siblings.mjs",
-  "scripts/jira_protocol/read-fields.mjs",
-  "scripts/jira_protocol/html-form.mjs",
-  "docs/jira-protocol.md",
-  "docs/jira-protocol-subtasks.md",
-  "docs/jira-protocol-batch.md",
-  "docs/jira-protocol-handoff.md",
-  "docs/jira-protocol-read-fields.md",
-];
-
-const SKILL_NAMES = [
-  "cli-create-lel-service-backlog-issue",
-  "cli-assign-jira-issue",
-  "cli-transition-jira-issue",
-  "cli-transition-jira-status",
-  "cli-extract-jira-content",
-  "cli-find-sibling-issues",
-  "cli-read-selected-fields",
-  "cli-flag-jira-issue",
-  "cli-create-jira-subtask",
-  "cli-create-jira-subtasks",
-];
+import {
+  assessAllSkills,
+  collectRevisionSources,
+  isTJiraTree,
+  resolveSkillPolicy,
+  tJiraPackageBytes,
+} from "./skills-assess.mjs";
+import {
+  assessLegacyProfile,
+  formatLegacyPreview,
+} from "../legacy-cli-jira-migration.mjs";
 
 function usage(message) {
   process.stderr.write(`two-host-rollout diagnose-checkouts: ${message}\n`);
   process.stderr.write(
-    "usage: diagnose-checkouts.mjs --checkout <dir> [--checkout <dir> ...] --target-sha <sha> --is-latest true|false --skills-dir <dir> [--skills-dir <dir> ...] [--origin-ref <ref>] [--out <file>]\n"
+    "usage: diagnose-checkouts.mjs --checkout <dir> [--checkout <dir> ...] --target-sha <sha> --is-latest true|false --skills-dir <dir> [--skills-dir <dir> ...] [--origin-ref <ref>] [--host-label dell|lenovo|unknown] [--out <file>]\n"
   );
   process.exit(2);
 }
@@ -90,6 +55,7 @@ for (let i = 0; i < raw.length; i += 1) {
     key === "--target-sha" ||
     key === "--is-latest" ||
     key === "--origin-ref" ||
+    key === "--host-label" ||
     key === "--out"
   ) {
     const value = raw[i + 1];
@@ -114,6 +80,12 @@ const isLatest =
       ? false
       : usage("--is-latest must be true|false");
 const originRef = opts["--origin-ref"] ?? "refs/remotes/origin/main";
+let hostLabel;
+try {
+  hostLabel = parseHostLabel(opts["--host-label"]);
+} catch (error) {
+  usage(error.message);
+}
 const outPath = opts["--out"] ? resolve(opts["--out"]) : null;
 const resolvedCheckouts = checkouts.map((c) => resolve(c));
 let resolvedSkills = skillsDirs.map((s) => resolve(s));
@@ -149,13 +121,45 @@ function probeOrigin(checkout) {
 }
 
 function assessSkills(checkout, skillsDir) {
+  let paths;
+  try {
+    paths = runGit(checkout, ["ls-tree", "-r", "--name-only", "HEAD"])
+      .split("\n")
+      .filter(Boolean);
+  } catch {
+    return { state: "runtime-incomplete", perSkill: [], fresh: null };
+  }
+  const isTJira = isTJiraTree(paths);
+  const policy = resolveSkillPolicy({ isTJira, hostLabel });
+  const mapLegacy = () => {
+    if (!isTJira) return { legacy: [], legacyMigration: null };
+    const plan = assessLegacyProfile({ skillsDir, checkout });
+    return {
+      legacy: plan.entries,
+      legacyMigration: formatLegacyPreview(plan),
+    };
+  };
+  if (!policy.required) {
+    return {
+      state: "current",
+      perSkill: [],
+      fresh: null,
+      detail: policy.reason,
+      ...mapLegacy(),
+    };
+  }
   let fresh = null;
   try {
+    const { sources } = collectRevisionSources(paths, { requireEntry: true });
     fresh = {};
-    for (const relative of RUNTIME_FILES)
-      fresh[relative] = createHash("sha256")
-        .update(readFileSync(join(checkout, relative)))
+    for (const [key, relative] of Object.entries(sources)) {
+      const bytes = execFileSync("git", ["show", `HEAD:${relative}`], {
+        cwd: checkout,
+      });
+      fresh[key] = createHash("sha256")
+        .update(isTJira ? tJiraPackageBytes(bytes) : bytes)
         .digest("hex");
+    }
   } catch {
     return { state: "runtime-incomplete", perSkill: [], fresh: null };
   }
@@ -169,19 +173,9 @@ function assessSkills(checkout, skillsDir) {
     skillsDir,
     checkout,
     fresh,
-    names: SKILL_NAMES,
+    names: policy.names,
   });
   const perSkill = assessed.perSkill.map((s) => {
-    let kind = s.kind;
-    if (s.kind === "link") {
-      try {
-        kind = lstatSync(join(skillsDir, s.name)).isSymbolicLink()
-          ? "symlink"
-          : "junction";
-      } catch {
-        kind = "link";
-      }
-    }
     const state =
       s.state === "junction-current" || s.state === "copy-current"
         ? "current"
@@ -192,7 +186,7 @@ function assessSkills(checkout, skillsDir) {
             : s.state;
     return {
       name: s.name,
-      kind,
+      kind: s.kind,
       linkTarget: s.linkTarget ?? null,
       state,
       detail: s.detail ?? null,
@@ -203,6 +197,7 @@ function assessSkills(checkout, skillsDir) {
     perSkill,
     fresh,
     detail: assessed.detail ?? null,
+    ...mapLegacy(),
   };
 }
 
@@ -270,6 +265,10 @@ function diagnoseOne(checkout, skillsDir) {
     state: skills.state,
     perSkill: skills.perSkill,
     detail: skills.detail ?? null,
+    legacy: skills.legacy ?? [],
+    ...(skills.legacyMigration
+      ? { legacyMigration: skills.legacyMigration }
+      : {}),
   };
   const classification = classifyCheckout(
     {
@@ -305,6 +304,7 @@ const selection = selectCheckout(
 );
 const report = {
   schema: DIAGNOSE_SCHEMA,
+  host: hostLabel,
   targetSha: target,
   isLatest,
   originRef,

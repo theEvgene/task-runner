@@ -1,95 +1,33 @@
-# Jira protocol agent skills
+# Jira protocol agent skill (`t-jira`)
 
-Ten model-invoked, `cli-`-prefixed skills package the Jira protocol CLI by
-operation:
+`skills/t-jira/SKILL.md` (`t-jira`) is the sole repository Jira agent skill, installed alone on Lenovo around `scripts/t-jira.mjs` (`docs/t-jira.md`).
 
-- `cli-create-lel-service-backlog-issue`
-- `cli-assign-jira-issue`
-- `cli-transition-jira-issue`
-- `cli-transition-jira-status`
-- `cli-extract-jira-content`
-- `cli-find-sibling-issues`
-- `cli-read-selected-fields`
-- `cli-flag-jira-issue`
-- `cli-create-jira-subtask`
-- `cli-create-jira-subtasks`
+The previous ten per-operation `cli-*-jira-*` skill entrypoints (`cli-create-lel-service-backlog-issue`, `cli-assign-jira-issue`, `cli-transition-jira-issue`, `cli-transition-jira-status`, `cli-extract-jira-content`, `cli-find-sibling-issues`, `cli-read-selected-fields`, `cli-flag-jira-issue`, `cli-create-jira-subtask`, `cli-create-jira-subtasks`) are retired in this repository. `scripts/jira-protocol.mjs`, `scripts/jira_protocol/`, and `docs/jira-protocol*.md` remain in place for internal modules, the signed-queue route (`docs/lenovo-hosted-scripts.md`), and backward compatibility with older checkouts.
 
-Each skill runs the installed CLI on the host that holds the authorized
-session: locally, or on Lenovo through the generic signed queue as
-`docs/lenovo-hosted-scripts.md` states (same command, file-backed free text
-over the LAN share, credentials never on the queue).
+`t-jira` coexists with Personal Agent Toolkit Jira skills and does not replace or silently fall back to `dp jira`, Nessy, browser automation, or an Atlassian connector.
 
-They intentionally coexist with the Personal Agent Toolkit Jira skills. Their
-prefix makes the transport choice visible; they do not replace or silently
-fall back to `dp jira`, Nessy, browser automation, or an Atlassian connector.
+## Installation (sole `t-jira` on Lenovo)
 
-## Installation
-
-Install the suite after `scripts/jira-protocol.mjs`, its
-`scripts/jira_protocol/` modules, and `docs/jira-protocol.md` are present in the
-same task-runner revision:
+Install `t-jira` from a checkout holding `skills/t-jira/SKILL.md`, `skills/t-jira/scripts/resolve.ps1`, `scripts/t-jira*.mjs`, and `scripts/jira_protocol/`:
 
 ```powershell
 node scripts/install-cli-jira-skills.mjs `
-  --target-root $env:CODEX_HOME\skills
+  --target-root $env:USERPROFILE\.agents\skills
 ```
 
-The installer refuses an existing destination and rolls back a partial suite.
-It copies the same protocol runtime and documentation into every installed
-skill, so commands resolve relative to the loaded `SKILL.md` instead of the
-caller's working directory. `runtime-manifest.json` records SHA-256 for every
-injected runtime file. To package from another task-runner checkout during
-integration, pass `--runtime-root <checkout>`; this selects a source tree, not
-a different Jira protocol.
+- Installs only `<target-root>\t-jira` (no `cli-*` directories).
+- Writes `runtime-manifest.json` with schema `t-jira-install/1` and SHA-256 digests for `SKILL.md`, `scripts/resolve.ps1`, `scripts/t-jira*.mjs`, and `scripts/jira_protocol/*.mjs`.
+- Re-running against an unchanged managed destination succeeds (`{ installed: [], unchanged: [...] }`). Any unknown directory, non-directory, extra file, or modified payload refuses without overwriting.
+- Existing `cli-*` profile migration: `--preview` / `--dry-run` classifies the 10 legacy `cli-*` names read-only without mutating discovery or source checkouts. On apply, only proven installer-owned entries (junctions pointing to `<legacy-checkout>/skills/<name>` with legacy revision evidence, or `cli-jira-skill-runtime/1` copies whose manifest, payload hashes, `SKILL.md`, and optional `agents/openai.yaml` match trusted historical/revision entries with no extra files or links) are rechecked at mutation point and moved reversibly outside `<target-root>` (default sibling `.t-jira-retired-legacy/<run>` or `--retire-dir <dir>`), rolling back if `t-jira` install fails. Unproven, foreign, or user-modified entries stay untouched and are reported. Flags: `--legacy-checkout <dir>`, `--legacy-revision <rev>`, `--no-retire-legacy`.
+- Passing `--runtime-root <checkout>` packages `scripts/t-jira*.mjs` and `scripts/jira_protocol/*.mjs` from another task-runner checkout.
+- Session inputs come only from `JIRA_SESSION_COOKIE` (plus `JIRA_ATL_TOKEN` for `assign`) with `NODE_USE_SYSTEM_CA=1` and TLS verification enabled (`docs/jira-protocol.md`). Installation neither obtains nor stores credentials.
 
-The CLI accepts session material only through `JIRA_SESSION_COOKIE` and, for
-assignment, `JIRA_ATL_TOKEN`. Installation neither obtains nor stores them.
+## Command surface and boundaries
 
-## Actual command and guarantee boundary
+Discover current commands and options from the installed CLI:
 
-The skills use only the documented commands:
+```powershell
+node scripts/t-jira.mjs --help --json
+```
 
-| Skill       | Commands                              | Proven successful readback                                                                                                 |
-| ----------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| create      | `create-epic`, optional `detail-view` | returned key is a field-verified LEL Epic on rapid view 298290's board or backlog                                          |
-| subtask     | `create-subtask`                      | returned key is a field-verified LEL subtask whose parent key equals the requested parent                                  |
-| subtasks    | `create-subtasks`                     | every batch entry is `Created` (field-verified, exact parent) or a proven `AlreadyExists`; no duplicate confirmed instance |
-| assign      | `assign`                              | direct issue read reports the exact assignee login                                                                         |
-| transition  | `transitions`, `transition`           | direct issue read reports the planned target status id                                                                     |
-| route       | `transition-to-status`                | direct issue read reports the target status id after every verified step                                                   |
-| extract     | `extract`                             | REST-visible issue, comments, metadata inventories, and immediate parent                                                   |
-| read-fields | `read-fields`                         | only the requested caller-visible fields, no comments or parent extraction unless requested                                |
-| siblings    | `siblings`                            | same-parent subtasks assigned to the exact login, unreadable children reported                                             |
-| flag        | `flag`                                | direct issue read reports the requested flag state plus a new comment id                                                   |
-
-Every write is a read-only plan followed by a separate invocation carrying the
-exact live-model-bound confirmation digest. `UnknownOutcome` is never
-permission to retry automatically, and HTTP 401/403 is terminal.
-
-Important limitations:
-
-- There is no JQL or duplicate-search command. Creation discloses that gap and
-  stops on any already-known likely duplicate.
-- Creation readback requires exact persisted Summary and Description plus a
-  matching persisted value/id/key/name for every submitted custom field, as
-  well as project and issue type. Epics additionally require confirmed board
-  or backlog placement; subtasks additionally require exact parent linkage.
-- Transition is one currently available transition, not automatic pathfinding.
-  The CLI validates but does not expose discovery of target board column ids.
-  `transition-to-status` covers live-discovered multi-step routes to an
-  explicit status id instead: every edge is re-discovered, and ambiguous or
-  form-bound paths stop with their reason.
-- `extract` proves completeness only for its declared caller-visible REST
-  scope. Server-rendered Jira sections, Wiki pages, remote links, attachment
-  bodies, and attachment text remain explicit unproven/not-retrieved gaps.
-- `siblings` examines only the listed subtasks of the immediate parent by
-  exact assignee login. It is not a JQL or duplicate search: unlisted,
-  unobserved, or unreadable children are reported, never silently dropped,
-  and an incomplete receipt never proves that no sibling exists.
-- `read-fields` reads only the requested caller-visible fields from one
-  issue resource. It never pages comments and never extracts the parent
-  issue; use `extract` when those are required.
-- `detail-view` remains a separate explicitly incomplete GreenHopper UI-model
-  command and is not an extraction fallback.
-- The CLI has no safe reconciliation command after an ambiguous write. Keep the
-  receipt and stop instead of replaying the mutation.
+All write commands (`comment`, `create-backlog-issue`, `create-subtask`, `transition`, `transition-to-status`, `assign`, `flag`) require an `--op-id` and create an offline/read-only plan before `confirm --op-id ... --digest ...`. On interruption, inspect `status --op-id ...` and reconcile read-only/readback via `resume --op-id ...` rather than repeating writes blindly. HTTP 401/403 is terminal. See `docs/t-jira.md` and `docs/jira-protocol.md` for readback, field visibility (`validate` / `read-fields`), chunked output (`read-chunk`), and completeness rules.

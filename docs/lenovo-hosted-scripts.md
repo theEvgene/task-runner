@@ -6,10 +6,11 @@ signed queue. No Jira- or DCO-specific wrapper exists; every run below uses
 exactly as `docs/lan-bridge.md` states. Local execution stays intact: use a
 skill's local command when its credentials already live on the calling host.
 
-Scope: the nine `cli-` Jira operations (`extract`, `transitions`,
+Scope: the Lenovo-hosted Jira protocol CLI (`extract`, `transitions`,
 `transition`, `transition-to-status`, `assign`, `flag`, `create-epic`,
-`create-subtask`, `create-subtasks` in
-`scripts/jira-protocol.mjs`) and the DCO protocol CLI
+`create-subtask`, `create-subtasks` in `scripts/jira-protocol.mjs`, kept
+for signed-queue and backward compatibility while Lenovo-local runs use
+`skills/t-jira/SKILL.md` / `scripts/t-jira.mjs`) and the DCO protocol CLI
 (`scripts/dco-feature-flags.mjs` `plan`/`apply`). The managed Nessy
 `dp jira` read keeps its own route in `docs/lan-bridge-config.md` and is not
 this route.

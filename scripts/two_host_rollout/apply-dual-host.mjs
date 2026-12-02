@@ -20,17 +20,12 @@
 // Secrets never enter argv or receipts. --pat-rollout-script is test-only:
 // a .mjs fixture stub executed with node instead of the native ps1.
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DUAL_HOST_SCHEMA, SHA_RE, verifyDualReceipt } from "./dual-lib.mjs";
-import { assertNoSecrets } from "./lib.mjs";
+import { DUAL_HOST_SCHEMA, verifyDualReceipt } from "./dual-lib.mjs";
+import { SHA_RE, assertNoSecrets, parseHostLabel } from "./lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
@@ -39,7 +34,7 @@ const trApply = join(repoRoot, "scripts", "two_host_rollout", "apply-host.mjs");
 function usage(message) {
   process.stderr.write(`two-host-rollout apply-dual-host: ${message}\n`);
   process.stderr.write(
-    "usage: apply-dual-host.mjs --checkout <dir> --target-sha <sha> --is-latest true|false --skills-dir <dir> --pat-checkout <dir> --pat-sha <sha> --pat-skills-dir <dir> --receipt <file> [--pat-codex-dir <dir> --pat-opencode-dir <dir> --pat-practices-dir <dir> --pat-rollout-script <file> --origin-ref <ref> --host-label dell|lenovo]\n"
+    "usage: apply-dual-host.mjs --checkout <dir> --target-sha <sha> --is-latest true|false --skills-dir <dir> --pat-checkout <dir> --pat-sha <sha> --pat-skills-dir <dir> --receipt <file> [--pat-codex-dir <dir> --pat-opencode-dir <dir> --pat-practices-dir <dir> --pat-rollout-script <file> --origin-ref <ref> --host-label dell|lenovo|unknown]\n"
   );
   process.exit(2);
 }
@@ -69,7 +64,8 @@ for (let i = 0; i < raw.length; i += 2) {
   ) {
     usage(`unknown argument: ${key}`);
   }
-  if (value === undefined || value.startsWith("--")) usage(`${key} requires a value`);
+  if (value === undefined || value.startsWith("--"))
+    usage(`${key} requires a value`);
   opts[key] = value;
 }
 for (const key of [
@@ -90,8 +86,12 @@ const patCheckout = resolve(opts["--pat-checkout"]);
 const patSkillsDir = resolve(opts["--pat-skills-dir"]);
 const receiptPath = resolve(opts["--receipt"]);
 const originRef = opts["--origin-ref"] ?? "refs/remotes/origin/main";
-const hostLabel = opts["--host-label"] ?? "unknown";
-if (!["dell", "lenovo", "unknown"].includes(hostLabel)) usage("--host-label must be dell|lenovo|unknown");
+let hostLabel;
+try {
+  hostLabel = parseHostLabel(opts["--host-label"]);
+} catch (error) {
+  usage(error.message);
+}
 const isLatest =
   opts["--is-latest"] === "true"
     ? true
@@ -135,13 +135,29 @@ const receipt = {
 function gitReadback(dir) {
   const out = { head: null, clean: null, branch: null };
   try {
-    out.head = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: dir, encoding: "utf8" }).trim().toLowerCase();
-  } catch { /* keep null */ }
+    out.head = execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+      cwd: dir,
+      encoding: "utf8",
+    })
+      .trim()
+      .toLowerCase();
+  } catch {
+    /* keep null */
+  }
   try {
-    out.clean = execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf8" }).trim() === "";
-  } catch { /* keep null */ }
+    out.clean =
+      execFileSync("git", ["status", "--porcelain"], {
+        cwd: dir,
+        encoding: "utf8",
+      }).trim() === "";
+  } catch {
+    /* keep null */
+  }
   try {
-    out.branch = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+    out.branch = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], {
+      cwd: dir,
+      encoding: "utf8",
+    }).trim();
   } catch {
     out.branch = "detached";
   }
@@ -154,9 +170,11 @@ function finish(code, verdict, reason, detail = "") {
   receipt.detail = String(detail).slice(0, 400);
   receipt.nextAction =
     {
-      updated: "both dual-host receipts verify against the same two pins; see docs/two-host-dual-rollout.md",
+      updated:
+        "both dual-host receipts verify against the same two pins; see docs/two-host-dual-rollout.md",
       "already-current": "no change on either repo; rerun is safe",
-      refused: "fix per sub-receipt nextAction, then rerun the same two revisions",
+      refused:
+        "fix per sub-receipt nextAction, then rerun the same two revisions",
     }[verdict] ?? "stop and reconcile before any retry";
   try {
     assertNoSecrets("receipt", JSON.stringify(receipt));
@@ -179,12 +197,20 @@ const trReceiptPath = join(tmp, "tr.receipt.json");
     process.execPath,
     [
       trApply,
-      "--checkout", checkout,
-      "--target-sha", trt,
-      "--is-latest", String(isLatest),
-      "--skills-dir", skillsDir,
-      "--receipt", trReceiptPath,
-      "--origin-ref", originRef,
+      "--checkout",
+      checkout,
+      "--target-sha",
+      trt,
+      "--is-latest",
+      String(isLatest),
+      "--skills-dir",
+      skillsDir,
+      "--receipt",
+      trReceiptPath,
+      "--origin-ref",
+      originRef,
+      "--host-label",
+      hostLabel,
     ],
     { encoding: "utf8" }
   );
@@ -192,10 +218,18 @@ const trReceiptPath = join(tmp, "tr.receipt.json");
   try {
     parsed = JSON.parse(readFileSync(trReceiptPath, "utf8"));
   } catch {
-    finish(1, "refused", "install-failed", `task-runner installer produced no receipt (exit ${r.status})`);
+    finish(
+      1,
+      "refused",
+      "install-failed",
+      `task-runner installer produced no receipt (exit ${r.status})`
+    );
   }
   receipt.taskRunner = parsed;
-  if (r.status !== 0 || !["updated", "already-current"].includes(parsed?.verdict)) {
+  if (
+    r.status !== 0 ||
+    !["updated", "already-current"].includes(parsed?.verdict)
+  ) {
     const rb = gitReadback(checkout);
     finish(
       1,
@@ -218,7 +252,17 @@ const patReceiptPath = join(tmp, "pat.receipt.json");
     const script = resolve(override);
     const r = spawnSync(
       process.execPath,
-      [script, "--pat-checkout", patCheckout, "--pat-sha", pt, "--pat-skills-dir", patSkillsDir, "--receipt", patReceiptPath],
+      [
+        script,
+        "--pat-checkout",
+        patCheckout,
+        "--pat-sha",
+        pt,
+        "--pat-skills-dir",
+        patSkillsDir,
+        "--receipt",
+        patReceiptPath,
+      ],
       { encoding: "utf8" }
     );
     status = r.status;
@@ -230,21 +274,36 @@ const patReceiptPath = join(tmp, "pat.receipt.json");
       "-NonInteractive",
       "-File",
       installer,
-      "-Revision", pt,
-      "-InstalledCheckout", patCheckout,
-      "-SkillsDirectory", patSkillsDir,
-      "-ReceiptPath", patReceiptPath,
+      "-Revision",
+      pt,
+      "-InstalledCheckout",
+      patCheckout,
+      "-SkillsDirectory",
+      patSkillsDir,
+      "-ReceiptPath",
+      patReceiptPath,
     ];
-    if (opts["--pat-codex-dir"]) args.push("-CodexDirectory", resolve(opts["--pat-codex-dir"]));
-    if (opts["--pat-opencode-dir"]) args.push("-OpenCodeDirectory", resolve(opts["--pat-opencode-dir"]));
-    if (opts["--pat-practices-dir"]) args.push("-PracticesDirectory", resolve(opts["--pat-practices-dir"]));
-    let r = spawnSync("powershell.exe", args, { encoding: "utf8", timeout: 600000 });
+    if (opts["--pat-codex-dir"])
+      args.push("-CodexDirectory", resolve(opts["--pat-codex-dir"]));
+    if (opts["--pat-opencode-dir"])
+      args.push("-OpenCodeDirectory", resolve(opts["--pat-opencode-dir"]));
+    if (opts["--pat-practices-dir"])
+      args.push("-PracticesDirectory", resolve(opts["--pat-practices-dir"]));
+    let r = spawnSync("powershell.exe", args, {
+      encoding: "utf8",
+      timeout: 600000,
+    });
     if (r.error?.code === "ENOENT") {
       r = spawnSync("pwsh", args, { encoding: "utf8", timeout: 600000 });
     }
     if (r.error) {
       const trb = gitReadback(checkout);
-      finish(1, "refused", "pat-missing", `PAT powershell unavailable: ${r.error.message}; tr head=${trb.head}`);
+      finish(
+        1,
+        "refused",
+        "pat-missing",
+        `PAT powershell unavailable: ${r.error.message}; tr head=${trb.head}`
+      );
     }
     status = r.status;
     stderr = `${r.stderr ?? ""}`;
@@ -254,7 +313,12 @@ const patReceiptPath = join(tmp, "pat.receipt.json");
     parsed = JSON.parse(readFileSync(patReceiptPath, "utf8"));
   } catch {
     const trb = gitReadback(checkout);
-    finish(1, "refused", "pat-install-failed", `PAT installer produced no receipt (exit ${status}): ${stderr.slice(0, 200)}; tr head=${trb.head} (already moved, no rollback)`);
+    finish(
+      1,
+      "refused",
+      "pat-install-failed",
+      `PAT installer produced no receipt (exit ${status}): ${stderr.slice(0, 200)}; tr head=${trb.head} (already moved, no rollback)`
+    );
   }
   receipt.pat = parsed;
   if (status !== 0 || parsed?.ok !== true) {
@@ -274,7 +338,11 @@ const patReceiptPath = join(tmp, "pat.receipt.json");
 {
   receipt.verdict = "updated";
   receipt.reason = "updated";
-  const checked = verifyDualReceipt(receipt, { taskRunnerTarget: trt, patTarget: pt, isLatest });
+  const checked = verifyDualReceipt(receipt, {
+    taskRunnerTarget: trt,
+    patTarget: pt,
+    isLatest,
+  });
   if (!checked.ok) {
     finish(1, "refused", checked.reason, checked.detail);
   }
@@ -282,7 +350,8 @@ const patReceiptPath = join(tmp, "pat.receipt.json");
     finish(1, "refused", checked.reason ?? "host-failed", checked.detail ?? "");
   }
   const verdict =
-    receipt.taskRunner?.verdict === "already-current" && receipt.pat?.mutation === "none"
+    receipt.taskRunner?.verdict === "already-current" &&
+    receipt.pat?.mutation === "none"
       ? "already-current"
       : "updated";
   // PAT has no already-current verdict: combined already-current needs TR

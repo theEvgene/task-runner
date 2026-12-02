@@ -39,13 +39,13 @@ For the managed Jira read, `lenovo_python`, `lenovo_jira_working_dir`, and
 `jira_instance` come from the shared settings file per
 `docs/lan-bridge-config.md`. That read is the installed external
 `nessy-jira-workflow` workflow (`jira_task.py read ...`), not the
-task-runner CLI. The task-runner Jira protocol CLI lives at
-`scripts/jira-protocol.mjs` inside the verified Lenovo clone and has its own
+task-runner CLI. For task-runner Jira work on Lenovo, `skills/t-jira/SKILL.md`
+(`scripts/t-jira.mjs`, `docs/t-jira.md`) is the sole Lenovo-local Jira skill,
+while `scripts/jira-protocol.mjs` inside the verified Lenovo clone keeps the
 generic signed-queue route (see `docs/lenovo-hosted-scripts.md` and
-`docs/lan-bridge-config.md` for the username-free checkout path and the
-exact supported access route); this skill carries the generic
-submit/fetch/observe mechanism both transports share and never substitutes
-one transport for the other. Any task-runner checkout path used by another
+`docs/lan-bridge-config.md` for the username-free checkout path and the exact
+supported access route); this skill carries the generic submit/fetch/observe
+mechanism shared across routes and never substitutes one transport for another. Any task-runner checkout path used by another
 route is that route's own per-run `--lenovo-checkout` flag: the verified
 Lenovo clone is `Documents\repositories\task-runner` under the Lenovo user
 profile (resolve on Lenovo with

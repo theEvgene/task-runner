@@ -112,6 +112,8 @@ const argv = [
   opts["--lenovo-skills-dir"],
   "--receipt",
   `${opts["--lenovo-checkout"]}/../rollout-${target.slice(0, 12)}.receipt.json`,
+  "--host-label",
+  "lenovo",
 ];
 let command;
 try {

@@ -55,17 +55,13 @@ const RUNTIME_FILES = [
   "docs/jira-protocol-handoff.md",
   "docs/jira-protocol-read-fields.md",
 ];
-const SKILL_DIRS = [
-  "cli-create-lel-service-backlog-issue",
-  "cli-assign-jira-issue",
-  "cli-transition-jira-issue",
-  "cli-transition-jira-status",
-  "cli-extract-jira-content",
-  "cli-find-sibling-issues",
-  "cli-read-selected-fields",
-  "cli-flag-jira-issue",
-  "cli-create-jira-subtask",
-  "cli-create-jira-subtasks",
+const T_JIRA_FILES = [
+  ...RUNTIME_FILES,
+  "skills/t-jira/SKILL.md",
+  "skills/t-jira/scripts/resolve.ps1",
+  "scripts/t-jira.mjs",
+  "scripts/t-jira-store.mjs",
+  "scripts/t-jira-chunks.mjs",
 ];
 
 function git(args, cwd) {
@@ -103,26 +99,31 @@ function runApply(args) {
 
 // One bare origin plus one clone holding the committed runtime. Extra
 // commits model behind/diverged/dirty states. Fast local git only.
-function makeCheckout() {
+function makeCheckoutFrom(files) {
   const root = mkdtempSync(join(tmpdir(), "two-host-"));
   const remote = join(root, "origin.git");
   git(["init", "--bare", "--initial-branch=main", "-q", remote], root);
   const work = join(root, "work");
   git(["clone", "-q", remote, work], root);
   git(["checkout", "-q", "-b", "main"], work);
-  for (const relative of RUNTIME_FILES) {
+  for (const relative of files) {
     const src = join(repoRoot, relative);
     const dst = join(work, relative);
     mkdirSync(dirname(dst), { recursive: true });
     cpSync(src, dst);
   }
-  for (const name of SKILL_DIRS) {
-    mkdirSync(join(repoRoot, "skills", name), { recursive: true });
-  }
   git(["add", "-A"], work);
   commitAs(work, "runtime");
   git(["push", "-q", "origin", "main"], work);
   return { root, remote, work };
+}
+
+function makeCheckout() {
+  return makeCheckoutFrom(T_JIRA_FILES);
+}
+
+function makeLegacyCheckout() {
+  return makeCheckoutFrom(RUNTIME_FILES);
 }
 
 test("behind main fast-forwards and verifies branch, SHA, cleanliness", () => {
@@ -156,8 +157,8 @@ test("behind main fast-forwards and verifies branch, SHA, cleanliness", () => {
   );
   assert.equal(git(["status", "--porcelain"], work), "");
   assert.equal(r.json.clean, true);
-  for (const name of SKILL_DIRS)
-    assert.ok(existsSync(join(skills, name, "runtime-manifest.json")));
+  assert.ok(existsSync(join(skills, "t-jira", "runtime-manifest.json")));
+  assert.deepEqual(r.json.skills.files, ["t-jira"]);
   assert.equal(
     JSON.parse(readFileSync(receipt, "utf8")).head.toLowerCase(),
     target.toLowerCase()
@@ -379,7 +380,7 @@ test("foreign skill install refuses ownership-conflict and is left untouched", (
   const { work } = makeCheckout();
   const target = git(["rev-parse", "HEAD"], work);
   const skills = join(work, "..", "skills");
-  const foreign = join(skills, SKILL_DIRS[0]);
+  const foreign = join(skills, "t-jira");
   mkdirSync(foreign, { recursive: true });
   writeFileSync(join(foreign, "foreign.txt"), "not managed\n");
   const r = runApply([
@@ -396,7 +397,10 @@ test("foreign skill install refuses ownership-conflict and is left untouched", (
   ]);
   assert.equal(r.code, 1);
   assert.equal(r.json.reason, "ownership-conflict");
-  assert.equal(readFileSync(join(foreign, "foreign.txt"), "utf8"), "not managed\n");
+  assert.equal(
+    readFileSync(join(foreign, "foreign.txt"), "utf8"),
+    "not managed\n"
+  );
   assert.equal(existsSync(join(foreign, "runtime-manifest.json")), false);
 });
 
@@ -412,7 +416,7 @@ test("behind main with foreign skills refuses before any checkout mutation", () 
   const beforeHead = git(["rev-parse", "HEAD"], work);
   const beforeBranch = git(["symbolic-ref", "--short", "HEAD"], work);
   const skills = join(work, "..", "skills");
-  const foreign = join(skills, SKILL_DIRS[0]);
+  const foreign = join(skills, "t-jira");
   mkdirSync(foreign, { recursive: true });
   writeFileSync(join(foreign, "foreign.txt"), "not managed\n");
   const r = runApply([
@@ -432,11 +436,14 @@ test("behind main with foreign skills refuses before any checkout mutation", () 
   // No checkout mutation: HEAD and branch preserved, foreign files intact.
   assert.equal(git(["rev-parse", "HEAD"], work), beforeHead);
   assert.equal(git(["symbolic-ref", "--short", "HEAD"], work), beforeBranch);
-  assert.equal(readFileSync(join(foreign, "foreign.txt"), "utf8"), "not managed\n");
+  assert.equal(
+    readFileSync(join(foreign, "foreign.txt"), "utf8"),
+    "not managed\n"
+  );
   assert.equal(existsSync(join(foreign, "runtime-manifest.json")), false);
 });
 
-test("success removes staging leftovers and rerun is already-current", () => {
+test("refuses unverified staging leftovers untouched and clean install reruns already-current", () => {
   const { work } = makeCheckout();
   writeFileSync(join(work, "v2.txt"), "v2\n");
   git(["add", "-A"], work);
@@ -449,6 +456,32 @@ test("success removes staging leftovers and rerun is already-current", () => {
   writeFileSync(join(skills, "stale.install-123"), "staging\n");
   writeFileSync(join(skills, "old.bak"), "staging\n");
   const receipt = join(work, "..", "dell.json");
+  const refused = runApply([
+    "--checkout",
+    work,
+    "--target-sha",
+    target,
+    "--is-latest",
+    "true",
+    "--skills-dir",
+    skills,
+    "--receipt",
+    receipt,
+  ]);
+  assert.equal(refused.code, 1);
+  assert.equal(refused.json.reason, "install-failed");
+  assert.match(
+    refused.json.detail,
+    /unverified staging or backup entries remain untouched/
+  );
+  assert.equal(
+    readFileSync(join(skills, "stale.install-123"), "utf8"),
+    "staging\n"
+  );
+  assert.equal(readFileSync(join(skills, "old.bak"), "utf8"), "staging\n");
+
+  const cleanSkills = join(work, "..", "skills-clean");
+  const cleanReceipt = join(work, "..", "dell-clean.json");
   const first = runApply([
     "--checkout",
     work,
@@ -457,17 +490,43 @@ test("success removes staging leftovers and rerun is already-current", () => {
     "--is-latest",
     "true",
     "--skills-dir",
-    skills,
+    cleanSkills,
     "--receipt",
-    receipt,
+    cleanReceipt,
   ]);
   assert.equal(first.code, 0, JSON.stringify(first.json));
-  assert.equal(first.json.verdict, "updated");
-  for (const name of SKILL_DIRS)
-    assert.ok(existsSync(join(skills, name, "runtime-manifest.json")));
-  assert.equal(existsSync(join(skills, "stale.install-123")), false);
-  assert.equal(existsSync(join(skills, "old.bak")), false);
+  assert.equal(first.json.verdict, "already-current");
+  assert.ok(existsSync(join(cleanSkills, "t-jira", "runtime-manifest.json")));
+  assert.deepEqual(first.json.skills.files, ["t-jira"]);
   const second = runApply([
+    "--checkout",
+    work,
+    "--target-sha",
+    target,
+    "--is-latest",
+    "true",
+    "--skills-dir",
+    cleanSkills,
+    "--receipt",
+    cleanReceipt,
+  ]);
+  assert.equal(second.code, 0);
+  assert.equal(second.json.verdict, "already-current");
+});
+
+test("post-update install failure reports the moved HEAD without a reset", () => {
+  // Synthetic legacy checkout passes legacy target preflight, moves HEAD to
+  // target, and then fails in the sole t-jira installer (missing scripts/t-jira.mjs).
+  const { work } = makeLegacyCheckout();
+  writeFileSync(join(work, "v2.txt"), "v2\n");
+  git(["add", "-A"], work);
+  commitAs(work, "v2");
+  git(["push", "-q", "origin", "main"], work);
+  const target = git(["rev-parse", "HEAD"], work);
+  git(["reset", "-q", "--hard", "HEAD~1"], work);
+  const skills = join(work, "..", "skills");
+  const receipt = join(work, "..", "r.json");
+  const r = runApply([
     "--checkout",
     work,
     "--target-sha",
@@ -479,51 +538,14 @@ test("success removes staging leftovers and rerun is already-current", () => {
     "--receipt",
     receipt,
   ]);
-  assert.equal(second.code, 0);
-  assert.equal(second.json.verdict, "already-current");
-  assert.equal(existsSync(join(skills, "stale.install-123")), false);
-  assert.equal(existsSync(join(skills, "old.bak")), false);
-});
-
-test("post-update install failure reports the moved HEAD without a reset", () => {
-  const { work } = makeCheckout();
-  writeFileSync(join(work, "v2.txt"), "v2\n");
-  git(["add", "-A"], work);
-  commitAs(work, "v2");
-  git(["push", "-q", "origin", "main"], work);
-  const target = git(["rev-parse", "HEAD"], work);
-  git(["reset", "-q", "--hard", "HEAD~1"], work);
-  const skills = join(work, "..", "skills");
-  const receipt = join(work, "..", "r.json");
-  const prevEnv = process.env.JIRA_SKILL_INSTALL_FAIL_AFTER;
-  const prevNodeEnv = process.env.NODE_ENV;
-  process.env.NODE_ENV = "test";
-  process.env.JIRA_SKILL_INSTALL_FAIL_AFTER = "1";
-  let r;
-  try {
-    r = runApply([
-      "--checkout",
-      work,
-      "--target-sha",
-      target,
-      "--is-latest",
-      "true",
-      "--skills-dir",
-      skills,
-      "--receipt",
-      receipt,
-    ]);
-  } finally {
-    if (prevEnv === undefined) delete process.env.JIRA_SKILL_INSTALL_FAIL_AFTER;
-    else process.env.JIRA_SKILL_INSTALL_FAIL_AFTER = prevEnv;
-    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = prevNodeEnv;
-  }
   assert.equal(r.code, 1);
   assert.equal(r.json.reason, "install-failed");
   // The checkout already moved: the failure surfaces the new HEAD instead
   // of hiding the mutation, and no destructive reset restores the old one.
   assert.equal(r.json.head.toLowerCase(), target.toLowerCase());
-  assert.equal(git(["rev-parse", "HEAD"], work).toLowerCase(), target.toLowerCase());
+  assert.equal(
+    git(["rev-parse", "HEAD"], work).toLowerCase(),
+    target.toLowerCase()
+  );
   assert.equal(git(["symbolic-ref", "--short", "HEAD"], work), "main");
 });

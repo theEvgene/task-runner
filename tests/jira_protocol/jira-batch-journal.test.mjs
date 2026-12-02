@@ -17,10 +17,10 @@ import {
   toHandoffEvidence,
 } from "../../scripts/jira_protocol/handoff.mjs";
 import { createSubtask } from "../../scripts/jira_protocol/operations.mjs";
-import {
-  JiraProtocolError,
-} from "../../scripts/jira_protocol/protocol.mjs";
+import { JiraProtocolError } from "../../scripts/jira_protocol/protocol.mjs";
 import { planTransitionRoute } from "../../scripts/jira_protocol/route.mjs";
+import { operationStore } from "../../scripts/t-jira-store.mjs";
+import { rmSync } from "node:fs";
 
 function createmeta() {
   return {
@@ -65,7 +65,10 @@ class JournalFake {
       this.counter += 1;
       const key = `LEL-${this.counter}`;
       this.created.set(key, fields);
-      return { payload: { key, id: String(this.counter) }, response: { status: 201 } };
+      return {
+        payload: { key, id: String(this.counter) },
+        response: { status: 201 },
+      };
     }
     if (request.path === "/rest/api/2/issue/LEL-42")
       return {
@@ -83,7 +86,8 @@ class JournalFake {
     const m = /^\/rest\/api\/2\/issue\/(LEL-\d+)$/.exec(request.path ?? "");
     if (m) {
       const key = m[1];
-      if (this.deadReads.has(key)) throw new JiraProtocolError("readback offline");
+      if (this.deadReads.has(key))
+        throw new JiraProtocolError("readback offline");
       const fields = this.created.get(key);
       if (!fields) throw new Error(`unknown key ${key}`);
       return {
@@ -95,7 +99,9 @@ class JournalFake {
             issuetype: { id: "10101", name: "Sub-task" },
             parent: { key: "LEL-42", id: "42" },
             summary: fields.summary,
-            ...(fields.description !== undefined ? { description: fields.description } : {}),
+            ...(fields.description !== undefined
+              ? { description: fields.description }
+              : {}),
           },
         },
         response: { status: 200 },
@@ -106,13 +112,45 @@ class JournalFake {
 }
 
 function items(summaries) {
-  return summaries.map((s) => ({ summary: s, normalized: normalizeSummary(s) }));
+  return summaries.map((s) => ({
+    summary: s,
+    normalized: normalizeSummary(s),
+  }));
 }
 
 function tmpJournal() {
   const dir = mkdtempSync(join(tmpdir(), "batch-journal-"));
   return join(dir, "journal.json");
 }
+
+test("store resumes a partial batch by readback without writes or journal changes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "batch-store-"));
+  const transport = new JournalFake({ deadReads: ["LEL-102"] });
+  const store = operationStore(dir);
+  try {
+    const plan = await store.planBatch("partial", transport, {
+      parent: "LEL-42",
+      items: items(["One", "Two"]),
+    });
+    const result = await store.confirm("partial", plan.confirmation, transport);
+    assert.equal(result.state, "Unknown");
+    const before = readFileSync(join(dir, "partial.journal.json"), "utf8");
+    const writes = transport.posts.length;
+    const resumed = await store.resume("partial", () => transport);
+    assert.equal(resumed.state, "Unknown");
+    assert.equal(resumed.reconciliation.state, "partial");
+    assert.deepEqual(resumed.reconciliation.verified, [
+      { index: 1, key: "LEL-101" },
+    ]);
+    assert.equal(transport.posts.length, writes);
+    assert.equal(
+      readFileSync(join(dir, "partial.journal.json"), "utf8"),
+      before
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("normalization is NFC, whitespace-collapsed, and case-sensitive", () => {
   assert.equal(normalizeSummary("  Foo\n\tBar  "), "Foo Bar");
@@ -123,9 +161,21 @@ test("normalization is NFC, whitespace-collapsed, and case-sensitive", () => {
 });
 
 test("batch identity is stable and bound to inputs", () => {
-  const a = batchIdentity({ parent: "lel-42", items: items(["A"]), allowDuplicates: [] });
-  const b = batchIdentity({ parent: "LEL-42", items: items(["A"]), allowDuplicates: [] });
-  const c = batchIdentity({ parent: "LEL-42", items: items(["B"]), allowDuplicates: [] });
+  const a = batchIdentity({
+    parent: "lel-42",
+    items: items(["A"]),
+    allowDuplicates: [],
+  });
+  const b = batchIdentity({
+    parent: "LEL-42",
+    items: items(["A"]),
+    allowDuplicates: [],
+  });
+  const c = batchIdentity({
+    parent: "LEL-42",
+    items: items(["B"]),
+    allowDuplicates: [],
+  });
   assert.equal(a, b);
   assert.notEqual(a, c);
 });
@@ -134,7 +184,11 @@ test("journal persists each item and resumes after interruption", async () => {
   const path = tmpJournal();
   const transport = new JournalFake({ children: [] });
   const planned = items(["One", "Two", "Three"]);
-  const preview = await createSubtaskBatch(transport, { parent: "LEL-42", items: planned, journalPath: path });
+  const preview = await createSubtaskBatch(transport, {
+    parent: "LEL-42",
+    items: planned,
+    journalPath: path,
+  });
   assert.equal(preview.state, "AwaitingConfirmation");
   // No journal file on plan-only.
   assert.throws(() => readFileSync(path, "utf8"), /ENOENT/);
@@ -176,7 +230,10 @@ test("journaled UnknownOutcome blocks rerun until explicit resolution", async ()
   const path = tmpJournal();
   const transport = new JournalFake({ children: [] });
   const planned = items(["Solo"]);
-  const preview = await createSubtaskBatch(transport, { parent: "LEL-42", items: planned });
+  const preview = await createSubtaskBatch(transport, {
+    parent: "LEL-42",
+    items: planned,
+  });
   transport.deadReads.add("LEL-101");
   const first = await createSubtaskBatch(transport, {
     parent: "LEL-42",
@@ -232,14 +289,18 @@ test("401 preserves partial results and journal, with no blind retry", async () 
   const path = tmpJournal();
   const transport = new JournalFake({ children: [] });
   const planned = items(["A", "B"]);
-  const preview = await planSubtaskBatch(transport, { parent: "LEL-42", items: planned });
+  const preview = await planSubtaskBatch(transport, {
+    parent: "LEL-42",
+    items: planned,
+  });
   // Fail the second write with 401.
   let calls = 0;
   const real = transport.request.bind(transport);
   transport.request = async (req) => {
     if (req.method === "POST" && req.path === "/rest/api/2/issue") {
       calls += 1;
-      if (calls === 2) throw new JiraProtocolError("Jira returned HTTP 401", { status: 401 });
+      if (calls === 2)
+        throw new JiraProtocolError("Jira returned HTTP 401", { status: 401 });
     }
     return real(req);
   };
@@ -264,31 +325,59 @@ test("401 preserves partial results and journal, with no blind retry", async () 
 
 test("secret detection catches prefixed keys and secret paths", () => {
   assert.throws(() => assertHandoffClean({ my_cookie: "raw" }), /not redacted/);
-  assert.throws(() => assertHandoffClean({ "X-Auth-Token": "raw" }), /not redacted/);
-  assert.throws(() => assertHandoffClean({ nested: { session_id: "raw" } }), /not redacted/);
+  assert.throws(
+    () => assertHandoffClean({ "X-Auth-Token": "raw" }),
+    /not redacted/
+  );
+  assert.throws(
+    () => assertHandoffClean({ nested: { session_id: "raw" } }),
+    /not redacted/
+  );
   assert.doesNotThrow(() => assertHandoffClean({ my_cookie: "[REDACTED]" }));
   // Query and fragment are stripped, so a query token never reaches the path.
-  const stripped = toHandoffEvidence({ stage: "s", method: "GET", path: "/rest/api/2/issue?token=abc#frag" });
+  const stripped = toHandoffEvidence({
+    stage: "s",
+    method: "GET",
+    path: "/rest/api/2/issue?token=abc#frag",
+  });
   assert.equal(stripped.path, "/rest/api/2/issue");
   // A path carrying secret material fails.
   assert.throws(
-    () => toHandoffEvidence({ stage: "s", method: "GET", path: "/x/session=abc" }),
+    () =>
+      toHandoffEvidence({ stage: "s", method: "GET", path: "/x/session=abc" }),
     JiraProtocolError
   );
   assert.throws(
-    () => toHandoffEvidence({ stage: "s", method: "GET", path: "/x/session-token" }),
+    () =>
+      toHandoffEvidence({
+        stage: "s",
+        method: "GET",
+        path: "/x/session-token",
+      }),
     /secret/
   );
 });
 
 test("single subtask emits observed stages with separate readback", async () => {
   const t = new JournalFake({ children: [] });
-  const preview = await createSubtask(t, { parent: "LEL-42", summary: "Proof" });
+  const preview = await createSubtask(t, {
+    parent: "LEL-42",
+    summary: "Proof",
+  });
   assert.equal(preview.state, "AwaitingConfirmation");
-  const done = await createSubtask(t, { parent: "LEL-42", summary: "Proof", confirm: preview.confirmation });
+  const done = await createSubtask(t, {
+    parent: "LEL-42",
+    summary: "Proof",
+    confirm: preview.confirmation,
+  });
   assert.equal(done.state, "Completed");
   const stages = done.handoff.map((e) => e.stage);
-  assert.deepEqual(stages, ["subtask_meta", "subtask_parent", "subtask_submission", "subtask_readback"]);
+  assert.deepEqual(stages, [
+    "subtask_meta",
+    "subtask_parent",
+    "subtask_submission",
+    "subtask_readback",
+  ]);
   for (const e of done.handoff) {
     assert.equal(e.schema, HANDOFF_SCHEMA);
     assert.ok(["GET", "POST"].includes(e.method));
@@ -304,23 +393,59 @@ test("single subtask emits observed stages with separate readback", async () => 
 test("route plan records actual observed discovery operations", async () => {
   const BOARD = {
     rapidViewId: 298290,
-    columnsData: { columns: [{ id: 1, name: "To Do", statusIds: ["10206"] }, { id: 2, name: "Dev", statusIds: ["10217"] }] },
+    columnsData: {
+      columns: [
+        { id: 1, name: "To Do", statusIds: ["10206"] },
+        { id: 2, name: "Dev", statusIds: ["10217"] },
+      ],
+    },
     issuesData: { issues: [] },
   };
   const transport = {
     origin: "https://jira3.tcsbank.ru",
     async request(req) {
       if (req.path.endsWith("/issue/details.json"))
-        return { payload: { key: "LEL-42", id: 42, isSubtask: false }, response: { status: 200 } };
+        return {
+          payload: { key: "LEL-42", id: 42, isSubtask: false },
+          response: { status: 200 },
+        };
       if (req.path.endsWith("/issue/transitions.json"))
-        return { payload: { issueId: 42, transitions: [{ id: 41, name: "Go", targetStatus: "10217", hasTransitionView: false }] }, response: { status: 200 } };
-      if (req.path.endsWith("/work/allData.json")) return { payload: structuredClone(BOARD), response: { status: 200 } };
+        return {
+          payload: {
+            issueId: 42,
+            transitions: [
+              {
+                id: 41,
+                name: "Go",
+                targetStatus: "10217",
+                hasTransitionView: false,
+              },
+            ],
+          },
+          response: { status: 200 },
+        };
+      if (req.path.endsWith("/work/allData.json"))
+        return { payload: structuredClone(BOARD), response: { status: 200 } };
       if (req.path === "/rest/api/2/issue/LEL-42")
-        return { payload: { key: "LEL-42", id: "42", fields: { status: { id: "10206", name: "To Do" }, project: { id: "10848", key: "LEL" }, issuetype: { id: "10100", name: "Task" } } }, response: { status: 200 } };
+        return {
+          payload: {
+            key: "LEL-42",
+            id: "42",
+            fields: {
+              status: { id: "10206", name: "To Do" },
+              project: { id: "10848", key: "LEL" },
+              issuetype: { id: "10100", name: "Task" },
+            },
+          },
+          response: { status: 200 },
+        };
       throw new Error(`unexpected ${req.path}`);
     },
   };
-  const plan = await planTransitionRoute(transport, { issueKey: "LEL-42", status: "10217" });
+  const plan = await planTransitionRoute(transport, {
+    issueKey: "LEL-42",
+    status: "10217",
+  });
   assert.equal(plan.state, "AwaitingConfirmation");
   const stages = plan.handoff.map((e) => e.stage);
   assert.ok(stages.includes("route_state"));

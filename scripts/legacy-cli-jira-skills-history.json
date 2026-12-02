@@ -1,0 +1,293 @@
+{
+  "schema": "t-jira-legacy-skills-history/1",
+  "skills": {
+    "cli-create-lel-service-backlog-issue": [
+      {
+        "SKILL.md": [
+          "39d6fe4300336f9435c48398c0107c9894bfd4003985f1e081599ae319326eff",
+          "417dfc78c1565f6ec0f40a9a3d44b4b0561ed352cf7ab42ddd915a8f9cfff556"
+        ],
+        "agents/openai.yaml": [
+          "270aceeeefa6ec5af175d4f4c337e4a64f2ba57b32a23c7e42325f1be9bdfa4d",
+          "d61e89159aac3a4f415f04f02543504caccae0f3d47bd9466536d6b87e2fd6c7"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "10dc774dbb8f926c588af754e74e57146a6e6652f0a42ebc6f06dc23633a94b4",
+          "43c0a2d6acf2005187569f08abc3b73e8c3ae7246e3bbb2b725a06db8881ed54"
+        ],
+        "agents/openai.yaml": [
+          "270aceeeefa6ec5af175d4f4c337e4a64f2ba57b32a23c7e42325f1be9bdfa4d",
+          "d61e89159aac3a4f415f04f02543504caccae0f3d47bd9466536d6b87e2fd6c7"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "225f4681c3c08d38dc0ef7dc2f7cf203bebcf33d9be35bec3d4d3f01c969e0b7",
+          "4bc78d6cf0e25b1b0acbe35bfbf3ae3c2d90bd9ffb87a601001b23b282451ad5"
+        ],
+        "agents/openai.yaml": [
+          "270aceeeefa6ec5af175d4f4c337e4a64f2ba57b32a23c7e42325f1be9bdfa4d",
+          "d61e89159aac3a4f415f04f02543504caccae0f3d47bd9466536d6b87e2fd6c7"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "a80768ab2d7121cf1144d60f74527acf7fa48603ddbac1bff87ceecc6434dbae",
+          "ed63c80c9ea790766118df6ab8324ddc0fea1bdda586c568d207e84e66a614ef"
+        ],
+        "agents/openai.yaml": [
+          "270aceeeefa6ec5af175d4f4c337e4a64f2ba57b32a23c7e42325f1be9bdfa4d",
+          "d61e89159aac3a4f415f04f02543504caccae0f3d47bd9466536d6b87e2fd6c7"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "15b123017af2fc6e91e22321871fc8c367f060591ae88a402ab118d82de84f72",
+          "cbf132ebebcd36212a2e43f5c3cbfb9fd2f228e7348616f1dda8b3e9ed4bfd17"
+        ],
+        "agents/openai.yaml": [
+          "270aceeeefa6ec5af175d4f4c337e4a64f2ba57b32a23c7e42325f1be9bdfa4d",
+          "d61e89159aac3a4f415f04f02543504caccae0f3d47bd9466536d6b87e2fd6c7"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "2b7d45b8924d6a4bac041dba31aa9a3f8d36349c93e978048a530d4f426c8cf9",
+          "b1f1f2c2691c558604ab041db2246e29c06c8036608bfd7a3e6227e84f662da9"
+        ],
+        "agents/openai.yaml": [
+          "270aceeeefa6ec5af175d4f4c337e4a64f2ba57b32a23c7e42325f1be9bdfa4d",
+          "d61e89159aac3a4f415f04f02543504caccae0f3d47bd9466536d6b87e2fd6c7"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "e1f14298b59e193d45cf06b0fbaa047b67d6fbb083d83dc03870c143409d9ee0",
+          "f97216dca1245a8ed6ae4acfb68db638768792f83edbbbebc82981d25e2b3a70"
+        ],
+        "agents/openai.yaml": [
+          "270aceeeefa6ec5af175d4f4c337e4a64f2ba57b32a23c7e42325f1be9bdfa4d",
+          "d61e89159aac3a4f415f04f02543504caccae0f3d47bd9466536d6b87e2fd6c7"
+        ]
+      }
+    ],
+    "cli-assign-jira-issue": [
+      {
+        "SKILL.md": [
+          "e53e9d41a19ea753537fa131a596255c22317fd1726ea458cf29ff82d1c6fdb3",
+          "ef86c85c2d7841a7e13a432d2c981e76e07e4b7c2afa58ba92a5c048e3bd4e97"
+        ],
+        "agents/openai.yaml": [
+          "2ff807fb06f5d58a03296ce256e5b5bdd0fa94bfd8c90e8773559e5321becdb4",
+          "dcbffbd51b33c390a77d7b3e58d615773342a984e5e6b8d90e4005140050bd53"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "e3d0f1b4c46b720083c30391ceb84ae22949a64cf3a8e0fa2e2b64501602a09b",
+          "e4767a9ef0f844cec6af5d5f5aa22f20a30b89737d20fef0a62758c2466a9d64"
+        ],
+        "agents/openai.yaml": [
+          "2ff807fb06f5d58a03296ce256e5b5bdd0fa94bfd8c90e8773559e5321becdb4",
+          "dcbffbd51b33c390a77d7b3e58d615773342a984e5e6b8d90e4005140050bd53"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "6190cc9fe44dbe1b8073da4e3544ceaae645a4e15ea45339f08b4da8b2de80f2",
+          "735c48a199ed7742012cfe16568d29ce89ffbf8b4f4e732167c8dffe3ac65b60"
+        ],
+        "agents/openai.yaml": [
+          "2ff807fb06f5d58a03296ce256e5b5bdd0fa94bfd8c90e8773559e5321becdb4",
+          "dcbffbd51b33c390a77d7b3e58d615773342a984e5e6b8d90e4005140050bd53"
+        ]
+      }
+    ],
+    "cli-transition-jira-issue": [
+      {
+        "SKILL.md": [
+          "05299b7376cb366ba9d18756e7acc78bb732eb00904e7bbc37058d2b7d62c8f6",
+          "d70e09d21224871e52a624061b75d01b777c890aeb71bd0e2f16fa97d797e5d3"
+        ],
+        "agents/openai.yaml": [
+          "9433b4cdc0930eab5a6b2fcda7a19a1b86a5347c3b7766d366714054aae83afe",
+          "e8aa5e19bfdea60e4a83fcb8c0ce4f96edc1ff510864d6e0b10aa40d931bc375"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "a4630ee2b9d1bb3d99529fc53815dd931070a4e3a885a97e15c4d466455aeb1b",
+          "e310ecf5960d0b4be417bb21f5e4dfb95ca23b669108901f61d5b54e5c79f5a0"
+        ],
+        "agents/openai.yaml": [
+          "9433b4cdc0930eab5a6b2fcda7a19a1b86a5347c3b7766d366714054aae83afe",
+          "e8aa5e19bfdea60e4a83fcb8c0ce4f96edc1ff510864d6e0b10aa40d931bc375"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "20e93b45c02ae02d5820385bd20ccdb92ed49ccc147fd74b6a377243b89af9fd",
+          "8f7c31d76cfee4e047e1f3c136aeb22df3f35e31a4ae955ddf89af2539807488"
+        ],
+        "agents/openai.yaml": [
+          "9433b4cdc0930eab5a6b2fcda7a19a1b86a5347c3b7766d366714054aae83afe",
+          "e8aa5e19bfdea60e4a83fcb8c0ce4f96edc1ff510864d6e0b10aa40d931bc375"
+        ]
+      }
+    ],
+    "cli-transition-jira-status": [
+      {
+        "SKILL.md": [
+          "535784a61b45326ea30283a440be05210c6a8a1f80888151292a9de57dbd295b",
+          "f010632d26df45e42a76a2389242de5e7adda49b617bd045ae8254d152fa47ab"
+        ],
+        "agents/openai.yaml": [
+          "117b3d647801ab9f8099a4aff247dc7ecee6a583e0044fba44196142d1682fe0",
+          "6a4bb2f7ee9b0158a4ab241d11ebac29476231742d67fd23765c422b9a8dd4ff"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "2af0fbd7e626838b4e2627c07bbbc4765025abf8560138f38aca68b76b5fe40b",
+          "7ec8e94012aa392ba228bb6cbecc8be0e366802ec4f755fec731226a907f5688"
+        ],
+        "agents/openai.yaml": [
+          "117b3d647801ab9f8099a4aff247dc7ecee6a583e0044fba44196142d1682fe0",
+          "6a4bb2f7ee9b0158a4ab241d11ebac29476231742d67fd23765c422b9a8dd4ff"
+        ]
+      }
+    ],
+    "cli-extract-jira-content": [
+      {
+        "SKILL.md": [
+          "27d39975fac4fb8baead9931ee58344435e78598d1643747c3f2a9e7f36181c4",
+          "570636e1830950e0a124c9c0a6dae438d1241ac2893ec479be07c7582d3d1ba8"
+        ],
+        "agents/openai.yaml": [
+          "390eb0176e801a46bdac2cef0a670c2d6ca1b56a8c62426dd6c7f9cca44c3a24",
+          "959150fe9d3ee0d8796c7aa09b2782cc0b0746dc0c1a0bf78cc014cc9aa7393e"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "bc70760e6acc31a6dbb0c7113c32f7fdf668892ba876a5b377d805fbd9167b61",
+          "d62c6dd01d3c4b485168db6528bfa92622d9dcb10e913281ff17b62249ad1d20"
+        ],
+        "agents/openai.yaml": [
+          "390eb0176e801a46bdac2cef0a670c2d6ca1b56a8c62426dd6c7f9cca44c3a24",
+          "959150fe9d3ee0d8796c7aa09b2782cc0b0746dc0c1a0bf78cc014cc9aa7393e"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "8237771dc2cd234393e0e4febaa08b4637f9da6996f94e68be5c41b868a0a7a5",
+          "b48b16f3cb56c28bcfda0a573fc7ea5987a1c769c70e87145b68947c14b2e17a"
+        ],
+        "agents/openai.yaml": [
+          "390eb0176e801a46bdac2cef0a670c2d6ca1b56a8c62426dd6c7f9cca44c3a24",
+          "959150fe9d3ee0d8796c7aa09b2782cc0b0746dc0c1a0bf78cc014cc9aa7393e"
+        ]
+      }
+    ],
+    "cli-find-sibling-issues": [
+      {
+        "SKILL.md": [
+          "2298985c1caaf6089230d091a0c64ca4e5e53626b1b13a7fb5a49189aeb90d73",
+          "bf956277120cb509da28c1b5b9dce62c9f1120c1443253ffa3c4f8afa70fb95d"
+        ],
+        "agents/openai.yaml": [
+          "115afa9ee31e1dac50b6342c89de2cc1486056b2768901ed621c030e129f50cb",
+          "a1eb3915e5db0b4d1c37b8b6e6afe2de78f165a97f40453f853157d7ab36828a"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "90639a1f359b0185b7e34e5e6a46f8e4c8662cf4ac4bd90d3aad6fc4e2550e2a",
+          "a5f9e98298e05d8f2927e1b84859e9c5c13289517a6bfc25c57bf2fb9cb9b879"
+        ],
+        "agents/openai.yaml": [
+          "115afa9ee31e1dac50b6342c89de2cc1486056b2768901ed621c030e129f50cb",
+          "a1eb3915e5db0b4d1c37b8b6e6afe2de78f165a97f40453f853157d7ab36828a"
+        ]
+      }
+    ],
+    "cli-read-selected-fields": [
+      {
+        "SKILL.md": [
+          "74543dfb72044e8a34ea64c0b56c9474d0734e0baa4a6150d124cafd9f27f503",
+          "b05f0a8e70d1c576b78c42733f7c1702ba7f0cc4501604dd980c45a60be2f185"
+        ]
+      }
+    ],
+    "cli-flag-jira-issue": [
+      {
+        "SKILL.md": [
+          "44fd6dc88fba6041df95bc00c380ae6dbbe5fc9fa5721b8afed130cb46002ed4",
+          "d22bed2ca40c13ae2a27948c075c9c293c28ebc1ffc6037db2b9de166c3e11de"
+        ],
+        "agents/openai.yaml": [
+          "4b1ca7eedcd30806b3b41c483e38da710f7a93c79d66f5c229d090f30f4c86ae",
+          "d1eb40da67470c268c9c0ee8df911f8a0418bedd3e7e071fc9ab9a233436073c"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "a65cda103a19e1f8f2e0ea7a98d0a679997cf8f09737b823106af20cb09d7964",
+          "b504fa8825cf5c4b6be8a4c480f3a477682e4ab218bc7aecc7fa467de286c7be"
+        ],
+        "agents/openai.yaml": [
+          "4b1ca7eedcd30806b3b41c483e38da710f7a93c79d66f5c229d090f30f4c86ae",
+          "d1eb40da67470c268c9c0ee8df911f8a0418bedd3e7e071fc9ab9a233436073c"
+        ]
+      }
+    ],
+    "cli-create-jira-subtask": [
+      {
+        "SKILL.md": [
+          "893058ba74e04326fa6fb5cbfa1ff225dce25c8c7c235b22d7e76993f29c1e91",
+          "d43b2a94021790eee45efa6f4d824f87c723b514d8c33c21cb362d6b393b2883"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "4dee4e37807c81d2a5992fd2c575af4ce2c99f934287bbaafaaa7098b9b42480",
+          "9c2a6f7376b1fcb0e82694af73b5012d77e3e721fca0d8705d6729f1a6247c55"
+        ]
+      }
+    ],
+    "cli-create-jira-subtasks": [
+      {
+        "SKILL.md": [
+          "18243acdbafa7e1e7405bbd6932b9b0756ce6441b1a49977eb6a822be7123e25",
+          "a30b1bc3b5b0eea03cf6f5e529053e07cd01d9b06420199a75f7994d78650e3c"
+        ],
+        "agents/openai.yaml": [
+          "0262aa40b9648ec1b6c202bbf7cc80d6a15a632924aa179f7cd87a1dfde7b3ff",
+          "fc667e368260ae6670c338e7eed8703ab784dfb7e3974c84d85ff0eb5f3d5959"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "28e989a9868bcd05a3ee5e3bbf55f5f345e1fea511addf1ddbcb5ae13e9a4865",
+          "d364e55fd2c8bb958e46227b016c2f6b87ab31bcb365b1e54ffd6f1503d51732"
+        ],
+        "agents/openai.yaml": [
+          "0262aa40b9648ec1b6c202bbf7cc80d6a15a632924aa179f7cd87a1dfde7b3ff",
+          "fc667e368260ae6670c338e7eed8703ab784dfb7e3974c84d85ff0eb5f3d5959"
+        ]
+      },
+      {
+        "SKILL.md": [
+          "34a3cef3acaa8af4cce10a70ae316c783174f55cca1be9f4e2f970edf16aca6b",
+          "f458db0bd82a6589b1c8746df830ed90bd6dcdac8450b339439c6d895877ac98"
+        ],
+        "agents/openai.yaml": [
+          "0262aa40b9648ec1b6c202bbf7cc80d6a15a632924aa179f7cd87a1dfde7b3ff",
+          "fc667e368260ae6670c338e7eed8703ab784dfb7e3974c84d85ff0eb5f3d5959"
+        ]
+      }
+    ]
+  }
+}

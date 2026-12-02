@@ -74,7 +74,10 @@ for (const key of [
 ]) {
   if (!isAbsolute(opts[key])) refuse(`${key} must be absolute on Lenovo`);
 }
-if (/[\\/]/.test(opts["--request-name"]) || opts["--request-name"].startsWith("."))
+if (
+  /[\\/]/.test(opts["--request-name"]) ||
+  opts["--request-name"].startsWith(".")
+)
   refuse("--request-name must be one contained file name");
 const shared = resolve(opts["--shared"]);
 if (!existsSync(shared)) refuse(`shared directory does not exist: ${shared}`);
@@ -112,7 +115,9 @@ const text = `${JSON.stringify(request)}\n`;
 const requestPath = join(shared, opts["--request-name"]);
 mkdirSync(shared, { recursive: true });
 writeFileSync(requestPath, text);
-const digest = createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+const digest = createHash("sha256")
+  .update(Buffer.from(text, "utf8"))
+  .digest("hex");
 const argv = [
   opts["--node"],
   `${opts["--lenovo-checkout"]}/scripts/two_host_rollout/apply-dual-host.mjs`,
@@ -132,6 +137,8 @@ const argv = [
   opts["--lenovo-pat-skills-dir"],
   "--receipt",
   `${opts["--lenovo-checkout"]}/../dual-rollout-${trt.slice(0, 12)}-${pt.slice(0, 12)}.receipt.json`,
+  "--host-label",
+  "lenovo",
 ];
 let command;
 try {

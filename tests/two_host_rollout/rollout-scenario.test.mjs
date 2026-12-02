@@ -71,6 +71,7 @@ test("request builder writes a secret-free powershell job for the signed queue",
     /^powershell\.exe -NoProfile -NonInteractive -Command "& '/
   );
   assert.match(command, new RegExp(target));
+  assert.match(command, /'--host-label' 'lenovo'/);
   assert.doesNotMatch(command, /JIRA_SESSION_COOKIE|DCO_.*TOKEN/);
 });
 
