@@ -258,8 +258,9 @@ and only for what its fields say (`classify_result`):
   success by itself: the Jira/DCO receipt-authoritative route in
   `docs/lenovo-hosted-scripts.md` still parses its complete authenticated
   stdout receipt, and only a `Completed` receipt counts as success.
-- `timed_out` â†’ terminal **worker timeout**; fix worker limits, re-run as a
-  NEW id.
+- `timed_out` → terminal **worker timeout**; fetch the original job and
+  reconcile uncertain mutations. For proven repeatable work, adjust the worker
+  time limit before retrying.
 - `output_truncated` â†’ terminal but **incomplete**; the CLI warns on stderr
   (exit stays `0`: the envelope verified). Fetch the original job and reconcile uncertain mutations; for proven repeatable work, retry with larger `--max-output`.
 - Any other `status` â†’ verified envelope, **unknown meaning**; never treated
