@@ -28,13 +28,17 @@ def _complete_history(test: dict) -> bool:
 def parse_attempt_summary(trace: str) -> dict:
     tests, totals = {}, {}
     details = set()
+    conflicting_totals = False
     current = None
     group = None
     for line in trace.splitlines():
         match = TOTAL.match(line)
         if match:
-            totals[match.group(2)] = int(match.group(1))
             group, current = match.group(2), None
+            count = int(match.group(1))
+            if group in totals and totals[group] != count:
+                conflicting_totals = True
+            totals[group] = count
             continue
         row = RESULT.match(line) or HEADING.match(line)
         content = line[row.end():] if row else line.strip()
@@ -43,8 +47,10 @@ def parse_attempt_summary(trace: str) -> dict:
             identity = UNNAMED.fullmatch(content)
         if identity:
             project, title = identity.groups() if identity.re is IDENTITY else ("", identity.group(1))
-            title = re.sub(r'\s*\([\d.]+(?:ms|s|m|h)\)\s*$', '', title, flags=re.I)
-            retry = RESULT_RETRY.search(title) if RESULT.match(line) else None
+            is_result = RESULT.match(line)
+            if is_result:
+                title = re.sub(r'\s*\([\d.]+(?:ms|s|m|h)\)\s*$', '', title, flags=re.I)
+            retry = RESULT_RETRY.search(title) if is_result else None
             title = (title[:retry.start()] if retry else title).strip()
             if '›' not in title and 'â€º' not in title:
                 current = None
@@ -54,7 +60,7 @@ def parse_attempt_summary(trace: str) -> dict:
             current = key
             if re.match(r'^\s*\d+\)', line):
                 details.add(key)
-            if RESULT.match(line):
+            if is_result:
                 number = int(retry.group(1)) if retry else 0
                 status = 'passed' if line.lstrip().startswith(('✓', '✔')) else 'failed'
                 item['attempts'].append({"attempt": number, "status": status})
@@ -77,7 +83,7 @@ def parse_attempt_summary(trace: str) -> dict:
             number = int(retry.group(1))
             if number not in tests[current]['retries_seen']:
                 tests[current]['retries_seen'].append(number)
-    complete = bool(totals and tests) and all(_complete_history(t) for t in tests.values())
+    complete = bool(totals and tests) and not conflicting_totals and all(_complete_history(t) for t in tests.values())
     for category, outcome in [('failed', 'all_failed'), ('flaky', 'passed_on_retry'), ('passed', 'passed')]:
         if sum(t['outcome'] == outcome for t in tests.values()) != totals.get(category, 0):
             complete = False
