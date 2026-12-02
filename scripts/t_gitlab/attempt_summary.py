@@ -1,37 +1,54 @@
-﻿"""Conservative Playwright list-reporter attempt evidence from sanitized traces."""
+﻿"""Conservative Playwright list-reporter attempt evidence."""
 import re
 
-HEADING = re.compile(r'^\s*\d+\)\s+\[(?:desktop|mobile)\]\s*(?:›|â€º)\s*(.+?)\s*$')
-RETRY = re.compile(r'^\s*Retry #(\d+)')
 TOTAL = re.compile(r'^\s*(\d+) (failed|passed|flaky|skipped|did not run)(?:\s+\([^)]*\))?\s*$')
-SUMMARY = re.compile(r'^\s*\[(?:desktop|mobile)\]\s*(?:›|â€º)\s*(.+?)\s*$')
+IDENTITY = re.compile(r'\[([^]]+)\]\s*(?:›|â€º)\s*(.+?)(?:\s+[─-]{2,}\s*)?$')
+RETRY = re.compile(r'Retry #(\d+)', re.I)
+RESULT = re.compile(r'^\s*[✓✘✔×]\s*\d+\s+')
 
 
 def parse_attempt_summary(trace: str) -> dict:
-    tests = {}
-    totals = {}
+    tests, totals = {}, {}
     current = None
     group = None
     for line in trace.splitlines():
         match = TOTAL.match(line)
         if match:
             totals[match.group(2)] = int(match.group(1))
-            group = match.group(2)
-            current = None
+            group, current = match.group(2), None
             continue
-        match = HEADING.match(line)
-        if match:
-            current = match.group(1)
-            tests.setdefault(current, {"title": current, "retries_seen": [], "outcome": "unknown"})
-            group = None
+        retry = RETRY.search(line)
+        identity = IDENTITY.search(line)
+        if identity:
+            project, title = identity.groups()
+            title = re.sub(r'\s*\(retry #\d+\).*$', '', title, flags=re.I).strip()
+            if '›' not in title and 'â€º' not in title:
+                current = None
+                continue
+            key = (project, title)
+            item = tests.setdefault(key, {"project": project, "title": title, "retries_seen": [], "attempts": [], "outcome": "unknown"})
+            current = key
+            if RESULT.match(line):
+                number = int(retry.group(1)) if retry else 0
+                status = 'passed' if line.lstrip().startswith(('✓', '✔')) else 'failed'
+                item['attempts'].append({"attempt": number, "status": status})
+                if number and number not in item['retries_seen']:
+                    item['retries_seen'].append(number)
+                if status == 'passed' and number:
+                    item['outcome'] = 'passed_on_retry'
+            elif group in ('failed', 'flaky') and not re.match(r'^\s*\d+\)', line):
+                item['outcome'] = 'all_failed' if group == 'failed' else 'passed_on_retry'
+            else:
+                group = None
             continue
-        match = RETRY.match(line)
-        if match and current is not None:
-            tests[current]["retries_seen"].append(int(match.group(1)))
-            continue
-        match = SUMMARY.match(line)
-        if match and group in ("failed", "flaky"):
-            title = match.group(1)
-            item = tests.setdefault(title, {"title": title, "retries_seen": [], "outcome": "unknown"})
-            item["outcome"] = "all_failed" if group == "failed" else "passed_on_retry"
-    return {"totals": totals, "tests": list(tests.values()), "evidence": "incomplete" if not totals or any(t["outcome"] == "unknown" for t in tests.values()) else "observed"}
+        if retry and current is not None:
+            number = int(retry.group(1))
+            if number not in tests[current]['retries_seen']:
+                tests[current]['retries_seen'].append(number)
+    complete = bool(totals and tests) and all(t['outcome'] != 'unknown' for t in tests.values())
+    for category, outcome in [('failed', 'all_failed'), ('flaky', 'passed_on_retry')]:
+        if sum(t['outcome'] == outcome for t in tests.values()) != totals.get(category, 0):
+            complete = False
+    if totals.get('passed', 0) or totals.get('skipped', 0) or totals.get('did not run', 0):
+        complete = False
+    return {"totals": totals, "tests": list(tests.values()), "evidence": "observed" if complete else "incomplete"}

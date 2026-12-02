@@ -392,6 +392,9 @@ def read_job_log(
         resolved_host = validate_host(host)
         proj_enc = encode_project(validate_project_path(project))
 
+    if attempt_summary and not pinned_sha:
+        raise TGitlabError("expected_sha_required", "Attempt summary requires --expected-sha for project scope", exit_code=EXIT_INVALID)
+
     job = client.get(resolved_host, f"/projects/{proj_enc}/jobs/{clean_jid}")
     if not isinstance(job, dict) or not job.get("id"):
         raise TGitlabError("job_not_found", f"Job {clean_jid} not found", exit_code=EXIT_BLOCKED)
@@ -474,5 +477,13 @@ def read_job_log(
         "next_actions": build_next_actions(next_candidates),
     }
     if attempt_summary:
-        result["attempt_summary"] = parse_attempt_summary(cleaned)
+        summary = parse_attempt_summary(cleaned)
+        all_tests = summary["tests"]
+        summary_chunks = write_chunks(kind="attempt-summary", payload=all_tests, chunk_dir=chunk_dir,
+                                      handle=f"attempt-{handle_prefix or clean_jid}",
+                                      metadata={"job_id": clean_jid, "sha": observed_sha})
+        summary["tests"] = []
+        summary["omitted_count"] = len(all_tests)
+        summary["chunks"] = summary_chunks
+        result["attempt_summary"] = summary
     return result, EXIT_OK
