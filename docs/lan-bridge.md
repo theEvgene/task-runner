@@ -138,7 +138,7 @@ MAC-verified result bound to that id or a concrete blocker (exit `2`)
 arrives. A short-timeout expiry is **unknown**, never completion, and WHILE
 the outcome is unknown there is never permission to publish a new JOBID for
 the same work. A verified terminal worker timeout, truncation, or failure
-is a known outcome: recover as a NEW id per Confirmed states below. Report `no response` only after the full 600 s watch: cite
+does not establish the application outcome. Fetch the original job and inspect authenticated output; reconcile potentially mutating work before retry. For Jira, use Lenovo status and, when needed, resume with the original op-id from the invocation or signed request before further writes (see `docs/lenovo-hosted-scripts.md`). Report `no response` only after the full 600 s watch: cite
 `elapsed_s >= 600` (or `windows_used` x window >= 600) at a 30 s poll from
 the waiter report; a shorter expiry is `waiting`/`unknown` with the same
 same-id resume, never `no response`. State the `lan-job-status/1` fields
@@ -251,19 +251,18 @@ Only a MAC-verified envelope bound to the requested id counts as evidence,
 and only for what its fields say (`classify_result`):
 
 - `completed`/`ok` + integer `exit_code == 0`, no `timed_out`, no
-  `output_truncated` → terminal **success**.
-- `completed`/`ok` + non-zero `exit_code` → terminal **worker failure**
+  `output_truncated` â†’ terminal **success**.
+- `completed`/`ok` + non-zero `exit_code` â†’ terminal **worker failure**
   (verified, not success). A verified `error`-status envelope (the worker
   seals any nonzero process exit this way) is **unknown_status**, never
   success by itself: the Jira/DCO receipt-authoritative route in
   `docs/lenovo-hosted-scripts.md` still parses its complete authenticated
   stdout receipt, and only a `Completed` receipt counts as success.
-- `timed_out` → terminal **worker timeout**; fix worker limits, re-run as a
+- `timed_out` â†’ terminal **worker timeout**; fix worker limits, re-run as a
   NEW id.
-- `output_truncated` → terminal but **incomplete**; the CLI warns on stderr
-  (exit stays `0`: the envelope verified). Re-run as a NEW id with larger
-  `--max-output`.
-- Any other `status` → verified envelope, **unknown meaning**; never treated
+- `output_truncated` â†’ terminal but **incomplete**; the CLI warns on stderr
+  (exit stays `0`: the envelope verified). Fetch the original job and reconcile uncertain mutations; for proven repeatable work, retry with larger `--max-output`.
+- Any other `status` â†’ verified envelope, **unknown meaning**; never treated
   as success.
 
 No verified result yet (bounded wait expired, exit `3`) is `waiting` when a

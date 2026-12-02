@@ -104,6 +104,15 @@ class StatusCase(unittest.TestCase):
 
 
 class FinishedTests(StatusCase):
+    def test_failure_action_reconciles_original_operation(self):
+        job_id = self.submit()
+        self.publish_result(job_id, exit_code=1, stdout='{"state":"Unknown"}')
+        status = waitmod.job_status(self.queue, self.key, job_id)
+        self.assertEqual(status["terminal"]["outcome"], "worker_failure")
+        self.assertIn(job_id, status["nextAction"])
+        self.assertIn("original op-id", status["nextAction"])
+        self.assertNotIn("NEW job", status["nextAction"])
+
     def test_success_is_finished_with_terminal_evidence(self):
         job_id = self.submit()
         self.publish_result(job_id, exit_code=0, stdout="ok")

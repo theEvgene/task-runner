@@ -26,8 +26,7 @@ result bound to that id or a concrete blocker arrives
 (`docs/lan-bridge.md` "Observation rule"); accept only a MAC-verified
 result bound to that id. A short-timeout expiry is unknown, never
 completion; never publish a new JOBID WHILE the outcome is unknown. A
-MAC-verified terminal worker timeout, truncation, or failure is a known
-outcome: recover it as a NEW id per `docs/lan-bridge.md` Confirmed states.
+MAC-verified terminal worker timeout, truncation, or failure does not prove the application outcome. Fetch the original job and inspect authenticated output. Before further writes, reconcile uncertain Jira operations on Lenovo using status and, when needed, resume with the original op-id from the invocation or signed request; see `docs/lenovo-hosted-scripts.md`. For proven repeatable operations, tune worker limits or output budget before retrying.
 After
 10 minutes with no response report no response, keeping a confirmed
 worker/caller error apart from queue unavailability.
