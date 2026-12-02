@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from t_gitlab.cli_exec import execute_local
 from t_gitlab.cli_resume import execute_resume
 from t_gitlab.bridge_runner import execute_via_bridge
+from t_gitlab.models import TGitlabError
 from t_gitlab.state import compute_op_request_digest, operation_matches_request
 
 
@@ -50,3 +51,9 @@ class DiscussionReplayShapeTest(unittest.TestCase):
             self.assertFalse(operation_matches_request(record, "discussions", {**old, "note_id": different}))
         modified = {**record, "params": {**old, "note_id": 102}}
         self.assertFalse(operation_matches_request(modified, "discussions", {**old, "note_id": "102"}))
+        store, client = Mock(), Mock()
+        store.get_operation.return_value = {**modified, "status": "completed", "result": {"ok": True}}
+        with self.assertRaises(TGitlabError) as error:
+            execute_resume(op_id="binding", args=Namespace(), store=store, active_client=client, client_override=client)
+        self.assertEqual((error.exception.code, error.exception.exit_code), ("op_id_request_mismatch", 2))
+        self.assertEqual(client.mock_calls, [])

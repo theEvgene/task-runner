@@ -26,10 +26,20 @@ from .models import EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATIO
 STATE_FILE_NAME = "t-gitlab-state.json"
 
 
+def discussion_request_intact(record: dict[str, Any]) -> bool:
+    if record.get("command") != "discussions":
+        return True
+    params = record.get("params")
+    digest = record.get("request_digest")
+    return isinstance(params, dict) and (digest is None or digest == compute_op_request_digest("discussions", params))
+
+
 def cached_discussion_read(record: dict[str, Any]) -> tuple[dict[str, Any], int] | None:
     if record.get("command") != "discussions":
         return None
-    params = record.get("params") or {}
+    if not discussion_request_intact(record):
+        raise TGitlabError("op_id_request_mismatch", "Saved discussion request does not match its digest", exit_code=EXIT_INVALID)
+    params = record["params"]
     result = record.get("result")
     if not (params.get("note_id") or params.get("discussion_id")) or not isinstance(result, dict):
         return None
@@ -246,10 +256,8 @@ def operation_matches_request(existing: dict[str, Any], command: str, params: di
         return False
     digest = compute_op_request_digest(command, params)
     stored_digest = existing.get("request_digest")
-    stored_params = existing.get("params")
-    if command == "discussions" and stored_digest and isinstance(stored_params, dict):
-        if compute_op_request_digest(command, stored_params) != stored_digest:
-            return False
+    if not discussion_request_intact(existing):
+        return False
     if stored_digest:
         if str(stored_digest) == digest:
             return True
