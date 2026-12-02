@@ -251,8 +251,8 @@ Only a MAC-verified envelope bound to the requested id counts as evidence,
 and only for what its fields say (`classify_result`):
 
 - `completed`/`ok` + integer `exit_code == 0`, no `timed_out`, no
-  `output_truncated` â†’ terminal **success**.
-- `completed`/`ok` + non-zero `exit_code` â†’ terminal **worker failure**
+  `output_truncated` → terminal **success**.
+- `completed`/`ok` + non-zero `exit_code` → terminal **worker failure**
   (verified, not success). A verified `error`-status envelope (the worker
   seals any nonzero process exit this way) is **unknown_status**, never
   success by itself: the Jira/DCO receipt-authoritative route in
@@ -261,9 +261,9 @@ and only for what its fields say (`classify_result`):
 - `timed_out` → terminal **worker timeout**; fetch the original job and
   reconcile uncertain mutations. For proven repeatable work, adjust the worker
   time limit before retrying.
-- `output_truncated` â†’ terminal but **incomplete**; the CLI warns on stderr
+- `output_truncated` → terminal but **incomplete**; the CLI warns on stderr
   (exit stays `0`: the envelope verified). Fetch the original job and reconcile uncertain mutations; for proven repeatable work, retry with larger `--max-output`.
-- Any other `status` â†’ verified envelope, **unknown meaning**; never treated
+- Any other `status` → verified envelope, **unknown meaning**; never treated
   as success.
 
 No verified result yet (bounded wait expired, exit `3`) is `waiting` when a
