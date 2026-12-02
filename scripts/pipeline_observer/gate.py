@@ -176,24 +176,20 @@ def _pipeline_id(entry: dict[str, Any]) -> int | None:
 
 def _collection(get: Callable[[str, str], Any], host: str, path: str,
                 first_limit: int) -> list:
-    first = _wrap(get, host, path)
-    if not isinstance(first, list):
-        raise GitlabUnavailable("collection unavailable")
-    if len(first) < first_limit:
-        return first
     base = path.split("?")[0]
     items = []
     seen = set()
     for page in range(1, 101):
-        rows = _wrap(get, host, f"{base}?per_page=100&page={page}")
-        if not isinstance(rows, list) or len(rows) > 100:
+        page_path = path if page == 1 else f"{base}?per_page={first_limit}&page={page}"
+        rows = _wrap(get, host, page_path)
+        if not isinstance(rows, list) or len(rows) > first_limit or any(not isinstance(row, dict) for row in rows):
             raise GitlabUnavailable("invalid collection page")
         signature = json.dumps(rows, sort_keys=True)
         if rows and signature in seen:
             raise GitlabUnavailable("repeated collection page")
         seen.add(signature)
         items.extend(rows)
-        if len(rows) < 100:
+        if len(rows) < first_limit:
             return items
     raise GitlabUnavailable("collection page limit reached")
 

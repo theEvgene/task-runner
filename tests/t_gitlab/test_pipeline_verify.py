@@ -215,6 +215,8 @@ class PipelineVerifyTests(unittest.TestCase):
                                 return [{"name": "child", "status": case, "downstream_pipeline": None}]
                             return [] if n == 0 else [{"name": "child", "downstream_pipeline": {"id": 2}}]
                         if "/jobs?" in path:
+                            if case == "sequence" and "/1/" in path and "page=2" not in path:
+                                return [job(f"other-{i}", "success", 100+i) for i in range(100)]
                             return [job("browser", "running" if n == 1 else "success", 7)] if "/2/" in path else [job("unit", "success", 8)]
                         raise AssertionError(path)
                 def traced(*args, **kwargs):
@@ -229,6 +231,8 @@ class PipelineVerifyTests(unittest.TestCase):
                 self.assertEqual(len(frames), 3 if case == "sequence" else 1)
                 self.assertEqual(sleeps, [2, 2] if case == "sequence" else [])
                 self.assertEqual(len(paths), frames[-1][1])
+                if case == "sequence":
+                    self.assertEqual(sum(p.endswith("/1/jobs?per_page=100&page=2") for p in paths), 3)
                 self.assertEqual(json.loads(output.getvalue())["verdict"], "passed" if case == "sequence" else case)
 
     def test_bridge_poll_budget_before_signed_submit(self) -> None:

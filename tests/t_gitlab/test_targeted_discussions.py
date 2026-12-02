@@ -7,6 +7,47 @@ from scripts.t_gitlab.state import StateStore, compute_op_request_digest
 from test_slice_discussions_reply import FakeGitLabAPI, GitLabClient, Slice1DiscussionsReplyTests, _run_cli
 
 class TargetedDiscussions(unittest.TestCase):
+    def test_overlapping_exact_reads_reuse_the_first_result(self):
+        from argparse import Namespace
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from t_gitlab.cli_exec import execute_local
+        from t_gitlab.state import StateStore
+
+        entered, release, competing = Event(), Event(), Event()
+        first = FakeGitLabAPI()
+        first.discussions[0]["notes"][1]["body"] = "x" * 25000
+        second = FakeGitLabAPI()
+        second.discussions[0]["notes"][1]["id"] = 105
+        url = Slice1DiscussionsReplyTests.MR_URL
+        def delayed(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return first(*args, **kwargs)
+
+        class CompetingStore(StateStore):
+            def operation_lock(self, op_id):
+                competing.set()
+                return super().operation_lock(op_id)
+
+        with tempfile.TemporaryDirectory() as d, ThreadPoolExecutor(max_workers=2) as pool:
+            def read(store, runner):
+                return execute_local("discussions", {"url": url, "discussion_id": "disc-bot-1", "unresolved": False, "include_system": False},
+                                     GitLabClient(runner=runner), Namespace(chunk_dir=d, op_id="same-op"),
+                                     store, "same-op", "lenovo-local")
+            one = pool.submit(read, StateStore(d), delayed)
+            try:
+                self.assertTrue(entered.wait(5))
+                two = pool.submit(read, CompetingStore(d), second)
+                self.assertTrue(competing.wait(5))
+            finally:
+                release.set()
+            for result, code in (one.result(), two.result()):
+                self.assertEqual(code, 0)
+                self.assertEqual(result["discussions"][0]["note_url"], url + "#note_102")
+                self.assertTrue(result["discussions"][0]["latest_note"]["body_truncated"])
+            self.assertFalse(second.calls)
+
     def test_public_selector_replay_and_resume(self):
         url = Slice1DiscussionsReplyTests.MR_URL
         with tempfile.TemporaryDirectory() as d:
