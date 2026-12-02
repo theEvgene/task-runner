@@ -12,6 +12,7 @@ export const CONTRACT = Object.freeze({
 });
 
 export const EPIC_NAME_FIELD = "customfield_10104";
+export const TRASHED_STATUS_ID = "10203";
 
 export function assertIssueKey(issueKey) {
   const normalized = String(issueKey ?? "")

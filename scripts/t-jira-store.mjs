@@ -198,7 +198,11 @@ export function operationStore(root) {
         });
         return { op_id: id, ...route, targets, confirmation };
       }
-      const route = await planTransitionRoute(transport, args);
+      const route = await planTransitionRoute(transport, {
+        issueKey: args.issueKey,
+        status: args.status,
+        allowOffBoardTrashed: true,
+      });
       if (route.state === "Completed") return await publishNoop(id, route);
       if (route.routeResolution !== "direct")
         throw new Error(

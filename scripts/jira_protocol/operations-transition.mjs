@@ -5,6 +5,7 @@ import {
 } from "./protocol.mjs";
 import {
   CONTRACT,
+  TRASHED_STATUS_ID,
   assertIssueKey,
   boardData,
   getIssueState,
@@ -18,7 +19,10 @@ export async function planTransition(
 ) {
   const key = assertIssueKey(issueKey);
   const selectedTransitionId = integer(transitionId, "transition-id");
-  const selectedTargetColumn = integer(targetColumn, "target-column");
+  const allowOffBoardTrashed = targetColumn === null;
+  const selectedTargetColumn = allowOffBoardTrashed
+    ? null
+    : integer(targetColumn, "target-column");
   const [{ issue, transitions }, board] = await Promise.all([
     getIssueTransitions(transport, key),
     boardData(transport),
@@ -32,24 +36,46 @@ export async function planTransition(
     throw new JiraProtocolError(
       "transition requires a workflow form and is unsupported by this CLI"
     );
-  const column = board.columnsData.columns.find(
-    (item) => Number(item?.id) === selectedTargetColumn
-  );
-  if (!column)
-    throw new JiraProtocolError(
-      `target column is not on board ${CONTRACT.rapidViewId}`
+  let column = null;
+  if (allowOffBoardTrashed) {
+    if (String(transition.targetStatus) !== TRASHED_STATUS_ID)
+      throw new JiraProtocolError(
+        `target column is required unless transitioning directly to off-board Trashed status ${TRASHED_STATUS_ID}`
+      );
+    if (
+      board.columnsData.columns.some((item) =>
+        (Array.isArray(item?.statusIds) ? item.statusIds : [])
+          .map(String)
+          .includes(TRASHED_STATUS_ID)
+      )
+    )
+      throw new JiraProtocolError(
+        `target column is required because status ${TRASHED_STATUS_ID} is on board ${CONTRACT.rapidViewId}`
+      );
+  } else {
+    column = board.columnsData.columns.find(
+      (item) => Number(item?.id) === selectedTargetColumn
     );
-  if (!column.statusIds.map(String).includes(String(transition.targetStatus)))
-    throw new JiraProtocolError(
-      "target column does not contain the transition target status"
-    );
+    if (!column)
+      throw new JiraProtocolError(
+        `target column is not on board ${CONTRACT.rapidViewId}`
+      );
+    if (
+      !(Array.isArray(column.statusIds) ? column.statusIds : [])
+        .map(String)
+        .includes(String(transition.targetStatus))
+    )
+      throw new JiraProtocolError(
+        "target column does not contain the transition target status"
+      );
+  }
   const operation = {
     kind: "transition",
     issueKey: key,
     transitionId: selectedTransitionId,
     transitionName: String(transition.name ?? ""),
     targetColumn: selectedTargetColumn,
-    targetColumnName: String(column.name ?? ""),
+    targetColumnName: column ? String(column.name ?? "") : null,
     targetStatus: String(transition.targetStatus),
   };
   return {
@@ -65,7 +91,7 @@ export async function planTransition(
       name: transition.name,
       targetStatus: String(transition.targetStatus),
     },
-    column: { id: selectedTargetColumn, name: column.name },
+    column: column ? { id: selectedTargetColumn, name: column.name } : null,
   };
 }
 
@@ -73,17 +99,29 @@ export async function transitionIssue(transport, input) {
   const plan = await planTransition(transport, input);
   if (input.confirm !== plan.confirmation)
     return { state: "AwaitingConfirmation", ...plan };
-  await transport.request({
-    method: "PUT",
-    path: "/rest/greenhopper/1.0/xboard/transitionAndRank",
-    json: {
-      rapidViewId: CONTRACT.rapidViewId,
-      issueKeys: [plan.issue.key],
-      targetColumn: plan.column.id,
-      selectedTransitionId: plan.transition.id,
-    },
-    mutation: true,
-  });
+  if (plan.column === null) {
+    await transport.request({
+      method: "POST",
+      path: `/rest/api/2/issue/${plan.issue.key}/transitions`,
+      json: {
+        transition: { id: String(plan.transition.id) },
+      },
+      expect: "text",
+      mutation: true,
+    });
+  } else {
+    await transport.request({
+      method: "PUT",
+      path: "/rest/greenhopper/1.0/xboard/transitionAndRank",
+      json: {
+        rapidViewId: CONTRACT.rapidViewId,
+        issueKeys: [plan.issue.key],
+        targetColumn: plan.column.id,
+        selectedTransitionId: plan.transition.id,
+      },
+      mutation: true,
+    });
+  }
   let readback;
   try {
     readback = await getIssueState(transport, plan.issue.key);
