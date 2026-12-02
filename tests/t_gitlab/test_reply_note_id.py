@@ -1,6 +1,7 @@
 """Verify reply note identities on write and recovery."""
 
 import sys
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,10 +14,32 @@ from t_gitlab.core_write import reply_discussion  # noqa: E402
 from t_gitlab.models import EXIT_UNKNOWN_MUTATION, TGitlabError  # noqa: E402
 from t_gitlab.state import StateStore  # noqa: E402
 from test_slice_discussions_reply import FakeGitLabAPI, _run_cli
+from t_gitlab.bridge_runner import fetch_pending_reconcile_job
 
 
 class ReplyNoteIdTests(unittest.TestCase):
     MR_URL = "https://gitlab.corp.internal/platform/task-runner/-/merge_requests/88"
+
+    def test_pending_reply_receipt_must_match_saved_mr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(tmp)
+            job = "a" * 32
+            op = "pending-reply"
+            record = store.upsert_operation(op, {
+                "command": "reply", "status": "unknown", "op_id": op,
+                "params": {"url": self.MR_URL}, "reconcile_job_id": job,
+            })
+            receipt = {"schema": "t-gitlab/1", "command": "reply", "ok": True, "verified": True,
+                       "mr_url": self.MR_URL.replace("/88", "/89"), "note_id": 777}
+            payload = {"status": "completed", "exit_code": 0, "stdout": json.dumps(receipt)}
+            with mock.patch("t_gitlab.bridge_runner.bridge.fetch_result", return_value=payload):
+                result, code = fetch_pending_reconcile_job(
+                    rec_job_id=job, op_record=record, cfg={"queue_dir": tmp, "wait": 1, "poll": 1},
+                    store=store, key=b"test",
+                )
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION)
+            self.assertNotIn("note_url", result)
+            self.assertEqual(store.get_operation(op)["status"], "unknown")
 
     def test_completed_legacy_reply_replays_without_gitlab_calls(self) -> None:
         fake = FakeGitLabAPI()
