@@ -10,6 +10,7 @@ import {
   getIssueTransitions,
   transitionIssue,
 } from "./operations.mjs";
+import { TRASHED_STATUS_ID } from "./operations-shared.mjs";
 import { toHandoffEvidence } from "./handoff.mjs";
 
 export const ROUTE_MAX_STEPS = 10;
@@ -95,14 +96,22 @@ function normalizeStatusName(value) {
     .toLowerCase();
 }
 
-async function resolveTargetStatus(watched, columns, rawStatus) {
+async function resolveTargetStatus(
+  watched,
+  columns,
+  rawStatus,
+  { allowOffBoardTrashed = false } = {}
+) {
   const input = String(rawStatus ?? "").trim();
   if (!input)
     throw new JiraProtocolError(
       "status must be a Jira status id or unambiguous status name"
     );
   if (/^[1-9]\d*$/.test(input)) {
-    if (!columns.some((column) => columnFor([column], input).length > 0))
+    const onBoard = columns.some(
+      (column) => columnFor([column], input).length > 0
+    );
+    if (!onBoard && !(allowOffBoardTrashed && input === TRASHED_STATUS_ID))
       throw new JiraProtocolError(
         `status ${input} is not on board ${CONTRACT.rapidViewId}`
       );
@@ -127,16 +136,21 @@ async function resolveTargetStatus(watched, columns, rawStatus) {
       (Array.isArray(column?.statusIds) ? column.statusIds : []).map(String)
     )
   );
-  const onBoard = payload.filter(
+  const nameMatches = payload.filter(
     (entry) =>
       entry &&
       typeof entry === "object" &&
-      boardIds.has(String(entry.id)) &&
-      typeof entry.name === "string"
+      typeof entry.name === "string" &&
+      normalizeStatusName(entry.name) === wanted
   );
-  const matched = onBoard.filter(
-    (entry) => normalizeStatusName(entry.name) === wanted
-  );
+  let matched = nameMatches.filter((entry) => boardIds.has(String(entry.id)));
+  if (
+    matched.length === 0 &&
+    allowOffBoardTrashed &&
+    wanted === "trashed" &&
+    nameMatches.some((entry) => String(entry.id) === TRASHED_STATUS_ID)
+  )
+    matched = nameMatches;
   if (matched.length === 0)
     throw new JiraProtocolError(
       `no board status named "${input}" is on board ${CONTRACT.rapidViewId}`
@@ -156,7 +170,10 @@ async function resolveTargetStatus(watched, columns, rawStatus) {
   };
 }
 
-export async function planTransitionRoute(transport, { issueKey, status }) {
+export async function planTransitionRoute(
+  transport,
+  { issueKey, status, allowOffBoardTrashed = false }
+) {
   const key = assertIssueKey(issueKey);
   const rawTarget = String(status ?? "").trim();
   if (!rawTarget)
@@ -174,7 +191,9 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
   const currentName = String(state.fields.status?.name ?? "");
   if (!/^[1-9]\d*$/.test(currentStatus))
     throw new JiraProtocolError("issue state did not report a status id");
-  const resolved = await resolveTargetStatus(watched, columns, rawTarget);
+  const resolved = await resolveTargetStatus(watched, columns, rawTarget, {
+    allowOffBoardTrashed,
+  });
   const target = resolved.id;
   const operation = {
     kind: "transition-to-status",
@@ -207,6 +226,10 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
   }
   const usable = usableTransitions(discovered.transitions);
   const direct = usable.filter((item) => String(item.targetStatus) === target);
+  const offBoardTrashed =
+    allowOffBoardTrashed &&
+    target === TRASHED_STATUS_ID &&
+    columnFor(columns, target).length === 0;
   let firstStep = null;
   let resolution = "live-stepwise";
   if (direct.length > 0) {
@@ -220,7 +243,9 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
         `several transitions reach status ${target}: ${options.join(", ")}; use the single-step transition command with an explicit transition id`
       );
     }
-    firstStep = describeStep(columns, direct[0]);
+    firstStep = describeStep(columns, direct[0], {
+      allowOffBoardTrashed: offBoardTrashed,
+    });
     resolution = "direct";
   } else if (usable.length === 0) {
     const formed = (
@@ -232,6 +257,10 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
       );
     throw new JiraProtocolError(
       `no transition is currently available from status ${currentStatus}`
+    );
+  } else if (offBoardTrashed) {
+    throw new JiraProtocolError(
+      `no direct transition to status ${target} is currently available from status ${currentStatus}`
     );
   } else if (usable.length === 1) {
     firstStep = describeStep(columns, usable[0]);
@@ -314,13 +343,27 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
   };
 }
 
-function describeStep(columns, transition) {
+function describeStep(
+  columns,
+  transition,
+  { allowOffBoardTrashed = false } = {}
+) {
   const targetStatus = String(transition.targetStatus);
   const candidates = columnFor(columns, targetStatus);
-  if (candidates.length === 0)
+  if (candidates.length === 0) {
+    if (allowOffBoardTrashed && targetStatus === TRASHED_STATUS_ID) {
+      return {
+        transitionId: Number(transition.id),
+        transitionName: String(transition.name ?? ""),
+        targetStatus,
+        targetColumn: null,
+        targetColumnName: null,
+      };
+    }
     throw new JiraProtocolError(
       `transition target status ${targetStatus} is not on board ${CONTRACT.rapidViewId}`
     );
+  }
   if (candidates.length > 1)
     throw new JiraProtocolError(
       `transition target status ${targetStatus} sits in several columns; pick an explicit single-step transition instead`

@@ -321,3 +321,235 @@ test("resume reads loopback Jira after a lost mutation response without another 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("planTarget supports direct form-free off-board Trashed 10203 via POST while keeping board-only, --via, and recovery contracts", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { operationStore } = await import("../../scripts/t-jira-store.mjs");
+  const { planTransitionRoute } =
+    await import("../../scripts/jira_protocol/route.mjs");
+  const dir = await mkdtemp(join(tmpdir(), "t-jira-trashed-"));
+  let status = "10206",
+    hasForm = false,
+    directTrashed = true,
+    onBoardTrashed = false,
+    losePost = false,
+    puts = 0;
+  const posts = [];
+  const transport = {
+    async request(req) {
+      if (req.method === "PUT") {
+        puts += 1;
+        return { payload: {} };
+      }
+      if (
+        req.method === "POST" &&
+        req.path === "/rest/api/2/issue/LEL-1/transitions"
+      ) {
+        posts.push(req);
+        status = "10203";
+        if (losePost) {
+          losePost = false;
+          throw new Error("response lost after dispatch");
+        }
+        return { payload: null, response: { status: 204 } };
+      }
+      if (req.path.endsWith("details.json"))
+        return { payload: { key: "LEL-1", id: 1 } };
+      if (req.path.endsWith("transitions.json"))
+        return {
+          payload: {
+            transitions: directTrashed
+              ? [
+                  {
+                    id: 61,
+                    name: "Trashed",
+                    targetStatus: "10203",
+                    hasTransitionView: hasForm,
+                  },
+                ]
+              : [
+                  {
+                    id: 41,
+                    name: "In Progress",
+                    targetStatus: "10217",
+                    hasTransitionView: false,
+                  },
+                ],
+          },
+        };
+      if (req.path.endsWith("allData.json"))
+        return {
+          payload: {
+            rapidViewId: 298290,
+            columnsData: {
+              columns: [
+                { id: 2, name: "To Do", statusIds: ["10206"] },
+                { id: 3, name: "Active", statusIds: ["10217"] },
+                ...(onBoardTrashed
+                  ? [{ id: 9, name: "Trashed", statusIds: ["10203"] }]
+                  : []),
+              ],
+            },
+            issuesData: { issues: [] },
+          },
+        };
+      if (req.path === "/rest/api/2/status")
+        return {
+          payload: [
+            { id: "10206", name: "To Do" },
+            { id: "10217", name: "In Progress" },
+            { id: "10203", name: "Trashed" },
+            { id: "10999", name: "Archived" },
+          ],
+        };
+      assert.equal(req.path, "/rest/api/2/issue/LEL-1");
+      return {
+        payload: {
+          key: "LEL-1",
+          fields: {
+            status: {
+              id: status,
+              name: status === "10203" ? "Trashed" : "To Do",
+            },
+          },
+        },
+      };
+    },
+  };
+  try {
+    const store = operationStore(dir);
+    const idPlan = await store.planTarget("trash-id", transport, {
+      issueKey: "LEL-1",
+      status: "10203",
+    });
+    assert.equal(idPlan.state, "AwaitingConfirmation");
+    assert.equal(idPlan.routeResolution, "direct");
+    assert.equal(idPlan.firstStep.transitionId, 61);
+    assert.equal(idPlan.firstStep.targetColumn, null);
+    assert.equal(posts.length, 0);
+
+    const results = await Promise.all([
+      store.confirm("trash-id", idPlan.confirmation, transport),
+      operationStore(dir).confirm("trash-id", idPlan.confirmation, transport),
+    ]);
+    assert.ok(results.some((r) => r.state === "Completed"));
+    assert.equal((await store.status("trash-id")).readback.statusId, "10203");
+    assert.equal(
+      (await store.confirm("trash-id", idPlan.confirmation, transport)).state,
+      "Completed"
+    );
+    assert.equal(posts.length, 1);
+    assert.equal(puts, 0);
+    assert.deepEqual(posts[0].json, { transition: { id: "61" } });
+    assert.equal(posts[0].expect, "text");
+    assert.equal(posts[0].mutation, true);
+
+    status = "10206";
+    const namePlan = await store.planTarget("trash-name", transport, {
+      issueKey: "LEL-1",
+      status: "  trashed ",
+    });
+    assert.equal(namePlan.target.statusId, "10203");
+    assert.equal(
+      (await store.confirm("trash-name", namePlan.confirmation, transport))
+        .readback.statusId,
+      "10203"
+    );
+    assert.equal(posts.length, 2);
+
+    status = "10206";
+    await assert.rejects(
+      planTransitionRoute(transport, { issueKey: "LEL-1", status: "10203" }),
+      /not on board/
+    );
+    await assert.rejects(
+      store.planTarget("off-id", transport, {
+        issueKey: "LEL-1",
+        status: "10999",
+      }),
+      /not on board/
+    );
+    await assert.rejects(
+      store.planTarget("off-name", transport, {
+        issueKey: "LEL-1",
+        status: "Archived",
+      }),
+      /no board status named/
+    );
+    await assert.rejects(
+      store.planTarget("via-off", transport, {
+        issueKey: "LEL-1",
+        via: "10203",
+        status: "10217",
+      }),
+      /not on board/
+    );
+    hasForm = true;
+    await assert.rejects(
+      store.planTarget("formed", transport, {
+        issueKey: "LEL-1",
+        status: "10203",
+      }),
+      /workflow form/
+    );
+    hasForm = false;
+    directTrashed = false;
+    await assert.rejects(
+      store.planTarget("non-direct", transport, {
+        issueKey: "LEL-1",
+        status: "10203",
+      }),
+      /no direct transition to status 10203/
+    );
+
+    onBoardTrashed = true;
+    const viaOnBoard = await store.planTarget("via-onboard", transport, {
+      issueKey: "LEL-1",
+      via: "10217",
+      status: "10203",
+    });
+    assert.equal(viaOnBoard.state, "AwaitingConfirmation");
+    assert.equal(viaOnBoard.firstStep.targetColumn, 3);
+    directTrashed = true;
+    const directOnBoard = await store.planTarget("direct-onboard", transport, {
+      issueKey: "LEL-1",
+      status: "10203",
+    });
+    assert.equal(directOnBoard.firstStep.targetColumn, 9);
+
+    onBoardTrashed = false;
+    const revalPlan = await store.planTarget("trash-reval", transport, {
+      issueKey: "LEL-1",
+      status: "10203",
+    });
+    onBoardTrashed = true;
+    assert.equal(
+      (await store.confirm("trash-reval", revalPlan.confirmation, transport))
+        .state,
+      "Stale"
+    );
+    assert.equal(posts.length, 2);
+
+    onBoardTrashed = false;
+    const lostPlan = await store.planTarget("trash-lost", transport, {
+      issueKey: "LEL-1",
+      status: "10203",
+    });
+    losePost = true;
+    assert.equal(
+      (await store.confirm("trash-lost", lostPlan.confirmation, transport))
+        .state,
+      "Unknown"
+    );
+    const resumed = await store.resume("trash-lost", () => transport);
+    assert.equal(resumed.state, "Unknown");
+    assert.equal(resumed.observation.statusId, "10203");
+    assert.equal(resumed.observation.targetObserved, true);
+    assert.equal(posts.length, 3);
+    assert.equal(puts, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
