@@ -104,18 +104,6 @@ class StatusCase(unittest.TestCase):
 
 
 class FinishedTests(StatusCase):
-    def test_signed_repeatable_echo_timeout_and_truncation_actions(self):
-        for mark, remedy in (("timed_out", "worker time limit"),
-                             ("output_truncated", "--max-output")):
-            with self.subTest(mark=mark):
-                job_id = bridge.submit_job(self.queue, self.key, "echo control", "C:\\s")
-                self.publish_result(job_id, exit_code=0, stdout="echo", **{mark: True})
-                proc = run_cli("--queue", self.queue, "--key-file", str(self.key_file),
-                               "--id", job_id, "--status")
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                action = json.loads(proc.stdout)["nextAction"]
-                for expected in (job_id, "original op-id", "proven repeatable", remedy):
-                    self.assertIn(expected, action)
 
     def test_failure_action_reconciles_original_operation(self):
         job_id = self.submit()

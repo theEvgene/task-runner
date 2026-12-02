@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +31,30 @@ function runCli(args, env) {
   return { status: res.status, stdout: res.stdout, stderr: res.stderr, json };
 }
 
+
+function runCliAsync(args, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, ...args], { env });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (status) => {
+      let json = null;
+      try {
+        json = JSON.parse(stdout);
+      } catch {}
+      resolve({ status, stdout, stderr, json });
+    });
+  });
+}
 
 test("root help, command help, and workflows work offline with authoritative schema", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "t-jira-help-"));
