@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -74,6 +75,10 @@ FIXTURE_INPUTS = {
     "tests/two_host_rollout/collect-result.test.mjs": {_HOST_APPLIER},
     "tests/two_host_rollout/rollout-scenario.test.mjs": {_HOST_APPLIER},
     "tests/mirror_mr/test_mirror_mr_real_cli.py": {"scripts/t_gitlab/gitlab_client.py"},
+    "tests/t_gitlab/test_agent_routing_and_fail_closed.py": {
+        "docs/lan-bridge.md", "docs/dell-lan.md", "docs/dell-lan-standalone.md",
+        "docs/mirror-mr.md", "skills/mirror-mr/SKILL.md",
+    },
 }
 
 # The operator-page tests verify linked paths exist and inspect these sources
@@ -85,11 +90,31 @@ TEXT_INPUTS = {
     },
 }
 
+RUNBOOK_TEST = "tests/runbook/test_runbook.py"
+
+
+def _runbook_inputs(root: Path, deleted: set[str]) -> set[str]:
+    # The fixture map names test methods whose source the runbook test opens.
+    # Other links in the document are checked only for existence.
+    inputs = {"docs/runbook.md", "AGENTS.md", "scripts/lenovo_worker/launch.py",
+              "scripts/lenovo_worker/reasons.py", "scripts/readiness/check.py",
+              "scripts/readiness/selected_model.py", "scripts/dell_lan/lenovo_remote.py",
+              "scripts/lan_bridge/lan_bridge.py"}
+    doc = root / "docs/runbook.md"
+    if doc.is_file():
+        text = doc.read_text(encoding="utf-8-sig")
+        inputs.update(re.findall(r"`(tests/[\w./-]+\.py)::", text))
+        links = {path.rstrip("./") for path in re.findall(r"(?:scripts|tests|docs|skills)/[\w./-]+", text)}
+        inputs.update(deleted & links)
+    return inputs
+
 
 def _consumed_path(test: str, chain: list[str], forward: dict[str, set[str]], disk: set[str]) -> list[str]:
     start = chain[0]
     if start == test:
         return chain
+    if test == RUNBOOK_TEST:
+        return [start, test] if start in forward[test] else []
     if test in TEXT_INPUTS:
         if start in TEXT_INPUTS[test] or (start in forward[test] and start not in disk):
             return [start, test]
@@ -125,7 +150,9 @@ def build_dependency_graph(
     for rel in files:
         if rel not in disk_files:
             continue
-        if rel.endswith(".py"):
+        if rel == RUNBOOK_TEST:
+            deps = _runbook_inputs(root, all_set - disk_files) & all_set
+        elif rel.endswith(".py"):
             deps = _resolve_py_imports(rel, root, mod_map, leaf_map, all_set)
         elif rel.endswith((".js", ".mjs")):
             deps = _resolve_js_imports(rel, root, all_set)

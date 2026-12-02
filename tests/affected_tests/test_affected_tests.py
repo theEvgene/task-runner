@@ -32,6 +32,10 @@ class AffectedTestsSelectorTests(unittest.TestCase):
         self.assertIn(real, transport)
         self.assertNotIn(fixture, transport)
         self.assertTrue({real, fixture} <= files("scripts/mirror_mr/lenovo_mr_export.py"))
+        runbook = "tests/runbook/test_runbook.py"
+        self.assertIn(runbook, files("tests/lan_bridge/test_lan_bridge_recovery.py"))
+        self.assertNotIn(runbook, files("scripts/lan_bridge/wait.py"))
+        self.assertNotIn("tests/t_gitlab/test_agent_routing_and_fail_closed.py", files("docs/lan-bridge.md"))
 
     def test_docstring_mentions_are_not_dependencies(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
