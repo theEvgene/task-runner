@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .chunks import write_chunks
 
-TOTAL = re.compile(r'^\s*(\d+) (failed|passed|flaky|skipped|did not run)(?:\s+\([^)]*\))?\s*$')
+TOTAL = re.compile(r'^\s*(\d+) (failed|passed|flaky|interrupted|skipped|did not run)(?:\s+\([^)]*\))?\s*$')
 IDENTITY = re.compile(r'\[([^]]+)\]\s*(?:›|â€º)\s*(.+?)(?:\s+[─-]{2,}\s*)?$')
 RESULT_RETRY = re.compile(r'\s+\(retry #(\d+)\)$', re.I)
 DETAIL_RETRY = re.compile(r'\s*Retry #(\d+)(?:\s+[-─━]+)?\s*', re.I)
@@ -19,7 +19,8 @@ def _complete_history(test: dict) -> bool:
     if not attempts or any(entry["attempt"] != i for i, entry in enumerate(attempts)):
         return False
     expected = "failed" if test["outcome"] == "all_failed" else "passed"
-    return (test["outcome"] != "unknown" and attempts[-1]["status"] == expected
+    expected_outcome = ("passed_on_retry" if len(attempts) > 1 else "passed") if expected == "passed" else "all_failed"
+    return (test["outcome"] == expected_outcome and attempts[-1]["status"] == expected
             and all(entry["status"] == "failed" for entry in attempts[:-1])
             and all(retry < len(attempts) for retry in test["retries_seen"]))
 
@@ -38,7 +39,7 @@ def parse_attempt_summary(trace: str) -> dict:
         row = RESULT.match(line) or HEADING.match(line)
         content = line[row.end():] if row else line.strip()
         identity = IDENTITY.fullmatch(content)
-        if not identity and (row or group in ("failed", "flaky")):
+        if not identity and (row or group in ("failed", "flaky", "interrupted")):
             identity = UNNAMED.fullmatch(content)
         if identity:
             project, title = identity.groups() if identity.re is IDENTITY else ("", identity.group(1))
@@ -62,7 +63,12 @@ def parse_attempt_summary(trace: str) -> dict:
                 if status == 'passed':
                     item['outcome'] = 'passed_on_retry' if number else 'passed'
             elif group in ('failed', 'flaky') and (item['attempts'] or key in details) and not re.match(r'^\s*\d+\)', line):
-                item['outcome'] = 'all_failed' if group == 'failed' else 'passed_on_retry'
+                outcome = 'all_failed' if group == 'failed' else 'passed_on_retry'
+                if item['outcome'] not in ('unknown', outcome):
+                    outcome = 'unknown'
+                item['outcome'] = outcome
+            elif group == "interrupted":
+                item["outcome"] = "interrupted"
             else:
                 group = None
             continue
@@ -75,7 +81,7 @@ def parse_attempt_summary(trace: str) -> dict:
     for category, outcome in [('failed', 'all_failed'), ('flaky', 'passed_on_retry'), ('passed', 'passed')]:
         if sum(t['outcome'] == outcome for t in tests.values()) != totals.get(category, 0):
             complete = False
-    if totals.get('skipped', 0) or totals.get('did not run', 0):
+    if any(totals.get(category) for category in ("skipped", "did not run", "interrupted")):
         complete = False
     return {"totals": totals, "tests": list(tests.values()), "evidence": "observed" if complete else "incomplete"}
 

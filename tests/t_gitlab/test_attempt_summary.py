@@ -11,6 +11,13 @@ class AttemptSummaryTests(unittest.TestCase):
         partial = parse_attempt_summary(f"  ✓ 3 {test} (retry #2) (8ms)\n  1 flaky\n    {test}")
         self.assertEqual(partial["evidence"], "incomplete")
         self.assertEqual(partial["tests"][0]["outcome"], "passed_on_retry")
+        conflicting = parse_attempt_summary(f"  ✓ 1 {test} (8ms)\n  1 flaky\n    {test}")
+        self.assertEqual(conflicting["evidence"], "incomplete")
+        self.assertEqual(conflicting["tests"][0]["outcome"], "unknown")
+        interrupted = parse_attempt_summary(f"  ✓ 1 {test} (8ms)\n  1 interrupted\n    b.spec.ts:1:1 › b\n  1 passed")
+        self.assertEqual(interrupted["evidence"], "incomplete")
+        self.assertEqual(interrupted["totals"]["interrupted"], 1)
+        self.assertEqual(interrupted["tests"][1]["outcome"], "interrupted")
 
     def test_retry_and_failed_summary(self):
         result = parse_attempt_summary('''  1) [desktop] › a.spec.ts › retries
