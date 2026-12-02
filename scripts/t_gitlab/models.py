@@ -250,3 +250,7 @@ def build_next_actions(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]
             }
         )
     return actions
+
+
+def valid_note_id(value: object) -> bool:
+    return type(value) is int and value > 0

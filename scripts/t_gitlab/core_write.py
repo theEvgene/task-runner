@@ -22,6 +22,7 @@ from .models import (
     build_next_actions,
     parse_mr_url,
     redact_secrets,
+    valid_note_id,
     validate_sha,
 )
 
@@ -43,7 +44,10 @@ def prewrite_snapshot_reply(client: GitLabClient, *, mr_url: str, discussion_id:
         return {"baseline_complete": False}
     if not actor or not isinstance(disc, dict) or not disc.get("id"):
         return {"baseline_complete": False}
-    notes = [n.get("id") for n in (disc.get("notes") or []) if isinstance(n, dict) and n.get("id") is not None]
+    raw_notes = disc.get("notes")
+    if not isinstance(raw_notes, list) or not all(isinstance(n, dict) and valid_note_id(n.get("id")) for n in raw_notes):
+        return {"baseline_complete": False}
+    notes = [n["id"] for n in raw_notes]
     return {"baseline_complete": True, "actor": actor, "existing_note_ids": notes}
 
 
@@ -124,12 +128,12 @@ def reply_discussion(
 
     created = client.post(host, notes_path, {"body": clean_body})
     created_id = created.get("id") if isinstance(created, dict) else None
-    if created_id is None:
-        raise TGitlabError("reply_unconfirmed", "GitLab POST reply returned no note ID", exit_code=EXIT_UNKNOWN_MUTATION)
+    if not valid_note_id(created_id):
+        raise TGitlabError("reply_unconfirmed", "GitLab POST reply returned no valid note ID", exit_code=EXIT_UNKNOWN_MUTATION)
 
     verified_disc = client.get(host, disc_path)
     verified_notes = [n for n in ((verified_disc or {}).get("notes") or []) if isinstance(n, dict)]
-    matched = next((n for n in verified_notes if n.get("id") == created_id), None)
+    matched = next((n for n in verified_notes if valid_note_id(n.get("id")) and n["id"] == created_id), None)
     if matched is None:
         raise TGitlabError("readback_verification_failed", f"Created reply note {created_id} missing on readback", exit_code=EXIT_UNKNOWN_MUTATION)
     matched_author = (matched.get("author") or {}).get("username") if isinstance(matched.get("author"), dict) else None

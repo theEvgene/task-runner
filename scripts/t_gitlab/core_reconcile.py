@@ -19,6 +19,7 @@ from .models import (
     TGitlabError,
     build_next_actions,
     parse_mr_url,
+    valid_note_id,
     validate_host,
     validate_project_path,
 )
@@ -54,16 +55,20 @@ def reconcile_mutation_readback(
         if "existing_note_ids" not in pre_write or not isinstance(pre_write.get("existing_note_ids"), list) or pre_write.get("baseline_complete") is False:
             return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_baseline_incomplete", "Pre-write reply note baseline missing or incomplete")
         disc = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{disc_id}")
+        if not all(valid_note_id(value) for value in pre_write["existing_note_ids"]):
+            return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_baseline_incomplete", "Pre-write reply note baseline contains invalid IDs")
         existing_ids = set(pre_write["existing_note_ids"])
         notes = [n for n in ((disc or {}).get("notes") or []) if isinstance(n, dict)]
         candidates = [
             n
             for n in notes
-            if n.get("id") not in existing_ids
-            and isinstance(n.get("author"), dict)
+            if isinstance(n.get("author"), dict)
             and n["author"].get("username") == actor
             and str(n.get("body") or "").strip() == body
         ]
+        if any(not valid_note_id(n.get("id")) for n in candidates):
+            return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_note_id_unconfirmed", "Matching reply has no valid GitLab note ID")
+        candidates = [n for n in candidates if n["id"] not in existing_ids]
         if len(candidates) > 1:
             return _unknown_reconcile(
                 op_id,
@@ -74,12 +79,7 @@ def reconcile_mutation_readback(
                 details={"candidate_note_ids": [c.get("id") for c in candidates]},
             )
         if len(candidates) == 1:
-            note_id = candidates[0].get("id")
-            if type(note_id) is not int or note_id <= 0:
-                return _unknown_reconcile(
-                    op_id, cmd, canonical, "reply_reconcile_note_id_unconfirmed",
-                    "Matching reply has no valid GitLab note ID",
-                )
+            note_id = candidates[0]["id"]
             return {
                 "schema": SCHEMA_VERSION,
                 "ok": True,
