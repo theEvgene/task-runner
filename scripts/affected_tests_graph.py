@@ -277,6 +277,14 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
         return deps
     parent_posix = Path(rel).parent.as_posix()
 
+    # Resolve simple URL helper calls such as script("t-jira.mjs") where
+    # the helper constructs a repository-relative template URL.
+    for helper, base in re.findall(r'const\s+(\w+)\s*=\s*\(\w+\)\s*=>\s*new\s+URL\(`([^`$]+)\$\{\w+\}`', src):
+        for value in re.findall(r'\b' + re.escape(helper) + r'\(["\']([^"\']+)["\']\)', src):
+            candidate = _normalize_rel(base + value)
+            if candidate in all_set and candidate != rel:
+                deps.add(candidate)
+
     def _add_candidate(cand: str) -> None:
         cleaned = _normalize_rel(posixpath.normpath(cand))
         for ext in ("", ".mjs", ".js", ".py", ".ps1", "/index.mjs", "/index.js"):
