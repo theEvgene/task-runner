@@ -31,18 +31,19 @@ def completed_result(record: dict[str, Any]) -> dict[str, Any]:
     result = dict(record["result"])
     if record.get("command") == "reply":
         params = record.get("params") or {}
-        urls = [url for url in (params.get("url"), result.get("mr_url")) if url is not None]
-        if not urls or not all(isinstance(url, str) for url in urls):
-            raise TGitlabError("reply_identity_unconfirmed", "Saved reply lacks a valid note identity", exit_code=EXIT_UNKNOWN_MUTATION)
+        receipt_url = result.get("mr_url")
+        requested_url = params.get("url")
+        if not isinstance(receipt_url, str) or not isinstance(requested_url, str):
+            raise TGitlabError("reply_identity_unconfirmed", "Reply request and receipt must each identify the MR", exit_code=EXIT_UNKNOWN_MUTATION)
         try:
-            identities = {parse_mr_url(url)["url"] for url in urls}
+            canonical = parse_mr_url(receipt_url)["url"]
+            requested = parse_mr_url(requested_url)["url"]
         except TGitlabError as exc:
             raise TGitlabError("reply_identity_unconfirmed", "Saved reply lacks a valid MR URL", exit_code=EXIT_UNKNOWN_MUTATION) from exc
-        if len(identities) != 1:
+        if canonical != requested:
             raise TGitlabError("reply_identity_unconfirmed", "Reply receipt identifies a different MR", exit_code=EXIT_UNKNOWN_MUTATION)
-        if any(result.get(field) not in (None, expected) for field, expected in (
-            ("command", "reply"), ("discussion_id", params.get("discussion_id")),
-        ) if expected is not None):
+        discussion_id = params.get("discussion_id")
+        if result.get("command") != "reply" or (discussion_id is not None and result.get("discussion_id") != discussion_id):
             raise TGitlabError("reply_identity_unconfirmed", "Reply receipt identifies a different operation or discussion", exit_code=EXIT_UNKNOWN_MUTATION)
         if result.get("ok") is not True:
             raise TGitlabError("reply_identity_unconfirmed", "Reply receipt does not confirm success", exit_code=EXIT_UNKNOWN_MUTATION)
@@ -53,7 +54,6 @@ def completed_result(record: dict[str, Any]) -> dict[str, Any]:
         note_id = result.get("note_id")
         if result.get("planned", False) is not False or result.get("verified") is not True or not valid_note_id(note_id):
             raise TGitlabError("reply_identity_unconfirmed", "Expected a verified reply write receipt with a valid note ID", exit_code=EXIT_UNKNOWN_MUTATION)
-        canonical = identities.pop()
         result["note_url"] = f"{canonical}#note_{note_id}"
     return result
 

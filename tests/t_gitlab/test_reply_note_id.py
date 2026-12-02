@@ -26,16 +26,18 @@ class ReplyNoteIdTests(unittest.TestCase):
                 (False, True, 88, EXIT_UNKNOWN_MUTATION), (False, True, 89, EXIT_UNKNOWN_MUTATION),
                 (True, True, 88, 0), (True, True, 89, EXIT_UNKNOWN_MUTATION),
                 (True, False, 88, EXIT_UNKNOWN_MUTATION),
+                (False, False, None, EXIT_UNKNOWN_MUTATION), (True, True, None, EXIT_UNKNOWN_MUTATION),
             ):
                 with self.subTest(pending=pending, request=requested_plan, plan=received_plan, iid=iid), tempfile.TemporaryDirectory() as tmp:
                     store = StateStore(tmp)
                     job, op = "b" * 32, "reply-test"
                     record = store.upsert_operation(op, {
                         "command": "reply", "op_id": op, "status": "unknown",
-                        "params": {"url": self.MR_URL, "plan": requested_plan},
+                        "params": {"url": self.MR_URL, "plan": requested_plan, "discussion_id": "discussion"},
                     })
-                    receipt = {"schema": "t-gitlab/1", "command": "reply", "ok": True,
-                               "mr_url": self.MR_URL.replace("/88", f"/{iid}")}
+                    receipt = {"schema": "t-gitlab/1", "command": "reply", "ok": True, "discussion_id": "discussion"}
+                    if iid is not None:
+                        receipt["mr_url"] = self.MR_URL.replace("/88", f"/{iid}")
                     receipt.update({"planned": True} if received_plan else {"verified": True, "note_id": 777})
                     payload = {"status": "completed", "exit_code": 0, "stdout": json.dumps(receipt)}
                     args = {"cfg": {"queue_dir": tmp, "wait": 1, "poll": 1}, "store": store, "key": b"test"}
