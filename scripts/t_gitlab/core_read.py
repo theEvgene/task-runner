@@ -188,6 +188,8 @@ def read_discussions(
     *,
     mr_url: str,
     unresolved_only: bool = False,
+    discussion_id: str | None = None,
+    note_id: int | None = None,
     include_system: bool = False,
     chunk_dir: str | Path | None = None,
     handle_prefix: str | None = None,
@@ -195,9 +197,20 @@ def read_discussions(
     """Fetch full paginated MR discussions (humans + bots), optional unresolved/system filters."""
     ident = parse_mr_url(mr_url)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
-    paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/discussions")
-    raw_discussions = paged["items"]
-    completeness = paged["completeness"]
+    path = f"/projects/{proj}/merge_requests/{iid}/discussions"
+    if discussion_id:
+        raw = client.get(host, f"{path}/{discussion_id}")
+        raw_discussions = [raw] if isinstance(raw, dict) else []
+        completeness = {"comprehensive": isinstance(raw, dict), "truncated": False,
+                        "server_limits_hit": False, "reasons": [] if isinstance(raw, dict) else ["malformed_discussion"]}
+    else:
+        paged = client.paginate(host, path)
+        raw_discussions = paged["items"]
+        completeness = paged["completeness"]
+    if note_id is not None:
+        raw_discussions = [d for d in raw_discussions if any(
+            isinstance(n, dict) and isinstance(n.get("id"), int) and not isinstance(n.get("id"), bool)
+            and n["id"] > 0 and n["id"] == note_id for n in (d.get("notes") or []))]
 
     formatted: list[dict[str, Any]] = []
     unresolved_count = 0
@@ -206,6 +219,9 @@ def read_discussions(
         notes_raw = [n for n in (disc.get("notes") or []) if isinstance(n, dict)]
         filtered_notes = notes_raw if include_system else [n for n in notes_raw if not bool(n.get("system", False))]
         if not filtered_notes:
+            if (discussion_id or note_id is not None) and not notes_raw:
+                completeness["comprehensive"] = False
+                completeness.setdefault("reasons", []).append("missing_latest_note_identity")
             continue
         is_unresolved = _is_discussion_unresolved(filtered_notes)
         if is_unresolved:
@@ -215,9 +231,16 @@ def read_discussions(
         if unresolved_only and not is_unresolved:
             continue
         notes = [_note_summary(n) for n in filtered_notes]
-        formatted.append(
-            {"id": str(disc.get("id") or ""), "individual_note": bool(disc.get("individual_note", False)), "unresolved": is_unresolved, "note_count": len(notes), "notes": notes}
-        )
+        item = {"id": str(disc.get("id") or ""), "individual_note": bool(disc.get("individual_note", False)), "unresolved": is_unresolved, "note_count": len(notes), "notes": notes}
+        if discussion_id or note_id is not None:
+            latest = notes[-1]
+            latest_id = latest.get("id")
+            if not isinstance(latest_id, int) or isinstance(latest_id, bool) or latest_id <= 0:
+                completeness["comprehensive"] = False
+                completeness.setdefault("reasons", []).append("missing_latest_note_identity")
+            item["latest_note"] = latest
+            item["note_url"] = f"{canonical}#note_{latest_id}" if isinstance(latest_id, int) and not isinstance(latest_id, bool) and latest_id > 0 else None
+        formatted.append(item)
 
     chunks_info = write_chunks(
         kind="discussions",

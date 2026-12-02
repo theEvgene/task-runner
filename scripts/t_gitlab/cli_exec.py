@@ -100,6 +100,8 @@ def _run_read_command(
             client,
             mr_url=params["url"],
             unresolved_only=params["unresolved"],
+            discussion_id=params.get("discussion_id"),
+            note_id=params.get("note_id"),
             include_system=params["include_system"],
             chunk_dir=chunk_dir,
             handle_prefix=op_id,
