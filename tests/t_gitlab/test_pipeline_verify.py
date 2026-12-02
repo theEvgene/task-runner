@@ -136,6 +136,84 @@ class PipelineVerifyTests(unittest.TestCase):
                 self.assertEqual(payload["discussions"]["unresolved_count"], 0)
                 self.assertEqual(payload["mergeability"]["block_reason"], "not_approved")
 
+    def test_cli_monitor_child_lifecycle_and_terminal_bridge(self) -> None:
+        import contextlib
+        import io
+        import json
+        from unittest.mock import patch
+        from t_gitlab.cli import main
+        from t_gitlab import cli_exec, status_monitor
+
+        real = cli_exec.pipeline_verify
+        for case in ("sequence", "failed", "canceled", "skipped"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                paths, frames, sleeps = [], [], []
+                class Client:
+                    def get(self, host, path):
+                        paths.append(path)
+                        n = len(frames)
+                        if path == BASE:
+                            return {"sha": SHA1}
+                        if path == BASE + "/pipelines" or path.endswith("/1"):
+                            parent = pipe(1, SHA1, "success" if case == "sequence" and n >= 2 else "running")
+                            return [parent] if path.endswith("/pipelines") else parent
+                        if path.endswith("/2"):
+                            return pipe(2, SHA1, "running" if n == 1 else "success")
+                        if "/bridges?" in path:
+                            if case != "sequence":
+                                return [{"name": "child", "status": case, "downstream_pipeline": None}]
+                            return [] if n == 0 else [{"name": "child", "downstream_pipeline": {"id": 2}}]
+                        if "/jobs?" in path:
+                            return [job("browser", "running" if n == 1 else "success", 7)] if "/2/" in path else [job("unit", "success", 8)]
+                        raise AssertionError(path)
+                def traced(*args, **kwargs):
+                    result = real(*args, **kwargs)
+                    frames.append((result[0]["verdict"], len(paths)))
+                    return result
+                profile = Path(tmp) / "profile.json"
+                profile.write_text(json.dumps({"required_jobs": ["unit"], "child_pipelines": [{"name": "child", "required_jobs": ["browser"]}]}))
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), patch.object(cli_exec, "pipeline_verify", traced), patch.object(status_monitor.time, "sleep", sleeps.append):
+                    main(["pipeline-verify", "--url", URL, "--expected-sha", SHA1, "--profile-file", str(profile), "--max-polls", "4", "--interval-seconds", "2", "--state-dir", str(Path(tmp) / "state"), "--log-file", str(Path(tmp) / "log")], client=Client())
+                self.assertEqual(len(frames), 3 if case == "sequence" else 1)
+                self.assertEqual(sleeps, [2, 2] if case == "sequence" else [])
+                self.assertEqual(len(paths), frames[-1][1])
+                self.assertEqual(json.loads(output.getvalue())["verdict"], "passed" if case == "sequence" else case)
+
+    def test_bridge_poll_budget_before_signed_submit(self) -> None:
+        import contextlib
+        import io
+        import json
+        import os
+        from t_gitlab.cli import main
+        from t_gitlab.bridge_stage import bridge
+
+        for polls, interval, submitted in ((1, 0, True), (2, 1, False)):
+            with self.subTest(polls=polls), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                queue = root / "queue"
+                (queue / "jobs").mkdir(parents=True)
+                (queue / "results").mkdir()
+                key = os.urandom(32)
+                (root / "key").write_bytes(key)
+                shared = root / "shared"
+                shared.mkdir()
+                profile = root / "profile.json"
+                profile.write_text(json.dumps({"required_jobs": ["unit"]}))
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = main(["pipeline-verify", "--mode", "bridge", "--url", URL, "--expected-sha", SHA1, "--profile-file", str(profile), "--max-polls", str(polls), "--interval-seconds", str(interval), "--job-timeout", "20", "--queue", str(queue), "--key-file", str(root / "key"), "--lenovo-python", str(root / "python.exe"), "--lenovo-checkout", str(root / "repo"), "--shared-dell-dir", str(shared), "--shared-lenovo-dir", str(shared), "--state-dir", str(root / "state"), "--log-file", str(root / "log"), "--wait", "0.01", "--poll", "0.01"])
+                files = list((queue / "jobs").glob("*.json"))
+                self.assertEqual(len(files), int(submitted))
+                result = json.loads(output.getvalue())
+                if submitted:
+                    payload = bridge.open_envelope(files[0].read_bytes(), key, "job", files[0].stem)
+                    self.assertEqual(payload["timeout_seconds"], 20)
+                    self.assertEqual(result["error"]["code"], "bridge_fetch_timeout")
+                else:
+                    self.assertEqual(result["error"]["code"], "bridge_poll_budget_exceeded")
+                self.assertNotEqual(code, 0)
+
     def test_plan_runs_offline(self) -> None:
         client = make_client(SHA1, [], {}, {})
         payload, code = pipeline_verify(client, mr_url=URL, expected_sha=SHA1,
