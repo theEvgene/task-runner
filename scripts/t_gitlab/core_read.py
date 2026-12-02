@@ -86,6 +86,9 @@ def _bound_discussion_preview(discussions: list[dict[str, Any]], budget: int = D
     truncated = len(discussions) > DISCUSSION_PREVIEW_LIMIT
     for disc in discussions[:DISCUSSION_PREVIEW_LIMIT]:
         shell: dict[str, Any] = {**disc, "notes": []}
+        if "latest_note" in shell and _json_size([*preview, shell]) > budget:
+            latest = shell["latest_note"]
+            shell["latest_note"] = {**latest, "body": "", "body_truncated": bool(latest.get("body"))}
         if _json_size([*preview, shell]) > budget:
             truncated = True
             break

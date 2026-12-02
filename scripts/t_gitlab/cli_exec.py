@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse
 import base64
+from contextlib import nullcontext
 import json
 from pathlib import Path
 from typing import Any
@@ -133,8 +134,9 @@ def execute_local(
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))
     if command in ("overview", "diff", "discussions", "job-log", "pipeline-verify", "source-identity"):
-        if explicit_op:
-            with store.operation_lock(op_id):
+        exact = command == "discussions" and (params.get("discussion_id") or params.get("note_id"))
+        with store.operation_lock(op_id) if explicit_op and exact else nullcontext():
+            if explicit_op:
                 existing = store.get_operation(op_id)
                 if existing and not operation_matches_request(existing, command, params):
                     raise TGitlabError(
@@ -146,27 +148,18 @@ def execute_local(
                 cached = cached_discussion_read(existing or {})
                 if cached is not None:
                     return cached
-        res, code = _run_read_command(command, params, client, chunk_dir, op_id)
-        if explicit_op:
-            def _save_read(cur: dict[str, Any] | None) -> dict[str, Any]:
-                if cur and not operation_matches_request(cur, command, params):
-                    raise TGitlabError(
-                        "op_id_request_mismatch",
-                        f"--op-id {op_id} is already bound to a different request payload",
-                        exit_code=EXIT_INVALID,
-                        hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
-                    )
-                return {
-                    **(cur or {}),
-                    "command": command,
-                    "mode": mode,
-                    "params": params,
-                    "request_digest": digest,
-                    "status": "completed" if code == EXIT_OK else "blocked",
-                    "target": params.get("url") or params.get("project") or "",
-                    **({"result": res, "result_summary": {"exit_code": code}} if command == "discussions" and (params.get("discussion_id") or params.get("note_id")) else {}),
-                }
-            store.transition(op_id, _save_read)
+            res, code = _run_read_command(command, params, client, chunk_dir, op_id)
+            if explicit_op:
+                def _save_read(cur: dict[str, Any] | None) -> dict[str, Any]:
+                    if cur and not operation_matches_request(cur, command, params):
+                        raise TGitlabError("op_id_request_mismatch", f"--op-id {op_id} is already bound to a different request payload", exit_code=EXIT_INVALID)
+                    return {
+                        **(cur or {}), "command": command, "mode": mode, "params": params,
+                        "request_digest": digest, "status": "completed" if code == EXIT_OK else "blocked",
+                        "target": params.get("url") or params.get("project") or "",
+                        **({"result": res, "result_summary": {"exit_code": code}} if exact else {}),
+                    }
+                store.transition(op_id, _save_read)
         return res, code
     plan_only = bool(params.get("plan"))
     if plan_only:
