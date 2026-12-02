@@ -21,3 +21,15 @@ class AttemptSummaryTests(unittest.TestCase):
         result = parse_attempt_summary('  1) [desktop] › a.spec.ts › test\n    Retry #1')
         self.assertEqual(result['evidence'], 'incomplete')
         self.assertEqual(result['tests'][0]['outcome'], 'unknown')
+    def test_projects_retries_and_footer_only(self):
+        result = parse_attempt_summary('''  ✘  1 [alpha] › a.spec.ts:1:1 › same
+  ✓  2 [alpha] › a.spec.ts:1:1 › same (retry #1)
+  1) [beta] › a.spec.ts:1:1 › same ─────
+    Retry #1
+  1 failed
+    [beta] › a.spec.ts:1:1 › same
+  1 flaky
+    [alpha] › a.spec.ts:1:1 › same''')
+        self.assertEqual(len(result['tests']), 2)
+        self.assertEqual(result['tests'][0]['attempts'][1]['attempt'], 1)
+        self.assertEqual(parse_attempt_summary('  1 failed')['evidence'], 'incomplete')
