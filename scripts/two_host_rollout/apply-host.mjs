@@ -49,6 +49,7 @@ import {
   buildExpectedManifest,
   collectTJiraSources,
   isTJiraTree,
+  tJiraPackageBytes,
   resolveSkillPolicy,
 } from "./skills-assess.mjs";
 import {
@@ -267,7 +268,7 @@ function freshHashes(isTJira = tJiraTarget, sources = tJiraSources) {
     const hashes = {};
     for (const [name, relative] of Object.entries(sources)) {
       hashes[name] = createHash("sha256")
-        .update(readFileSync(join(checkout, relative)))
+        .update(tJiraPackageBytes(readFileSync(join(checkout, relative))))
         .digest("hex");
     }
     return hashes;
@@ -286,7 +287,7 @@ function targetHashes() {
     const hashes = {};
     for (const [name, relative] of Object.entries(tJiraSources)) {
       hashes[name] = createHash("sha256")
-        .update(gitBytes(["show", `${target}:${relative}`]))
+        .update(tJiraPackageBytes(gitBytes(["show", `${target}:${relative}`])))
         .digest("hex");
     }
     return hashes;

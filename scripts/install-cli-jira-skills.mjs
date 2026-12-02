@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomBytes } from "node:crypto";
 import {
-  cp,
   lstat,
   mkdir,
   readFile,
@@ -12,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { tJiraPackageBytes } from "./two_host_rollout/skills-assess.mjs";
 import {
   assessLegacyProfile,
   formatLegacyPreview,
@@ -95,8 +95,12 @@ const hash = async (path) =>
     .update(await readFile(path))
     .digest("hex");
 const files = {};
-for (const name of Object.keys(sources).sort())
-  files[name] = await hash(sources[name]);
+const payload = new Map();
+for (const name of Object.keys(sources).sort()) {
+  const bytes = tJiraPackageBytes(await readFile(sources[name]));
+  payload.set(name, bytes);
+  files[name] = createHash("sha256").update(bytes).digest("hex");
+}
 const manifest = `${JSON.stringify({ schema: "t-jira-install/1", files }, null, 2)}\n`;
 
 async function actualFiles(dir, prefix = "") {
@@ -198,9 +202,9 @@ try {
     );
     try {
       await mkdir(stage);
-      for (const [name, source] of Object.entries(sources)) {
+      for (const [name, bytes] of payload) {
         await mkdir(dirname(join(stage, name)), { recursive: true });
-        await cp(source, join(stage, name));
+        await writeFile(join(stage, name), bytes);
       }
       await writeFile(join(stage, "runtime-manifest.json"), manifest);
       await rename(stage, destination);

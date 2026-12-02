@@ -246,6 +246,7 @@ function makeTJiraCheckout() {
 
 test("stale managed copies reinstall after the checkout moves", () => {
   const work = makeTJiraCheckout();
+  git(["config", "core.autocrlf", "true"], work);
   const firstTarget = git(["rev-parse", "HEAD"], work);
   const skills = join(work, "..", "skills");
   const receipt = join(work, "..", "r.json");
@@ -291,7 +292,9 @@ test("stale managed copies reinstall after the checkout moves", () => {
     readFileSync(join(skills, "t-jira", "runtime-manifest.json"), "utf8")
   );
   const currentHash = createHash("sha256")
-    .update(readFileSync(join(work, runtimeFile)))
+    .update(
+      readFileSync(join(work, runtimeFile), "utf8").replace(/\r\n/g, "\n")
+    )
     .digest("hex");
   assert.equal(manifest.files[runtimeFile], currentHash);
   const rerun = runApply([

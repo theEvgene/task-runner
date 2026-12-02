@@ -24,6 +24,7 @@ import {
   collectRevisionSources,
   isTJiraTree,
   resolveSkillPolicy,
+  tJiraPackageBytes,
 } from "./skills-assess.mjs";
 import {
   assessLegacyProfile,
@@ -151,12 +152,14 @@ function assessSkills(checkout, skillsDir) {
   try {
     const { sources } = collectRevisionSources(paths, { requireEntry: true });
     fresh = {};
-    for (const [key, relative] of Object.entries(sources))
+    for (const [key, relative] of Object.entries(sources)) {
+      const bytes = execFileSync("git", ["show", `HEAD:${relative}`], {
+        cwd: checkout,
+      });
       fresh[key] = createHash("sha256")
-        .update(
-          execFileSync("git", ["show", `HEAD:${relative}`], { cwd: checkout })
-        )
+        .update(isTJira ? tJiraPackageBytes(bytes) : bytes)
         .digest("hex");
+    }
   } catch {
     return { state: "runtime-incomplete", perSkill: [], fresh: null };
   }

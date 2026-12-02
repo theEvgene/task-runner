@@ -79,6 +79,12 @@ export function isTJiraTree(paths) {
   return Array.isArray(paths) && paths.includes("skills/t-jira/SKILL.md");
 }
 
+// Every t-jira package member is UTF-8 text. Its installed bytes are
+// independent of the source checkout's Git end-of-line setting.
+export function tJiraPackageBytes(bytes) {
+  return Buffer.from(bytes.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+}
+
 export function collectTJiraSources(paths, { requireEntry = true } = {}) {
   const sources = {
     "SKILL.md": "skills/t-jira/SKILL.md",
