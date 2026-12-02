@@ -20,6 +20,29 @@ from t_gitlab.bridge_runner import fetch_and_reconcile_job, fetch_pending_reconc
 class ReplyNoteIdTests(unittest.TestCase):
     MR_URL = "https://gitlab.corp.internal/platform/task-runner/-/merge_requests/88"
 
+    def test_signed_reply_identity_on_fetch_and_reconcile(self) -> None:
+        for pending in (False, True):
+            for identity in ("reply-test", "other-op", None):
+                with self.subTest(pending=pending, identity=identity), tempfile.TemporaryDirectory() as tmp:
+                    store = StateStore(tmp)
+                    op, job = "reply-test", "b" * 32
+                    record = store.upsert_operation(op, {"command": "reply", "op_id": op, "status": "unknown",
+                        "params": {"url": self.MR_URL, "discussion_id": "discussion"}})
+                    receipt = {"command": "reply", "ok": True, "verified": True, "note_id": 777,
+                        "mr_url": self.MR_URL, "discussion_id": "discussion"}
+                    if identity is not None:
+                        receipt["op_id"] = identity
+                    payload = {"status": "completed", "exit_code": 0, "stdout": json.dumps(receipt)}
+                    args = {"cfg": {"queue_dir": tmp, "wait": 1, "poll": 1}, "store": store, "key": b"test"}
+                    with mock.patch("t_gitlab.bridge_runner.bridge.fetch_result", return_value=payload):
+                        if pending:
+                            result, code = fetch_pending_reconcile_job(rec_job_id=job, op_record=record, **args)
+                        else:
+                            result, code = fetch_and_reconcile_job(job_id=job, op_id=op, **args)
+                    self.assertEqual(code, EXIT_UNKNOWN_MUTATION if identity == "other-op" else 0)
+                    self.assertEqual(store.get_operation(op)["status"], "unknown" if identity == "other-op" else "completed")
+                    self.assertEqual(result.get("op_id"), op)
+
     def test_plan_and_write_receipts_are_bound_to_the_requested_operation(self) -> None:
         for pending in (False, True):
             for requested_plan, received_plan, iid, expected in (

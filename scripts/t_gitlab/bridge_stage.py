@@ -317,7 +317,7 @@ def build_lenovo_argv(
     return argv, script_path
 
 
-def _parse_receipt_from_payload(payload: dict[str, Any], job_id: str, op_id: str) -> tuple[dict[str, Any], int, dict[str, Any]]:
+def _parse_receipt_from_payload(payload: dict[str, Any], job_id: str, op_id: str, *, preserve_op_id: bool = False) -> tuple[dict[str, Any], int, dict[str, Any]]:
     """Extract authoritative t-gitlab JSON receipt from sealed bridge payload and classify via wait.py."""
     classification = bridge_wait.classify_result(payload)
     if payload.get("timed_out"):
@@ -363,7 +363,8 @@ def _parse_receipt_from_payload(payload: dict[str, Any], job_id: str, op_id: str
             details={"job_id": job_id, "op_id": op_id, "classification": classification},
         )
     receipt.setdefault("schema", SCHEMA_VERSION)
-    receipt["op_id"] = op_id
+    if not preserve_op_id:
+        receipt["op_id"] = op_id
     receipt["job_id"] = job_id
     worker_exit = payload.get("exit_code")
     if receipt.get("ok") is True and receipt.get("completeness", {}).get("comprehensive", True):

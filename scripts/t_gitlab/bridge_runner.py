@@ -284,7 +284,7 @@ def fetch_and_reconcile_job(
         raise TGitlabError("bridge_fetch_failed", f"Failed verifying bridge result: {exc}", exit_code=EXIT_UNKNOWN) from exc
 
     try:
-        receipt, exit_code, classification = _parse_receipt_from_payload(payload, job_id, op_id)
+        receipt, exit_code, classification = _parse_receipt_from_payload(payload, job_id, op_id, preserve_op_id=existing.get("command") == "reply")
     except TGitlabError as parse_err:
         _cleanup_staged_files(staged_files)
         term_outcome = (parse_err.details or {}).get("classification", {}).get("outcome") or parse_err.code
@@ -301,6 +301,7 @@ def fetch_and_reconcile_job(
         raise
 
     receipt, exit_code = normalize_fetched_reply(existing, receipt, exit_code)
+    receipt.setdefault("op_id", op_id)
     _cleanup_staged_files(staged_files)
     store.upsert_operation(
         op_id,
@@ -329,12 +330,13 @@ def _finalize_reconcile_result(
 ) -> tuple[dict[str, Any], int]:
     _cleanup_staged_files(staged)
     try:
-        receipt, exit_code, _ = _parse_receipt_from_payload(payload, rec_job_id, op_id)
+        receipt, exit_code, _ = _parse_receipt_from_payload(payload, rec_job_id, op_id, preserve_op_id=cmd == "reply")
     except TGitlabError:
         store.upsert_operation(op_id, {"reconcile_job_id": None, "reconcile_staged_files": []})
         raise
     if cmd == "reply":
         receipt, exit_code = normalize_fetched_reply(store.get_operation(op_id) or {"command": cmd, "op_id": op_id}, receipt, exit_code)
+        receipt.setdefault("op_id", op_id)
     receipt["resumed"] = True
     receipt["reconcile_job_id"] = rec_job_id
     if exit_code == EXIT_OK:
