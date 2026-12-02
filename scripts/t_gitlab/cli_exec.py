@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import time
 from pathlib import Path
 from typing import Any
 from .bridge_runner import (
@@ -15,6 +16,7 @@ from .bridge_runner import (
 from .bridge_stage import _cleanup_staged_files, bridge_cfg_from_args, resolve_shared_dell_dir
 from .apply_commit import resume_commit
 from .core_ci import prewrite_snapshot_job_retry, read_job_log, read_overview, retry_job
+from .status_monitor import monitor_status
 from .core_gate import pipeline_verify
 from .core_source_identity import source_identity
 from .core_mr import append_image, close_mr, create_mr, prewrite_snapshot_append_image, requested_description, set_draft
@@ -85,14 +87,30 @@ def _run_read_command(
     if command == "overview":
         return read_overview(client, mr_url=params["url"], chunk_dir=chunk_dir, handle_prefix=op_id)
     if command == "pipeline-verify":
-        return pipeline_verify(
+        def observe_gate():
+            result, code = pipeline_verify(
             client,
             mr_url=params["url"],
             expected_sha=params["expected_sha"],
             profile_file=params.get("profile_file"),
             profile_sha256=params.get("profile_sha256"),
             plan_only=bool(params.get("plan")),
-        )
+            )
+            verdict = result.get("verdict")
+            state = "running" if verdict == "pending" else "drift" if verdict == "mismatch" else "unavailable" if verdict == "unavailable" else "terminal"
+            return {"verdict": state, "result": result, "code": code}
+        if params.get("plan") or params.get("max_polls", 1) == 1:
+            observation = observe_gate()
+        else:
+            count = 0
+            def paced():
+                nonlocal count
+                if count:
+                    time.sleep(params.get("interval_seconds", 5))
+                count += 1
+                return observe_gate()
+            observation = monitor_status(paced, params["max_polls"])
+        return observation["result"], observation["code"]
     if command == "diff":
         return read_diff(client, mr_url=params["url"], chunk_dir=chunk_dir, handle_prefix=op_id)
     if command == "discussions":

@@ -222,6 +222,10 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         return {"url": parse_mr_url(args.url or "")["url"], "expected_sha": validate_sha(args.expected_sha or ""), "plan": bool(args.plan)}
 
     if command == "pipeline-verify":
+        max_polls = getattr(args, "max_polls", None)
+        interval = getattr(args, "interval_seconds", None)
+        if max_polls is not None and not 1 <= max_polls <= 60 or interval is not None and not 0 <= interval <= 60:
+            raise TGitlabError("invalid_monitor_options", "max-polls must be 1-60 and interval-seconds 0-60", exit_code=EXIT_INVALID)
         if not args.profile_file:
             raise TGitlabError("missing_profile", "--profile-file is required", exit_code=EXIT_INVALID)
         try:
@@ -241,6 +245,8 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             "expected_sha": validate_sha(args.expected_sha or ""),
             "profile_file": str(profile_path),
             "profile_sha256": digest,
+            **({"max_polls": max_polls} if max_polls is not None else {}),
+            **({"interval_seconds": interval} if interval is not None else {}),
             "plan": bool(args.plan),
         }
 

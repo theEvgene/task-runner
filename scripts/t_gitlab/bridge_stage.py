@@ -307,6 +307,9 @@ def build_lenovo_argv(
         if staged_out is not None:
             staged_out.append(staged)
         argv.extend(["--profile-file", remote, "--profile-sha256", digest])
+        for key in ("max_polls", "interval_seconds"):
+            if params.get(key) is not None:
+                argv.extend(["--" + key.replace("_", "-"), str(params[key])])
 
     if params.get("image_file"):
         dell_img, lenovo_img = stage_binary_file(local_file=Path(str(params["image_file"])), cfg=cfg, op_id=op_id)

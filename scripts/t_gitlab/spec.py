@@ -237,6 +237,8 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--expected-sha", "type": "string", "required": True, "help": "Expected 40-hex MR head SHA"},
             {"name": "--profile-file", "type": "string", "required": True, "help": "Required-check profile JSON path (pipeline-observer-checks/1)"},
             {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
+            {"name": "--max-polls", "type": "integer", "help": "Maximum observations (1-60)"},
+            {"name": "--interval-seconds", "type": "integer", "help": "Seconds between observations (0-60)"},
         ],
     },
     {
