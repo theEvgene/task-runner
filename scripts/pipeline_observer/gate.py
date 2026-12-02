@@ -232,10 +232,21 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
                 if isinstance(p, dict)
                 and str(p.get("sha", "")).lower() == sha]
         if not same:
-            return _receipt(canonical, sha, None, None, "pending",
+            review = review_read(mr) if review_read else None
+            if review_read:
+                check = _wrap(get, host, f"/projects/{proj}/merge_requests/{ident['iid']}")
+                if not isinstance(check, dict) or str(check.get("sha", "")).lower() != sha:
+                    return _receipt(canonical, sha, None, None, "changed_head", "head_sha_changed",
+                                    "the MR head moved during the observation; prior evidence is invalidated",
+                                    required, [], None, None,
+                                    new_sha=str(check.get("sha", "")) if isinstance(check, dict) else None, project=proj)
+            receipt = _receipt(canonical, sha, None, None, "pending",
                             "no_pipeline_for_sha",
                             "no pipeline exists for the current SHA yet",
                             required, [], None, None, project=proj)
+            if review_read:
+                receipt["review"] = review(mr, check, sha)
+            return receipt
         usable = [p for p in same if _pipeline_id(p) is not None]
         if not usable:
             raise GitlabUnavailable(
@@ -284,12 +295,13 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
             child_id = downstream.get("id")
             if bridge is None or child_id is None:
                 bridge_state = _check_job_state(str(bridge.get("status"))) if bridge else None
-                if bridge_state in ("failed", "canceled", "skipped"):
+                if bridge_state in ("failed", "canceled", "skipped", "policy_blocked", "unavailable"):
                     required_checks.append({"name": f"child:{cname}", "status": bridge_state})
                     if bridge_state == "failed":
-                        failed.append({"name": f"child:{cname}", "id": bridge.get("id"),
+                        failed.append({"name": f"child:{cname}", "id": None,
                                        "url": bridge.get("web_url"), "project": proj})
-                    outcome = bridge_state
+                    if outcome in ("passed", "pending"):
+                        outcome = bridge_state
                     continue
                 if isinstance(detail, dict) and _check_job_state(str(detail.get("status"))) == "pending":
                     required_checks.append({"name": f"child:{cname}", "status": "pending"})
