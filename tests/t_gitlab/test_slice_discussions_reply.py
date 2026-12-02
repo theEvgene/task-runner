@@ -477,6 +477,7 @@ class Slice1DiscussionsReplyTests(unittest.TestCase):
             self.assertEqual(code_res, 0)
             self.assertTrue(out_res["ok"])
             self.assertEqual(out_res["note_id"], 777)
+            self.assertEqual(out_res["note_url"], f"{self.MR_URL}#note_777")
             self.assertEqual(len(list((queue / "jobs").glob("*.json"))), 1)
 
 

@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .bridge_readback import mask_in_flight_unknown
+from .bridge_readback import mask_in_flight_unknown, normalize_fetched_reply
 from .bridge_stage import (
     CONFIG_SCHEMA,
     MUTATING_COMMANDS,
@@ -295,6 +295,7 @@ def fetch_and_reconcile_job(
         )
         raise
 
+    receipt, exit_code = normalize_fetched_reply(existing, receipt, exit_code)
     _cleanup_staged_files(staged_files)
     store.upsert_operation(
         op_id,
@@ -327,6 +328,8 @@ def _finalize_reconcile_result(
     except TGitlabError:
         store.upsert_operation(op_id, {"reconcile_job_id": None, "reconcile_staged_files": []})
         raise
+    if cmd == "reply":
+        receipt, exit_code = normalize_fetched_reply(store.get_operation(op_id) or {"command": cmd, "op_id": op_id}, receipt, exit_code)
     receipt["resumed"] = True
     receipt["reconcile_job_id"] = rec_job_id
     if exit_code == EXIT_OK:

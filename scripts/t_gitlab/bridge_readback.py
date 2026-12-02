@@ -2,7 +2,17 @@
 
 from typing import Any
 
-from .models import build_next_actions
+from .models import EXIT_OK, TGitlabError, build_next_actions
+from .state import completed_result
+
+
+def normalize_fetched_reply(record: dict[str, Any], receipt: dict[str, Any], code: int) -> tuple[dict[str, Any], int]:
+    if code != EXIT_OK or record.get("command") != "reply":
+        return receipt, code
+    try:
+        return completed_result({**record, "result": receipt}), code
+    except TGitlabError as exc:
+        return {**exc.to_dict(), "command": "reply", "op_id": record.get("op_id")}, exc.exit_code
 
 
 def mask_in_flight_unknown(op_id: str, cmd: str, receipt: dict[str, Any]) -> dict[str, Any]:
