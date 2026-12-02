@@ -88,6 +88,23 @@ class ReplyNoteIdTests(unittest.TestCase):
                 self.assertEqual(replay["note_url"], f"{self.MR_URL}#note_901")
                 self.assertEqual(len(fake.calls), previous_calls)
 
+    def test_invalid_legacy_reply_status_and_resume_do_not_post_again(self) -> None:
+        fake = FakeGitLabAPI()
+        client = GitLabClient(runner=fake)
+        with tempfile.TemporaryDirectory() as tmp:
+            common = ["--op-id", "old-invalid", "--state-dir", tmp, "--log-file", str(Path(tmp) / "log")]
+            reply = ["reply", "--url", self.MR_URL, "--discussion-id", "disc-bot-1", "--body", "done"]
+            code, result = _run_cli(reply + common, client)
+            self.assertEqual(code, 0)
+            result["note_id"] = True
+            StateStore(tmp).upsert_operation("old-invalid", {"result": result})
+            code, status = _run_cli(["status"] + common, client)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(status["operation"]["status"], "unknown")
+            posts = sum(1 for call in fake.calls if "POST" in str(call))
+            code, resumed = _run_cli(["resume"] + common, client)
+            self.assertTrue(code != 0 or resumed.get("verified"))
+            self.assertEqual(sum(1 for call in fake.calls if "POST" in str(call)), posts)
     def test_matching_reply_without_note_id_remains_unknown(self) -> None:
         client = mock.Mock(spec=GitLabClient)
         actor = {"username": "agent-bot"}

@@ -172,7 +172,12 @@ def execute_local(
                     hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
                 )
             if existing.get("status") == "completed" and isinstance(existing.get("result"), dict):
-                return {**completed_result(existing), "reconciled": True}, EXIT_OK
+                try:
+                    return {**completed_result(existing), "reconciled": True}, EXIT_OK
+                except TGitlabError as exc:
+                    if exc.code != "reply_identity_unconfirmed":
+                        raise
+                    existing = {**existing, "status": "unknown"}
             if existing.get("status") == "failed":
                 term = existing.get("terminal_outcome") or existing.get("error_code") or "failed"
                 raise TGitlabError(
@@ -342,7 +347,15 @@ def execute_resume(
     if rec is None:
         raise TGitlabError("op_not_found", f"No saved operation for --op-id {op_id}", exit_code=EXIT_INVALID)
     if rec.get("status") == "completed" and isinstance(rec.get("result"), dict):
-        return {**completed_result(rec), "resumed": True}, EXIT_OK, rec.get("job_id")
+        try:
+            return {**completed_result(rec), "resumed": True}, EXIT_OK, rec.get("job_id")
+        except TGitlabError as exc:
+            if exc.code != "reply_identity_unconfirmed":
+                raise
+            rec = {**rec, "status": "unknown"}
+            if rec.get("mode") == "bridge":
+                result_payload, exit_code = reconcile_via_bridge(op_record=rec, cfg=bridge_cfg_from_args(args), store=store, original_could_run=False)
+                return result_payload, exit_code, rec.get("job_id")
     if rec.get("command") == "apply-commit":
         return resume_commit(rec, bridge_cfg_from_args(args), store, op_id, mode)
     if rec.get("mode") == "bridge" and client_override is None:
