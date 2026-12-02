@@ -282,6 +282,11 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
             downstream = (bridge or {}).get("downstream_pipeline") or {}
             child_id = downstream.get("id")
             if bridge is None or child_id is None:
+                if isinstance(detail, dict) and _check_job_state(str(detail.get("status"))) == "pending":
+                    required_checks.append({"name": f"child:{cname}", "status": "pending"})
+                    if outcome == "passed":
+                        outcome = "pending"
+                    continue
                 missing.append(f"child:{cname}")
                 required_checks.append({"name": f"child:{cname}",
                                         "status": "missing"})
