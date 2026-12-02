@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .bridge_readback import mask_in_flight_unknown
 from .bridge_stage import (
     CONFIG_SCHEMA,
     MUTATING_COMMANDS,
@@ -31,6 +32,7 @@ from .models import (
     build_next_actions,
 )
 from .state import (
+    completed_result,
     StateStore,
     compute_op_request_digest,
     generate_op_id,
@@ -52,33 +54,6 @@ __all__ = [
     "reconcile_via_bridge",
     "stage_binary_file",
 ]
-
-
-def mask_in_flight_unknown(op_id: str, cmd: str, receipt: dict[str, Any]) -> dict[str, Any]:
-    """Keep readback absence unknown whenever an original operation could still run or land."""
-    return {
-        **receipt,
-        "ok": False,
-        "reconciled": True,
-        "applied": None,
-        "status": "unknown",
-        "original_could_run": True,
-        "error": {
-            "code": "mutation_outcome_unknown",
-            "message": f"Readback has not observed {cmd}, and an in-flight original operation could still run or land",
-            "hint": f"Run `t-gitlab resume --op-id {op_id}` again before retrying; do NOT submit a duplicate write",
-        },
-        "next_actions": build_next_actions(
-            [
-                {
-                    "kind": "resume",
-                    "command": f"t-gitlab resume --op-id {op_id}",
-                    "reason": "Re-check queue/GitLab readback without submitting a duplicate mutation",
-                    "args": {"op_id": op_id},
-                }
-            ]
-        ),
-    }
 
 
 def execute_via_bridge(
@@ -111,7 +86,7 @@ def execute_via_bridge(
                     hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
                 )
             if existing.get("status") == "completed" and isinstance(existing.get("result"), dict):
-                return {**existing["result"], "resumed": True}, EXIT_OK
+                return {**completed_result(existing), "resumed": True}, EXIT_OK
             if existing.get("status") == "failed":
                 term = existing.get("terminal_outcome") or existing.get("error_code") or "failed"
                 next_acts = (

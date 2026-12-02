@@ -21,9 +21,27 @@ else:
     import fcntl
 
 from . import STATE_SCHEMA_VERSION
-from .models import EXIT_INVALID, TGitlabError, redact_secrets, validate_op_id
+from .models import EXIT_INVALID, EXIT_UNKNOWN_MUTATION, TGitlabError, parse_mr_url, redact_secrets, valid_note_id, validate_op_id
 
 STATE_FILE_NAME = "t-gitlab-state.json"
+
+
+def completed_result(record: dict[str, Any]) -> dict[str, Any]:
+    """Present verified replies saved by older CLI versions in the current format."""
+    result = dict(record["result"])
+    if record.get("command") == "reply" and result.get("verified") is True:
+        note_id = result.get("note_id")
+        url = result.get("mr_url") or (record.get("params") or {}).get("url")
+        if not valid_note_id(note_id) or not isinstance(url, str):
+            raise TGitlabError("reply_identity_unconfirmed", "Saved reply lacks a valid note identity", exit_code=EXIT_UNKNOWN_MUTATION)
+        try:
+            canonical = parse_mr_url(url)["url"]
+        except TGitlabError as exc:
+            raise TGitlabError("reply_identity_unconfirmed", "Saved reply lacks a valid MR URL", exit_code=EXIT_UNKNOWN_MUTATION) from exc
+        result["note_url"] = f"{canonical}#note_{note_id}"
+    return result
+
+
 STATE_LOCK_NAME = ".t-gitlab-state.lock"
 LOCK_WAIT_SECONDS = 10.0
 LOCK_POLL_SECONDS = 0.01

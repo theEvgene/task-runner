@@ -1,6 +1,7 @@
 """Verify reply note identities on write and recovery."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -10,10 +11,29 @@ from t_gitlab.gitlab_client import GitLabClient  # noqa: E402
 from t_gitlab.core_reconcile import reconcile_mutation_readback  # noqa: E402
 from t_gitlab.core_write import reply_discussion  # noqa: E402
 from t_gitlab.models import EXIT_UNKNOWN_MUTATION, TGitlabError  # noqa: E402
+from t_gitlab.state import StateStore  # noqa: E402
+from test_slice_discussions_reply import FakeGitLabAPI, _run_cli
 
 
 class ReplyNoteIdTests(unittest.TestCase):
     MR_URL = "https://gitlab.corp.internal/platform/task-runner/-/merge_requests/88"
+
+    def test_completed_legacy_reply_replays_without_gitlab_calls(self) -> None:
+        fake = FakeGitLabAPI()
+        client = GitLabClient(runner=fake)
+        with tempfile.TemporaryDirectory() as tmp:
+            common = ["--op-id", "old-reply", "--state-dir", tmp, "--log-file", str(Path(tmp) / "log")]
+            reply = ["reply", "--url", self.MR_URL, "--discussion-id", "disc-bot-1", "--body", "done"]
+            code, result = _run_cli(reply + common, client)
+            self.assertEqual(code, 0)
+            del result["note_url"]
+            StateStore(tmp).upsert_operation("old-reply", {"result": result})
+            previous_calls = len(fake.calls)
+            for args in (["resume"], reply):
+                code, replay = _run_cli(args + common, client)
+                self.assertEqual(code, 0)
+                self.assertEqual(replay["note_url"], f"{self.MR_URL}#note_901")
+                self.assertEqual(len(fake.calls), previous_calls)
 
     def test_matching_reply_without_note_id_remains_unknown(self) -> None:
         client = mock.Mock(spec=GitLabClient)

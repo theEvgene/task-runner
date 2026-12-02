@@ -38,6 +38,7 @@ from .models import (
     TGitlabError,
 )
 from .state import (
+    completed_result,
     StateStore,
     compute_op_request_digest,
     operation_matches_request,
@@ -171,7 +172,7 @@ def execute_local(
                     hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
                 )
             if existing.get("status") == "completed" and isinstance(existing.get("result"), dict):
-                return {**existing["result"], "reconciled": True}, EXIT_OK
+                return {**completed_result(existing), "reconciled": True}, EXIT_OK
             if existing.get("status") == "failed":
                 term = existing.get("terminal_outcome") or existing.get("error_code") or "failed"
                 raise TGitlabError(
@@ -341,7 +342,7 @@ def execute_resume(
     if rec is None:
         raise TGitlabError("op_not_found", f"No saved operation for --op-id {op_id}", exit_code=EXIT_INVALID)
     if rec.get("status") == "completed" and isinstance(rec.get("result"), dict):
-        return {**rec["result"], "resumed": True}, EXIT_OK, rec.get("job_id")
+        return {**completed_result(rec), "resumed": True}, EXIT_OK, rec.get("job_id")
     if rec.get("command") == "apply-commit":
         return resume_commit(rec, bridge_cfg_from_args(args), store, op_id, mode)
     if rec.get("mode") == "bridge" and client_override is None:
