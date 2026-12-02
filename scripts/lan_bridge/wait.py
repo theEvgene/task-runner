@@ -77,11 +77,11 @@ def classify_result(payload: dict) -> dict:
     if timed_out:
         return {**base, "outcome": "worker_timeout",
                 "detail": "worker reports its own timeout (terminal)",
-                "action": "inspect worker limits; re-run as a NEW job id"}
+                "action": f"fetch original job {payload.get('id')}; for Jira transition confirm, inspect Lenovo t-jira status/resume for the original op-id before further writes"}
     if truncated:
         return {**base, "outcome": "truncated",
                 "detail": "verified envelope, output incomplete (terminal)",
-                "action": "re-run as a NEW job id with larger max_output"}
+                "action": f"fetch original job {payload.get('id')}; for Jira transition confirm, inspect Lenovo t-jira status/resume for the original op-id before further writes"}
     if status not in CONFIRMED_SUCCESS_STATUSES:
         return {**base, "outcome": "unknown_status",
                 "detail": f"verified envelope, unrecognized status={status!r}",
