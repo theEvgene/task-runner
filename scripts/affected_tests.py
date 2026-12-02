@@ -51,6 +51,16 @@ HEAVY_CHECKS: list[dict[str, str]] = [
     },
 ]
 
+# The isolated child imports these files dynamically; static AST traversal cannot
+# see imports inside its program string or the exporter paths passed as argv.
+RUNTIME_INPUTS = {
+    "tests/mirror_mr/test_production_transport_import.py": {
+        "scripts/mirror_mr/lenovo_mr_export.py",
+        "scripts/mirror_mr/lenovo_mr_history_export.py",
+        "scripts/t_gitlab/gitlab_client.py",
+    },
+}
+
 
 def build_dependency_graph(
     root: Path,
@@ -72,6 +82,7 @@ def build_dependency_graph(
             deps = _resolve_js_imports(rel, root, all_set)
         else:
             deps = set()
+        deps.update(RUNTIME_INPUTS.get(rel, set()) & all_set)
         deps.discard(rel)
         forward[rel] = deps
         for d in deps:
