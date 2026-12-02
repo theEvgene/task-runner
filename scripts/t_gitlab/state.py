@@ -224,10 +224,19 @@ def operation_matches_request(existing: dict[str, Any], command: str, params: di
     digest = compute_op_request_digest(command, params)
     stored_digest = existing.get("request_digest")
     if stored_digest:
-        return str(stored_digest) == digest
+        if str(stored_digest) == digest:
+            return True
+        if command != "discussions" or not isinstance(existing.get("params"), dict):
+            return False
     if isinstance(existing.get("params"), dict):
         clean_params = {k: v for k, v in (params or {}).items() if k != "op_id"}
         stored_params = {k: v for k, v in existing["params"].items() if k != "op_id"}
+        if command == "discussions":
+            for key in ("discussion_id", "note_id"):
+                if clean_params.get(key) is None:
+                    clean_params.pop(key, None)
+                if stored_params.get(key) is None:
+                    stored_params.pop(key, None)
         return stored_params == clean_params
     return True
 
