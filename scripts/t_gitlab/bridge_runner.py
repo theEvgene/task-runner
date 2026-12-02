@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .bridge_readback import mask_in_flight_unknown, normalize_fetched_reply
+from .bridge_readback import mask_in_flight_unknown, normalize_fetched_reply, terminal_failure
 from .bridge_stage import (
     CONFIG_SCHEMA,
     MUTATING_COMMANDS,
@@ -32,6 +32,7 @@ from .models import (
     build_next_actions,
 )
 from .state import (
+    cached_discussion_read,
     completed_result,
     StateStore,
     compute_op_request_digest,
@@ -85,6 +86,9 @@ def execute_via_bridge(
                     exit_code=EXIT_INVALID,
                     hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
                 )
+            cached = cached_discussion_read(existing)
+            if cached is not None:
+                return cached
             if existing.get("status") == "completed" and (command == "reply" or isinstance(existing.get("result"), dict)):
                 try:
                     return {**completed_result(existing), "resumed": True}, EXIT_OK
@@ -93,31 +97,7 @@ def execute_via_bridge(
                         raise
                     return reconcile_via_bridge(op_record={**existing, "status": "unknown"}, cfg=cfg, store=store, original_could_run=False)
             if existing.get("status") == "failed":
-                term = existing.get("terminal_outcome") or existing.get("error_code") or "failed"
-                next_acts = (
-                    [
-                        {
-                            "kind": "resume",
-                            "command": f"t-gitlab resume --op-id {clean_op_id}",
-                            "reason": "Reconcile via GitLab readback without resubmitting",
-                            "args": {"op_id": clean_op_id},
-                        }
-                    ]
-                    if command in MUTATING_COMMANDS
-                    else []
-                )
-                raise TGitlabError(
-                    "op_id_terminal_failure",
-                    f"--op-id {clean_op_id} reached terminal state ({term}); do not silently reuse dead job_id",
-                    exit_code=EXIT_UNKNOWN_MUTATION if command in MUTATING_COMMANDS else EXIT_BLOCKED,
-                    hint=(
-                        f"Run `t-gitlab resume --op-id {clean_op_id}` for readback reconciliation or pass a new --op-id"
-                        if command in MUTATING_COMMANDS
-                        else "Use a fresh --op-id"
-                    ),
-                    next_actions=next_acts,
-                    details={"op_id": clean_op_id, "job_id": existing.get("job_id"), "terminal_outcome": term},
-                )
+                raise terminal_failure(existing, clean_op_id, command in MUTATING_COMMANDS)
             if existing.get("job_id"):
                 reserved_job_id = str(existing["job_id"])
                 job_file = jobs_dir / f"{reserved_job_id}.json"

@@ -21,9 +21,23 @@ else:
     import fcntl
 
 from . import STATE_SCHEMA_VERSION
-from .models import EXIT_INVALID, EXIT_UNKNOWN_MUTATION, TGitlabError, parse_mr_url, redact_secrets, valid_note_id, validate_op_id
+from .models import EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION, TGitlabError, parse_mr_url, redact_secrets, valid_note_id, validate_op_id
 
 STATE_FILE_NAME = "t-gitlab-state.json"
+
+
+def cached_discussion_read(record: dict[str, Any]) -> tuple[dict[str, Any], int] | None:
+    if record.get("command") != "discussions":
+        return None
+    params = record.get("params") or {}
+    result = record.get("result")
+    if not (params.get("note_id") or params.get("discussion_id")) or not isinstance(result, dict):
+        return None
+    summary = record.get("result_summary") or {}
+    code = summary.get("exit_code", EXIT_OK if result.get("ok") is True else None)
+    if code in (EXIT_OK, EXIT_INCOMPLETE):
+        return {**result, "resumed": True}, code
+    return None
 
 
 def completed_result(record: dict[str, Any]) -> dict[str, Any]:

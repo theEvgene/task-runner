@@ -1,9 +1,14 @@
+import sys
 import unittest
 from argparse import Namespace
 from contextlib import nullcontext
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from t_gitlab.cli_exec import execute_local
+from t_gitlab.cli_resume import execute_resume
+from t_gitlab.bridge_runner import execute_via_bridge
 from t_gitlab.state import compute_op_request_digest, operation_matches_request
 
 
@@ -12,12 +17,17 @@ class DiscussionReplayShapeTest(unittest.TestCase):
         params = {"url": "https://example.test/a", "discussion_id": "123"}
         store = Mock()
         store.operation_lock.return_value = nullcontext()
-        store.get_operation.return_value = {"command": "discussions", "params": params,
+        store.get_operation.return_value = {"command": "discussions", "params": params, "mode": "bridge", "status": "failed",
             "result": {"ok": False}, "result_summary": {"exit_code": 6}}
         result, code = execute_local("discussions", params, Mock(),
             Namespace(chunk_dir=None, op_id="test"), store, "test", "local")
         self.assertFalse(result["ok"])
         self.assertEqual(code, 6)
+        with patch("t_gitlab.bridge_runner._load_key_checked", return_value=b"fixture"):
+            self.assertEqual(execute_via_bridge(command="discussions", params=params, cfg={"queue_dir": "."},
+                                                store=store, op_id="test"), (result, code))
+        self.assertEqual(execute_resume(op_id="test", args=Namespace(), store=store, active_client=Mock(),
+                                        client_override=None, mode="bridge"), (result, code, None))
 
     def test_legacy_null_selectors_only(self):
         for selector in ({}, {"discussion_id": "123"}, {"note_id": "123"}):

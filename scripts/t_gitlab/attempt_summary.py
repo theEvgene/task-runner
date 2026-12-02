@@ -10,6 +10,18 @@ IDENTITY = re.compile(r'\[([^]]+)\]\s*(?:›|â€º)\s*(.+?)(?:\s+[─-]{2,}\s*
 RESULT_RETRY = re.compile(r'\s+\(retry #(\d+)\)$', re.I)
 DETAIL_RETRY = re.compile(r'\s*Retry #(\d+)(?:\s+[-─━]+)?\s*', re.I)
 RESULT = re.compile(r'^\s*[✓✘✔×]\s*\d+\s+')
+HEADING = re.compile(r'^\s*\d+\)\s+')
+UNNAMED = re.compile(r'([^\r\n]+?:\d+(?::\d+)?\s+(?:›|â€º)\s+.+?)(?:\s+[─-]{2,}\s*)?$')
+
+
+def _complete_history(test: dict) -> bool:
+    attempts = test["attempts"]
+    if not attempts or any(entry["attempt"] != i for i, entry in enumerate(attempts)):
+        return False
+    expected = "failed" if test["outcome"] == "all_failed" else "passed"
+    return (test["outcome"] != "unknown" and attempts[-1]["status"] == expected
+            and all(entry["status"] == "failed" for entry in attempts[:-1])
+            and all(retry < len(attempts) for retry in test["retries_seen"]))
 
 
 def parse_attempt_summary(trace: str) -> dict:
@@ -23,9 +35,13 @@ def parse_attempt_summary(trace: str) -> dict:
             totals[match.group(2)] = int(match.group(1))
             group, current = match.group(2), None
             continue
-        identity = IDENTITY.search(line)
+        row = RESULT.match(line) or HEADING.match(line)
+        content = line[row.end():] if row else line.strip()
+        identity = IDENTITY.fullmatch(content)
+        if not identity and (row or group in ("failed", "flaky")):
+            identity = UNNAMED.fullmatch(content)
         if identity:
-            project, title = identity.groups()
+            project, title = identity.groups() if identity.re is IDENTITY else ("", identity.group(1))
             title = re.sub(r'\s*\([\d.]+(?:ms|s|m|h)\)\s*$', '', title, flags=re.I)
             retry = RESULT_RETRY.search(title) if RESULT.match(line) else None
             title = (title[:retry.start()] if retry else title).strip()
@@ -55,7 +71,7 @@ def parse_attempt_summary(trace: str) -> dict:
             number = int(retry.group(1))
             if number not in tests[current]['retries_seen']:
                 tests[current]['retries_seen'].append(number)
-    complete = bool(totals and tests) and all(t['outcome'] != 'unknown' for t in tests.values())
+    complete = bool(totals and tests) and all(_complete_history(t) for t in tests.values())
     for category, outcome in [('failed', 'all_failed'), ('flaky', 'passed_on_retry'), ('passed', 'passed')]:
         if sum(t['outcome'] == outcome for t in tests.values()) != totals.get(category, 0):
             complete = False

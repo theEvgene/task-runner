@@ -3,6 +3,15 @@ from scripts.t_gitlab.attempt_summary import parse_attempt_summary
 
 
 class AttemptSummaryTests(unittest.TestCase):
+    def test_unnamed_project_and_missing_earlier_attempts(self):
+        test = "cart.spec.ts:1:1 › cart"
+        result = parse_attempt_summary(f"  ✓ 1 {test} (8ms)\n  1 passed (1s)")
+        self.assertEqual(result["evidence"], "observed")
+        self.assertEqual(result["tests"][0]["title"], test)
+        partial = parse_attempt_summary(f"  ✓ 3 {test} (retry #2) (8ms)\n  1 flaky\n    {test}")
+        self.assertEqual(partial["evidence"], "incomplete")
+        self.assertEqual(partial["tests"][0]["outcome"], "passed_on_retry")
+
     def test_retry_and_failed_summary(self):
         result = parse_attempt_summary('''  1) [desktop] › a.spec.ts › retries
     Retry #1

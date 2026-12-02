@@ -38,6 +38,7 @@ from .models import (
     TGitlabError,
 )
 from .state import (
+    cached_discussion_read,
     completed_result,
     StateStore,
     compute_op_request_digest,
@@ -88,6 +89,9 @@ def execute_resume(
     rec = store.get_operation(op_id)
     if rec is None:
         raise TGitlabError("op_not_found", f"No saved operation for --op-id {op_id}", exit_code=EXIT_INVALID)
+    cached = cached_discussion_read(rec)
+    if cached is not None:
+        return *cached, rec.get("job_id")
     if rec.get("status") == "completed" and (rec.get("command") == "reply" or isinstance(rec.get("result"), dict)):
         try:
             return {**completed_result(rec), "resumed": True}, EXIT_OK, rec.get("job_id")

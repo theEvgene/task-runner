@@ -39,6 +39,7 @@ from .models import (
     TGitlabError,
 )
 from .state import (
+    cached_discussion_read,
     completed_result,
     StateStore,
     compute_op_request_digest,
@@ -142,10 +143,9 @@ def execute_local(
                         exit_code=EXIT_INVALID,
                         hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
                     )
-                if existing and command == "discussions" and (params.get("discussion_id") or params.get("note_id")) and isinstance(existing.get("result"), dict):
-                    summary = existing.get("result_summary") or {}
-                    code = summary.get("exit_code", EXIT_OK if existing["result"].get("ok") else 6)
-                    return completed_result(existing), code
+                cached = cached_discussion_read(existing or {})
+                if cached is not None:
+                    return cached
         res, code = _run_read_command(command, params, client, chunk_dir, op_id)
         if explicit_op:
             def _save_read(cur: dict[str, Any] | None) -> dict[str, Any]:
@@ -164,7 +164,7 @@ def execute_local(
                     "request_digest": digest,
                     "status": "completed" if code == EXIT_OK else "blocked",
                     "target": params.get("url") or params.get("project") or "",
-                    **({"result": res} if code == EXIT_OK and command == "discussions" and (params.get("discussion_id") or params.get("note_id")) else {}),
+                    **({"result": res, "result_summary": {"exit_code": code}} if command == "discussions" and (params.get("discussion_id") or params.get("note_id")) else {}),
                 }
             store.transition(op_id, _save_read)
         return res, code

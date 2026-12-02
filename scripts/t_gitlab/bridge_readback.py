@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from .models import EXIT_OK, EXIT_UNKNOWN_MUTATION, TGitlabError, build_next_actions, parse_mr_url
+from .models import EXIT_BLOCKED, EXIT_OK, EXIT_UNKNOWN_MUTATION, TGitlabError, build_next_actions, parse_mr_url
 from .state import completed_result
 
 
@@ -57,3 +57,31 @@ def mask_in_flight_unknown(op_id: str, cmd: str, receipt: dict[str, Any]) -> dic
             ]
         ),
     }
+
+
+def terminal_failure(existing: dict, clean_op_id: str, is_mutation: bool) -> TGitlabError:
+    term = existing.get("terminal_outcome") or existing.get("error_code") or "failed"
+    next_acts = (
+        [
+            {
+                "kind": "resume",
+                "command": f"t-gitlab resume --op-id {clean_op_id}",
+                "reason": "Reconcile via GitLab readback without resubmitting",
+                "args": {"op_id": clean_op_id},
+            }
+        ]
+        if is_mutation
+        else []
+    )
+    return TGitlabError(
+        "op_id_terminal_failure",
+        f"--op-id {clean_op_id} reached terminal state ({term}); do not silently reuse dead job_id",
+        exit_code=EXIT_UNKNOWN_MUTATION if is_mutation else EXIT_BLOCKED,
+        hint=(
+            f"Run `t-gitlab resume --op-id {clean_op_id}` for readback reconciliation or pass a new --op-id"
+            if is_mutation
+            else "Use a fresh --op-id"
+        ),
+        next_actions=next_acts,
+        details={"op_id": clean_op_id, "job_id": existing.get("job_id"), "terminal_outcome": term},
+    )
