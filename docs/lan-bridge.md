@@ -376,30 +376,6 @@ See [local fixture measurements](lan-bridge-delay-diagnosis.md).
 <python> -m unittest discover -s tests/lan_bridge -v
 ```
 
-Includes `test_lan_bridge_status.py` for verified job state and claim evidence,
-and `test_execution_cap.py` for the 600 s contract (599/600/601 submit and
-payload boundaries, smaller-timeout preservation, legacy clamping to 600,
-enforced-600 deadline readback with queue waiting outside the budget).
-Covers the published interop vector byte-for-byte, MAC tamper and wrong-id
-refusal, command-in-payload transmission, result id binding,
-duplicate-publish refusal, key handling, a fixture submit/worker/fetch
-round trip (the fake worker seals a canned result; the managed-command bytes
-in that test are opaque example data), plus the recovery suite
-(`test_lan_bridge_recovery.py`): late result after several windows and a CLI
-observer restart with exactly one submission, confirmed-vs-unknown
-classification, window reports with `unknown` stages, tamper/bad-id/
-truncated/unavailable handling with no key material in any output, and the
-poll-bound/latency assertions above, plus the continuous get-result suite
-(`test_lan_bridge_get_result.py`): late result across windows under the
-original id with exactly one submission, bounded expiry as waiting or unknown plus
-restart recovery with the same id, tamper/unavailable/bad-id fast blockers,
-verified-but-unrecognized status returned as confirmed-yet-unknown (never
-success), the single-resolve before/after fixture, and the one-probe
-immediate-result assertion. The syntax-gate suites are
-`test_submit_syntax_gate.py` (seam via stub adapters, ambiguous dialect,
-fail-closed validator, secret-free diagnostics, legacy pass-through) and
-`test_powershell_syntax.py` (`Parser.ParseInput` refusals with offset, the
-wrapped `& '...'` shape, launcher-boundary refusals including an external
-cmd operator, the nonexistent-cmdlet negative case, nonzero-probe
-fail-closed, and a missing PowerShell backend). No second host is ever
-reached.
+The offline fixtures cover signed results and claims, execution limits,
+same-ID recovery, refusals, timing, and syntax gates. The fake worker seals
+canned results; no second host is reached.
