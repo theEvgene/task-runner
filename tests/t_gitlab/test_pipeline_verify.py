@@ -100,6 +100,42 @@ class PipelineVerifyTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(payload["verdict"], "missing_required_check")
 
+    def test_review_is_pinned_and_discarded_on_drift(self) -> None:
+        class Client:
+            def __init__(self, drift):
+                self.reads = 0
+                self.drift = drift
+            def get(self, host, path):
+                if path == BASE:
+                    self.reads += 1
+                    return {"sha": SHA2 if self.drift and self.reads == 2 else SHA1,
+                            "detailed_merge_status": "not_approved"}
+                if path == BASE + "/pipelines":
+                    return [pipe(1, SHA1, "success")]
+                if path.endswith("/approvals"):
+                    return {"approved_by": []}
+                if path.endswith("/approval_state"):
+                    return {"rules": [{"name": "review", "approvals_required": 1, "approved": False}]}
+                if path.endswith("/jobs?per_page=100"):
+                    return [job("unit", "success", 11)]
+                if path.endswith("/bridges?per_page=100"):
+                    return []
+                return pipe(1, SHA1, "success")
+            def paginate(self, host, path):
+                return {"items": [], "completeness": {"comprehensive": True}}
+        for drift in (False, True):
+            payload, code = pipeline_verify(Client(drift), mr_url=URL, expected_sha=SHA1,
+                                             profile={"required_jobs": ["unit"]})
+            if drift:
+                self.assertNotEqual(code, 0)
+                self.assertIsNone(payload["approval_evidence"])
+                self.assertIsNone(payload["discussions"]["unresolved_count"])
+            else:
+                self.assertEqual(code, 0)
+                self.assertFalse(payload["approval_evidence"]["required_rules"][0]["satisfied"])
+                self.assertEqual(payload["discussions"]["unresolved_count"], 0)
+                self.assertEqual(payload["mergeability"]["block_reason"], "not_approved")
+
     def test_plan_runs_offline(self) -> None:
         client = make_client(SHA1, [], {}, {})
         payload, code = pipeline_verify(client, mr_url=URL, expected_sha=SHA1,

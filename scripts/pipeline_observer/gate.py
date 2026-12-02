@@ -204,11 +204,12 @@ def _check_job_state(state: str) -> str:
         return "skipped"
     if s in MANUAL:
         return "policy_blocked"
-    return "pending"
+    return "unavailable"
 
 
 def observe(mr_url: str, profile: dict[str, Any] | None,
-            get: Callable[[str, str], Any]) -> dict[str, Any]:
+            get: Callable[[str, str], Any], expected_sha: str | None = None,
+            review_read: Callable[[dict[str, Any]], Any] | None = None) -> dict[str, Any]:
     """Observe the current head SHA pipeline once; never waits, never mutates."""
     ident = parse_mr_url(mr_url)
     host = ident["host"]
@@ -220,6 +221,9 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
         if not isinstance(mr, dict) or not mr.get("sha"):
             raise GitlabUnavailable("merge request head unavailable")
         sha = str(mr["sha"]).lower()
+        if expected_sha and sha != expected_sha.lower():
+            return _receipt(canonical, sha, None, None, "mismatch", "sha_mismatch",
+                            "the MR head does not equal the expected SHA", required, [], None, None, project=proj)
         pipelines = _wrap(
             get, host, f"/projects/{proj}/merge_requests/{ident['iid']}/pipelines")
         if not isinstance(pipelines, list):
@@ -279,6 +283,19 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
             downstream = (bridge or {}).get("downstream_pipeline") or {}
             child_id = downstream.get("id")
             if bridge is None or child_id is None:
+                bridge_state = _check_job_state(str(bridge.get("status"))) if bridge else None
+                if bridge_state in ("failed", "canceled", "skipped"):
+                    required_checks.append({"name": f"child:{cname}", "status": bridge_state})
+                    if bridge_state == "failed":
+                        failed.append({"name": f"child:{cname}", "id": bridge.get("id"),
+                                       "url": bridge.get("web_url"), "project": proj})
+                    outcome = bridge_state
+                    continue
+                if isinstance(detail, dict) and _check_job_state(str(detail.get("status"))) == "pending":
+                    required_checks.append({"name": f"child:{cname}", "status": "pending"})
+                    if outcome == "passed":
+                        outcome = "pending"
+                    continue
                 missing.append(f"child:{cname}")
                 required_checks.append({"name": f"child:{cname}",
                                         "status": "missing"})
@@ -343,6 +360,7 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
             outcome = "missing_required_check"
         pipeline_url = (detail.get("web_url")
                         if isinstance(detail, dict) else None)
+        review = review_read(mr) if review_read else None
         check = _wrap(
             get, host, f"/projects/{proj}/merge_requests/{ident['iid']}")
         if (not isinstance(check, dict)
@@ -372,9 +390,12 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
         else:
             reason = f"required_check_{outcome}"
             error = f"a required check is {outcome}"
-        return _receipt(canonical, sha, pid, pipeline_url, outcome, reason,
-                        error, required, required_checks, failed_job,
-                        missing or [], project=proj)
+        receipt = _receipt(canonical, sha, pid, pipeline_url, outcome, reason,
+                           error, required, required_checks, failed_job,
+                           missing or [], project=proj)
+        if review_read:
+            receipt["review"] = review(mr, check, sha)
+        return receipt
     except GitlabUnavailable as error:
         return {"schema": "pipeline-observer-gate/1", "read_only": True,
                 "mr_url": canonical, "sha": None, "pipeline_id": None,
