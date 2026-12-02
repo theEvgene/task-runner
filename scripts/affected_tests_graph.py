@@ -239,34 +239,30 @@ def _resolve_py_imports(
                     elif target_name in anchors:
                         anchors.pop(target_name, None)
 
+            docstrings = {
+                id(body[0].value)
+                for owner in ast.walk(tree)
+                if isinstance(owner, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and (body := owner.body)
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            }
             for node in ast.walk(tree):
                 if isinstance(node, (ast.BinOp, ast.Call)):
                     cand = _eval_repo_path(node, anchors, pkg_parts)
                     if cand and cand in all_set and cand != rel:
                         deps.add(cand)
-                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    m = PATH_MENTION_RE.fullmatch(f'"{node.value}"')
-                    if m:
-                        token = _normalize_rel(m.group(1))
-                        if "/" in token and token in all_set and token != rel:
-                            deps.add(token)
-
-    # Resolve explicit multi-segment repo paths in docstrings/comments (never bare temp fixture names like "package.json")
-    if rel not in ("scripts/affected_tests.py", "scripts/affected_tests_graph.py") and not rel.startswith("tests/affected_tests/"):
-        for m in PATH_MENTION_RE.finditer(src):
-            token = _normalize_rel(m.group(1))
-            if "/" not in token:
-                continue
-            if token in all_set and token != rel:
-                deps.add(token)
-            elif f"scripts/{token}" in all_set:
-                deps.add(f"scripts/{token}")
-            elif f"docs/{token}" in all_set:
-                deps.add(f"docs/{token}")
-        for m in PLAIN_REPO_PATH_RE.finditer(src):
-            token = _normalize_rel(m.group(1).replace("\\/", "/"))
-            if token in all_set and token != rel:
-                deps.add(token)
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+                    value = node.value
+                    candidates = [value, *PLAIN_REPO_PATH_RE.findall(value)]
+                    for raw in candidates:
+                        token = _normalize_rel(raw)
+                        if "/" not in token:
+                            continue
+                        for candidate in (token, f"scripts/{token}", f"docs/{token}"):
+                            if candidate in all_set and candidate != rel:
+                                deps.add(candidate)
     return deps
 
 
