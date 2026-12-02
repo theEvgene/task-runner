@@ -389,6 +389,7 @@ def build_validate_result(
         ("unresolved", "--unresolved"),
         ("include_system", "--include-system"),
         ("allow_resolved", "--allow-resolved"),
+        ("attempt_summary", "--attempt-summary"),
     ):
         if out_vp.get(bkey):
             parts.append(bflag)

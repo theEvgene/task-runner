@@ -5,10 +5,10 @@ from pathlib import Path
 from .chunks import operation_chunk_handle, write_chunks
 
 TOTAL = re.compile(r'^\s*(\d+) (failed|passed|flaky|interrupted|skipped|did not run)(?:\s+\([^)]*\))?\s*$')
-IDENTITY = re.compile(r'\[(.+)\]\s*(?:›|â€º)\s*(.+)$')
+IDENTITY = re.compile(r'\[(.+?)\]\s*(?:›|â€º)\s*(.+)$')
 RESULT_RETRY = re.compile(r'\s+\(retry #(\d+)\)$', re.I)
 DETAIL_RETRY = re.compile(r'\s*Retry #(\d+)(?:\s+[-─━]+)?\s*', re.I)
-RESULT = re.compile(r'^\s*[-✓✘✔×]\s*\d+\s+')
+RESULT = re.compile(r'^\s*(ok|x|[-✓✘✔×])\s*\d+\s+')
 HEADING = re.compile(r'^\s*\d+\)\s+')
 UNNAMED = re.compile(r'([^\r\n]+?:\d+(?::\d+)?\s+(?:›|â€º)\s+.+)$')
 
@@ -93,7 +93,8 @@ def parse_attempt_summary(trace: str) -> dict:
                 details.add(key)
             if is_result:
                 number = int(retry.group(1)) if retry else 0
-                status = 'skipped' if line.lstrip().startswith('-') else 'passed' if line.lstrip().startswith(('✓', '✔')) else 'failed'
+                mark = is_result.group(1)
+                status = 'skipped' if mark == '-' else 'passed' if mark in ('ok', '✓', '✔') else 'failed'
                 item['attempts'].append({"attempt": number, "status": status})
                 if number and number not in item['retries_seen']:
                     item['retries_seen'].append(number)

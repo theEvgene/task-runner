@@ -44,21 +44,24 @@ def reconcile_mutation_readback(
     if cmd == "reply":
         ident = parse_mr_url(str(params.get("url") or ""))
         host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
+        def unconfirmed(code, message):
+            return _unknown_reconcile(op_id, cmd, canonical, code, message)
+
         disc_id = str(params.get("discussion_id") or "")
         body = str(params.get("body") or "").strip()
         user = client.get(host, "/user")
         actor = str((user or {}).get("username") or "") if isinstance(user, dict) else ""
         if not actor:
-            return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_actor_unconfirmed", "Could not confirm active GitLab user")
+            return unconfirmed("reply_reconcile_actor_unconfirmed", "Could not confirm active GitLab user")
         if pre_write.get("actor") and str(pre_write["actor"]) != actor:
-            return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_actor_mismatch", "Active GitLab user differs from pre-write actor")
-        if "existing_note_ids" not in pre_write or not isinstance(pre_write.get("existing_note_ids"), list) or pre_write.get("baseline_complete") is False:
-            return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_baseline_incomplete", "Pre-write reply note baseline missing or incomplete")
+            return unconfirmed("reply_reconcile_actor_mismatch", "Active GitLab user differs from pre-write actor")
+        if not isinstance(pre_write.get("existing_note_ids"), list) or not pre_write["existing_note_ids"] or pre_write.get("baseline_complete") is False:
+            return unconfirmed("reply_reconcile_baseline_incomplete", "Pre-write reply note baseline missing or incomplete")
         disc = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{disc_id}")
         if not isinstance(disc, dict) or disc.get("id") != disc_id or not isinstance(disc.get("notes"), list):
-            return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_discussion_unconfirmed", "Readback did not identify the requested discussion and its notes")
+            return unconfirmed("reply_reconcile_discussion_unconfirmed", "Readback did not identify the requested discussion and its notes")
         if not all(valid_note_id(value) for value in pre_write["existing_note_ids"]):
-            return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_baseline_incomplete", "Pre-write reply note baseline contains invalid IDs")
+            return unconfirmed("reply_reconcile_baseline_incomplete", "Pre-write reply note baseline contains invalid IDs")
         existing_ids = set(pre_write["existing_note_ids"])
         notes = [n for n in ((disc or {}).get("notes") or []) if isinstance(n, dict)]
         candidates = [
@@ -69,10 +72,14 @@ def reconcile_mutation_readback(
             and str(n.get("body") or "").strip() == body
         ]
         if any(not valid_note_id(n.get("id")) for n in candidates):
-            return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_note_id_unconfirmed", "Matching reply has no valid GitLab note ID")
+            return unconfirmed("reply_reconcile_note_id_unconfirmed", "Matching reply has no valid GitLab note ID")
         candidates = [n for n in candidates if n["id"] not in existing_ids]
         if "acknowledged_note_id" in pre_write:
-            candidates = [n for n in candidates if n["id"] == pre_write["acknowledged_note_id"]]
+            acknowledged = pre_write["acknowledged_note_id"]
+            candidates = [n for n in candidates if valid_note_id(acknowledged) and n["id"] == acknowledged]
+            if not candidates:
+                return unconfirmed("reply_acknowledgement_unconfirmed",
+                                          "GitLab acknowledged the reply, but readback cannot verify its ID, author and body")
         if len(candidates) > 1:
             return _unknown_reconcile(
                 op_id,

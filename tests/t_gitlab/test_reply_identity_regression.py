@@ -19,7 +19,7 @@ class ReplyIdentityRegressionTests(unittest.TestCase):
         actor = {"username": "agent-bot"}
         note = {"id": 998, "author": actor, "body": "done"}
         record = {"command": "reply", "op_id": "op-one", "params": {"url": URL, "discussion_id": "thread", "body": "done"},
-                  "pre_write": {"actor": actor["username"], "existing_note_ids": []}}
+                  "pre_write": {"actor": actor["username"], "existing_note_ids": [100]}}
         with patch.object(GitLabClient, "get", side_effect=[actor, {"id": "other", "notes": [note]}]):
             baseline = prewrite_snapshot_reply(GitLabClient(), mr_url=URL, discussion_id="thread")
         self.assertFalse(baseline["baseline_complete"])
@@ -27,6 +27,29 @@ class ReplyIdentityRegressionTests(unittest.TestCase):
             result, code = reconcile_mutation_readback(GitLabClient(), record)
         self.assertEqual(code, 5)
         self.assertNotIn("note_url", result)
+
+    def test_interrupted_reply_excludes_notes_seen_immediately_before_post(self):
+        api = FakeGitLabAPI()
+        api.drop_next_post_readback = api.fail_after_post = True
+        reads = 0
+
+        def runner(argv, **kwargs):
+            nonlocal reads
+            if argv[-1].endswith("/disc-bot-1"):
+                reads += 1
+                if reads == 2:
+                    api.discussions[0]["notes"].append({"id": 800, "author": api.user, "body": "ack"})
+            return api(argv, **kwargs)
+
+        client = GitLabClient(runner=runner)
+        args = ["--mode", "lenovo-local", "--op-id", "racing-reply", "--state-dir", str(self.root),
+                "--log-file", str(self.root / "log")]
+        code, _ = _run_cli(["reply", "--url", URL, "--discussion-id", "disc-bot-1", "--body", "ack", *args], client)
+        self.assertEqual(code, 5)
+        code, payload = _run_cli(["resume", *args], client)
+        self.assertEqual(code, 5)
+        self.assertNotIn("note_url", payload)
+        self.assertEqual(sum(call["method"] == "POST" for call in api.calls), 1)
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

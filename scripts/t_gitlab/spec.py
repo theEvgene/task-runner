@@ -206,14 +206,14 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "kind": "read",
         "supports_plan": True,
         "summary": "Fetch raw job trace with current-MR SHA pin (--url) or historical project scope, ANSI stripping, secret redaction, and chunks",
-        "constraints": ["scope: --url (pins current MR head SHA) OR (--host + --project; unpinned unless --expected-sha given)"],
+        "constraints": ["--url pins the MR head. With --host and --project, --attempt-summary requires --expected-sha."],
         "options": [
             {"name": "--job-id", "type": "integer", "required": True, "help": "Numeric CI job ID"},
             {"name": "--url", "type": "string", "help": "MR URL (always pins job commit against current MR head SHA)"},
             {"name": "--host", "type": "string", "help": "GitLab host (historical/project-only mode when --url omitted)"},
             {"name": "--project", "type": "string", "help": "GitLab project path (historical/project-only mode when --url omitted)"},
             {"name": "--expected-sha", "type": "string", "help": "Explicit 40-hex SHA to require (must also match MR head when --url passed)"},
-            {"name": "--attempt-summary", "type": "boolean", "help": "Summarize Playwright list-reporter attempt evidence"},
+            {"name": "--attempt-summary", "type": "boolean", "help": "Playwright attempts; --project requires --expected-sha."},
         ],
     },
     {

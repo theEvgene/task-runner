@@ -232,6 +232,8 @@ def execute_local(
             pre["new_job_id"] = int(new_jid)
             store.upsert_operation(op_id, {"pre_write": pre})
         def _before(snapshot: dict[str, Any]) -> None:
+            if command == "reply" and "existing_note_ids" in snapshot:
+                snapshot["existing_note_ids"] = sorted(set(pre.get("existing_note_ids", [])) | set(snapshot["existing_note_ids"]))
             pre.update(snapshot)
             store.upsert_operation(op_id, {"pre_write": pre})
         res, code = _mutate(

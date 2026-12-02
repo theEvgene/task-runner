@@ -8,6 +8,13 @@ from .gitlab_client import GitLabClient
 from .models import TGitlabError, parse_mr_url, valid_note_id
 
 
+def reply_note_ids(discussion: dict) -> list[int] | None:
+    notes = discussion.get("notes")
+    if not isinstance(notes, list) or not notes or not all(isinstance(n, dict) and valid_note_id(n.get("id")) for n in notes):
+        return None
+    return [n["id"] for n in notes]
+
+
 def prewrite_snapshot_reply(client: GitLabClient, *, mr_url: str, discussion_id: str) -> dict[str, Any]:
     ident = parse_mr_url(mr_url)
     host, proj, iid = ident["host"], ident["project_encoded"], ident["iid"]
@@ -19,10 +26,9 @@ def prewrite_snapshot_reply(client: GitLabClient, *, mr_url: str, discussion_id:
         return {"baseline_complete": False}
     if not actor or not isinstance(disc, dict) or disc.get("id") != discussion_id:
         return {"baseline_complete": False}
-    raw_notes = disc.get("notes")
-    if not isinstance(raw_notes, list) or not raw_notes or not all(isinstance(n, dict) and valid_note_id(n.get("id")) for n in raw_notes):
+    notes = reply_note_ids(disc)
+    if notes is None:
         return {"baseline_complete": False}
-    notes = [n["id"] for n in raw_notes]
     return {"baseline_complete": True, "actor": actor, "existing_note_ids": notes}
 
 

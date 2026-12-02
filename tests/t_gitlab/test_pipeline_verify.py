@@ -143,13 +143,14 @@ class PipelineVerifyTests(unittest.TestCase):
         self.assertEqual(payload["verdict"], "mismatch")
 
     def test_missing_required_check_is_never_passed(self) -> None:
-        client = make_client(SHA1, [pipe(1, SHA1, "success")],
-                             {"1": pipe(1, SHA1, "success")},
-                             {1: [job("unit", "success", 11)]})
-        payload, code = pipeline_verify(client, mr_url=URL, expected_sha=SHA1,
-                                        profile_file=write_profile(("other",)))
-        self.assertNotEqual(code, 0)
-        self.assertEqual(payload["verdict"], "missing_required_check")
+        for state, expected in (("success", "missing_required_check"), ("unknown", "unavailable")):
+            with self.subTest(state=state):
+                client = make_client(SHA1, [pipe(1, SHA1, state)], {"1": pipe(1, SHA1, state)},
+                                     {1: [job("unit", "success", 11)]})
+                payload, code = pipeline_verify(client, mr_url=URL, expected_sha=SHA1,
+                                                profile_file=write_profile(("other",)))
+                self.assertNotEqual(code, 0)
+                self.assertEqual(payload["verdict"], expected)
 
     def test_review_is_pinned_and_discarded_on_drift(self) -> None:
         class Client:

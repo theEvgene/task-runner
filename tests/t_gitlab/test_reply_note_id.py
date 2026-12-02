@@ -166,7 +166,7 @@ class ReplyNoteIdTests(unittest.TestCase):
                 result, code = reconcile_mutation_readback(client, {
                     "command": "reply", "op_id": "interrupted",
                     "params": {"url": self.MR_URL, "discussion_id": "discussion", "body": "done"},
-                    "pre_write": {"actor": "agent-bot", "existing_note_ids": []},
+                    "pre_write": {"actor": "agent-bot", "existing_note_ids": [100]},
                 })
                 self.assertEqual(code, EXIT_UNKNOWN_MUTATION)
                 self.assertFalse(result.get("verified"))

@@ -214,16 +214,23 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
         missing: list[str] = []
         failed: list[dict[str, Any]] = []
         outcome = "passed"
+
+        def absent_check(label, pipeline):
+            nonlocal outcome
+            pipeline_state = _check_job_state(str(pipeline.get("status")))
+            if pipeline_state in ("pending", "unavailable"):
+                check_state = pipeline_state
+                if outcome in ("passed", "pending"):
+                    outcome = check_state
+            else:
+                check_state = "missing"
+                missing.append(label)
+            required_checks.append({"name": label, "status": check_state})
+
         for name in required["required_jobs"]:
             job = newest.get(name)
             if job is None:
-                if _check_job_state(str(detail.get("status"))) == "pending":
-                    required_checks.append({"name": name, "status": "pending"})
-                    if outcome == "passed":
-                        outcome = "pending"
-                    continue
-                missing.append(name)
-                required_checks.append({"name": name, "status": "missing"})
+                absent_check(name, detail)
                 continue
             state = _check_job_state(str(job.get("status")))
             required_checks.append({"name": name, "status": state,
@@ -257,14 +264,7 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
                     if outcome in ("passed", "pending"):
                         outcome = bridge_state
                     continue
-                if isinstance(detail, dict) and _check_job_state(str(detail.get("status"))) == "pending":
-                    required_checks.append({"name": f"child:{cname}", "status": "pending"})
-                    if outcome == "passed":
-                        outcome = "pending"
-                    continue
-                missing.append(f"child:{cname}")
-                required_checks.append({"name": f"child:{cname}",
-                                        "status": "missing"})
+                absent_check(f"child:{cname}", detail)
                 continue
             cproj = downstream.get("project_id", proj)
             cdetail = _wrap(get, host, f"/projects/{cproj}/pipelines/{child_id}")
@@ -305,14 +305,7 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
                 job = cnewest.get(cj)
                 label = f"child:{cname}/{cj}"
                 if job is None:
-                    if _check_job_state(str(cdetail.get("status"))) == "pending":
-                        required_checks.append({"name": label, "status": "pending"})
-                        if outcome == "passed":
-                            outcome = "pending"
-                        continue
-                    missing.append(label)
-                    required_checks.append({"name": label,
-                                            "status": "missing"})
+                    absent_check(label, cdetail)
                     continue
                 state = _check_job_state(str(job.get("status")))
                 required_checks.append({"name": label, "status": state,

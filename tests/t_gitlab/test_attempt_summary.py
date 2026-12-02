@@ -73,6 +73,11 @@ class AttemptSummaryTests(unittest.TestCase):
         self.assertEqual(parse_attempt_summary(f"  1 failed\n    {alpha}")['evidence'], 'incomplete')
 
     def test_independent_reporter_fixtures(self):
+        title = "sample.spec.js:2:43 › checkout [guest] › accepts order"
+        for mark in ("ok", "✓"):
+            result = parse_attempt_summary(f"  {mark} 1 [desktop] › {title} (5ms)\n  1 passed (1.0s)")
+            self.assertEqual(result["evidence"], "observed")
+            self.assertEqual([(t["project"], t["title"]) for t in result["tests"]], [("desktop", title)])
         cases = [
             ("\u2713 1 [desktop] \u203a cart.spec.ts:1:1 \u203a accepts (7ms)\n\u2713 2 [desktop] \u203a cart.spec.ts:1:1 \u203a accepts (retry #1) (8ms)\n 2 passed", [("desktop", "cart.spec.ts:1:1 \u203a accepts"), ("desktop", "cart.spec.ts:1:1 \u203a accepts (retry #1)")]),
             ("\u2713 1 [desktop [ci]] \u203a cart.spec.ts:1:1 \u203a accepts (8ms)\n 1 passed", [("desktop [ci]", "cart.spec.ts:1:1 \u203a accepts")]),
