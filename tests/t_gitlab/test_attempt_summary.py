@@ -110,3 +110,8 @@ class AttemptSummaryTests(unittest.TestCase):
             ("collision.spec.js:2:58 › checkout", "all_failed", [{"attempt": 0, "status": "failed"}]),
             ("collision.spec.js:2:58 › checkout (retry #1)", "passed", [{"attempt": 0, "status": "passed"}]),
         ])
+        result = parse_attempt_summary(f"  x 1 {test} (5ms)\n  ok 2 {test} (retry #1) (5ms)\n"
+                                       f"  ok 3 {test} (retry #1) (2ms)\n  1 flaky\n    {test} ─────\n  1 passed (1s)")
+        self.assertEqual(result["evidence"], "observed")
+        self.assertEqual([(t["outcome"], [a["attempt"] for a in t["attempts"]]) for t in result["tests"]],
+                         [("passed_on_retry", [0, 1]), ("passed", [0])])

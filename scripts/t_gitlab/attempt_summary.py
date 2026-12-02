@@ -86,15 +86,22 @@ def parse_attempt_summary(trace: str) -> dict:
             if heading and names_complete and content not in footer_tests and (project, title) not in tests:
                 current = None
                 continue
-            retry = RESULT_RETRY.search(title) if is_result and content not in footer_tests else None
+            retry = RESULT_RETRY.search(title) if is_result else None
             if retry and names_complete:
                 plain_title = title[:retry.start()]
                 plain_row = content.removesuffix(title) + plain_title
                 # A successful retry is listed as flaky, even when a separate
                 # passing test has a literal retry suffix at the same location.
                 outcome = footer_tests.get(plain_row)
-                if outcome is None or (is_result.group(1) in ('ok', '✓', '✔') and outcome != 'flaky'):
+                history = tests.get((project, plain_title), {}).get("attempts", [])
+                number = int(retry.group(1))
+                occupied = any(a["attempt"] == number or a["status"] == "passed" for a in history)
+                previous_failed = any(a["attempt"] == number - 1 and a["status"] == "failed" for a in history)
+                if (occupied or outcome is None or (content in footer_tests and not previous_failed)
+                        or (is_result.group(1) in ('ok', '✓', '✔') and outcome != 'flaky')):
                     retry = None
+            elif retry and content in footer_tests:
+                retry = None
             title = (title[:retry.start()] if retry else title).strip()
             if '›' not in title and 'â€º' not in title:
                 current = None
