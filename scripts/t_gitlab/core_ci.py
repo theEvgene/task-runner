@@ -5,17 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .overview_readiness import parse_approvers, readiness
+from .attempt_summary import store_attempt_summary, store_job_trace
+from .overview_readiness import parse_approvers, readiness, summarize_discussion_threads
 from . import SCHEMA_VERSION
-from .chunks import _encoded_str_len, write_chunks
+from .chunks import bound_log_tail, write_chunks
 from .ci_retry import prewrite_snapshot_job_retry, reconcile_job_retry, retry_job
-from .core_read import summarize_discussion_threads
 from .gitlab_client import GitLabClient, encode_project
 from .models import (
     EXIT_BLOCKED,
     EXIT_INCOMPLETE,
     EXIT_INVALID,
     EXIT_OK,
+    SHA_RE,
     TGitlabError,
     build_next_actions,
     parse_mr_url,
@@ -27,8 +28,6 @@ from .models import (
     validate_sha,
 )
 
-LOG_TAIL_LINES = 40
-LOG_TAIL_BYTES = 16000
 FAILED_JOB_PREVIEW_LIMIT = 25
 FAILED_ID_PREVIEW_LIMIT = 50
 
@@ -62,36 +61,6 @@ def _merge_completeness(target: dict[str, Any], part: dict[str, Any], prefix: st
         target["server_limits_hit"] = True
     for r in part.get("reasons") or []:
         target["reasons"].append(f"{prefix}:{r}")
-
-
-def _bound_log_tail(lines: list[str], *, max_lines: int = LOG_TAIL_LINES, max_bytes: int = LOG_TAIL_BYTES) -> tuple[str, bool]:
-    tail = lines[-max_lines:]
-    truncated = len(tail) < len(lines)
-    if not tail:
-        return "", truncated
-    kept: list[str] = []
-    for line in reversed(tail):
-        candidate = "\n".join([line, *kept])
-        if _encoded_str_len(candidate) <= max_bytes:
-            kept.insert(0, line)
-            continue
-        truncated = True
-        if not kept:
-            marker = "... [truncated] "
-            budget = max(64, max_bytes - len(marker) - 16)
-            lo, hi = 0, len(line)
-            best = ""
-            while lo <= hi:
-                mid = (lo + hi) // 2
-                piece = line[len(line) - mid :] if mid > 0 else ""
-                if _encoded_str_len(marker + piece) <= max_bytes:
-                    best = marker + piece
-                    lo = mid + 1
-                else:
-                    hi = mid - 1
-            kept.insert(0, best or marker[:budget])
-        break
-    return "\n".join(kept), truncated
 
 
 def read_overview(
@@ -362,6 +331,7 @@ def read_job_log(
     expected_sha: str | None = None,
     chunk_dir: str | Path | None = None,
     handle_prefix: str | None = None,
+    attempt_summary: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Fetch raw job trace separately with SHA verification, ANSI strip, secret redaction, and chunks."""
     clean_jid = validate_job_id(job_id)
@@ -373,9 +343,10 @@ def read_job_log(
         ident = parse_mr_url(mr_url)
         resolved_host, proj_enc, canonical_mr = ident["host"], ident["project_encoded"], ident["url"]
         mr = client.get(resolved_host, f"/projects/{proj_enc}/merge_requests/{ident['iid']}")
-        mr_sha = str((mr or {}).get("sha") or "").lower() if isinstance(mr, dict) else ""
-        if not mr_sha:
+        mr_sha = mr.get("sha") if isinstance(mr, dict) else None
+        if not isinstance(mr_sha, str) or not SHA_RE.fullmatch(mr_sha.lower()):
             raise TGitlabError("mr_unavailable", f"MR !{ident['iid']} head SHA unavailable", exit_code=EXIT_BLOCKED)
+        mr_sha = mr_sha.lower()
         if pinned_sha and mr_sha != pinned_sha:
             raise TGitlabError(
                 "job_sha_mismatch",
@@ -390,10 +361,17 @@ def read_job_log(
         resolved_host = validate_host(host)
         proj_enc = encode_project(validate_project_path(project))
 
+    if attempt_summary and not pinned_sha:
+        raise TGitlabError("expected_sha_required", "Attempt summary requires --expected-sha for project scope", exit_code=EXIT_INVALID)
+
     job = client.get(resolved_host, f"/projects/{proj_enc}/jobs/{clean_jid}")
     if not isinstance(job, dict) or not job.get("id"):
         raise TGitlabError("job_not_found", f"Job {clean_jid} not found", exit_code=EXIT_BLOCKED)
-    observed_sha = str(((job.get("commit") or {}).get("id")) or "").lower()
+    if type(job["id"]) is not int or job["id"] != clean_jid:
+        raise TGitlabError("job_id_mismatch", f"GitLab did not return job {clean_jid}", exit_code=EXIT_BLOCKED)
+    commit = job.get("commit")
+    job_sha = commit.get("id") if isinstance(commit, dict) else None
+    observed_sha = job_sha.lower() if isinstance(job_sha, str) and SHA_RE.fullmatch(job_sha.lower()) else ""
     if pinned_sha:
         next_c = [{"kind": "overview", "command": f"t-gitlab overview --url {canonical_mr}", "reason": "Inspect current head SHA pipeline", "args": {"url": canonical_mr}}] if canonical_mr else []
         if not observed_sha:
@@ -416,15 +394,10 @@ def read_job_log(
     raw_trace = client.get_text(resolved_host, f"/projects/{proj_enc}/jobs/{clean_jid}/trace")
     cleaned = redact_secrets(strip_ansi(raw_trace))
     lines = cleaned.splitlines()
-    tail_preview, tail_truncated = _bound_log_tail(lines)
+    tail_preview, tail_truncated = bound_log_tail(lines)
 
-    chunks_info = write_chunks(
-        kind="job-log",
-        payload=cleaned,
-        chunk_dir=chunk_dir,
-        handle=f"log-{handle_prefix or clean_jid}",
-        metadata={"job_id": clean_jid, "sha": observed_sha, "job_name": job.get("name")},
-    )
+    chunk_key = handle_prefix or str(clean_jid)
+    chunks_info = store_job_trace(cleaned, chunk_dir, chunk_key, clean_jid, observed_sha, job.get("name"))
 
     next_candidates: list[dict[str, Any]] = [
         {
@@ -445,7 +418,7 @@ def read_job_log(
             }
         )
 
-    return {
+    result = {
         "schema": SCHEMA_VERSION,
         "ok": True,
         "command": "job-log",
@@ -470,4 +443,7 @@ def read_job_log(
         "completeness": {"comprehensive": True, "truncated": False, "server_limits_hit": False, "reasons": []},
         "chunks": chunks_info,
         "next_actions": build_next_actions(next_candidates),
-    }, EXIT_OK
+    }
+    if attempt_summary:
+        result["attempt_summary"] = store_attempt_summary(cleaned, chunk_dir, chunk_key, clean_jid, observed_sha)
+    return result, EXIT_OK

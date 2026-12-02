@@ -15,23 +15,21 @@ callable; there is no network or mutation here.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
 
-class GateInputError(ValueError):
-    """Bad input or unusable profile; fail closed before any GitLab read."""
+if __package__:
+    from .gate_profile import GateInputError, PROFILE_SCHEMA, load_profile, normalize_profile, parse_profile
+else:
+    from gate_profile import GateInputError, PROFILE_SCHEMA, load_profile, normalize_profile, parse_profile
 
 
 class GitlabUnavailable(RuntimeError):
     """A GitLab read failed; the caller reports ``unavailable``."""
 
-
-PROFILE_SCHEMA = "pipeline-observer-checks/1"
 
 SUCCESS = {"success"}
 FAILURES = {"failed"}
@@ -40,7 +38,7 @@ SKIPPED = {"skipped"}
 MANUAL = {"manual"}
 TERMINAL = SUCCESS | FAILURES | CANCELED | SKIPPED | MANUAL
 PENDING = {"created", "pending", "running", "preparing",
-           "waiting_for_resource", "scheduled"}
+           "waiting_for_resource", "waiting_for_callback", "canceling", "scheduled"}
 
 MR_URL_RE = re.compile(
     r"^(?P<scheme>https?)://(?P<host>[^/]+)/(?P<project>.+?)"
@@ -73,87 +71,6 @@ def canonical_url(url: str) -> str:
     )
 
 
-def normalize_profile(profile: dict[str, Any] | None) -> dict[str, Any]:
-    # Strict gate: a profile must declare at least one required check.
-    # An empty profile would make ``passed`` vacuous (zero checks green),
-    # so it fails closed instead of green-lighting any green parent.
-    if profile is None:
-        raise GateInputError(
-            "required-check profile is required: declare at least one "
-            "required job or child pipeline")
-    if not isinstance(profile, dict):
-        raise GateInputError("required-check profile must be a JSON object")
-    if profile.get("schema", PROFILE_SCHEMA) != PROFILE_SCHEMA:
-        raise GateInputError(
-            f"required-check profile schema must be {PROFILE_SCHEMA}")
-    jobs = profile.get("required_jobs", [])
-    if (not isinstance(jobs, list)
-            or not all(isinstance(j, str) and j.strip() for j in jobs)):
-        raise GateInputError("required_jobs must be a list of job names")
-    children = _normalize_children(profile.get("child_pipelines", []))
-    if "required_child_pipelines" in profile:
-        children = _normalize_children(profile["required_child_pipelines"])
-    jobs = [j.strip() for j in jobs]
-    if not jobs and not children:
-        raise GateInputError(
-            "required-check profile must declare at least one required "
-            "job or child pipeline; an empty profile cannot confirm "
-            "a strict passed")
-    return {"schema": PROFILE_SCHEMA,
-            "source": profile.get("source") or "inline",
-            "required_jobs": jobs,
-            "child_pipelines": children}
-
-
-def _normalize_children(raw: Any) -> list[dict[str, Any]]:
-    if not isinstance(raw, list):
-        raise GateInputError("required_child_pipelines must be a list")
-    children: list[dict[str, Any]] = []
-    for entry in raw:
-        if isinstance(entry, str):
-            entry = {"name": entry}
-        if (not isinstance(entry, dict)
-                or not isinstance(entry.get("name"), str)
-                or not entry["name"].strip()):
-            raise GateInputError(
-                "required child entries need a non-empty name")
-        cjobs = entry.get("required_jobs", [])
-        if (not isinstance(cjobs, list)
-                or not all(isinstance(j, str) and j.strip()
-                           for j in cjobs)):
-            raise GateInputError(
-                f"required_jobs for child {entry.get('name')!r} "
-                "must be a list of job names")
-        children.append({"name": entry["name"].strip(),
-                         "required_jobs": [j.strip() for j in cjobs]})
-    return children
-
-
-def load_profile(path: Path, *, expected_digest: str | None = None) -> dict[str, Any]:
-    try:
-        raw = Path(path).read_bytes()
-    except OSError as error:
-        raise GateInputError(
-            f"cannot read required-check profile {path}: {error}") from error
-    if expected_digest is not None and hashlib.sha256(raw).hexdigest() != expected_digest:
-        raise GateInputError("required-check profile digest mismatch")
-    return parse_profile(raw, path)
-
-
-def parse_profile(raw: bytes, path: Path) -> dict[str, Any]:
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as error:
-        raise GateInputError(
-            f"required-check profile {path} is not valid JSON: "
-            f"{error}") from error
-    if isinstance(payload, dict) and "schema" not in payload:
-        payload = {**payload, "schema": PROFILE_SCHEMA}
-    normalized = normalize_profile(payload)
-    normalized["source"] = str(path)
-    return normalized
-
-
 def _wrap(get: Callable[[str, str], Any], host: str, path: str) -> Any:
     try:
         return get(host, path)
@@ -172,6 +89,36 @@ def _pipeline_id(entry: dict[str, Any]) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _collection(get: Callable[[str, str], Any], host: str, path: str,
+                first_limit: int, read_page=None) -> list:
+    base = path.split("?")[0]
+    items = []
+    seen = set()
+    for page in range(1, 101):
+        page_path = path if page == 1 else f"{base}?per_page={first_limit}&page={page}"
+        if read_page is None:
+            rows, has_next = _wrap(get, host, page_path), None
+        else:
+            rows, has_next = _wrap(read_page, host, page_path)
+        if not isinstance(rows, list) or len(rows) > first_limit or any(not isinstance(row, dict) for row in rows):
+            raise GitlabUnavailable("invalid collection page")
+        signature = json.dumps(rows, sort_keys=True)
+        if rows and signature in seen:
+            raise GitlabUnavailable("repeated collection page")
+        seen.add(signature)
+        items.extend(rows)
+        if has_next is False or (has_next is None and len(rows) < first_limit):
+            return items
+    raise GitlabUnavailable("collection page limit reached")
+
+
+def _head(mr: Any) -> str:
+    sha = mr.get("sha") if isinstance(mr, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+        raise GitlabUnavailable("merge request head unavailable")
+    return sha.lower()
 
 
 def _newest_by_name(jobs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -204,11 +151,13 @@ def _check_job_state(state: str) -> str:
         return "skipped"
     if s in MANUAL:
         return "policy_blocked"
-    return "pending"
+    return "unavailable"
 
 
 def observe(mr_url: str, profile: dict[str, Any] | None,
-            get: Callable[[str, str], Any]) -> dict[str, Any]:
+            get: Callable[[str, str], Any], expected_sha: str | None = None,
+            review_read: Callable[[dict[str, Any]], Any] | None = None,
+            read_page: Callable[[str, str], tuple[Any, bool | None]] | None = None) -> dict[str, Any]:
     """Observe the current head SHA pipeline once; never waits, never mutates."""
     ident = parse_mr_url(mr_url)
     host = ident["host"]
@@ -217,21 +166,33 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
     required = normalize_profile(profile)
     try:
         mr = _wrap(get, host, f"/projects/{proj}/merge_requests/{ident['iid']}")
-        if not isinstance(mr, dict) or not mr.get("sha"):
-            raise GitlabUnavailable("merge request head unavailable")
-        sha = str(mr["sha"]).lower()
-        pipelines = _wrap(
-            get, host, f"/projects/{proj}/merge_requests/{ident['iid']}/pipelines")
+        sha = _head(mr)
+        if expected_sha and sha != expected_sha.lower():
+            return _receipt(canonical, sha, None, None, "mismatch", "sha_mismatch",
+                            "the MR head does not equal the expected SHA", required, [], None, None, project=proj)
+        pipelines = _collection(
+            get, host, f"/projects/{proj}/merge_requests/{ident['iid']}/pipelines", 20, read_page)
         if not isinstance(pipelines, list):
             raise GitlabUnavailable("pipeline list unavailable")
         same = [p for p in pipelines
                 if isinstance(p, dict)
                 and str(p.get("sha", "")).lower() == sha]
         if not same:
-            return _receipt(canonical, sha, None, None, "pending",
+            review = review_read(mr) if review_read else None
+            if review_read:
+                check = _wrap(get, host, f"/projects/{proj}/merge_requests/{ident['iid']}")
+                if _head(check) != sha:
+                    return _receipt(canonical, sha, None, None, "changed_head", "head_sha_changed",
+                                    "the MR head moved during the observation; prior evidence is invalidated",
+                                    required, [], None, None,
+                                    new_sha=str(check.get("sha", "")) if isinstance(check, dict) else None, project=proj)
+            receipt = _receipt(canonical, sha, None, None, "pending",
                             "no_pipeline_for_sha",
                             "no pipeline exists for the current SHA yet",
                             required, [], None, None, project=proj)
+            if review_read:
+                receipt["review"] = review(mr, check, sha)
+            return receipt
         usable = [p for p in same if _pipeline_id(p) is not None]
         if not usable:
             raise GitlabUnavailable(
@@ -239,10 +200,12 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
         root = max(usable, key=lambda p: int(p["id"]))
         pid = root.get("id")
         detail = _wrap(get, host, f"/projects/{proj}/pipelines/{pid}")
-        jobs_raw = _wrap(
-            get, host, f"/projects/{proj}/pipelines/{pid}/jobs?per_page=100")
-        bridges_raw = _wrap(
-            get, host, f"/projects/{proj}/pipelines/{pid}/bridges?per_page=100")
+        if not isinstance(detail, dict) or not isinstance(detail.get("sha"), str) or not re.fullmatch(r"[0-9a-fA-F]{40}", detail["sha"]) or detail["sha"].lower() != sha:
+            raise GitlabUnavailable("parent pipeline does not prove pinned SHA")
+        jobs_raw = _collection(
+            get, host, f"/projects/{proj}/pipelines/{pid}/jobs?per_page=100", 100, read_page)
+        bridges_raw = _collection(
+            get, host, f"/projects/{proj}/pipelines/{pid}/bridges?per_page=100", 100, read_page)
         if not isinstance(jobs_raw, list) or not isinstance(bridges_raw, list):
             raise GitlabUnavailable("job or bridge list unavailable")
         newest = _newest_by_name([j for j in jobs_raw
@@ -251,11 +214,23 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
         missing: list[str] = []
         failed: list[dict[str, Any]] = []
         outcome = "passed"
+
+        def absent_check(label, pipeline):
+            nonlocal outcome
+            pipeline_state = _check_job_state(str(pipeline.get("status")))
+            if pipeline_state in ("pending", "unavailable"):
+                check_state = pipeline_state
+                if outcome in ("passed", "pending"):
+                    outcome = check_state
+            else:
+                check_state = "missing"
+                missing.append(label)
+            required_checks.append({"name": label, "status": check_state})
+
         for name in required["required_jobs"]:
             job = newest.get(name)
             if job is None:
-                missing.append(name)
-                required_checks.append({"name": name, "status": "missing"})
+                absent_check(name, detail)
                 continue
             state = _check_job_state(str(job.get("status")))
             required_checks.append({"name": name, "status": state,
@@ -273,29 +248,38 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
                     outcome = state
         for child in required["child_pipelines"]:
             cname = child["name"]
-            bridge = next((b for b in bridges_raw
-                           if isinstance(b, dict) and b.get("name") == cname),
-                          None)
+            matches = [b for b in bridges_raw if isinstance(b, dict) and b.get("name") == cname]
+            if len(matches) > 1 and any(not str(b.get("id", "")).isdigit() for b in matches):
+                raise GitlabUnavailable("bridge identity unavailable")
+            bridge = max(matches, key=lambda b: int(b.get("id", 0))) if matches else None
             downstream = (bridge or {}).get("downstream_pipeline") or {}
             child_id = downstream.get("id")
             if bridge is None or child_id is None:
-                missing.append(f"child:{cname}")
-                required_checks.append({"name": f"child:{cname}",
-                                        "status": "missing"})
+                bridge_state = _check_job_state(str(bridge.get("status"))) if bridge else None
+                if bridge_state in ("failed", "canceled", "skipped", "policy_blocked", "unavailable"):
+                    required_checks.append({"name": f"child:{cname}", "status": bridge_state})
+                    if bridge_state == "failed":
+                        failed.append({"name": f"child:{cname}", "id": None,
+                                       "url": bridge.get("web_url"), "project": proj})
+                    if outcome in ("passed", "pending"):
+                        outcome = bridge_state
+                    continue
+                absent_check(f"child:{cname}", detail)
                 continue
             cproj = downstream.get("project_id", proj)
             cdetail = _wrap(get, host, f"/projects/{cproj}/pipelines/{child_id}")
-            if (not isinstance(cdetail, dict)
-                    or str(cdetail.get("sha", "")).lower() != sha):
+            if not isinstance(cdetail, dict) or not isinstance(cdetail.get("sha"), str) or not re.fullmatch(r"[0-9a-fA-F]{40}", cdetail["sha"]):
+                raise GitlabUnavailable("child pipeline SHA unavailable")
+            if cdetail["sha"].lower() != sha:
                 missing.append(f"child:{cname}")
                 required_checks.append({"name": f"child:{cname}",
                                         "status": "missing",
                                         "note": "child pipeline "
                                                 "does not prove this SHA"})
                 continue
-            cjobs_raw = _wrap(
+            cjobs_raw = _collection(
                 get, host,
-                f"/projects/{cproj}/pipelines/{child_id}/jobs?per_page=100")
+                f"/projects/{cproj}/pipelines/{child_id}/jobs?per_page=100", 100, read_page)
             if not isinstance(cjobs_raw, list):
                 raise GitlabUnavailable("child job list unavailable")
             cnewest = _newest_by_name([j for j in cjobs_raw
@@ -321,9 +305,7 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
                 job = cnewest.get(cj)
                 label = f"child:{cname}/{cj}"
                 if job is None:
-                    missing.append(label)
-                    required_checks.append({"name": label,
-                                            "status": "missing"})
+                    absent_check(label, cdetail)
                     continue
                 state = _check_job_state(str(job.get("status")))
                 required_checks.append({"name": label, "status": state,
@@ -343,10 +325,10 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
             outcome = "missing_required_check"
         pipeline_url = (detail.get("web_url")
                         if isinstance(detail, dict) else None)
+        review = review_read(mr) if review_read else None
         check = _wrap(
             get, host, f"/projects/{proj}/merge_requests/{ident['iid']}")
-        if (not isinstance(check, dict)
-                or str(check.get("sha", "")).lower() != sha):
+        if _head(check) != sha:
             new_sha = str(check.get("sha", "")) if isinstance(
                 check, dict) else ""
             return _receipt(canonical, sha, pid, pipeline_url,
@@ -372,9 +354,12 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
         else:
             reason = f"required_check_{outcome}"
             error = f"a required check is {outcome}"
-        return _receipt(canonical, sha, pid, pipeline_url, outcome, reason,
-                        error, required, required_checks, failed_job,
-                        missing or [], project=proj)
+        receipt = _receipt(canonical, sha, pid, pipeline_url, outcome, reason,
+                           error, required, required_checks, failed_job,
+                           missing or [], project=proj)
+        if review_read:
+            receipt["review"] = review(mr, check, sha)
+        return receipt
     except GitlabUnavailable as error:
         return {"schema": "pipeline-observer-gate/1", "read_only": True,
                 "mr_url": canonical, "sha": None, "pipeline_id": None,

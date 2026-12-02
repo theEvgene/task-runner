@@ -242,6 +242,7 @@ def build_lenovo_argv(
         ("--target-branch", "target_branch"),
         ("--expected-sha", "expected_sha"),
         ("--discussion-id", "discussion_id"),
+        ("--note-id", "note_id"),
         ("--path", "path"),
         ("--new-line", "new_line"),
         ("--job-id", "job_id"),
@@ -262,6 +263,7 @@ def build_lenovo_argv(
         ("--draft", "draft"),
         ("--ready", "ready"),
         ("--plan", "plan"),
+        ("--attempt-summary", "attempt_summary"),
     ):
         _add_flag(flag, key)
 
@@ -307,6 +309,9 @@ def build_lenovo_argv(
         if staged_out is not None:
             staged_out.append(staged)
         argv.extend(["--profile-file", remote, "--profile-sha256", digest])
+        for key in ("max_polls", "interval_seconds"):
+            if params.get(key) is not None:
+                argv.extend(["--" + key.replace("_", "-"), str(params[key])])
 
     if params.get("image_file"):
         dell_img, lenovo_img = stage_binary_file(local_file=Path(str(params["image_file"])), cfg=cfg, op_id=op_id)
@@ -317,7 +322,7 @@ def build_lenovo_argv(
     return argv, script_path
 
 
-def _parse_receipt_from_payload(payload: dict[str, Any], job_id: str, op_id: str) -> tuple[dict[str, Any], int, dict[str, Any]]:
+def _parse_receipt_from_payload(payload: dict[str, Any], job_id: str, op_id: str, *, preserve_op_id: bool = False) -> tuple[dict[str, Any], int, dict[str, Any]]:
     """Extract authoritative t-gitlab JSON receipt from sealed bridge payload and classify via wait.py."""
     classification = bridge_wait.classify_result(payload)
     if payload.get("timed_out"):
@@ -363,7 +368,8 @@ def _parse_receipt_from_payload(payload: dict[str, Any], job_id: str, op_id: str
             details={"job_id": job_id, "op_id": op_id, "classification": classification},
         )
     receipt.setdefault("schema", SCHEMA_VERSION)
-    receipt["op_id"] = op_id
+    if not preserve_op_id:
+        receipt["op_id"] = op_id
     receipt["job_id"] = job_id
     worker_exit = payload.get("exit_code")
     if receipt.get("ok") is True and receipt.get("completeness", {}).get("comprehensive", True):

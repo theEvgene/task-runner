@@ -284,6 +284,7 @@ class Slice1DiscussionsReplyTests(unittest.TestCase):
             self.assertTrue(rep_out["ok"])
             self.assertTrue(rep_out["verified"])
             self.assertEqual(rep_out["note_id"], 901)
+            self.assertEqual(rep_out["note_url"], f"{self.MR_URL}#note_901")
             self.assertEqual(rep_out["author"], "agent-bot")
 
             # Verify JSONL log exists and recorded ok events without secrets
@@ -329,7 +330,7 @@ class Slice1DiscussionsReplyTests(unittest.TestCase):
             )
             self.assertEqual(code_fail, 5)
 
-            # Now resume by op-id: must find the already-landed note 901 WITHOUT calling POST again
+            # Without an acknowledged ID, resume cannot attribute the note and must not repost.
             post_calls_before = sum(1 for c in fake.calls if c["method"] == "POST")
             fake.fail_after_post = False
             code_rec, rec_out = _run_cli(
@@ -337,10 +338,9 @@ class Slice1DiscussionsReplyTests(unittest.TestCase):
                 client=client,
             )
             post_calls_after = sum(1 for c in fake.calls if c["method"] == "POST")
-            self.assertEqual(code_rec, 0)
-            self.assertTrue(rec_out["verified"])
-            self.assertTrue(rec_out["reconciled"])
-            self.assertEqual(rec_out["note_id"], 901)
+            self.assertEqual(code_rec, 5)
+            self.assertIsNone(rec_out.get("applied"))
+            self.assertFalse(rec_out.get("verified", False))
             self.assertEqual(post_calls_after, post_calls_before)
 
     def test_incomplete_pagination_returns_exit_6_and_chunks_work(self) -> None:
@@ -475,6 +475,7 @@ class Slice1DiscussionsReplyTests(unittest.TestCase):
             self.assertEqual(code_res, 0)
             self.assertTrue(out_res["ok"])
             self.assertEqual(out_res["note_id"], 777)
+            self.assertEqual(out_res["note_url"], f"{self.MR_URL}#note_777")
             self.assertEqual(len(list((queue / "jobs").glob("*.json"))), 1)
 
 

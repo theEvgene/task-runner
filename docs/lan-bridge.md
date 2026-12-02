@@ -138,7 +138,7 @@ MAC-verified result bound to that id or a concrete blocker (exit `2`)
 arrives. A short-timeout expiry is **unknown**, never completion, and WHILE
 the outcome is unknown there is never permission to publish a new JOBID for
 the same work. A verified terminal worker timeout, truncation, or failure
-is a known outcome: recover as a NEW id per Confirmed states below. Report `no response` only after the full 600 s watch: cite
+does not establish the application outcome. Fetch the original job and inspect authenticated output; reconcile potentially mutating work before retry. For Jira, use Lenovo status and, when needed, resume with the original op-id from the invocation or signed request before further writes (see `docs/lenovo-hosted-scripts.md`). Report `no response` only after the full 600 s watch: cite
 `elapsed_s >= 600` (or `windows_used` x window >= 600) at a 30 s poll from
 the waiter report; a shorter expiry is `waiting`/`unknown` with the same
 same-id resume, never `no response`. State the `lan-job-status/1` fields
@@ -258,11 +258,11 @@ and only for what its fields say (`classify_result`):
   success by itself: the Jira/DCO receipt-authoritative route in
   `docs/lenovo-hosted-scripts.md` still parses its complete authenticated
   stdout receipt, and only a `Completed` receipt counts as success.
-- `timed_out` → terminal **worker timeout**; fix worker limits, re-run as a
-  NEW id.
+- `timed_out` → terminal **worker timeout**; fetch the original job and
+  reconcile uncertain mutations. For proven repeatable work, adjust the worker
+  time limit before retrying.
 - `output_truncated` → terminal but **incomplete**; the CLI warns on stderr
-  (exit stays `0`: the envelope verified). Re-run as a NEW id with larger
-  `--max-output`.
+  (exit stays `0`: the envelope verified). Fetch the original job and reconcile uncertain mutations; for proven repeatable work, retry with larger `--max-output`.
 - Any other `status` → verified envelope, **unknown meaning**; never treated
   as success.
 
@@ -377,30 +377,6 @@ See [local fixture measurements](lan-bridge-delay-diagnosis.md).
 <python> -m unittest discover -s tests/lan_bridge -v
 ```
 
-Includes `test_lan_bridge_status.py` for verified job state and claim evidence,
-and `test_execution_cap.py` for the 600 s contract (599/600/601 submit and
-payload boundaries, smaller-timeout preservation, legacy clamping to 600,
-enforced-600 deadline readback with queue waiting outside the budget).
-Covers the published interop vector byte-for-byte, MAC tamper and wrong-id
-refusal, command-in-payload transmission, result id binding,
-duplicate-publish refusal, key handling, a fixture submit/worker/fetch
-round trip (the fake worker seals a canned result; the managed-command bytes
-in that test are opaque example data), plus the recovery suite
-(`test_lan_bridge_recovery.py`): late result after several windows and a CLI
-observer restart with exactly one submission, confirmed-vs-unknown
-classification, window reports with `unknown` stages, tamper/bad-id/
-truncated/unavailable handling with no key material in any output, and the
-poll-bound/latency assertions above, plus the continuous get-result suite
-(`test_lan_bridge_get_result.py`): late result across windows under the
-original id with exactly one submission, bounded expiry as waiting or unknown plus
-restart recovery with the same id, tamper/unavailable/bad-id fast blockers,
-verified-but-unrecognized status returned as confirmed-yet-unknown (never
-success), the single-resolve before/after fixture, and the one-probe
-immediate-result assertion. The syntax-gate suites are
-`test_submit_syntax_gate.py` (seam via stub adapters, ambiguous dialect,
-fail-closed validator, secret-free diagnostics, legacy pass-through) and
-`test_powershell_syntax.py` (`Parser.ParseInput` refusals with offset, the
-wrapped `& '...'` shape, launcher-boundary refusals including an external
-cmd operator, the nonexistent-cmdlet negative case, nonzero-probe
-fail-closed, and a missing PowerShell backend). No second host is ever
-reached.
+The offline fixtures cover signed results and claims, execution limits,
+same-ID recovery, refusals, timing, and syntax gates. The fake worker seals
+canned results; no second host is reached.

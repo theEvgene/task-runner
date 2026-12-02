@@ -11,6 +11,7 @@ from .diff_parser import (
     resolve_new_side_position,
     validate_ready_position,
 )
+from .write_baseline import prewrite_snapshot_reply, prewrite_snapshot_comment_line, reply_note_ids
 from .gitlab_client import GitLabClient
 from .models import (
     EXIT_BLOCKED,
@@ -22,6 +23,7 @@ from .models import (
     build_next_actions,
     parse_mr_url,
     redact_secrets,
+    valid_note_id,
     validate_sha,
 )
 
@@ -32,50 +34,6 @@ def _is_resolved_thread(discussion: dict[str, Any]) -> bool:
     return bool(resolvable) and all(n.get("resolved") is True for n in resolvable)
 
 
-def prewrite_snapshot_reply(client: GitLabClient, *, mr_url: str, discussion_id: str) -> dict[str, Any]:
-    ident = parse_mr_url(mr_url)
-    host, proj, iid = ident["host"], ident["project_encoded"], ident["iid"]
-    try:
-        user = client.get(host, "/user")
-        actor = str(user.get("username") or "") if isinstance(user, dict) else ""
-        disc = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{discussion_id}")
-    except TGitlabError:
-        return {"baseline_complete": False}
-    if not actor or not isinstance(disc, dict) or not disc.get("id"):
-        return {"baseline_complete": False}
-    notes = [n.get("id") for n in (disc.get("notes") or []) if isinstance(n, dict) and n.get("id") is not None]
-    return {"baseline_complete": True, "actor": actor, "existing_note_ids": notes}
-
-
-def prewrite_snapshot_comment_line(client: GitLabClient, *, mr_url: str) -> dict[str, Any]:
-    ident = parse_mr_url(mr_url)
-    host, proj, iid = ident["host"], ident["project_encoded"], ident["iid"]
-    try:
-        user = client.get(host, "/user")
-        actor = str(user.get("username") or "") if isinstance(user, dict) else ""
-        mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
-        paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/discussions")
-    except TGitlabError:
-        return {"baseline_complete": False}
-    if not actor or not isinstance(mr, dict) or not mr.get("sha") or not paged["completeness"]["comprehensive"]:
-        return {"baseline_complete": False}
-    refs = mr.get("diff_refs") if isinstance(mr.get("diff_refs"), dict) else {}
-    note_ids = [
-        n.get("id")
-        for d in paged["items"]
-        if isinstance(d, dict)
-        for n in (d.get("notes") or [])
-        if isinstance(n, dict) and n.get("id") is not None
-    ]
-    return {
-        "baseline_complete": True,
-        "actor": actor,
-        "head_sha": str(mr["sha"]).lower(),
-        "diff_refs": {k: str(refs.get(k) or "").lower() for k in ("base_sha", "start_sha", "head_sha")},
-        "existing_note_ids": note_ids,
-    }
-
-
 def reply_discussion(
     client: GitLabClient,
     *,
@@ -84,6 +42,7 @@ def reply_discussion(
     body: str,
     allow_resolved: bool = False,
     plan_only: bool = False,
+    on_before: Any | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Reply to any author's open discussion thread and verify presence via readback."""
     ident = parse_mr_url(mr_url)
@@ -122,14 +81,27 @@ def reply_discussion(
     if _is_resolved_thread(disc) and not allow_resolved:
         raise TGitlabError("discussion_resolved", f"Discussion {clean_disc} is already resolved", exit_code=EXIT_BLOCKED, hint="Reopen first or pass --allow-resolved", next_actions=[{"kind": "resolve", "command": f"t-gitlab resolve --url {canonical} --discussion-id {clean_disc} --unresolve", "reason": "Reopen discussion", "args": {"url": canonical, "discussion_id": clean_disc, "resolved": False}}])
 
+    existing_ids = reply_note_ids(disc)
+    if existing_ids is None:
+        raise TGitlabError("reply_baseline_incomplete", "Cannot verify the existing note IDs before posting", exit_code=EXIT_BLOCKED)
+    snapshot = {"existing_note_ids": existing_ids}
+    if on_before is not None:
+        on_before(snapshot)
+    existing_ids = snapshot["existing_note_ids"]
     created = client.post(host, notes_path, {"body": clean_body})
     created_id = created.get("id") if isinstance(created, dict) else None
-    if created_id is None:
-        raise TGitlabError("reply_unconfirmed", "GitLab POST reply returned no note ID", exit_code=EXIT_UNKNOWN_MUTATION)
+    if not valid_note_id(created_id):
+        raise TGitlabError("reply_unconfirmed", "GitLab POST reply returned no valid note ID", exit_code=EXIT_UNKNOWN_MUTATION)
+    if created_id in existing_ids:
+        raise TGitlabError("reply_unconfirmed", "GitLab POST returned an existing note ID", exit_code=EXIT_UNKNOWN_MUTATION)
+    if on_before is not None:
+        on_before({"acknowledged_note_id": created_id})
 
     verified_disc = client.get(host, disc_path)
+    if not isinstance(verified_disc, dict) or verified_disc.get("id") != clean_disc:
+        raise TGitlabError("readback_verification_failed", "Reply readback did not identify the requested discussion", exit_code=EXIT_UNKNOWN_MUTATION)
     verified_notes = [n for n in ((verified_disc or {}).get("notes") or []) if isinstance(n, dict)]
-    matched = next((n for n in verified_notes if n.get("id") == created_id), None)
+    matched = next((n for n in verified_notes if valid_note_id(n.get("id")) and n["id"] == created_id), None)
     if matched is None:
         raise TGitlabError("readback_verification_failed", f"Created reply note {created_id} missing on readback", exit_code=EXIT_UNKNOWN_MUTATION)
     matched_author = (matched.get("author") or {}).get("username") if isinstance(matched.get("author"), dict) else None
@@ -146,6 +118,7 @@ def reply_discussion(
         "mr_url": canonical,
         "discussion_id": clean_disc,
         "note_id": created_id,
+        "note_url": f"{canonical}#note_{created_id}",
         "author": actor,
         "next_actions": build_next_actions([
             {"kind": "resolve", "command": f"t-gitlab resolve --url {canonical} --discussion-id {clean_disc} --resolved", "reason": "Mark discussion resolved", "args": {"url": canonical, "discussion_id": clean_disc, "resolved": True}},

@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from . import SCHEMA_VERSION
-from .chunks import _json_size, read_chunk as _read_chunk, write_chunks
+from .chunks import _json_size, operation_chunk_handle, read_chunk as _read_chunk, write_chunks
 from .diff_parser import build_inline_positions, summarize_diff_item
+from .discussion_selection import fetch_discussions
 from .gitlab_client import GitLabClient
 from .models import (
     EXIT_BLOCKED,
@@ -85,6 +86,9 @@ def _bound_discussion_preview(discussions: list[dict[str, Any]], budget: int = D
     truncated = len(discussions) > DISCUSSION_PREVIEW_LIMIT
     for disc in discussions[:DISCUSSION_PREVIEW_LIMIT]:
         shell: dict[str, Any] = {**disc, "notes": []}
+        if "latest_note" in shell and _json_size([*preview, disc]) > budget:
+            latest = shell["latest_note"]
+            shell["latest_note"] = {**latest, "body": "", "body_truncated": bool(latest.get("body"))}
         if _json_size([*preview, shell]) > budget:
             truncated = True
             break
@@ -100,69 +104,13 @@ def _bound_discussion_preview(discussions: list[dict[str, Any]], budget: int = D
                     shell["notes"].append(clipped)
                     included_notes += 1
                 break
-        if shell["notes"]:
+        if shell["notes"] or "latest_note" in shell:
             preview.append(shell)
         if len(shell["notes"]) < len(disc.get("notes") or []):
             truncated = True
             break
     total_notes = sum(d["note_count"] for d in discussions)
     return preview, max(0, total_notes - included_notes), truncated
-
-
-def summarize_discussion_threads(
-    raw_discussions: list[dict[str, Any]],
-    pagination_completeness: dict[str, Any],
-) -> tuple[dict[str, Any], bool, list[str]]:
-    """Compute compact unresolved resolvable-thread presence/count with zero note bodies."""
-    extra_reasons: list[str] = []
-    ambiguous = False
-    unresolved_count = 0
-    resolvable_count = 0
-
-    for disc in raw_discussions:
-        if not isinstance(disc, dict):
-            ambiguous = True
-            continue
-        notes_raw = [n for n in (disc.get("notes") or []) if isinstance(n, dict)]
-        resolvable = [n for n in notes_raw if bool(n.get("resolvable"))]
-        if not resolvable:
-            continue
-        resolvable_count += 1
-        states = [n.get("resolved") for n in resolvable]
-        if any(type(st) is not bool for st in states):
-            ambiguous = True
-            continue
-        if any(st is False for st in states):
-            unresolved_count += 1
-
-    if ambiguous:
-        extra_reasons.append("non_boolean_resolved_state")
-    complete = bool(pagination_completeness.get("comprehensive", False)) and not ambiguous
-    if not complete:
-        return (
-            {
-                "status": "unknown",
-                "complete": False,
-                "has_unresolved": None,
-                "unresolved_count": None,
-                "resolvable_count": None,
-                "total_discussions_seen": len(raw_discussions),
-            },
-            False,
-            extra_reasons,
-        )
-    return (
-        {
-            "status": "known",
-            "complete": True,
-            "has_unresolved": unresolved_count > 0,
-            "unresolved_count": unresolved_count,
-            "resolvable_count": resolvable_count,
-            "total_discussions": len(raw_discussions),
-        },
-        True,
-        extra_reasons,
-    )
 
 
 def _norm_diff_refs(refs: Any) -> dict[str, str]:
@@ -188,6 +136,8 @@ def read_discussions(
     *,
     mr_url: str,
     unresolved_only: bool = False,
+    discussion_id: str | None = None,
+    note_id: int | None = None,
     include_system: bool = False,
     chunk_dir: str | Path | None = None,
     handle_prefix: str | None = None,
@@ -195,9 +145,8 @@ def read_discussions(
     """Fetch full paginated MR discussions (humans + bots), optional unresolved/system filters."""
     ident = parse_mr_url(mr_url)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
-    paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/discussions")
-    raw_discussions = paged["items"]
-    completeness = paged["completeness"]
+    path = f"/projects/{proj}/merge_requests/{iid}/discussions"
+    raw_discussions, completeness = fetch_discussions(client, host, path, discussion_id, note_id)
 
     formatted: list[dict[str, Any]] = []
     unresolved_count = 0
@@ -206,6 +155,9 @@ def read_discussions(
         notes_raw = [n for n in (disc.get("notes") or []) if isinstance(n, dict)]
         filtered_notes = notes_raw if include_system else [n for n in notes_raw if not bool(n.get("system", False))]
         if not filtered_notes:
+            if (discussion_id or note_id is not None) and not notes_raw:
+                completeness["comprehensive"] = False
+                completeness.setdefault("reasons", []).append("missing_latest_note_identity")
             continue
         is_unresolved = _is_discussion_unresolved(filtered_notes)
         if is_unresolved:
@@ -215,15 +167,22 @@ def read_discussions(
         if unresolved_only and not is_unresolved:
             continue
         notes = [_note_summary(n) for n in filtered_notes]
-        formatted.append(
-            {"id": str(disc.get("id") or ""), "individual_note": bool(disc.get("individual_note", False)), "unresolved": is_unresolved, "note_count": len(notes), "notes": notes}
-        )
+        item = {"id": str(disc.get("id") or ""), "individual_note": bool(disc.get("individual_note", False)), "unresolved": is_unresolved, "note_count": len(notes), "notes": notes}
+        if discussion_id or note_id is not None:
+            latest = notes[-1]
+            latest_id = latest.get("id")
+            if not isinstance(latest_id, int) or isinstance(latest_id, bool) or latest_id <= 0:
+                completeness["comprehensive"] = False
+                completeness.setdefault("reasons", []).append("missing_latest_note_identity")
+            item["latest_note"] = latest
+            item["note_url"] = f"{canonical}#note_{latest_id}" if isinstance(latest_id, int) and not isinstance(latest_id, bool) and latest_id > 0 else None
+        formatted.append(item)
 
     chunks_info = write_chunks(
         kind="discussions",
         payload=formatted,
         chunk_dir=chunk_dir,
-        handle=f"disc-{handle_prefix}" if handle_prefix else None,
+        handle=operation_chunk_handle("thread", handle_prefix) if handle_prefix else None,
         metadata={"mr_url": canonical, "unresolved_only": unresolved_only, "include_system": include_system},
     )
 

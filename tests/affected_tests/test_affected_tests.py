@@ -17,6 +17,62 @@ from affected_tests import _all_suites, build_dependency_graph, select_affected 
 
 
 class AffectedTestsSelectorTests(unittest.TestCase):
+    def test_jira_source_and_mirror_transport_consumers(self):
+        def files(path):
+            plan = select_affected(REPO_ROOT, [path])
+            return {f for s in plan["selected_suites"] for f in s["test_files"]}
+
+        jira = files("scripts/t-jira.mjs")
+        self.assertIn("tests/jira_protocol_skills/system-ca.test.mjs", jira)
+        self.assertEqual({Path(f).name for f in jira if f.startswith("tests/two_host_rollout/")},
+                         {"apply-host.test.mjs", "apply-host-skills.test.mjs"})
+        real = "tests/mirror_mr/test_production_transport_import.py"
+        fixture = "tests/mirror_mr/test_mirror_mr_real_cli.py"
+        transport = files("scripts/t_gitlab/models.py")
+        self.assertIn(real, transport)
+        self.assertNotIn(fixture, transport)
+        observer_fixtures = {"tests/lan_bridge/test_producer_timeout_contract.py",
+                             *("tests/pipeline_observer/" + name for name in
+                               ("test_cli_e2e.py", "test_worker.py", "test_readback.py"))}
+        self.assertTrue(observer_fixtures.isdisjoint(transport))
+        self.assertIn("tests/pipeline_observer/test_probe.py", transport)
+        self.assertTrue(observer_fixtures <= files("scripts/pipeline_observer/gate.py"))
+        self.assertTrue({real, fixture} <= files("scripts/mirror_mr/lenovo_mr_export.py"))
+        runbook = "tests/runbook/test_runbook.py"
+        self.assertIn(runbook, files("tests/lan_bridge/test_lan_bridge_recovery.py"))
+        self.assertNotIn(runbook, files("scripts/lan_bridge/wait.py"))
+        self.assertNotIn("tests/t_gitlab/test_agent_routing_and_fail_closed.py", files("docs/lan-bridge.md"))
+
+    def test_docstring_mentions_are_not_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for directory in ("scripts/data", "docs/data", "tests/example"):
+                (root / directory).mkdir(parents=True)
+            (root / "docs/explanation.md").write_text("", encoding="utf-8")
+            (root / "docs/runtime.md").write_text("", encoding="utf-8")
+            (root / "scripts/data/runtime.json").write_text("{}", encoding="utf-8")
+            (root / "docs/data/runtime.json").write_text("{}", encoding="utf-8")
+            (root / "docs/data/input.md").write_text("input", encoding="utf-8")
+            (root / "scripts/example.py").write_text(
+                '"""See docs/explanation.md."""\n'
+                '# docs/explanation.md\n'
+                'open("docs/runtime.md")\n'
+                '''child_command = "open('data/runtime.json').read()"\n'''
+                r"""open(json.loads(r'"docs/data\/input.md"')).read()""", encoding="utf-8"
+            )
+            (root / "tests/example/test_example.py").write_text("import example\n", encoding="utf-8")
+            fwd, _, _, _ = build_dependency_graph(root)
+            self.assertNotIn("docs/explanation.md", fwd["scripts/example.py"])
+            self.assertIn("docs/runtime.md", fwd["scripts/example.py"])
+            self.assertIn("scripts/data/runtime.json", fwd["scripts/example.py"])
+            for path, expected in (("scripts/data/runtime.json", True), ("docs/data/runtime.json", False),
+                                   ("docs/data/input.md", True)):
+                with self.subTest(path=path):
+                    suites = select_affected(root, [path])["selected_suites"]
+                    files = [test for suite in suites for test in suite["test_files"]]
+                    self.assertEqual(files, ["tests/example/test_example.py"] if expected else [])
+            self.assertIn("tests/example", [s["id"] for s in select_affected(root, ["docs/runtime.md"])["selected_suites"]])
+
     def test_transitive_dependency_selects_only_affected_fast_unit_suites(self) -> None:
         plan = select_affected(REPO_ROOT, ["scripts/t_gitlab/models.py"])
         ids = [s["id"] for s in plan["selected_suites"]]

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,94 @@ HEAVY_CHECKS: list[dict[str, str]] = [
     },
 ]
 
+# The isolated child imports these files dynamically; static AST traversal cannot
+# see imports inside its program string or the exporter paths passed as argv.
+RUNTIME_INPUTS = {
+    "tests/mirror_mr/test_production_transport_import.py": {
+        "scripts/mirror_mr/lenovo_mr_export.py",
+        "scripts/mirror_mr/lenovo_mr_history_export.py",
+        "scripts/t_gitlab/gitlab_client.py",
+    },
+}
+
+# These paths occur in fixture checkouts or quoted commands. Their repository
+# contents are not consumed by these particular tests. Other consumers and
+# changes to the test itself still follow the ordinary graph.
+_JIRA_LAUNCHER = "scripts/t-jira.mjs"
+_HOST_APPLIER = "scripts/two_host_rollout/apply-host.mjs"
+_OBSERVER_LIVE_IMPORTS = {"scripts/t_gitlab/gitlab_client.py", "scripts/t_gitlab/models.py"}
+FIXTURE_INPUTS = {
+    "tests/lan_bridge/test_producer_timeout_contract.py": _OBSERVER_LIVE_IMPORTS,
+    "tests/pipeline_observer/test_cli_e2e.py": _OBSERVER_LIVE_IMPORTS,
+    "tests/pipeline_observer/test_worker.py": _OBSERVER_LIVE_IMPORTS,
+    "tests/pipeline_observer/test_readback.py": _OBSERVER_LIVE_IMPORTS,
+    "tests/two_host_rollout/diagnose-checkouts.test.mjs": {_JIRA_LAUNCHER},
+    "tests/two_host_rollout/diagnose-host-role.test.mjs": {_JIRA_LAUNCHER},
+    "tests/two_host_rollout/dual-scenario.test.mjs": {_JIRA_LAUNCHER},
+    "tests/two_host_rollout/dual-lib.test.mjs": {_HOST_APPLIER},
+    "tests/two_host_rollout/collect-result.test.mjs": {_HOST_APPLIER},
+    "tests/two_host_rollout/rollout-scenario.test.mjs": {_HOST_APPLIER},
+    "tests/mirror_mr/test_mirror_mr_real_cli.py": {"scripts/t_gitlab/gitlab_client.py"},
+    "tests/t_gitlab/test_agent_routing_and_fail_closed.py": {
+        "docs/lan-bridge.md", "docs/dell-lan.md", "docs/dell-lan-standalone.md",
+        "docs/mirror-mr.md", "skills/mirror-mr/SKILL.md",
+    },
+}
+
+# The operator-page tests verify linked paths exist and inspect these sources
+# as text. They never import or execute the linked scripts.
+TEXT_INPUTS = {
+    "tests/start_here/test_start_here.py": {
+        "AGENTS.md", "docs/start-here.md", "scripts/readiness/check.py",
+        "scripts/lenovo_worker/launch.py", "scripts/lenovo_worker/reasons.py",
+    },
+}
+
+RUNBOOK_TEST = "tests/runbook/test_runbook.py"
+
+
+def _runbook_inputs(root: Path, deleted: set[str]) -> set[str]:
+    # The fixture map names test methods whose source the runbook test opens.
+    # Other links in the document are checked only for existence.
+    inputs = {"docs/runbook.md", "AGENTS.md", "scripts/lenovo_worker/launch.py",
+              "scripts/lenovo_worker/reasons.py", "scripts/readiness/check.py",
+              "scripts/readiness/selected_model.py", "scripts/dell_lan/lenovo_remote.py",
+              "scripts/lan_bridge/lan_bridge.py"}
+    doc = root / "docs/runbook.md"
+    if doc.is_file():
+        text = doc.read_text(encoding="utf-8-sig")
+        inputs.update(re.findall(r"`(tests/[\w./-]+\.py)::", text))
+        links = {path.rstrip("./") for path in re.findall(r"(?:scripts|tests|docs|skills)/[\w./-]+", text)}
+        inputs.update(deleted & links)
+    return inputs
+
+
+def _consumed_path(test: str, chain: list[str], forward: dict[str, set[str]], disk: set[str]) -> list[str]:
+    start = chain[0]
+    if start == test:
+        return chain
+    if test == RUNBOOK_TEST:
+        return [start, test] if start in forward[test] else []
+    if test in TEXT_INPUTS:
+        if start in TEXT_INPUTS[test] or (start in forward[test] and start not in disk):
+            return [start, test]
+        return []
+    substitutes = FIXTURE_INPUTS.get(test)
+    if not substitutes or substitutes.isdisjoint(chain):
+        return chain
+    # The first reason found may cross the fixture while another real import
+    # reaches the same change. Retain the shortest real reason, if one exists.
+    pending = deque([[test]])
+    seen = {test, *substitutes}
+    while pending:
+        route = pending.popleft()
+        for dependency in sorted(forward.get(route[-1], set()) - seen):
+            if dependency == start:
+                return [start, *reversed(route)]
+            seen.add(dependency)
+            pending.append([*route, dependency])
+    return []
+
 
 def build_dependency_graph(
     root: Path,
@@ -66,12 +155,16 @@ def build_dependency_graph(
     for rel in files:
         if rel not in disk_files:
             continue
-        if rel.endswith(".py"):
+        if rel == RUNBOOK_TEST:
+            deps = _runbook_inputs(root, all_set - disk_files) & all_set
+        elif rel.endswith(".py"):
             deps = _resolve_py_imports(rel, root, mod_map, leaf_map, all_set)
         elif rel.endswith((".js", ".mjs")):
             deps = _resolve_js_imports(rel, root, all_set)
         else:
             deps = set()
+        deps.update(RUNTIME_INPUTS.get(rel, set()) & all_set)
+        deps.update(TEXT_INPUTS.get(rel, set()) & all_set)
         deps.discard(rel)
         forward[rel] = deps
         for d in deps:
@@ -126,7 +219,7 @@ def select_affected(
 ) -> dict[str, Any]:
     """Compute affected fast-unit suites via transitive reverse-dependency traversal."""
     normalized_changed = [_normalize_rel(f) for f in changed_files if f and f.strip()]
-    _forward, reverse, files, disk_files = build_dependency_graph(root, virtual_files=normalized_changed)
+    forward, reverse, files, disk_files = build_dependency_graph(root, virtual_files=normalized_changed)
     suites_catalog = _all_suites(files, disk_files=disk_files)
 
     selected_suites: dict[str, dict[str, Any]] = {}
@@ -148,7 +241,8 @@ def select_affected(
             while queue:
                 cur, chain = queue.popleft()
                 suite = _suite_for_test_file(cur)
-                if suite and suite["id"] in suites_catalog:
+                reason_path = _consumed_path(cur, chain, forward, disk_files) if suite else []
+                if reason_path and suite and suite["id"] in suites_catalog:
                     base = suites_catalog[suite["id"]]
                     entry = selected_suites.setdefault(
                         suite["id"],
@@ -163,7 +257,7 @@ def select_affected(
                     )
                     if cur in base.get("all_test_files", []) and cur not in entry["test_files"]:
                         entry["test_files"].append(cur)
-                    reason = " -> ".join(chain)
+                    reason = " -> ".join(reason_path)
                     if reason not in entry["reasons"]:
                         entry["reasons"].append(reason)
                 for nxt in sorted(reverse.get(cur, set())):

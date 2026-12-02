@@ -21,9 +21,81 @@ else:
     import fcntl
 
 from . import STATE_SCHEMA_VERSION
-from .models import EXIT_INVALID, TGitlabError, redact_secrets, validate_op_id
+from .models import EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION, TGitlabError, parse_mr_url, redact_secrets, valid_note_id, validate_op_id
 
 STATE_FILE_NAME = "t-gitlab-state.json"
+
+
+def discussion_request_intact(record: dict[str, Any]) -> bool:
+    if record.get("command") != "discussions":
+        return True
+    params = record.get("params")
+    digest = record.get("request_digest")
+    return isinstance(params, dict) and (digest is None or digest == compute_op_request_digest("discussions", params))
+
+
+def cached_discussion_read(record: dict[str, Any]) -> tuple[dict[str, Any], int] | None:
+    if record.get("command") != "discussions":
+        return None
+    if not discussion_request_intact(record):
+        raise TGitlabError("op_id_request_mismatch", "Saved discussion request does not match its digest", exit_code=EXIT_INVALID)
+    params = record["params"]
+    result = record.get("result")
+    if not (params.get("note_id") or params.get("discussion_id")) or not isinstance(result, dict):
+        return None
+    summary = record.get("result_summary") or {}
+    code = summary.get("exit_code", EXIT_OK if result.get("ok") is True else None)
+    if code in (EXIT_OK, EXIT_INCOMPLETE):
+        return {**result, "resumed": True}, code
+    return None
+
+
+def completed_result(record: dict[str, Any]) -> dict[str, Any]:
+    """Present verified replies saved by older CLI versions in the current format."""
+    saved = record.get("result")
+    if not isinstance(saved, dict):
+        raise TGitlabError("reply_identity_unconfirmed", "Saved result is not an object", exit_code=EXIT_UNKNOWN_MUTATION)
+    result = dict(saved)
+    if record.get("command") == "reply":
+        if "op_id" in result and result["op_id"] != record.get("op_id"):
+            raise TGitlabError("reply_identity_unconfirmed", "Reply receipt identifies a different operation", exit_code=EXIT_UNKNOWN_MUTATION)
+        params = record.get("params") or {}
+        receipt_url = result.get("mr_url")
+        requested_url = params.get("url")
+        if not isinstance(receipt_url, str) or not isinstance(requested_url, str):
+            raise TGitlabError("reply_identity_unconfirmed", "Reply request and receipt must each identify the MR", exit_code=EXIT_UNKNOWN_MUTATION)
+        try:
+            canonical = parse_mr_url(receipt_url)["url"]
+            requested = parse_mr_url(requested_url)["url"]
+        except TGitlabError as exc:
+            raise TGitlabError("reply_identity_unconfirmed", "Saved reply lacks a valid MR URL", exit_code=EXIT_UNKNOWN_MUTATION) from exc
+        if canonical != requested:
+            raise TGitlabError("reply_identity_unconfirmed", "Reply receipt identifies a different MR", exit_code=EXIT_UNKNOWN_MUTATION)
+        discussion_id = params.get("discussion_id")
+        if result.get("command") != "reply" or (discussion_id is not None and result.get("discussion_id") != discussion_id):
+            raise TGitlabError("reply_identity_unconfirmed", "Reply receipt identifies a different operation or discussion", exit_code=EXIT_UNKNOWN_MUTATION)
+        if result.get("ok") is not True:
+            raise TGitlabError("reply_identity_unconfirmed", "Reply receipt does not confirm success", exit_code=EXIT_UNKNOWN_MUTATION)
+        if params.get("plan") is True:
+            if result.get("planned") is True and not result.get("verified") and "note_id" not in result and "note_url" not in result:
+                return result
+            raise TGitlabError("reply_identity_unconfirmed", "Expected a reply plan receipt", exit_code=EXIT_UNKNOWN_MUTATION)
+        note_id = result.get("note_id")
+        if result.get("planned", False) is not False or result.get("verified") is not True or not valid_note_id(note_id):
+            raise TGitlabError("reply_identity_unconfirmed", "Expected a verified reply write receipt with a valid note ID", exit_code=EXIT_UNKNOWN_MUTATION)
+        # Older reconcilers inferred authorship from the text of a newly seen note.
+        journal = record.get("pre_write")
+        proofs = [source["acknowledged_note_id"] for source in (journal, result)
+                  if isinstance(source, dict) and "acknowledged_note_id" in source]
+        if (result.get("reconciled") and not proofs) or any(
+            not valid_note_id(proof) or proof != note_id for proof in proofs
+        ):
+            raise TGitlabError("reply_identity_unconfirmed", "Reply ID is not supported by its POST acknowledgement", exit_code=EXIT_UNKNOWN_MUTATION)
+        result["acknowledged_note_id"] = note_id
+        result["note_url"] = f"{canonical}#note_{note_id}"
+    return result
+
+
 STATE_LOCK_NAME = ".t-gitlab-state.lock"
 LOCK_WAIT_SECONDS = 10.0
 LOCK_POLL_SECONDS = 0.01
@@ -184,11 +256,24 @@ def operation_matches_request(existing: dict[str, Any], command: str, params: di
         return False
     digest = compute_op_request_digest(command, params)
     stored_digest = existing.get("request_digest")
+    if not discussion_request_intact(existing):
+        return False
     if stored_digest:
-        return str(stored_digest) == digest
+        if str(stored_digest) == digest:
+            return True
+        if command != "discussions" or not isinstance(existing.get("params"), dict):
+            return False
     if isinstance(existing.get("params"), dict):
         clean_params = {k: v for k, v in (params or {}).items() if k != "op_id"}
         stored_params = {k: v for k, v in existing["params"].items() if k != "op_id"}
+        if command == "discussions":
+            for values in (clean_params, stored_params):
+                for key in ("discussion_id", "note_id"):
+                    if values.get(key) is None:
+                        values.pop(key, None)
+                note = values.get("note_id")
+                if valid_note_id(note) and note < 10**19:
+                    values["note_id"] = str(note)
         return stored_params == clean_params
     return True
 

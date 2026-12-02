@@ -151,8 +151,12 @@ class CIAndEvalTests(unittest.TestCase):
             *[(value, value, None, "merge_status_unknown") for value in ([], {}, None, 0, False)],
             ([], {}, None, "merge_status_changed"),
             ("mergeable", "mergeable", True, None),
-            ("status_checks_must_pass", "status_checks_must_pass", False, None),
-            ("discussions_not_resolved", "discussions_not_resolved", False, None),
+            ("checking", "checking", None, "merge_status_unknown"),
+            *[(value, value, False, None) for value in (
+                "status_checks_must_pass", "discussions_not_resolved", "commits_status",
+                "jira_association_missing", "locked_lfs_files", "merge_time", "not_open",
+                "security_policy_pipeline_check", "security_policy_violations", "title_regex",
+            )],
         ]
         for before, after, mergeable, reason in cases:
             with self.subTest(before=before, after=after), tempfile.TemporaryDirectory() as tmp:
@@ -296,12 +300,33 @@ class CIAndEvalTests(unittest.TestCase):
             c_sha, o_sha = _cli(["job-log", "--url", MR_URL, "--job-id", "102", "--expected-sha", SHA_B, *common], client)
             self.assertEqual(c_sha, 1)
             self.assertEqual(o_sha["error"]["code"], "job_sha_mismatch")
+            api.jobs[2]["id"] = 999
+            code, foreign = _cli(["job-log", "--url", MR_URL, "--job-id", "102", "--attempt-summary", *common], client)
+            self.assertEqual(code, 1)
+            self.assertEqual(foreign["error"]["code"], "job_id_mismatch")
+            self.assertNotIn("chunks", foreign)
+            api.jobs[2]["id"] = 102
+            api.mr_sha = api.jobs[2]["commit"]["id"] = "unknown"
+            code, invalid = _cli(["job-log", "--url", MR_URL, "--job-id", "102", "--attempt-summary", *common], client)
+            self.assertEqual(code, 1)
+            self.assertNotIn("chunks", invalid)
+            api.mr_sha = api.jobs[2]["commit"]["id"] = SHA_A
+            project_args = ["--host", "gitlab.corp.internal", "--project", "org/svc",
+                            "--job-id", "102", "--attempt-summary", *common]
+            for entry in (["validate", "--target-command", "job-log"], ["job-log", "--plan"]):
+                code, payload = _cli([*entry, *project_args], client)
+                self.assertEqual((code, payload["error"]["code"]), (2, "expected_sha_required"))
 
             # job-log strips ANSI and redacts secrets + supports chunked read
-            c2, o2 = _cli(["job-log", "--url", MR_URL, "--job-id", "102", *common], client)
+            c2, o2 = _cli(["job-log", "--url", MR_URL, "--job-id", "102",
+                           "--attempt-summary", "--op-id", "x" * 64, *common], client)
             self.assertEqual(c2, 0)
             self.assertNotIn("\x1b", o2["tail_preview"])
             self.assertNotIn("supersecretjwtvalue12345", o2["tail_preview"])
+            for kind, chunks in (("job-log", o2["chunks"]), ("attempt-summary", o2["attempt_summary"]["chunks"])):
+                code, page = _cli(["read-chunk", "--handle", chunks["handle"], "--chunk", "1", *common], client)
+                self.assertEqual(code, 0)
+                self.assertEqual(page["kind"], kind)
 
             # job-retry verifies new attempt 199 appeared
             c3, o3 = _cli(["job-retry", "--url", MR_URL, "--job-id", "102", *common], client)

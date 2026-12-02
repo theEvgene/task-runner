@@ -69,6 +69,8 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "summary": "Read all or unresolved MR discussion threads (humans + bots, optional system notes)",
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+            {"name": "--discussion-id", "type": "string", "help": "Target discussion ID"},
+            {"name": "--note-id", "type": "string", "help": "Target note ID"},
             {"name": "--unresolved", "type": "boolean", "help": "Only unresolved discussions (full threads kept)"},
             {"name": "--include-system", "type": "boolean", "help": "Include GitLab system activity notes"},
         ],
@@ -204,13 +206,14 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "kind": "read",
         "supports_plan": True,
         "summary": "Fetch raw job trace with current-MR SHA pin (--url) or historical project scope, ANSI stripping, secret redaction, and chunks",
-        "constraints": ["scope: --url (pins current MR head SHA) OR (--host + --project; unpinned unless --expected-sha given)"],
+        "constraints": ["--url pins the MR head. With --host and --project, --attempt-summary requires --expected-sha."],
         "options": [
             {"name": "--job-id", "type": "integer", "required": True, "help": "Numeric CI job ID"},
             {"name": "--url", "type": "string", "help": "MR URL (always pins job commit against current MR head SHA)"},
             {"name": "--host", "type": "string", "help": "GitLab host (historical/project-only mode when --url omitted)"},
             {"name": "--project", "type": "string", "help": "GitLab project path (historical/project-only mode when --url omitted)"},
             {"name": "--expected-sha", "type": "string", "help": "Explicit 40-hex SHA to require (must also match MR head when --url passed)"},
+            {"name": "--attempt-summary", "type": "boolean", "help": "Playwright attempts; --project requires --expected-sha."},
         ],
     },
     {
@@ -237,6 +240,8 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--expected-sha", "type": "string", "required": True, "help": "Expected 40-hex MR head SHA"},
             {"name": "--profile-file", "type": "string", "required": True, "help": "Required-check profile JSON path (pipeline-observer-checks/1)"},
             {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
+            {"name": "--max-polls", "type": "integer", "help": "Maximum observations (1-60)"},
+            {"name": "--interval-seconds", "type": "integer", "help": "Seconds between observations (0-60)"},
         ],
     },
     {

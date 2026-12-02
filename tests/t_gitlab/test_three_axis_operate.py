@@ -79,14 +79,19 @@ class ThreeAxisOperateTests(unittest.TestCase):
 
         r_ws, c_ws = reconcile_mutation_readback(rc, {"command": "reply", "params": {"url": MR_URL, "discussion_id": "d-1", "body": "agree more"}, "pre_write": {"baseline_complete": True, "actor": "alice", "existing_note_ids": []}})
         self.assertEqual(c_ws, EXIT_UNKNOWN_MUTATION)
-        self.assertEqual(r_ws["applied"], False)
+        self.assertIsNone(r_ws["applied"])
+        self.assertEqual(r_ws["error"]["code"], "reply_reconcile_baseline_incomplete")
 
         r_amb, c_amb = reconcile_mutation_readback(rc, {"command": "comment-line", "params": {"url": MR_URL, "path": "f.py", "new_line": 5, "expected_sha": SHA_A, "body": "fix"}, "pre_write": {"baseline_complete": True, "actor": "alice", "head_sha": SHA_A, "existing_note_ids": [], "position": {"new_path": "f.py", "old_path": "f.py", "new_line": 5, "head_sha": SHA_A}}})
         self.assertEqual(c_amb, EXIT_UNKNOWN_MUTATION)
         self.assertIn("ambiguous", r_amb["error"]["code"])
 
         # direct reply rejects omitted readback author
-        rc.disc_notes.append({"id": 15, "body": "direct", "author": {}})
+        original_post = rc.post
+        def post_direct(*args: Any, **kwargs: Any) -> Any:
+            rc.disc_notes.append({"id": 15, "body": "direct", "author": {}})
+            return original_post(*args, **kwargs)
+        rc.post = post_direct
         with self.assertRaises(TGitlabError) as ctx_auth:
             reply_discussion(rc, mr_url=MR_URL, discussion_id="d-1", body="direct")
         self.assertEqual(ctx_auth.exception.code, "readback_actor_mismatch")

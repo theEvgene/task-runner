@@ -17,6 +17,12 @@ HANDLE_RE = re.compile(r"^[A-Za-z0-9._-]{4,64}$")
 DEFAULT_CHUNK_BYTES = 16000
 
 
+def operation_chunk_handle(kind: str, op_id: str) -> str:
+    """Keep distinct operation IDs distinct on case-insensitive filesystems."""
+    digest = hashlib.sha256(op_id.encode("utf-8")).hexdigest()
+    return f"{kind}-{digest[:56]}"
+
+
 def default_chunk_dir(explicit: str | Path | None = None) -> Path:
     if explicit:
         return Path(explicit)
@@ -43,6 +49,9 @@ def _encoded_str_len(text: str) -> int:
 
 def _split_discussion_item(item: dict[str, Any], max_bytes: int) -> list[dict[str, Any]] | None:
     shell = {**item, "notes": [], "chunked_part": 9999, "chunked_total_parts": 9999}
+    if "latest_note" in shell:
+        latest = shell["latest_note"]
+        shell["latest_note"] = {**latest, "body": "", "body_truncated": bool(latest.get("body"))}
     disc_budget = max(256, max_bytes - _json_size([shell]) - 32)
     expanded_notes: list[Any] = []
     for note in item["notes"]:
@@ -72,7 +81,7 @@ def _split_discussion_item(item: dict[str, Any], max_bytes: int) -> list[dict[st
 
     note_pages = _chunk_items(expanded_notes, disc_budget)
     total = len(note_pages)
-    slices = [{**item, "notes": note_slice, "chunked_part": idx, "chunked_total_parts": total} for idx, note_slice in enumerate(note_pages, 1)]
+    slices = [{**shell, "notes": note_slice, "chunked_part": idx, "chunked_total_parts": total} for idx, note_slice in enumerate(note_pages, 1)]
     if slices and all(_json_size([s]) <= max_bytes for s in slices):
         return slices
     return None
@@ -355,3 +364,33 @@ def read_chunk(handle: str, chunk: int, *, chunk_dir: str | Path | None = None) 
         "data": payload.get("data"),
         "metadata": manifest.get("metadata") or {},
     }
+
+
+def bound_log_tail(lines: list[str], *, max_lines: int = 40, max_bytes: int = DEFAULT_CHUNK_BYTES) -> tuple[str, bool]:
+    tail = lines[-max_lines:]
+    truncated = len(tail) < len(lines)
+    if not tail:
+        return "", truncated
+    kept: list[str] = []
+    for line in reversed(tail):
+        candidate = "\n".join([line, *kept])
+        if _encoded_str_len(candidate) <= max_bytes:
+            kept.insert(0, line)
+            continue
+        truncated = True
+        if not kept:
+            marker = "... [truncated] "
+            budget = max(64, max_bytes - len(marker) - 16)
+            lo, hi = 0, len(line)
+            best = ""
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                piece = line[len(line) - mid :] if mid > 0 else ""
+                if _encoded_str_len(marker + piece) <= max_bytes:
+                    best = marker + piece
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            kept.insert(0, best or marker[:budget])
+        break
+    return "\n".join(kept), truncated

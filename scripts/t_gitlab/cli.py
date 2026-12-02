@@ -31,7 +31,7 @@ from .models import (
     validate_op_id,
 )
 from .spec import COMMAND_SPECS, COMMON_OPTIONS, get_command_spec, render_human_help, render_json_help, render_workflows
-from .state import StateStore, generate_op_id
+from .state import StateStore, completed_result, discussion_request_intact, generate_op_id
 from .validate import build_validate_result, extract_and_validate_params
 
 _STATUS_FIELDS = (
@@ -284,8 +284,16 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                 rec = store.get_operation(params["op_id"])
                 if rec is None:
                     raise TGitlabError("op_not_found", f"No saved operation for --op-id {params['op_id']}", exit_code=EXIT_INVALID)
+                if not discussion_request_intact(rec):
+                    raise TGitlabError("op_id_request_mismatch", "Saved discussion request does not match its digest", exit_code=EXIT_INVALID)
                 compact_op = {k: rec[k] for k in _STATUS_FIELDS if k in rec}
                 st = rec.get("status")
+                if st == "completed" and rec.get("command") == "reply":
+                    try:
+                        completed_result(rec)
+                    except (TGitlabError, KeyError, TypeError):
+                        st = "unknown"
+                        compact_op["status"] = st
                 term = rec.get("terminal_outcome")
                 is_refused = (st == "blocked") or (st == "failed" and term in ("refused", "blocked"))
                 result_payload = {

@@ -16,6 +16,7 @@ from typing import Any
 from pipeline_observer.gate import GateInputError, parse_profile
 
 from .diff_parser import parse_inline_position_input
+from .discussion_validate import discussion_params
 from .models import (
     EXIT_INVALID,
     TGitlabError,
@@ -127,7 +128,7 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         return {"url": parse_mr_url(args.url or "")["url"], "plan": bool(args.plan)}
 
     if command == "discussions":
-        return {"url": parse_mr_url(args.url or "")["url"], "unresolved": bool(args.unresolved), "include_system": bool(args.include_system)}
+        return discussion_params(args)
 
     if command == "reply":
         url = parse_mr_url(args.url or "")["url"]
@@ -222,6 +223,10 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         return {"url": parse_mr_url(args.url or "")["url"], "expected_sha": validate_sha(args.expected_sha or ""), "plan": bool(args.plan)}
 
     if command == "pipeline-verify":
+        max_polls = getattr(args, "max_polls", None)
+        interval = getattr(args, "interval_seconds", None)
+        if max_polls is not None and not 1 <= max_polls <= 60 or interval is not None and not 0 <= interval <= 60:
+            raise TGitlabError("invalid_monitor_options", "max-polls must be 1-60 and interval-seconds 0-60", exit_code=EXIT_INVALID)
         if not args.profile_file:
             raise TGitlabError("missing_profile", "--profile-file is required", exit_code=EXIT_INVALID)
         try:
@@ -241,6 +246,8 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             "expected_sha": validate_sha(args.expected_sha or ""),
             "profile_file": str(profile_path),
             "profile_sha256": digest,
+            **({"max_polls": max_polls} if max_polls is not None else {}),
+            **({"interval_seconds": interval} if interval is not None else {}),
             "plan": bool(args.plan),
         }
 
@@ -262,6 +269,10 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             raise TGitlabError("missing_project_scope", f"Pass --url or both --host and --project for {command}", exit_code=EXIT_INVALID)
         if command == "job-log" and args.expected_sha:
             out["expected_sha"] = validate_sha(args.expected_sha)
+        if command == "job-log" and args.attempt_summary:
+            if not args.url and "expected_sha" not in out:
+                raise TGitlabError("expected_sha_required", "Attempt summary requires --expected-sha for project scope", exit_code=EXIT_INVALID)
+            out["attempt_summary"] = True
         return out
 
     if command == "read-chunk":
@@ -316,6 +327,7 @@ def build_validate_result(
         ("source_branch", "--source-branch"),
         ("target_branch", "--target-branch"),
         ("discussion_id", "--discussion-id"),
+        ("note_id", "--note-id"),
         ("handle", "--handle"),
         ("op_id", "--op-id"),
         ("path", "--path"),
@@ -330,7 +342,7 @@ def build_validate_result(
             parts.extend([flag, ps_quote(sval)])
             compact_args[key] = sval
 
-    for key, flag in (("job_id", "--job-id"), ("new_line", "--new-line"), ("chunk", "--chunk")):
+    for key, flag in (("job_id", "--job-id"), ("new_line", "--new-line"), ("chunk", "--chunk"), ("max_polls", "--max-polls"), ("interval_seconds", "--interval-seconds")):
         if out_vp.get(key) is not None:
             parts.extend([flag, str(out_vp[key])])
             compact_args[key] = out_vp[key]
@@ -377,6 +389,7 @@ def build_validate_result(
         ("unresolved", "--unresolved"),
         ("include_system", "--include-system"),
         ("allow_resolved", "--allow-resolved"),
+        ("attempt_summary", "--attempt-summary"),
     ):
         if out_vp.get(bkey):
             parts.append(bflag)
