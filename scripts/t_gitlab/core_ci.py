@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .attempt_summary import parse_attempt_summary
+from .attempt_summary import attempt_handle, parse_attempt_summary
 from .overview_readiness import parse_approvers, readiness
 from . import SCHEMA_VERSION
 from .chunks import _encoded_str_len, write_chunks
@@ -480,7 +480,7 @@ def read_job_log(
         summary = parse_attempt_summary(cleaned)
         all_tests = summary["tests"]
         summary_chunks = write_chunks(kind="attempt-summary", payload=all_tests, chunk_dir=chunk_dir,
-                                      handle=f"attempt-{handle_prefix or clean_jid}",
+                                      handle=attempt_handle(handle_prefix or clean_jid),
                                       metadata={"job_id": clean_jid, "sha": observed_sha})
         summary["tests"] = []
         summary["omitted_count"] = len(all_tests)
