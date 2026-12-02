@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,294 +17,332 @@ import test from "node:test";
 
 const root = new URL("../../", import.meta.url);
 const rootPath = fileURLToPath(root);
-const skill = (name, file = "SKILL.md") =>
-  new URL(`skills/${name}/${file}`, root);
+const installer = join(rootPath, "scripts", "install-cli-jira-skills.mjs");
+const launcher = join(rootPath, "scripts", "t-jira.mjs");
 
-const names = [
+const retiredNames = [
   "cli-create-lel-service-backlog-issue",
   "cli-assign-jira-issue",
   "cli-transition-jira-issue",
   "cli-transition-jira-status",
   "cli-extract-jira-content",
   "cli-find-sibling-issues",
+  "cli-read-selected-fields",
   "cli-flag-jira-issue",
   "cli-create-jira-subtask",
   "cli-create-jira-subtasks",
 ];
 
-test("all Jira protocol skills are CLI-prefixed and use the installed runtime", async () => {
-  for (const name of names) {
-    const text = await readFile(skill(name), "utf8");
-    assert.match(text, new RegExp(`^---\\r?\\nname: ${name}\\r?\\n`));
-    assert.match(text, /scripts\/jira-protocol\.mjs/);
-    assert.match(text, /references\/jira-protocol\.md/);
-    assert.match(text, /relative to this `SKILL\.md`/);
-    assert.match(text, /401\/403/);
-    assert.match(text, /lenovo-hosted-scripts\.md/);
+const expectedCommands = [
+  "extract",
+  "siblings",
+  "read-chunk",
+  "comment",
+  "create-backlog-issue",
+  "create-subtask",
+  "transition-to-status",
+  "transition",
+  "assign",
+  "flag",
+  "confirm",
+  "resume",
+  "status",
+  "validate",
+  "read-fields",
+  "search",
+];
+
+test("retired cli-* skill dirs are removed and sole t-jira skill binds discovery and docs", async () => {
+  for (const name of retiredNames) {
+    await assert.rejects(
+      lstat(join(rootPath, "skills", name)),
+      /ENOENT/,
+      `${name} must be retired`
+    );
   }
-});
-
-test("creation preserves duplicate, confirmation, readback, and recovery boundaries", async () => {
-  const text = await readFile(skill(names[0]), "utf8");
-  assert.match(text, /duplicate search: unavailable in this CLI/);
-  assert.match(text, /MissingRequiredFields/);
-  assert.match(text, /--confirm <confirmation>/);
-  assert.match(text, /persistedFields/);
-  assert.match(text, /rapid view `298290`/);
-  assert.match(text, /UnknownOutcome/);
-  assert.match(text, /stop without another create/);
-});
-
-test("assignment requires an exact login and authoritative readback", async () => {
-  const text = await readFile(skill(names[1]), "utf8");
-  assert.match(text, /no current-user lookup/);
-  assert.match(text, /JIRA_ATL_TOKEN/);
-  assert.match(text, /direct\s+issue-by-key readback/);
-  assert.match(text, /exposes no safe mutation retry/);
-});
-
-test("transition does not invent workflow paths, columns, or form submission", async () => {
-  const text = await readFile(skill(names[2]), "utf8");
-  assert.match(text, /applies one/);
-  assert.match(text, /does not synthesize a path/);
-  assert.match(text, /does not expose board-column discovery/);
-  assert.match(text, /hasTransitionView=true/);
-  assert.match(text, /Never\s+repeat the mutation blindly/);
-});
-
-test("status route uses only live edges and re-discovers every step", async () => {
-  const text = await readFile(skill(names[3]), "utf8");
-  assert.match(
-    text,
-    /jira-protocol\.mjs transition-to-status[\s\\]+--issue LEL-1234/
-  );
-  assert.match(text, /--confirm <confirmation>/);
-  assert.match(text, /never synthesizes a path from a static map/);
-  assert.match(text, /re-discovers before every step/);
-  assert.match(text, /UnknownOutcome/);
-  assert.match(text, /never repeat the mutation/);
-  assert.match(text, /401\/403/);
-  assert.match(text, /lenovo-hosted-scripts\.md/);
-});
-
-test("extract binds the REST command, completeness ledger, and external gaps", async () => {
-  const text = await readFile(skill(names[4]), "utf8");
-  assert.match(text, /jira-protocol\.mjs extract --issue LEL-1234/);
-  assert.match(text, /completeness\.comprehensive/);
-  assert.match(text, /parent\.presence: unobserved/);
-  assert.match(text, /not_found_or_not_visible/);
-  assert.match(text, /fullContentProven/);
-  assert.match(text, /Wiki pages/);
-  assert.match(text, /attachment bodies/);
-  assert.match(text, /HTTP 401\/403 is terminal/);
-});
-
-test("sibling search binds exact assignee, short entries, and incompleteness", async () => {
-  const text = await readFile(skill(names[5]), "utf8");
-  assert.match(text, /jira-protocol\.mjs siblings --issue LEL-1234/);
-  assert.match(text, /--assignee/);
-  assert.match(text, /never listed as its own sibling/);
-  assert.match(text, /assignee\.name/);
-  assert.match(text, /assignee\.key/);
-  assert.match(text, /unassigned/);
-  assert.match(text, /unreadable/);
-  assert.match(text, /access_denied/);
-  assert.match(text, /not_found_or_not_visible/);
-  assert.match(text, /completeness\.comprehensive/);
-  assert.match(text, /401\/403 on the source read is terminal/);
-  assert.match(text, /never merge these short entries/);
-});
-
-test("flag binds the required comment, refusal replay, and recovery boundary", async () => {
-  const text = await readFile(skill(names[6]), "utf8");
-  assert.match(text, /jira-protocol\.mjs flag[\s\\]+--issue LEL-1234/);
-  assert.match(text, /--comment-file/);
-  assert.match(text, /--confirm <confirmation>/);
-  assert.match(text, /readback\.flag/);
-  assert.match(text, /readback\.commentId/);
-  assert.match(text, /UnknownOutcome/);
-  assert.match(text, /never repeat the mutation/);
-  assert.match(text, /lenovo-hosted-scripts\.md/);
-});
-
-test("subtask binds parent linkage, confirmation, readback, and recovery boundary", async () => {
-  const text = await readFile(skill(names[7]), "utf8");
-  assert.match(text, /duplicate search: unavailable in this CLI/);
-  assert.match(text, /MissingRequiredFields/);
-  assert.match(text, /--confirm <confirmation>/);
-  assert.match(text, /persistedFields/);
-  assert.match(text, /parentKey/);
-  assert.match(text, /UnknownOutcome/);
-  assert.match(text, /stop without another create/);
-});
-
-test("subtask batch matches live children and resumes without duplicates", async () => {
-  const text = await readFile(skill(names[8]), "utf8");
-  assert.match(
-    text,
-    /jira-protocol\.mjs create-subtasks[\s\\]+--parent LEL-1234/
-  );
-  assert.match(text, /--confirm <confirmation>/);
-  assert.match(text, /--allow-duplicate/);
-  assert.match(text, /UnknownOutcome/);
-  assert.match(text, /AlreadyExists/);
-  assert.match(text, /parentKey/);
-  assert.match(text, /401\/403/);
-  assert.match(text, /lenovo-hosted-scripts\.md/);
-});
-
-test("installer source names the actual runtime and records its hashes", async () => {
-  const text = await readFile(
-    new URL("scripts/install-cli-jira-skills.mjs", root),
+  const skillText = await readFile(
+    join(rootPath, "skills", "t-jira", "SKILL.md"),
     "utf8"
   );
-  for (const name of names) assert.match(text, new RegExp(`"${name}"`));
-  for (const file of [
-    "scripts/jira-protocol.mjs",
-    "scripts/jira_protocol/protocol.mjs",
-    "scripts/jira_protocol/operations.mjs",
-    "scripts/jira_protocol/operations-shared.mjs",
-    "scripts/jira_protocol/operations-transition.mjs",
-    "scripts/jira_protocol/operations-assign.mjs",
-    "scripts/jira_protocol/operations-epic.mjs",
-    "scripts/jira_protocol/operations-subtask.mjs",
-    "scripts/jira_protocol/operations-flag.mjs",
-    "scripts/jira_protocol/route.mjs",
-    "scripts/jira_protocol/batch.mjs",
-    "scripts/jira_protocol/handoff.mjs",
-    "scripts/jira_protocol/extract.mjs",
-    "scripts/jira_protocol/siblings.mjs",
-    "scripts/jira_protocol/html-form.mjs",
-    "docs/jira-protocol.md",
-    "docs/jira-protocol-subtasks.md",
-    "docs/jira-protocol-handoff.md",
-  ]) {
-    assert.match(text, new RegExp(file.replace(/[./-]/g, "\\$&")));
-  }
-  assert.match(text, /sha256/);
-  assert.match(text, /cli-jira-skill-runtime\/1/);
+  assert.match(skillText, /^\uFEFF?---\r?\nname: t-jira\r?\n/);
+  assert.match(skillText, /status.*resume/);
+  assert.match(skillText, /scripts\\resolve\.ps1/);
+  assert.match(skillText, /--help --json/);
+
+  const resolveText = await readFile(
+    join(rootPath, "skills", "t-jira", "scripts", "resolve.ps1"),
+    "utf8"
+  );
+  assert.match(resolveText, /scripts\\t-jira\.mjs/);
+
+  const docText = await readFile(join(rootPath, "docs", "t-jira.md"), "utf8");
+  assert.match(docText, /scripts\/t-jira\.mjs/);
+  assert.match(docText, /--help --json/);
+  assert.match(docText, /status/);
+  assert.match(docText, /resume/);
 });
 
-test("installer copies a real runtime, verifies hashes, and leaves runnable entries", async (t) => {
-  const runtimeRoot = process.env.JIRA_PROTOCOL_RUNTIME_ROOT ?? rootPath;
-  try {
-    await readFile(join(runtimeRoot, "scripts", "jira-protocol.mjs"));
-  } catch {
-    t.skip(
-      "set JIRA_PROTOCOL_RUNTIME_ROOT to the Jira protocol checkout for cross-worktree integration"
+test("launcher no-arg invocation emits structured help guidance and --help --json lists commands", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "t-jira-launcher-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const env = {
+    ...process.env,
+    T_JIRA_LOG_FILE: join(temporary, "t-jira.jsonl"),
+  };
+
+  const noArg = spawnSync(process.execPath, [launcher], {
+    cwd: rootPath,
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(noArg.status, 2);
+  const noArgPayload = JSON.parse(noArg.stdout);
+  assert.equal(noArgPayload.ok, false);
+  assert.equal(noArgPayload.error.code, "INVALID_REQUEST");
+  assert.equal(noArgPayload.error.message, "Command required");
+  assert.deepEqual(noArgPayload.next_actions, [
+    { kind: "help", argv: ["--help", "--json"] },
+  ]);
+
+  const jsonHelp = spawnSync(process.execPath, [launcher, "--help", "--json"], {
+    cwd: rootPath,
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(jsonHelp.status, 0, jsonHelp.stderr || jsonHelp.stdout);
+  const helpPayload = JSON.parse(jsonHelp.stdout);
+  assert.equal(helpPayload.usage, "t-jira <command> [options] [--json]");
+  for (const cmd of expectedCommands) {
+    assert.ok(
+      Object.hasOwn(helpPayload.commands, cmd),
+      `missing command in help: ${cmd}`
     );
-    return;
   }
-  const temporary = await mkdtemp(join(tmpdir(), "jira-skills-install-"));
+
+  const scopedHelp = spawnSync(
+    process.execPath,
+    [launcher, "transition", "--help", "--json"],
+    { cwd: rootPath, encoding: "utf8", env }
+  );
+  assert.equal(scopedHelp.status, 0, scopedHelp.stderr || scopedHelp.stdout);
+  const scopedPayload = JSON.parse(scopedHelp.stdout);
+  assert.deepEqual(Object.keys(scopedPayload.commands), ["transition"]);
+});
+
+test("installer source packages sole t-jira with sha256 t-jira-install/1 manifest", async () => {
+  const text = await readFile(installer, "utf8");
+  assert.match(text, /skills\/t-jira\/SKILL\.md/);
+  assert.match(text, /skills\/t-jira\/scripts\/resolve\.ps1/);
+  assert.match(text, /scripts\/t-jira\.mjs/);
+  assert.match(text, /scripts\/jira_protocol/);
+  assert.match(text, /sha256/);
+  assert.match(text, /t-jira-install\/1/);
+  for (const name of retiredNames) {
+    assert.doesNotMatch(
+      text,
+      new RegExp(name),
+      `installer must not package retired ${name}`
+    );
+  }
+});
+
+test("installer copies sole t-jira runtime, verifies hashes, leaves runnable entry, and supports unchanged reinstall", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "t-jira-install-"));
   const target = join(temporary, "skills");
   t.after(() => rm(temporary, { recursive: true, force: true }));
+  const env = {
+    ...process.env,
+    T_JIRA_LOG_FILE: join(temporary, "t-jira.jsonl"),
+  };
+
   const install = spawnSync(
     process.execPath,
-    [
-      join(rootPath, "scripts", "install-cli-jira-skills.mjs"),
-      "--target-root",
-      target,
-      "--runtime-root",
-      runtimeRoot,
-    ],
-    { cwd: rootPath, encoding: "utf8" }
-  );
-  assert.equal(install.status, 0, install.stderr || install.stdout);
-
-  for (const name of names) {
-    const installed = join(target, name);
-    const manifest = JSON.parse(
-      await readFile(join(installed, "runtime-manifest.json"), "utf8")
-    );
-    assert.equal(manifest.schema, "cli-jira-skill-runtime/1");
-    for (const [relative, expected] of Object.entries(manifest.files)) {
-      const actual = createHash("sha256")
-        .update(await readFile(join(installed, relative)))
-        .digest("hex");
-      assert.equal(actual, expected, `${name}/${relative}`);
-    }
-    const entry = spawnSync(
-      process.execPath,
-      [join(installed, "scripts", "jira-protocol.mjs")],
-      { cwd: temporary, encoding: "utf8" }
-    );
-    assert.equal(entry.status, 2);
-    assert.match(entry.stdout, /usage: jira-protocol/);
-    assert.doesNotMatch(
-      `${entry.stdout}${entry.stderr}`,
-      /ERR_MODULE_NOT_FOUND/
-    );
-  }
-});
-
-test("installer refuses existing destinations before copying", async (t) => {
-  const runtimeRoot = process.env.JIRA_PROTOCOL_RUNTIME_ROOT ?? rootPath;
-  try {
-    await readFile(join(runtimeRoot, "scripts", "jira-protocol.mjs"));
-  } catch {
-    t.skip(
-      "set JIRA_PROTOCOL_RUNTIME_ROOT to the Jira protocol checkout for cross-worktree integration"
-    );
-    return;
-  }
-  const temporary = await mkdtemp(join(tmpdir(), "jira-skills-existing-"));
-  const target = join(temporary, "skills");
-  await mkdir(join(target, names[0]), { recursive: true });
-  try {
-    const result = spawnSync(
-      process.execPath,
-      [
-        join(rootPath, "scripts", "install-cli-jira-skills.mjs"),
-        "--target-root",
-        target,
-        "--runtime-root",
-        runtimeRoot,
-      ],
-      { cwd: rootPath, encoding: "utf8" }
-    );
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /skill destination already exists/);
-    for (const name of names.slice(1))
-      await assert.rejects(readFile(join(target, name, "SKILL.md")), /ENOENT/);
-  } finally {
-    await rm(temporary, { recursive: true, force: true });
-  }
-});
-
-test("installer rolls back every destination after a partial rename failure", async (t) => {
-  const runtimeRoot = process.env.JIRA_PROTOCOL_RUNTIME_ROOT ?? rootPath;
-  try {
-    await readFile(join(runtimeRoot, "scripts", "jira-protocol.mjs"));
-  } catch {
-    t.skip(
-      "set JIRA_PROTOCOL_RUNTIME_ROOT to the Jira protocol checkout for cross-worktree integration"
-    );
-    return;
-  }
-  const temporary = await mkdtemp(join(tmpdir(), "jira-skills-rollback-"));
-  const target = join(temporary, "skills");
-  t.after(() => rm(temporary, { recursive: true, force: true }));
-  const result = spawnSync(
-    process.execPath,
-    [
-      join(rootPath, "scripts", "install-cli-jira-skills.mjs"),
-      "--target-root",
-      target,
-      "--runtime-root",
-      runtimeRoot,
-    ],
+    [installer, "--target-root", target],
     {
       cwd: rootPath,
       encoding: "utf8",
-      env: {
-        ...process.env,
-        NODE_ENV: "test",
-        JIRA_SKILL_INSTALL_FAIL_AFTER: "2",
-      },
     }
   );
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /injected installer failure/);
-  for (const name of names)
-    await assert.rejects(readFile(join(target, name, "SKILL.md")), /ENOENT/);
+  assert.equal(install.status, 0, install.stderr || install.stdout);
+  const installed = join(target, "t-jira");
+  assert.deepEqual(JSON.parse(install.stdout), { installed: [installed] });
+  assert.deepEqual(await readdir(target), ["t-jira"]);
+
+  const manifestText = await readFile(
+    join(installed, "runtime-manifest.json"),
+    "utf8"
+  );
+  const manifest = JSON.parse(manifestText);
+  assert.equal(manifest.schema, "t-jira-install/1");
+  assert.ok(manifest.files["SKILL.md"]);
+  assert.ok(manifest.files["scripts/resolve.ps1"]);
+  assert.ok(manifest.files["scripts/t-jira.mjs"]);
+  for (const [relative, expected] of Object.entries(manifest.files)) {
+    const actual = createHash("sha256")
+      .update(await readFile(join(installed, relative)))
+      .digest("hex");
+    assert.equal(actual, expected, `t-jira/${relative}`);
+  }
+
+  const installedCli = join(installed, "scripts", "t-jira.mjs");
+  const noArg = spawnSync(process.execPath, [installedCli], {
+    cwd: temporary,
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(noArg.status, 2);
+  assert.equal(JSON.parse(noArg.stdout).error.code, "INVALID_REQUEST");
+  assert.doesNotMatch(`${noArg.stdout}${noArg.stderr}`, /ERR_MODULE_NOT_FOUND/);
+
+  if (process.platform === "win32") {
+    const launch = spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-File", join(installed, "scripts", "resolve.ps1")],
+      {
+        cwd: temporary,
+        encoding: "utf8",
+        env: { ...env, T_JIRA_NODE: process.execPath },
+      }
+    );
+    assert.equal(launch.status, 2, launch.error?.message ?? launch.stderr);
+    assert.deepEqual(JSON.parse(launch.stdout), JSON.parse(noArg.stdout));
+  }
+
+  const helpRun = spawnSync(
+    process.execPath,
+    [installedCli, "--help", "--json"],
+    {
+      cwd: temporary,
+      encoding: "utf8",
+      env,
+    }
+  );
+  assert.equal(helpRun.status, 0, helpRun.stderr || helpRun.stdout);
+  assert.ok(JSON.parse(helpRun.stdout).commands.extract);
+
+  const reinstall = spawnSync(
+    process.execPath,
+    [installer, "--target-root", target],
+    {
+      cwd: rootPath,
+      encoding: "utf8",
+    }
+  );
+  assert.equal(reinstall.status, 0, reinstall.stderr || reinstall.stdout);
+  assert.deepEqual(JSON.parse(reinstall.stdout), {
+    installed: [],
+    unchanged: [installed],
+  });
+  assert.equal(
+    await readFile(join(installed, "runtime-manifest.json"), "utf8"),
+    manifestText
+  );
+  assert.deepEqual(await readdir(target), ["t-jira"]);
+});
+
+test("installer preserves foreign destinations and tampered installs without staging leftovers", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "t-jira-foreign-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+
+  const foreignTarget = join(temporary, "foreign-dir");
+  const foreignDest = join(foreignTarget, "t-jira");
+  await mkdir(foreignDest, { recursive: true });
+  await writeFile(join(foreignDest, "foreign.txt"), "keep-me\n", "utf8");
+
+  const refuseDir = spawnSync(
+    process.execPath,
+    [installer, "--target-root", foreignTarget],
+    {
+      cwd: rootPath,
+      encoding: "utf8",
+    }
+  );
+  assert.notEqual(refuseDir.status, 0);
+  assert.match(refuseDir.stderr, /refusing unknown destination/);
+  assert.equal(
+    await readFile(join(foreignDest, "foreign.txt"), "utf8"),
+    "keep-me\n"
+  );
+  await assert.rejects(
+    readFile(join(foreignDest, "runtime-manifest.json")),
+    /ENOENT/
+  );
+  assert.deepEqual(await readdir(foreignTarget), ["t-jira"]);
+  const previewConflict = spawnSync(
+    process.execPath,
+    [installer, "--target-root", foreignTarget, "--preview"],
+    {
+      cwd: temporary,
+      encoding: "utf8",
+    }
+  );
+  assert.equal(previewConflict.status, 1);
+  assert.equal(JSON.parse(previewConflict.stdout).tJira.action, "conflict");
+
+  const fileTarget = join(temporary, "foreign-file");
+  await mkdir(fileTarget, { recursive: true });
+  await writeFile(join(fileTarget, "t-jira"), "not-a-dir\n", "utf8");
+  const refuseFile = spawnSync(
+    process.execPath,
+    [installer, "--target-root", fileTarget],
+    {
+      cwd: rootPath,
+      encoding: "utf8",
+    }
+  );
+  assert.notEqual(refuseFile.status, 0);
+  assert.match(refuseFile.stderr, /refusing unknown destination/);
+  assert.equal(
+    await readFile(join(fileTarget, "t-jira"), "utf8"),
+    "not-a-dir\n"
+  );
+  assert.deepEqual(await readdir(fileTarget), ["t-jira"]);
+
+  const tamperedTarget = join(temporary, "tampered");
+  const initial = spawnSync(
+    process.execPath,
+    [installer, "--target-root", tamperedTarget],
+    {
+      cwd: rootPath,
+      encoding: "utf8",
+    }
+  );
+  assert.equal(initial.status, 0, initial.stderr || initial.stdout);
+  const installedCli = join(tamperedTarget, "t-jira", "scripts", "t-jira.mjs");
+  await writeFile(installedCli, "tampered\n", "utf8");
+  const refuseTampered = spawnSync(
+    process.execPath,
+    [installer, "--target-root", tamperedTarget],
+    {
+      cwd: rootPath,
+      encoding: "utf8",
+    }
+  );
+  assert.notEqual(refuseTampered.status, 0);
+  assert.match(
+    refuseTampered.stderr,
+    /refusing unknown destination.*changed file/
+  );
+  assert.equal(await readFile(installedCli, "utf8"), "tampered\n");
+  assert.deepEqual(await readdir(tamperedTarget), ["t-jira"]);
+
+  const missingRuntimeTarget = join(temporary, "missing-runtime-target");
+  const badRuntime = join(temporary, "bad-runtime");
+  await mkdir(join(badRuntime, "scripts", "jira_protocol"), {
+    recursive: true,
+  });
+  const refuseBadRuntime = spawnSync(
+    process.execPath,
+    [
+      installer,
+      "--target-root",
+      missingRuntimeTarget,
+      "--runtime-root",
+      badRuntime,
+    ],
+    { cwd: rootPath, encoding: "utf8" }
+  );
+  assert.notEqual(refuseBadRuntime.status, 0);
+  assert.match(refuseBadRuntime.stderr, /missing scripts\/t-jira\.mjs/);
+  await assert.rejects(lstat(join(missingRuntimeTarget, "t-jira")), /ENOENT/);
 });

@@ -284,6 +284,61 @@ test("cli: clean current checkout reports facts and justified choice", () => {
   assert.match(r.json.nextAction, /reverify|apply-host/i);
 });
 
+test("cli: t-jira revision assesses its manifest and reports legacy separately", () => {
+  const { work, root } = makeCheckout();
+  const sources = {
+    "SKILL.md": "skills/t-jira/SKILL.md",
+    "scripts/resolve.ps1": "skills/t-jira/scripts/resolve.ps1",
+    "scripts/t-jira.mjs": "scripts/t-jira.mjs",
+  };
+  for (const path of Object.values(sources)) {
+    mkdirSync(dirname(join(work, path)), { recursive: true });
+    writeFileSync(join(work, path), path);
+  }
+  git(["add", "-A"], work);
+  commitAs(work, "t-jira");
+  git(["push", "-q", "origin", "main"], work);
+  const skills = join(root, "skills");
+  const dir = join(skills, "t-jira");
+  const files = {};
+  for (const [key, path] of Object.entries(sources)) {
+    mkdirSync(dirname(join(dir, key)), { recursive: true });
+    const data = execFileSync("git", ["show", `HEAD:${path}`], { cwd: work });
+    writeFileSync(join(dir, key), data);
+    files[key] = createHash("sha256").update(data).digest("hex");
+  }
+  // The committed legacy protocol files are also part of the package.
+  for (const path of RUNTIME_FILES.filter((p) =>
+    p.startsWith("scripts/jira_protocol/")
+  )) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    const data = execFileSync("git", ["show", `HEAD:${path}`], { cwd: work });
+    writeFileSync(join(dir, path), data);
+    files[path] = createHash("sha256").update(data).digest("hex");
+  }
+  writeFileSync(
+    join(dir, "runtime-manifest.json"),
+    JSON.stringify({ schema: "t-jira-install/1", files })
+  );
+  const target = git(["rev-parse", "HEAD"], work);
+  const r = run([
+    "--checkout",
+    work,
+    "--target-sha",
+    target,
+    "--is-latest",
+    "true",
+    "--skills-dir",
+    skills,
+  ]);
+  assert.equal(r.json.checkouts[0].skills.state, "current");
+  assert.deepEqual(
+    r.json.checkouts[0].skills.perSkill.map((s) => s.name),
+    ["t-jira"]
+  );
+  assert.equal(r.json.checkouts[0].skills.legacy.length, 10);
+});
+
 test("cli: dirty, diverged, detached and unreachable remote stay explicit; nothing mutates", () => {
   const w1 = makeCheckout();
   writeFileSync(join(w1.work, "dirty.txt"), "x\n");
@@ -561,7 +616,10 @@ test("cli: stale managed copies report stale-managed with a basis per skill", ()
     const hash = createHash("sha256").update(payload).digest("hex");
     writeFileSync(
       join(dir, "runtime-manifest.json"),
-      JSON.stringify({ schema: "cli-jira-skill-runtime/1", files: { "payload.txt": hash } })
+      JSON.stringify({
+        schema: "cli-jira-skill-runtime/1",
+        files: { "payload.txt": hash },
+      })
     );
   }
   const r = run([

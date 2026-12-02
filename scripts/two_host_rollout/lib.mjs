@@ -5,6 +5,15 @@ export const SHA_RE = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i;
 export const JOB_RE = /^[0-9a-f]{32}$/;
 export const HOST_SCHEMA = "two-host-rollout-host/1";
 export const REQUEST_SCHEMA = "two-host-rollout-request/1";
+export const HOST_LABELS = ["dell", "lenovo", "unknown"];
+
+export function parseHostLabel(value) {
+  const normalized = value === undefined ? "unknown" : String(value);
+  if (!HOST_LABELS.includes(normalized)) {
+    throw new Error("--host-label must be dell|lenovo|unknown");
+  }
+  return normalized;
+}
 
 const SECRET_RE =
   /JIRA_SESSION_COOKIE|JIRA_ATL_TOKEN|DCO_(TEST|PRODUCTION|ACCESS)_TOKEN|BEGIN [A-Z ]*PRIVATE KEY|ghp_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+/;

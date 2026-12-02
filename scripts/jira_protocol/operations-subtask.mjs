@@ -18,7 +18,9 @@ import {
 
 export async function getSubtaskCreateMeta(transport, { issueTypeId } = {}) {
   const requested =
-    issueTypeId === undefined || issueTypeId === null || String(issueTypeId).trim() === ""
+    issueTypeId === undefined ||
+    issueTypeId === null ||
+    String(issueTypeId).trim() === ""
       ? undefined
       : String(issueTypeId).trim();
   if (requested !== undefined && !/^[1-9]\d*$/.test(requested))
@@ -32,9 +34,7 @@ export async function getSubtaskCreateMeta(transport, { issueTypeId } = {}) {
   });
   const projects = payload?.projects;
   if (!Array.isArray(projects))
-    throw new JiraProtocolError(
-      "create metadata returned an unsupported body"
-    );
+    throw new JiraProtocolError("create metadata returned an unsupported body");
   const project = projects.find(
     (candidate) =>
       candidate?.key === CONTRACT.projectKey &&
@@ -60,9 +60,9 @@ export async function getSubtaskCreateMeta(transport, { issueTypeId } = {}) {
     .filter(
       (candidate) =>
         candidate &&
-        (candidate.id !== undefined &&
-          candidate.id !== null &&
-          String(candidate.id).trim() !== "")
+        candidate.id !== undefined &&
+        candidate.id !== null &&
+        String(candidate.id).trim() !== ""
     )
     .map((candidate) => ({
       id: String(candidate.id),
@@ -74,9 +74,10 @@ export async function getSubtaskCreateMeta(transport, { issueTypeId } = {}) {
     subtask = subtasks.find((candidate) => String(candidate.id) === requested);
     if (!subtask)
       throw new JiraProtocolError(
-        `requested issue-type-id ${requested} is not a live LEL subtask issue type; live subtask types: ${availableSubtaskTypes
-          .map((candidate) => candidate.id)
-          .join(", ") || "?"}`
+        `requested issue-type-id ${requested} is not a live LEL subtask issue type; live subtask types: ${
+          availableSubtaskTypes.map((candidate) => candidate.id).join(", ") ||
+          "?"
+        }`
       );
   } else {
     if (subtasks.length > 1)
@@ -92,9 +93,7 @@ export async function getSubtaskCreateMeta(transport, { issueTypeId } = {}) {
     subtask.id === null ||
     String(subtask.id).trim() === ""
   )
-    throw new JiraProtocolError(
-      "create metadata subtask issue type has no id"
-    );
+    throw new JiraProtocolError("create metadata subtask issue type has no id");
   const fieldsMeta =
     subtask.fields && typeof subtask.fields === "object" ? subtask.fields : {};
   return {
@@ -113,7 +112,7 @@ export async function getSubtaskCreateMeta(transport, { issueTypeId } = {}) {
 
 export async function createSubtask(
   transport,
-  { parent, summary, description, fields = {}, confirm, issueTypeId }
+  { parent, summary, description, fields = {}, confirm, issueTypeId, onCreated }
 ) {
   if (parent === undefined || parent === null || String(parent).trim() === "")
     throw new JiraProtocolError("parent is required");
@@ -162,10 +161,14 @@ export async function createSubtask(
         ? String(parentState.fields.issuetype.id).trim()
         : "";
     if (!parentTypeId)
-      throw new JiraProtocolError("parent issue does not declare an issue type id");
+      throw new JiraProtocolError(
+        "parent issue does not declare an issue type id"
+      );
     if (
       parentTypeId === meta.subtaskType.id ||
-      meta.availableSubtaskTypes.some((candidate) => candidate.id === parentTypeId)
+      meta.availableSubtaskTypes.some(
+        (candidate) => candidate.id === parentTypeId
+      )
     )
       throw new JiraProtocolError(
         "parent issue is a subtask; a subtask cannot have a child subtask"
@@ -183,7 +186,10 @@ export async function createSubtask(
         `fields are absent from the live create metadata: ${unknownFields.join(", ")}`
       );
     const requiredFields = Object.entries(meta.fieldsMeta)
-      .filter(([id, field]) => field?.required && !["parent", "project", "issuetype"].includes(id))
+      .filter(
+        ([id, field]) =>
+          field?.required && !["parent", "project", "issuetype"].includes(id)
+      )
       .map(([id, field]) => ({ id, label: String(field?.name ?? id) }));
     const missing = requiredFields.filter(({ id }) => {
       if (id === "parent" || id === "project" || id === "issuetype")
@@ -281,6 +287,7 @@ export async function createSubtask(
     throw new JiraAmbiguousOutcome(
       "subtask create did not return a confirmed LEL issue key"
     );
+  if (onCreated) await onCreated(payload.key);
   const verified = await verifyCreatedSubtask(
     watched,
     payload.key,
@@ -329,7 +336,9 @@ export async function verifyCreatedSubtask(
   suppliedFields
 ) {
   if (typeof issueKey !== "string" || !/^LEL-\d+$/.test(issueKey))
-    throw new JiraProtocolError("a valid LEL issue key is required for readback");
+    throw new JiraProtocolError(
+      "a valid LEL issue key is required for readback"
+    );
   const expectedParent = assertIssueKey(parentKey);
   const expectedTypeId = String(subtaskType?.id ?? "");
   if (!expectedTypeId)
@@ -342,13 +351,9 @@ export async function verifyCreatedSubtask(
       "parent",
       ...Object.keys(suppliedFields),
     ];
-    issue = (
-      await getIssueState(
-        transport,
-        issueKey,
-        [...new Set(readbackFields)]
-      )
-    );
+    issue = await getIssueState(transport, issueKey, [
+      ...new Set(readbackFields),
+    ]);
   } catch (error) {
     throw new JiraAmbiguousOutcome("created subtask readback failed", {
       cause: error,
@@ -358,8 +363,7 @@ export async function verifyCreatedSubtask(
   const isExpectedProject =
     issue.fields.project?.key === CONTRACT.projectKey &&
     Number(issue.fields.project?.id) === CONTRACT.projectId;
-  const isExpectedType =
-    String(issue.fields.issuetype?.id) === expectedTypeId;
+  const isExpectedType = String(issue.fields.issuetype?.id) === expectedTypeId;
   const actualParentKey =
     issue.fields.parent && typeof issue.fields.parent === "object"
       ? issue.fields.parent.key

@@ -174,9 +174,11 @@ read ...`, driven by the existing `dp jira` Jira skills). It is not in
 this repository and it is the only Jira path with a LAN-bridge route and
 a config fallback here.
 
-The task-runner Jira protocol CLI is a different transport at
-`scripts/jira-protocol.mjs` inside the verified Lenovo clone
-(`docs/jira-protocol.md`, agent packaging in
+The task-runner Jira protocol CLI is a different transport inside the verified
+Lenovo clone: `skills/t-jira/SKILL.md` (`scripts/t-jira.mjs`, `docs/t-jira.md`)
+is the sole repository skill installed on Lenovo for local execution, while
+`scripts/jira-protocol.mjs` remains for internal modules, the signed-queue
+route, and backward compatibility (`docs/jira-protocol.md`,
 `docs/jira-agent-skills.md`). Agent skills that need to locate Lenovo
 scripts resolve it on Lenovo from the expanded checkout above, for
 example with PowerShell:
@@ -186,20 +188,20 @@ Join-Path (Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Documents\re
 ```
 
 Run it only where its session already exists, exactly as
-`docs/jira-protocol.md` states: `node scripts/jira-protocol.mjs
-<command> ...` with `JIRA_SESSION_COOKIE` (plus `JIRA_ATL_TOKEN` for
-`assign`) already present in that host's environment. Set
-`NODE_USE_SYSTEM_CA=1` in the environment inherited by the Node process and
-keep TLS certificate verification enabled. That CLI also has a
-generic signed-queue route for Dell-started agents: run the identical
-command on Lenovo through `scripts/lan_bridge/lan_bridge.py` as
-`docs/lenovo-hosted-scripts.md` states (same two-phase flow, file-backed
-free text over the LAN share, credentials never on the queue). There is no
-Jira-specific request builder or settings-file field: the bridge carries the
-plain Lenovo argv, and running a LAN skill neither creates nor provisions
-Lenovo-side credentials. Do not treat the `dp jira` workflow and
-`jira-protocol.mjs` as interchangeable, and never route an existing `dp`
-workflow silently through the other transport.
+`docs/jira-protocol.md` states (`t-jira.mjs <command> ...` locally on Lenovo, or
+`node scripts/jira-protocol.mjs <command> ...` over the queue) with
+`JIRA_SESSION_COOKIE` (plus `JIRA_ATL_TOKEN` for `assign`) already present in
+that host's environment. Set `NODE_USE_SYSTEM_CA=1` in the environment inherited
+by the Node process and keep TLS certificate verification enabled.
+`jira-protocol.mjs` also keeps its generic signed-queue route for Dell-started
+agents: run the identical command on Lenovo through
+`scripts/lan_bridge/lan_bridge.py` as `docs/lenovo-hosted-scripts.md` states
+(same two-phase flow, file-backed free text over the LAN share, credentials
+never on the queue). There is no Jira-specific request builder or settings-file
+field: the bridge carries the plain Lenovo argv, and running a LAN skill neither
+creates nor provisions Lenovo-side credentials. Do not treat the `dp jira`
+workflow and `t-jira.mjs` / `jira-protocol.mjs` as interchangeable, and
+never route an existing `dp` workflow silently through the other transport.
 
 When the Lenovo clone advances, update the clone on Lenovo; the held
 absolute path is reused unchanged unless the clone itself moved.

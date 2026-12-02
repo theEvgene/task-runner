@@ -15,7 +15,11 @@ import {
   loadBatchJournal,
   saveBatchJournal,
 } from "./batch-journal.mjs";
-import { blockedItems, planSubtaskBatch } from "./batch-plan.mjs";
+import {
+  blockedItems,
+  planSubtaskBatch,
+  verifyBatchCandidate,
+} from "./batch-plan.mjs";
 
 // Confirmed batch executor. Re-verifies metadata, parent, and the existing
 // children before any write; a changed digest restarts confirmation. Each
@@ -42,6 +46,7 @@ export async function createSubtaskBatch(
     confirm,
     journalPath,
     resolveUnknown,
+    verifyMatches = false,
   }
 ) {
   const batchId = batchIdentity({
@@ -72,7 +77,7 @@ export async function createSubtaskBatch(
       // applies to either a journaled UnknownOutcome or a leftover in-flight
       // marker from an interrupted run; both need operator verification.
       let mutated = false;
-      for (const [index, decision] of resolvedDecisions) {
+      for (const [index, decision] of verifyMatches ? [] : resolvedDecisions) {
         const pending =
           journalUnknownFor(journal, index) ??
           journalInflightFor(journal, index);
@@ -106,7 +111,56 @@ export async function createSubtaskBatch(
     items,
     issueTypeId,
     allowDuplicates,
+    verifyMatches,
   });
+  if (verifyMatches && journal) {
+    for (const item of planned.items) {
+      const pending =
+        journalUnknownFor(journal, item.index) ??
+        journalInflightFor(journal, item.index);
+      const decision = resolvedDecisions.get(item.index);
+      const saved = journalResultFor(journal, item.index);
+      const key = pending
+        ? decision?.mode === "retry"
+          ? undefined
+          : decision?.key
+        : saved?.key;
+      if (saved && !key)
+        throw new JiraProtocolError("journaled result has no verified key");
+      if (pending && decision?.mode === "retry" && pending.key)
+        throw new JiraProtocolError(
+          "known issue key cannot be retried without verification"
+        );
+      if (key)
+        await verifyBatchCandidate(
+          transport,
+          key,
+          planned.operation.parentKey,
+          planned.model.subtaskType,
+          item
+        );
+      if (pending && decision?.mode === "retry") {
+        delete journal.unknown[String(item.index)];
+        delete journal.inflight[String(item.index)];
+      } else if (pending && key) {
+        journal.results[String(item.index)] = {
+          index: item.index,
+          summary: item.summary,
+          state: "Created",
+          key,
+          link: `${CONTRACT.origin}/browse/${key}`,
+          resolvedFromUnknown: true,
+        };
+        delete journal.unknown[String(item.index)];
+        delete journal.inflight[String(item.index)];
+      }
+    }
+    await saveBatchJournal(journalPath, journal);
+    if (journalBlockedIndexes(journal).length)
+      throw new JiraProtocolError(
+        "batch has unresolved journal entries; no blind repeat"
+      );
+  }
   const journalView = journalPath
     ? {
         path: journalPath,
@@ -329,6 +383,13 @@ export async function createSubtaskBatch(
       const done = await createSubtask(transport, {
         ...input,
         confirm: preview.confirmation,
+        onCreated: async (key) => {
+          await persistInflight(item.index, {
+            index: item.index,
+            summary: item.summary,
+            key,
+          });
+        },
       });
       if (done.state !== "Completed") {
         failed += 1;
@@ -378,22 +439,20 @@ export async function createSubtaskBatch(
     } catch (error) {
       if (error instanceof JiraAmbiguousOutcome) {
         unknown += 1;
+        const knownKey =
+          error.issueKey ?? journal?.inflight?.[String(item.index)]?.key;
         const entry = {
           index: item.index,
           summary: item.summary,
           state: "UnknownOutcome",
-          ...(typeof error.issueKey === "string"
-            ? { key: error.issueKey }
-            : {}),
+          ...(typeof knownKey === "string" ? { key: knownKey } : {}),
           ...(error.verification ? { verification: error.verification } : {}),
         };
         results.push(entry);
         await persistUnknown(item.index, {
           index: item.index,
           summary: item.summary,
-          ...(typeof error.issueKey === "string"
-            ? { key: error.issueKey }
-            : {}),
+          ...(typeof knownKey === "string" ? { key: knownKey } : {}),
           ...(error.verification ? { verification: error.verification } : {}),
         });
         handoff.push(
@@ -457,6 +516,9 @@ export async function createSubtaskBatch(
         index: item.index,
         summary: item.summary,
         state: "UnknownOutcome",
+        ...(journal?.inflight?.[String(item.index)]?.key
+          ? { key: journal.inflight[String(item.index)].key }
+          : {}),
       };
       results.push({
         ...uncertain,

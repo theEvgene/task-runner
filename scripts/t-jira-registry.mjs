@@ -1,0 +1,386 @@
+export { validateCommandRequest } from "./t-jira-registry-normalize.mjs";
+
+export const EXIT_CODES = Object.freeze({
+  0: "Success (read, validate, plan, or completed write)",
+  1: "Operational failure or non-success state (RUNTIME_ERROR, OPERATION_NOT_FOUND, CHUNK_NOT_FOUND, MissingRequiredFields, Stale, Unknown, Failed)",
+  2: "Invalid request (unknown command/option, duplicate/missing value, type/constraint error, malformed file)",
+  6: "Incomplete result (partial pagination, unobserved/malformed fields, or truncated search)",
+});
+
+export const WORKFLOWS = Object.freeze([
+  {
+    name: "discover-and-validate",
+    summary:
+      "Discover command schemas and validate inputs offline before JiraTransport or auth",
+    steps: [
+      "t-jira --help --json",
+      "t-jira <command> --help --json",
+      "t-jira validate --target-command <command> [options]",
+    ],
+    verification:
+      "validate exits 0 with ok=true offline without JiraTransport or cookie",
+    recovery:
+      "On exit 2 (INVALID_REQUEST), follow next_actions[0].argv for command help",
+  },
+  {
+    name: "read-and-chunk",
+    summary:
+      "Read fields, extract issue+parent, find siblings, or search issues and page chunks",
+    steps: [
+      "t-jira validate --issue <LEL-KEY> --fields summary,status,assignee",
+      "t-jira read-fields --issue <LEL-KEY> --fields summary,status,assignee",
+      "t-jira extract --issue <LEL-KEY>  # or search --instance jira3 --project LEL --terms '[\"term\"]'",
+      "t-jira read-chunk --id <UUID> --offset <NEXT_OFFSET>",
+    ],
+    verification:
+      "Verify completeness.comprehensive === true; exit 6 marks partial results",
+    recovery:
+      "On CHUNK_NOT_FOUND (exit 1), check chunk id; on exit 2, fix id/offset",
+  },
+  {
+    name: "two-phase-write",
+    summary:
+      "Plan a write with --op-id, inspect AwaitingConfirmation + digest, then confirm once",
+    steps: [
+      "t-jira <comment|create-backlog-issue|create-subtask|transition|transition-to-status|assign|flag> --op-id <OP_ID> ...",
+      "Inspect state (AwaitingConfirmation) and digest; on MissingRequiredFields (exit 1), replan with a new --op-id",
+      "t-jira confirm --op-id <OP_ID> --digest <CONFIRMATION>",
+    ],
+    verification:
+      'confirm exits 0 only when state === "Completed" and readback confirms persistence',
+    recovery:
+      "Never replay blindly; on interruption or Unknown/Stale (exit 1), run status then resume",
+  },
+  {
+    name: "subtask-batch",
+    summary:
+      "Plan and confirm 1..50 subtasks under a non-subtask LEL parent with duplicate control",
+    steps: [
+      "Prepare UTF-8 JSON array file [{summary, description?, fields?}]",
+      "t-jira create-subtask --op-id <OP_ID> --parent <LEL-KEY> --file <PATH> [--issue-type-id <ID>] [--allow-duplicate <SUMMARY>]",
+      "t-jira confirm --op-id <OP_ID> --digest <CONFIRMATION>",
+    ],
+    verification:
+      'All items report Created or AlreadyExists and state === "Completed" (exit 0)',
+    recovery:
+      "Ambiguous duplicates need --allow-duplicate; on interruption run status then resume",
+  },
+  {
+    name: "interruption-recovery",
+    summary:
+      "Inspect persisted state and reconcile uncertain outcomes by readback without duplicate writes",
+    steps: ["t-jira status --op-id <OP_ID>", "t-jira resume --op-id <OP_ID>"],
+    verification:
+      "resume exits 0 only when readback proves Completed; remains Unknown (exit 1) if unproven",
+    recovery:
+      "On Stale (exit 1), plan with a new --op-id; on OPERATION_NOT_FOUND (exit 1), plan first",
+  },
+]);
+
+const opt = (description, type, { required = false, ...rest } = {}) => ({
+  description,
+  type,
+  required,
+  ...rest,
+});
+const posInt = (description, extra = {}) =>
+  opt(description, "positive-integer", { min: 1, ...extra });
+const OP_ID = opt("Operation ID", "op-id", {
+  required: true,
+  format: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+});
+const ISSUE = opt("LEL issue key", "issue-key", {
+  required: true,
+  format: "LEL-<digits>",
+});
+const LOGIN = opt("Exact Jira login", "jira-login", {
+  required: true,
+  format: "^[a-z0-9._@-]+$/i",
+});
+
+function cmd(
+  description,
+  kind,
+  options,
+  { constraints = [], workflows = [], twoPhase = false } = {}
+) {
+  const entries = Object.entries(options);
+  return {
+    description,
+    kind,
+    two_phase: twoPhase,
+    required_options: entries.filter(([, s]) => s.required).map(([k]) => k),
+    optional_options: entries.filter(([, s]) => !s.required).map(([k]) => k),
+    constraints,
+    workflows,
+    options,
+  };
+}
+
+export const REGISTRY = Object.freeze({
+  extract: cmd(
+    "Extract issue and immediate parent",
+    "read",
+    {
+      issue: ISSUE,
+      "page-size": posInt("Comments page size", { default: 50 }),
+      "max-pages": posInt("Maximum comment pages", { default: 100 }),
+    },
+    { workflows: ["read-and-chunk"] }
+  ),
+  siblings: cmd(
+    "Find same-parent sibling subtasks for exact login",
+    "read",
+    {
+      issue: ISSUE,
+      assignee: LOGIN,
+    },
+    { workflows: ["read-and-chunk"] }
+  ),
+  "read-chunk": cmd(
+    "Read bounded UTF-8 slice of a stored chunk",
+    "local",
+    {
+      id: opt("Opaque UUIDv4 result ID", "uuid-v4", { required: true }),
+      offset: opt("Non-negative UTF-8 byte offset", "non-negative-integer", {
+        required: true,
+        min: 0,
+      }),
+    },
+    { workflows: ["read-and-chunk"] }
+  ),
+  comment: cmd(
+    "Plan a public comment offline",
+    "write-plan",
+    {
+      "op-id": OP_ID,
+      issue: ISSUE,
+      fragments: opt("Local UTF-8 JSON fragments file", "json-file", {
+        required: true,
+      }),
+    },
+    {
+      twoPhase: true,
+      constraints: [
+        'fragments: non-empty array of {type:"text",text} or {type:"link",label,url}',
+      ],
+      workflows: ["two-phase-write"],
+    }
+  ),
+  "create-backlog-issue": cmd(
+    "Plan an LEL Service backlog Epic",
+    "write-plan",
+    {
+      "op-id": OP_ID,
+      summary: opt("Epic summary", "non-empty-string", { required: true }),
+      description: opt("Epic description", "string"),
+      fields: opt("JSON object of scalar fields", "json-fields-object"),
+    },
+    {
+      twoPhase: true,
+      constraints: [
+        "--fields must exclude project, issuetype, pid, atl_token, formToken",
+      ],
+      workflows: ["two-phase-write"],
+    }
+  ),
+  "create-subtask": cmd(
+    "Plan one LEL subtask or batch (1..50)",
+    "write-plan",
+    {
+      "op-id": OP_ID,
+      parent: opt("Parent LEL issue key", "issue-key", {
+        required: true,
+        format: "LEL-<digits>",
+      }),
+      "issue-type-id": posInt("Explicit LEL subtask issue type ID"),
+      file: opt("Batch JSON array file (1..50 items)", "json-file"),
+      summary: opt("Single subtask summary", "non-empty-string"),
+      description: opt("Single subtask description", "string"),
+      fields: opt(
+        "JSON object of scalar fields (single mode only)",
+        "json-fields-object"
+      ),
+      "allow-duplicate": opt(
+        "Repeatable summary allowed to duplicate an existing child (--file mode)",
+        "non-empty-string",
+        { repeatable: true }
+      ),
+    },
+    {
+      twoPhase: true,
+      constraints: [
+        "exactly_one_of: --file | --summary",
+        "mutually_exclusive: --file vs (--summary, --description, --fields)",
+        "requires_file: --allow-duplicate requires --file",
+        "--fields must exclude parent, project, issuetype",
+      ],
+      workflows: ["two-phase-write", "subtask-batch"],
+    }
+  ),
+  "transition-to-status": cmd(
+    "Plan transition to a target status",
+    "write-plan",
+    {
+      "op-id": OP_ID,
+      issue: ISSUE,
+      status: opt(
+        "Target status ID or name (numeric ID required with --via)",
+        "status-target",
+        { required: true }
+      ),
+      via: opt(
+        "Comma-separated intermediate numeric status IDs",
+        "numeric-id-list"
+      ),
+    },
+    {
+      twoPhase: true,
+      constraints: ["--status must be positive numeric ID when --via is used"],
+      workflows: ["two-phase-write"],
+    }
+  ),
+  transition: cmd(
+    "Plan single-step transition for confirmation",
+    "write-plan",
+    {
+      "op-id": OP_ID,
+      issue: ISSUE,
+      "transition-id": posInt("Numeric transition ID", { required: true }),
+      "target-column": posInt("Numeric target column ID", { required: true }),
+    },
+    { twoPhase: true, workflows: ["two-phase-write"] }
+  ),
+  assign: cmd(
+    "Plan issue assignment",
+    "write-plan",
+    {
+      "op-id": OP_ID,
+      issue: ISSUE,
+      assignee: LOGIN,
+    },
+    { twoPhase: true, workflows: ["two-phase-write"] }
+  ),
+  flag: cmd(
+    "Plan flag change with comment",
+    "write-plan",
+    {
+      "op-id": OP_ID,
+      issue: ISSUE,
+      action: opt("Flag action", "string", {
+        required: true,
+        enum: ["add", "remove"],
+      }),
+      comment: opt("Required comment text", "non-empty-string", {
+        required: true,
+      }),
+    },
+    { twoPhase: true, workflows: ["two-phase-write"] }
+  ),
+  confirm: cmd(
+    "Confirm a planned write once by digest",
+    "write-confirm",
+    {
+      "op-id": OP_ID,
+      digest: opt("Confirmation digest from plan", "non-empty-string", {
+        required: true,
+      }),
+    },
+    { workflows: ["two-phase-write", "subtask-batch"] }
+  ),
+  resume: cmd(
+    "Reconcile an Unknown operation by readback",
+    "reconcile",
+    {
+      "op-id": OP_ID,
+    },
+    { workflows: ["interruption-recovery"] }
+  ),
+  status: cmd(
+    "Read local persisted operation status",
+    "local",
+    {
+      "op-id": OP_ID,
+    },
+    { workflows: ["interruption-recovery"] }
+  ),
+  validate: cmd(
+    "Validate read-fields or any target command offline",
+    "local",
+    {
+      "target-command": opt(
+        "Target command (defaults to read-fields)",
+        "command-name"
+      ),
+      issue: opt("LEL issue key (default read-fields mode)", "issue-key"),
+      fields: opt(
+        "Comma-separated fields (default read-fields mode)",
+        "field-list"
+      ),
+    },
+    {
+      constraints: [
+        "Without --target-command: validates read-fields (--issue, --fields) with legacy output",
+        "With --target-command <cmd>: validates all options and constraints of <cmd> offline",
+      ],
+      workflows: ["discover-and-validate"],
+    }
+  ),
+  "read-fields": cmd(
+    "Read selected caller-visible fields",
+    "read",
+    {
+      issue: ISSUE,
+      fields: opt("Comma-separated fields", "field-list", {
+        required: true,
+        choices: [
+          "summary",
+          "status",
+          "assignee",
+          "flagged",
+          "parent",
+          "subtasks",
+        ],
+      }),
+    },
+    { workflows: ["read-and-chunk"] }
+  ),
+  search: cmd(
+    "Search caller-visible issues",
+    "read",
+    {
+      instance: opt("Jira instance", "string", {
+        required: true,
+        enum: ["jira3"],
+      }),
+      project: opt("Project key", "non-empty-string", { required: true }),
+      terms: opt("JSON array of non-empty search terms", "json-string-array", {
+        required: true,
+      }),
+      statuses: opt("JSON array of status names", "json-string-array", {
+        default: ["New", "Discovery", "Analysis", "Analysis complete"],
+      }),
+      "include-description": opt("Include description", "boolean-string", {
+        enum: ["true", "false"],
+        default: "false",
+      }),
+      "page-size": opt("Page size (1..100)", "integer", {
+        min: 1,
+        max: 100,
+        default: 20,
+      }),
+      "max-pages": opt("Max pages per term (1..100)", "integer", {
+        min: 1,
+        max: 100,
+        default: 5,
+      }),
+    },
+    { workflows: ["read-and-chunk"] }
+  ),
+  workflows: cmd(
+    "Show workflow sequences, verification, and recovery rules",
+    "local",
+    {},
+    { workflows: ["discover-and-validate"] }
+  ),
+});

@@ -9,6 +9,11 @@ import {
   JiraProtocolError,
 } from "../../scripts/jira_protocol/protocol.mjs";
 import { createEpic } from "../../scripts/jira_protocol/operations.mjs";
+import { verifyCreatedEpic } from "../../scripts/jira_protocol/operations-epic.mjs";
+import { operationStore } from "../../scripts/t-jira-store.mjs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 function details(key = "LEL-42", overrides = {}) {
   return {
@@ -169,6 +174,41 @@ class FakeTransport {
     throw new Error(`unexpected request ${request.path}`);
   }
 }
+
+test("durable backlog creation resumes by observed key without another write", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jira-epic-"));
+  try {
+    const transport = new FakeTransport();
+    const original = transport.request.bind(transport);
+    let failRead = true;
+    transport.request = async (request) => {
+      if (failRead && request.path.endsWith("/issue/matchesBoard"))
+        throw new Error("readback unavailable");
+      return original(request);
+    };
+    const store = operationStore(dir);
+    const plan = await store.planBacklogIssue("epic", transport, {
+      summary: "New Epic",
+      fields: { customfield_10481: "SERVICE" },
+    });
+    const uncertain = await store.confirm("epic", plan.confirmation, transport);
+    assert.equal(uncertain.state, "Unknown");
+    assert.equal(uncertain.observation.issueKey, "LEL-43");
+    failRead = false;
+    assert.equal(
+      (await store.resume("epic", () => transport)).state,
+      "Completed"
+    );
+    assert.equal(
+      transport.calls.filter(
+        (call) => call.path === "/secure/QuickCreateIssue.jspa"
+      ).length,
+      1
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("Quick Create reports dynamic required fields before any write", async () => {
   const transport = new FakeTransport();
@@ -355,6 +395,43 @@ test("Epic creation completes when the issue is on a board column", async () => 
   assert.equal(result.issue.key, "LEL-43");
   assert.equal(result.readback.onBoard, true);
   assert.equal("inBacklog" in result.readback, false);
+});
+
+test("strict backlog readback requires exact membership and can be retried without a write", async () => {
+  const transport = new FakeTransport();
+  const input = {
+    summary: "New Epic",
+    fields: { customfield_10481: "SERVICE" },
+    requireBacklog: true,
+  };
+  const preview = await createEpic(transport, input);
+  const result = await createEpic(transport, {
+    ...input,
+    confirm: preview.confirmation,
+  });
+  assert.equal(result.readback.inBacklog, true);
+  assert.equal(result.readback.onBoard, null);
+  const request = transport.request.bind(transport);
+  transport.request = async (options) => {
+    const response = await request(options);
+    if (options.path.endsWith("/issue/matchesBoard"))
+      response.payload.issuesInBacklog = ["LEL-430"];
+    return response;
+  };
+  await assert.rejects(
+    verifyCreatedEpic(transport, "LEL-43", preview.operation.fields, {
+      requireBacklog: true,
+    }),
+    (error) => error.issueKey === "LEL-43"
+  );
+  transport.request = request;
+  const resumed = await verifyCreatedEpic(
+    transport,
+    "LEL-43",
+    preview.operation.fields,
+    { requireBacklog: true }
+  );
+  assert.equal(resumed.state, "Completed");
 });
 
 test("backlog membership alone does not prove board placement", async () => {

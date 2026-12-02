@@ -7,10 +7,11 @@ Personal Agent Toolkit under one verifiable launch, issue #162) use
 shared by both.
 
 One supported scenario updates Dell and Lenovo to one explicitly chosen
-published revision, installs the Jira CLI/skills, and verifies revision and
-installed files per machine. Reuses `scripts/install-cli-jira-skills.mjs`
-and the signed LAN route (`docs/lan-bridge.md`). No live run happens
-without separate authorization.
+published revision, installs the sole `t-jira` Jira skill on Lenovo (skipped on
+Dell for `t-jira` revisions; legacy pre-`t-jira` revisions still validate legacy
+skills), and verifies revision and installed files per machine. Reuses
+`scripts/install-cli-jira-skills.mjs` and the signed LAN route
+(`docs/lan-bridge.md`). No live run happens without separate authorization.
 
 ## Inputs (owner-provided, never invented)
 
@@ -106,13 +107,19 @@ declared current. Final verification on both hosts is branch `main` with
   copies with a current `runtime-manifest.json` whose every listed
   payload file hashes to its entry. Proven stale copies are removed
   and reinstalled through the existing copy installer after ownership
-  is re-proven against the pre-mutation runtime. `ownership-conflict`
-  (foreign link, missing manifest, changed copy, mixed junction+copy
-  models, unproven stale install) refuses with the checkout untouched
-  when detected pre-mutation, and with the new `HEAD` readback and the
-  skills dir untouched when detected post-mutation. No destructive
-  `git reset --hard` rollback is attempted; post-update `install-failed`
-  reports the moved `HEAD` instead of hiding it.
+  `ownership-conflict` (foreign link, missing manifest, changed copy, mixed
+  junction+copy models, unproven stale install) refuses with the checkout
+  untouched when detected pre-mutation, and with the new `HEAD` readback
+  and the skills dir untouched when detected post-mutation. When upgrading
+  to a `t-jira` revision, preflight validates `t-jira` (Lenovo/unknown;
+  skipped on Dell) and post-mutation retires proven owned `cli-*`
+  junctions/copies reversibly outside `skillsDir` via
+  `scripts/legacy-cli-jira-migration.mjs` (rechecked at mutation point,
+  rolled back if `t-jira` install fails), while preserving and reporting
+  unproven, foreign, or user-modified `cli-*` entries (`receipt.legacyMigration`).
+  `diagnose-checkouts.mjs` reports the same `legacyMigration` plan
+  read-only. No destructive `git reset --hard` rollback is attempted;
+  post-update `install-failed` reports the moved `HEAD` instead of hiding it.
 - Refusals name the cause and actual state: `dirty-checkout`,
   `diverged`, `wrong-branch`, `revision-mismatch`,
   `ownership-conflict` (foreign link, missing manifest, changed copy,

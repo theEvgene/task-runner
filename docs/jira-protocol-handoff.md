@@ -16,14 +16,14 @@ in `docs/jira-protocol.md`.
 
 ## Step ledger for `create-subtask`
 
-| # | Step | Stage | Category | Source | Verification | Gaps |
-| - | ---- | ----- | -------- | ------ | ------------ | ---- |
-| 1 | Read live create metadata | `subtask_meta` | inferred | Jira Server 8.20 REST `createmeta` contract; the exact request was not in the captures | shape matches `projects[].issuetypes[]` with a live `subtask: true` type | live shape may differ; any mismatch fails closed before planning |
-| 2 | Read parent by key | `subtask_parent` | inferred | Jira Server 8.20 REST issue contract (`fields=project,issuetype`); same precedent as `extract` full-reads | key match, project `LEL`/`10848`, non-subtask type id | failures here prove nothing about the parent; HTTP 401/403 is terminal |
-| 3 | Build plan and confirmation digest | local | inferred | `createSubtask` in `scripts/jira_protocol/operations.mjs` (deterministic digest over operation plus live model) | digest equality on the confirmed rerun; any live change yields a new digest and no write | digest proves agreement on inputs, not server state |
-| 4 | Submit the REST create | `subtask_submission` | inferred | Jira Server 8.20 REST create contract; live route and authentication remain unverified | none at this point: a returned key is not proof | success responses do not prove persistence; an unreadable 2xx body is `UnknownOutcome` |
-| 5 | Key-specific readback | readback | inferred | Jira Server 8.20 REST issue contract | project, issue type id, `parent.key`, every submitted field persisted | any mismatch or read error is `UnknownOutcome` with the key retained; never a retry |
-| 6 | Existing-children listing (batch only) | `batch_existing` | inferred | REST field expansion `fields=subtasks` on the parent; fixture-defined shape | every entry has an `LEL-N` key and a string summary | absent or malformed list fails the batch closed: matches stay unverified |
+| #   | Step                                   | Stage                | Category | Source                                                                                                          | Verification                                                                             | Gaps                                                                                   |
+| --- | -------------------------------------- | -------------------- | -------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| 1   | Read live create metadata              | `subtask_meta`       | inferred | Jira Server 8.20 REST `createmeta` contract; the exact request was not in the captures                          | shape matches `projects[].issuetypes[]` with a live `subtask: true` type                 | live shape may differ; any mismatch fails closed before planning                       |
+| 2   | Read parent by key                     | `subtask_parent`     | inferred | Jira Server 8.20 REST issue contract (`fields=project,issuetype`); same precedent as `extract` full-reads       | key match, project `LEL`/`10848`, non-subtask type id                                    | failures here prove nothing about the parent; HTTP 401/403 is terminal                 |
+| 3   | Build plan and confirmation digest     | local                | inferred | `createSubtask` in `scripts/jira_protocol/operations.mjs` (deterministic digest over operation plus live model) | digest equality on the confirmed rerun; any live change yields a new digest and no write | digest proves agreement on inputs, not server state                                    |
+| 4   | Submit the REST create                 | `subtask_submission` | inferred | Jira Server 8.20 REST create contract; live route and authentication remain unverified                          | none at this point: a returned key is not proof                                          | success responses do not prove persistence; an unreadable 2xx body is `UnknownOutcome` |
+| 5   | Key-specific readback                  | readback             | inferred | Jira Server 8.20 REST issue contract                                                                            | project, issue type id, `parent.key`, every submitted field persisted                    | any mismatch or read error is `UnknownOutcome` with the key retained; never a retry    |
+| 6   | Existing-children listing (batch only) | `batch_existing`     | inferred | REST field expansion `fields=subtasks` on the parent; fixture-defined shape                                     | every entry has an `LEL-N` key and a string summary                                      | absent or malformed list fails the batch closed: matches stay unverified               |
 
 Assumed (not relied upon anywhere): the GreenHopper detail-view hybrid
 model as a source of REST facts; any static workflow map as a source of
@@ -73,9 +73,10 @@ Rules:
 
 ## Moving the protocol between machines
 
-- Install the skill suite from the same task-runner revision on the target
-  host (`docs/jira-agent-skills.md`); commands resolve relative to the
-  loaded `SKILL.md`, never to the caller's checkout.
+- Install `t-jira` (or the revision's skill package for legacy revisions) from
+  the same task-runner revision on the target host (`docs/jira-agent-skills.md`);
+  commands resolve relative to the installed skill directory, never to the
+  caller's checkout.
 - Carry only plans, digests, and file paths across the boundary (signed
   queue or LAN share). Session material (`JIRA_SESSION_COOKIE`,
   `JIRA_ATL_TOKEN`) lives only in the host environment that already holds

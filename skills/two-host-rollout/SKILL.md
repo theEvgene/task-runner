@@ -1,6 +1,6 @@
 ---
 name: two-host-rollout
-description: Roll out one published task-runner revision to Dell and Lenovo and verify both hosts. Use when both machines must converge on one revision with installed Jira CLI/skills.
+description: Roll out one published task-runner revision to Dell and Lenovo and verify both hosts. Use when both machines must converge on one revision (with sole `t-jira` installed on Lenovo).
 ---
 
 # Two-host rollout
@@ -23,11 +23,11 @@ shipping this skill proves nothing live.
 2. Build the Lenovo job with
    `scripts/two_host_rollout/request-rollout.mjs`, submit through
    `scripts/lan_bridge/lan_bridge.py submit --queue <dir> --key-file
-   <key> --command-file <cmd> --cwd <lenovo-checkout> --timeout
-   <seconds> --max-output <bytes> --dialect powershell --expected-cwd
-   <lenovo-checkout>` (cwd binding per `docs/two-host-rollout.md`),
+<key> --command-file <cmd> --cwd <lenovo-checkout> --timeout
+<seconds> --max-output <bytes> --dialect powershell --expected-cwd
+<lenovo-checkout>` (cwd binding per `docs/two-host-rollout.md`),
    observe the SAME id every 30 s for 10 min (`fetch --timeout 600
-   --poll 30`); a short-timeout expiry is unknown: re-fetch the SAME id,
+--poll 30`); a short-timeout expiry is unknown: re-fetch the SAME id,
    never submit a new one.
 3. Run `scripts/two_host_rollout/apply-host.mjs` on Dell with the same
    target.

@@ -10,6 +10,18 @@ import {
   getSubtaskCreateMeta,
 } from "./operations.mjs";
 import { BATCH_MAX_ITEMS, normalizeSummary } from "./batch-parse.mjs";
+import { verifyCreatedSubtask } from "./operations-subtask.mjs";
+
+export async function verifyBatchCandidate(transport, key, parent, type, item) {
+  const fields = {
+    ...item.fields,
+    summary: item.summary,
+    ...(item.description !== undefined
+      ? { description: item.description }
+      : {}),
+  };
+  return verifyCreatedSubtask(transport, key, parent, type, fields);
+}
 
 async function existingSubtasks(transport, parentKey) {
   let state;
@@ -66,7 +78,7 @@ async function existingSubtasks(transport, parentKey) {
 // confirmation. No write happens in planning.
 export async function planSubtaskBatch(
   transport,
-  { parent, items, issueTypeId, allowDuplicates = [] }
+  { parent, items, issueTypeId, allowDuplicates = [], verifyMatches = false }
 ) {
   const parentKey = assertIssueKey(parent);
   if (!Array.isArray(items) || items.length === 0)
@@ -143,12 +155,30 @@ export async function planSubtaskBatch(
       missingFields: missing,
     };
   });
+  if (verifyMatches) {
+    for (const item of planned) {
+      if (item.match !== "exists") continue;
+      try {
+        await verifyBatchCandidate(
+          transport,
+          item.existingKeys[0],
+          parentKey,
+          meta.subtaskType,
+          item
+        );
+      } catch (error) {
+        if (!(error instanceof JiraAmbiguousOutcome)) throw error;
+        item.match = "ambiguous";
+      }
+    }
+  }
   const operation = {
     kind: "create-lel-subtasks",
     parentKey,
     issueTypeId: meta.subtaskType.id,
     itemCount: planned.length,
     allowDuplicates: [...allowed].sort(),
+    ...(verifyMatches ? { verifyMatches: true } : {}),
   };
   const model = {
     requiredFields: required,
@@ -171,6 +201,7 @@ export async function planSubtaskBatch(
         ? { description: item.description }
         : {}),
       fields: item.fields,
+      ...(verifyMatches ? { match: item.match } : {}),
     })),
     existing: existing.map((entry) => ({
       key: entry.key,

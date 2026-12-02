@@ -16,7 +16,14 @@ import {
 
 export async function createEpic(
   transport,
-  { summary, description, fields = {}, confirm }
+  {
+    summary,
+    description,
+    fields = {},
+    confirm,
+    requireBacklog = false,
+    onCreated,
+  }
 ) {
   const title = String(summary ?? "").trim();
   if (!title) throw new JiraProtocolError("summary is required");
@@ -35,6 +42,7 @@ export async function createEpic(
     projectId: CONTRACT.projectId,
     issueTypeId: CONTRACT.epicIssueTypeId,
     fields: suppliedFields,
+    ...(requireBacklog ? { placement: "backlog" } : {}),
   };
   const { payload: model } = await createRequest(
     transport,
@@ -101,30 +109,47 @@ export async function createEpic(
     throw new JiraAmbiguousOutcome(
       "Quick Create did not return a confirmed LEL issue key"
     );
+  if (onCreated) await onCreated(payload.issueKey);
   const verified = await verifyCreatedEpic(
     transport,
     payload.issueKey,
-    suppliedFields
+    suppliedFields,
+    { requireBacklog }
   );
   return { ...plan, ...verified };
 }
 
-export async function verifyCreatedEpic(transport, issueKey, suppliedFields) {
+export async function verifyCreatedEpic(
+  transport,
+  issueKey,
+  suppliedFields,
+  { requireBacklog = false } = {}
+) {
   if (typeof issueKey !== "string" || !/^LEL-\d+$/.test(issueKey))
     throw new JiraProtocolError(
       "a valid LEL issue key is required for readback"
     );
   let issue;
   let board;
+  let backlog;
   try {
     const readbackFields = [
       "project",
       "issuetype",
       ...Object.keys(suppliedFields),
     ];
-    [issue, board] = await Promise.all([
+    [issue, board, backlog] = await Promise.all([
       getIssueState(transport, issueKey, readbackFields),
-      boardData(transport),
+      requireBacklog ? null : boardData(transport),
+      requireBacklog
+        ? transport.request({
+            path: "/rest/greenhopper/1.0/issue/matchesBoard",
+            query: {
+              rapidViewId: CONTRACT.rapidViewId,
+              issueIdsOrKeys: issueKey,
+            },
+          })
+        : null,
     ]);
   } catch (error) {
     throw new JiraAmbiguousOutcome("created Epic readback failed", {
@@ -138,20 +163,26 @@ export async function verifyCreatedEpic(transport, issueKey, suppliedFields) {
   const isEpic =
     String(issue.fields.issuetype?.id) === String(CONTRACT.epicIssueTypeId) &&
     issue.fields.issuetype?.name === "Epic";
-  const isOnBoard = board.issuesData.issues.some(
-    (candidate) =>
-      candidate.key === issueKey &&
-      validStatusId(candidate.statusId) &&
-      board.columnsData.columns.some(
-        (column) =>
-          Array.isArray(column.statusIds) &&
-          column.statusIds.some(
-            (statusId) =>
-              validStatusId(statusId) &&
-              String(statusId) === String(candidate.statusId)
+  const isOnBoard = board
+    ? board.issuesData.issues.some(
+        (candidate) =>
+          candidate.key === issueKey &&
+          validStatusId(candidate.statusId) &&
+          board.columnsData.columns.some(
+            (column) =>
+              Array.isArray(column.statusIds) &&
+              column.statusIds.some(
+                (statusId) =>
+                  validStatusId(statusId) &&
+                  String(statusId) === String(candidate.statusId)
+              )
           )
       )
-  );
+    : null;
+  const inBacklog = requireBacklog
+    ? Array.isArray(backlog?.payload?.issuesInBacklog) &&
+      backlog.payload.issuesInBacklog.some((key) => key === issueKey)
+    : null;
   const persistedFields = Object.fromEntries(
     Object.entries(suppliedFields).map(([field, expected]) => {
       const actual = issue.fields[field];
@@ -168,12 +199,23 @@ export async function verifyCreatedEpic(transport, issueKey, suppliedFields) {
   const fieldsPersisted = Object.values(persistedFields).every(
     (field) => field.matched
   );
-  if (!isExpectedProject || !isEpic || !isOnBoard || !fieldsPersisted)
+  if (
+    !isExpectedProject ||
+    !isEpic ||
+    !(requireBacklog ? inBacklog : isOnBoard) ||
+    !fieldsPersisted
+  )
     throw new JiraAmbiguousOutcome(
       "created issue could not be confirmed with the requested persisted fields as an LEL Epic on the board",
       {
         issueKey,
-        verification: { isExpectedProject, isEpic, isOnBoard, fieldsPersisted },
+        verification: {
+          isExpectedProject,
+          isEpic,
+          isOnBoard,
+          fieldsPersisted,
+          ...(requireBacklog ? { inBacklog } : {}),
+        },
       }
     );
   return {
@@ -184,7 +226,8 @@ export async function verifyCreatedEpic(transport, issueKey, suppliedFields) {
       projectId: Number(issue.fields.project.id),
       issueTypeId: String(issue.fields.issuetype.id),
       issueTypeName: issue.fields.issuetype.name,
-      onBoard: true,
+      onBoard: isOnBoard,
+      ...(requireBacklog ? { inBacklog } : {}),
       persistedFields,
     },
   };

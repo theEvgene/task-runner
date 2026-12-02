@@ -2,215 +2,229 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   cp,
+  lstat,
   mkdir,
   readFile,
+  readdir,
   rename,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  assessLegacyProfile,
+  formatLegacyPreview,
+  formatLegacyResult,
+  retireOwnedLegacyEntries,
+} from "./legacy-cli-jira-migration.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const skillNames = [
-  "cli-create-lel-service-backlog-issue",
-  "cli-assign-jira-issue",
-  "cli-transition-jira-issue",
-  "cli-transition-jira-status",
-  "cli-extract-jira-content",
-  "cli-find-sibling-issues",
-  "cli-read-selected-fields",
-  "cli-flag-jira-issue",
-  "cli-create-jira-subtask",
-  "cli-create-jira-subtasks",
-];
-const runtimeFiles = [
-  "scripts/jira-protocol.mjs",
-  "scripts/jira_protocol/protocol.mjs",
-  "scripts/jira_protocol/operations.mjs",
-  "scripts/jira_protocol/operations-shared.mjs",
-  "scripts/jira_protocol/operations-transition.mjs",
-  "scripts/jira_protocol/operations-assign.mjs",
-  "scripts/jira_protocol/operations-epic.mjs",
-  "scripts/jira_protocol/operations-subtask.mjs",
-  "scripts/jira_protocol/operations-flag.mjs",
-  "scripts/jira_protocol/route.mjs",
-  "scripts/jira_protocol/batch.mjs",
-  "scripts/jira_protocol/batch-parse.mjs",
-  "scripts/jira_protocol/batch-journal.mjs",
-  "scripts/jira_protocol/batch-plan.mjs",
-  "scripts/jira_protocol/batch-execute.mjs",
-  "scripts/jira_protocol/handoff.mjs",
-  "scripts/jira_protocol/extract.mjs",
-  "scripts/jira_protocol/siblings.mjs",
-  "scripts/jira_protocol/read-fields.mjs",
-  "scripts/jira_protocol/html-form.mjs",
-  "docs/jira-protocol.md",
-  "docs/jira-protocol-subtasks.md",
-  "docs/jira-protocol-batch.md",
-  "docs/jira-protocol-handoff.md",
-  "docs/jira-protocol-read-fields.md",
-];
+const VALUE_FLAGS = new Set([
+  "--target-root",
+  "--runtime-root",
+  "--legacy-checkout",
+  "--legacy-revision",
+  "--retire-dir",
+]);
+const BOOL_FLAGS = new Set(["--preview", "--dry-run", "--no-retire-legacy"]);
 
-function usage() {
-  throw new Error(
-    "usage: install-cli-jira-skills.mjs --target-root <skills-directory> [--runtime-root <task-runner-checkout>]"
-  );
-}
-
-function parse(argv) {
-  const values = {};
-  for (let index = 0; index < argv.length; index += 2) {
-    const name = argv[index];
-    const value = argv[index + 1];
-    if (!name?.startsWith("--") || !value || value.startsWith("--")) usage();
-    if (!new Set(["--target-root", "--runtime-root"]).has(name)) usage();
-    if (Object.hasOwn(values, name)) usage();
-    values[name] = value;
+const args = process.argv.slice(2);
+const values = {};
+const flags = new Set();
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i];
+  if (BOOL_FLAGS.has(arg)) {
+    flags.add(arg);
+    continue;
   }
-  if (!values["--target-root"]) usage();
-  return {
-    targetRoot: resolve(values["--target-root"]),
-    runtimeRoot: resolve(values["--runtime-root"] ?? repositoryRoot),
-  };
+  if (
+    !VALUE_FLAGS.has(arg) ||
+    !args[i + 1] ||
+    args[i + 1].startsWith("--") ||
+    values[arg]
+  ) {
+    throw new Error(
+      "usage: install-cli-jira-skills.mjs --target-root <skills-directory> [--runtime-root <task-runner-checkout>] [--legacy-checkout <dir>] [--legacy-revision <rev>] [--retire-dir <dir>] [--preview|--dry-run] [--no-retire-legacy]"
+    );
+  }
+  values[arg] = args[i + 1];
+  i += 1;
 }
+if (!values["--target-root"]) throw new Error("missing --target-root");
 
-async function exists(path) {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    if (error.code === "ENOENT") return false;
-    throw error;
+const target = resolve(values["--target-root"]);
+const runtime = resolve(values["--runtime-root"] ?? repositoryRoot);
+const legacyCheckout = resolve(values["--legacy-checkout"] ?? runtime);
+const legacyRevision = values["--legacy-revision"] ?? null;
+const retireDir = values["--retire-dir"]
+  ? resolve(values["--retire-dir"])
+  : null;
+const preview = flags.has("--preview") || flags.has("--dry-run");
+const skipRetire = flags.has("--no-retire-legacy");
+const explicitLegacyOption = Boolean(
+  values["--legacy-checkout"] ||
+  values["--legacy-revision"] ||
+  values["--retire-dir"]
+);
+
+const destination = join(target, "t-jira");
+const pickSource = (rel) => join(runtime, rel);
+const sources = {
+  "SKILL.md": pickSource("skills/t-jira/SKILL.md"),
+  "scripts/resolve.ps1": pickSource("skills/t-jira/scripts/resolve.ps1"),
+};
+for (const name of await readdir(join(runtime, "scripts"))) {
+  if (/^t-jira.*\.mjs$/.test(name))
+    sources[`scripts/${name}`] = join(runtime, "scripts", name);
+}
+for (const name of await readdir(join(runtime, "scripts/jira_protocol"))) {
+  if (name.endsWith(".mjs")) {
+    sources[`scripts/jira_protocol/${name}`] = join(
+      runtime,
+      "scripts/jira_protocol",
+      name
+    );
   }
 }
+if (!sources["scripts/t-jira.mjs"])
+  throw new Error("missing scripts/t-jira.mjs");
 
-async function digest(path) {
-  return createHash("sha256")
+const hash = async (path) =>
+  createHash("sha256")
     .update(await readFile(path))
     .digest("hex");
+const files = {};
+for (const name of Object.keys(sources).sort())
+  files[name] = await hash(sources[name]);
+const manifest = `${JSON.stringify({ schema: "t-jira-install/1", files }, null, 2)}\n`;
+
+async function actualFiles(dir, prefix = "") {
+  const result = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory())
+      result.push(...(await actualFiles(join(dir, entry.name), name)));
+    else if (entry.isFile()) result.push(name);
+    else throw new Error(`unknown destination entry: ${name}`);
+  }
+  return result.sort();
 }
 
-const { targetRoot, runtimeRoot } = parse(process.argv.slice(2));
-const sources = Object.fromEntries(
-  runtimeFiles.map((relative) => [relative, join(runtimeRoot, relative)])
-);
-for (const [relative, source] of Object.entries(sources)) {
-  if (!(await exists(source)))
-    throw new Error(`Jira protocol runtime is incomplete: missing ${relative}`);
-}
-
-await mkdir(targetRoot, { recursive: true });
-for (const skillName of skillNames) {
-  if (await exists(join(targetRoot, skillName)))
-    throw new Error(
-      `skill destination already exists: ${join(targetRoot, skillName)}`
-    );
-}
-
-const nonce = randomBytes(8).toString("hex");
-const staged = [];
-const installed = [];
+let present = false;
 try {
-  const hashes = {};
-  for (const [relative, source] of Object.entries(sources)) {
-    hashes[relative] = await digest(source);
-  }
-  hashes["references/jira-protocol.md"] = hashes["docs/jira-protocol.md"];
-  hashes["references/jira-protocol-subtasks.md"] =
-    hashes["docs/jira-protocol-subtasks.md"];
-  hashes["references/jira-protocol-batch.md"] =
-    hashes["docs/jira-protocol-batch.md"];
-  hashes["references/jira-protocol-handoff.md"] =
-    hashes["docs/jira-protocol-handoff.md"];
-  hashes["references/jira-protocol-read-fields.md"] =
-    hashes["docs/jira-protocol-read-fields.md"];
-  delete hashes["docs/jira-protocol.md"];
-  delete hashes["docs/jira-protocol-subtasks.md"];
-  delete hashes["docs/jira-protocol-batch.md"];
-  delete hashes["docs/jira-protocol-handoff.md"];
-  delete hashes["docs/jira-protocol-read-fields.md"];
-  for (const skillName of skillNames) {
-    const stage = join(targetRoot, `.${skillName}.install-${nonce}`);
-    staged.push(stage);
-    await cp(join(repositoryRoot, "skills", skillName), stage, {
-      recursive: true,
-      errorOnExist: true,
-    });
-    await mkdir(join(stage, "scripts", "jira_protocol"), { recursive: true });
-    await mkdir(join(stage, "references"), { recursive: true });
-    await cp(
-      sources["scripts/jira-protocol.mjs"],
-      join(stage, "scripts", "jira-protocol.mjs")
-    );
-    for (const moduleName of [
-      "protocol.mjs",
-      "operations.mjs",
-      "operations-shared.mjs",
-      "operations-transition.mjs",
-      "operations-assign.mjs",
-      "operations-epic.mjs",
-      "operations-subtask.mjs",
-      "operations-flag.mjs",
-      "route.mjs",
-      "batch.mjs",
-      "batch-parse.mjs",
-      "batch-journal.mjs",
-      "batch-plan.mjs",
-      "batch-execute.mjs",
-      "handoff.mjs",
-      "extract.mjs",
-      "siblings.mjs",
-      "read-fields.mjs",
-      "html-form.mjs",
-    ]) {
-      await cp(
-        sources[`scripts/jira_protocol/${moduleName}`],
-        join(stage, "scripts", "jira_protocol", moduleName)
-      );
-    }
-    await cp(
-      sources["docs/jira-protocol.md"],
-      join(stage, "references", "jira-protocol.md")
-    );
-    await cp(
-      sources["docs/jira-protocol-subtasks.md"],
-      join(stage, "references", "jira-protocol-subtasks.md")
-    );
-    await cp(
-      sources["docs/jira-protocol-batch.md"],
-      join(stage, "references", "jira-protocol-batch.md")
-    );
-    await cp(
-      sources["docs/jira-protocol-handoff.md"],
-      join(stage, "references", "jira-protocol-handoff.md")
-    );
-    await cp(
-      sources["docs/jira-protocol-read-fields.md"],
-      join(stage, "references", "jira-protocol-read-fields.md")
-    );
-    await writeFile(
-      join(stage, "runtime-manifest.json"),
-      `${JSON.stringify({ schema: "cli-jira-skill-runtime/1", files: hashes }, null, 2)}\n`,
-      "utf8"
-    );
-  }
-  for (let index = 0; index < skillNames.length; index += 1) {
-    const destination = join(targetRoot, skillNames[index]);
-    await rename(staged[index], destination);
-    installed.push(destination);
+  await lstat(destination);
+  present = true;
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+
+let tJiraAction = "install";
+let tJiraConflict = null;
+if (present) {
+  try {
+    if (!(await lstat(destination)).isDirectory())
+      throw new Error("not a directory");
+    const actual = await actualFiles(destination);
     if (
-      process.env.NODE_ENV === "test" &&
-      process.env.JIRA_SKILL_INSTALL_FAIL_AFTER === String(index + 1)
-    )
-      throw new Error("injected installer failure");
+      JSON.stringify(actual) !==
+        JSON.stringify(
+          [...Object.keys(files), "runtime-manifest.json"].sort()
+        ) ||
+      (await readFile(join(destination, "runtime-manifest.json"), "utf8")) !==
+        manifest
+    ) {
+      throw new Error("manifest or file set differs");
+    }
+    for (const [name, digest] of Object.entries(files)) {
+      if ((await hash(join(destination, name))) !== digest)
+        throw new Error(`changed file: ${name}`);
+    }
+    tJiraAction = "unchanged";
+  } catch (error) {
+    tJiraAction = "conflict";
+    tJiraConflict = error.message;
+    if (!preview)
+      throw new Error(
+        `refusing unknown destination ${destination}: ${error.message}`
+      );
+  }
+}
+
+const legacyPlan = assessLegacyProfile({
+  skillsDir: target,
+  checkout: legacyCheckout,
+  legacyRevision,
+});
+
+if (preview) {
+  const previewBody = {
+    preview: true,
+    ok: tJiraAction !== "conflict",
+    targetRoot: target,
+    tJira: {
+      destination,
+      action: tJiraAction,
+      ...(tJiraConflict ? { error: tJiraConflict } : {}),
+    },
+    legacyMigration: formatLegacyPreview(legacyPlan),
+  };
+  process.stdout.write(`${JSON.stringify(previewBody)}\n`);
+  process.exit(tJiraAction === "conflict" ? 1 : 0);
+}
+
+await mkdir(target, { recursive: true });
+const retirement = skipRetire
+  ? {
+      archiveDir: null,
+      retired: [],
+      preserved: legacyPlan.toPreserve,
+      missing: legacyPlan.missing,
+      rollback: () => {},
+    }
+  : retireOwnedLegacyEntries({
+      skillsDir: target,
+      checkout: legacyCheckout,
+      legacyRevision,
+      retireDir,
+      assessed: legacyPlan,
+    });
+
+try {
+  if (tJiraAction === "install") {
+    const stage = join(
+      target,
+      `.t-jira.install-${randomBytes(8).toString("hex")}`
+    );
+    try {
+      await mkdir(stage);
+      for (const [name, source] of Object.entries(sources)) {
+        await mkdir(dirname(join(stage, name)), { recursive: true });
+        await cp(source, join(stage, name));
+      }
+      await writeFile(join(stage, "runtime-manifest.json"), manifest);
+      await rename(stage, destination);
+    } catch (error) {
+      await rm(stage, { recursive: true, force: true });
+      throw error;
+    }
   }
 } catch (error) {
-  for (const path of [...staged, ...installed]) {
-    await rm(path, { recursive: true, force: true });
-  }
+  retirement.rollback();
   throw error;
 }
 
-process.stdout.write(`${JSON.stringify({ installed }, null, 2)}\n`);
+const output =
+  tJiraAction === "install"
+    ? { installed: [destination] }
+    : { installed: [], unchanged: [destination] };
+
+if (
+  retirement.retired.length > 0 ||
+  retirement.preserved.length > 0 ||
+  explicitLegacyOption
+) {
+  output.legacyMigration = formatLegacyResult(retirement);
+}
+
+process.stdout.write(`${JSON.stringify(output)}\n`);
