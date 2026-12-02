@@ -11,6 +11,7 @@ from .diff_parser import (
     resolve_new_side_position,
     validate_ready_position,
 )
+from .write_baseline import prewrite_snapshot_reply, prewrite_snapshot_comment_line
 from .gitlab_client import GitLabClient
 from .models import (
     EXIT_BLOCKED,
@@ -31,53 +32,6 @@ def _is_resolved_thread(discussion: dict[str, Any]) -> bool:
     notes = [n for n in (discussion.get("notes") or []) if isinstance(n, dict)]
     resolvable = [n for n in notes if bool(n.get("resolvable"))]
     return bool(resolvable) and all(n.get("resolved") is True for n in resolvable)
-
-
-def prewrite_snapshot_reply(client: GitLabClient, *, mr_url: str, discussion_id: str) -> dict[str, Any]:
-    ident = parse_mr_url(mr_url)
-    host, proj, iid = ident["host"], ident["project_encoded"], ident["iid"]
-    try:
-        user = client.get(host, "/user")
-        actor = str(user.get("username") or "") if isinstance(user, dict) else ""
-        disc = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{discussion_id}")
-    except TGitlabError:
-        return {"baseline_complete": False}
-    if not actor or not isinstance(disc, dict) or not disc.get("id"):
-        return {"baseline_complete": False}
-    raw_notes = disc.get("notes")
-    if not isinstance(raw_notes, list) or not all(isinstance(n, dict) and valid_note_id(n.get("id")) for n in raw_notes):
-        return {"baseline_complete": False}
-    notes = [n["id"] for n in raw_notes]
-    return {"baseline_complete": True, "actor": actor, "existing_note_ids": notes}
-
-
-def prewrite_snapshot_comment_line(client: GitLabClient, *, mr_url: str) -> dict[str, Any]:
-    ident = parse_mr_url(mr_url)
-    host, proj, iid = ident["host"], ident["project_encoded"], ident["iid"]
-    try:
-        user = client.get(host, "/user")
-        actor = str(user.get("username") or "") if isinstance(user, dict) else ""
-        mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
-        paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/discussions")
-    except TGitlabError:
-        return {"baseline_complete": False}
-    if not actor or not isinstance(mr, dict) or not mr.get("sha") or not paged["completeness"]["comprehensive"]:
-        return {"baseline_complete": False}
-    refs = mr.get("diff_refs") if isinstance(mr.get("diff_refs"), dict) else {}
-    note_ids = [
-        n.get("id")
-        for d in paged["items"]
-        if isinstance(d, dict)
-        for n in (d.get("notes") or [])
-        if isinstance(n, dict) and n.get("id") is not None
-    ]
-    return {
-        "baseline_complete": True,
-        "actor": actor,
-        "head_sha": str(mr["sha"]).lower(),
-        "diff_refs": {k: str(refs.get(k) or "").lower() for k in ("base_sha", "start_sha", "head_sha")},
-        "existing_note_ids": note_ids,
-    }
 
 
 def reply_discussion(

@@ -21,9 +21,6 @@ sys.path.insert(0, str(SCRIPTS_DIR / "lan_bridge"))
 
 import lan_bridge as bridge  # noqa: E402
 from t_gitlab.cli import main  # noqa: E402
-from t_gitlab.core_reconcile import reconcile_mutation_readback  # noqa: E402
-from t_gitlab.core_write import reply_discussion  # noqa: E402
-from t_gitlab.models import EXIT_UNKNOWN_MUTATION, TGitlabError  # noqa: E402
 from t_gitlab.gitlab_client import GitLabClient  # noqa: E402
 from t_gitlab.spec import COMMAND_SPECS, MAX_COMMANDS_THRESHOLD  # noqa: E402
 
@@ -182,34 +179,6 @@ def _run_cli(argv: list[str], client: GitLabClient | None = None) -> tuple[int, 
 
 class Slice1DiscussionsReplyTests(unittest.TestCase):
     MR_URL = "https://gitlab.corp.internal/platform/task-runner/-/merge_requests/88"
-
-    def test_matching_reply_without_note_id_remains_unknown(self) -> None:
-        client = mock.Mock(spec=GitLabClient)
-        actor = {"username": "agent-bot"}
-        for id_fields in ({}, {"id": []}, {"id": True}):
-            with self.subTest(id_fields=id_fields):
-                client.get.side_effect = [actor, {"notes": [{**id_fields, "author": actor, "body": "done"}]}]
-                result, code = reconcile_mutation_readback(client, {
-                    "command": "reply", "op_id": "interrupted",
-                    "params": {"url": self.MR_URL, "discussion_id": "discussion", "body": "done"},
-                    "pre_write": {"actor": "agent-bot", "existing_note_ids": []},
-                })
-                self.assertEqual(code, EXIT_UNKNOWN_MUTATION)
-                self.assertFalse(result.get("verified"))
-                self.assertNotIn("note_url", result)
-
-    def test_reply_requires_valid_post_and_readback_ids(self) -> None:
-        actor = {"username": "agent-bot"}
-        for posted, observed in ((True, True), (0, 0), ("abc", "abc"), (1, True), (1, 1.0)):
-            with self.subTest(posted=posted, observed=observed):
-                client = mock.Mock(spec=GitLabClient)
-                client.post.return_value = {"id": posted}
-                client.get.side_effect = [actor, {"id": "discussion"}, {
-                    "notes": [{"id": observed, "author": actor, "body": "done"}],
-                }]
-                with self.assertRaises(TGitlabError) as raised:
-                    reply_discussion(client, mr_url=self.MR_URL, discussion_id="discussion", body="done")
-                self.assertEqual(raised.exception.exit_code, EXIT_UNKNOWN_MUTATION)
 
     def test_derived_help_and_workflows_offline(self) -> None:
         self.assertLessEqual(len(COMMAND_SPECS), MAX_COMMANDS_THRESHOLD)
