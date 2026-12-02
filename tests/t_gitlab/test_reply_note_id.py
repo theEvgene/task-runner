@@ -105,6 +105,35 @@ class ReplyNoteIdTests(unittest.TestCase):
             code, resumed = _run_cli(["resume"] + common, client)
             self.assertTrue(code != 0 or resumed.get("verified"))
             self.assertEqual(sum(1 for call in fake.calls if "POST" in str(call)), posts)
+    def test_malformed_completed_reply_never_posts_twice(self) -> None:
+        for saved in (None, "broken", 42, [], {"note_id": True}):
+            with self.subTest(saved=saved), tempfile.TemporaryDirectory() as tmp:
+                fake = FakeGitLabAPI()
+                client = GitLabClient(runner=fake)
+                common = ["--op-id", "malformed", "--state-dir", tmp, "--log-file", str(Path(tmp) / "log")]
+                reply = ["reply", "--url", self.MR_URL, "--discussion-id", "disc-bot-1", "--body", "done"]
+                self.assertEqual(_run_cli(reply + common, client)[0], 0)
+                store = StateStore(tmp)
+                for action in (["status"], ["resume"], reply):
+                    store.upsert_operation("malformed", {"status": "completed", "result": saved})
+                    code, result = _run_cli(action + common, client)
+                    if action == ["status"]:
+                        self.assertEqual(result["operation"]["status"], "unknown")
+                self.assertEqual(sum(1 for call in fake.calls if "POST" in str(call)), 1)
+
+    def test_bridge_invalid_completed_reply_reconciles(self) -> None:
+        from t_gitlab.bridge_runner import execute_via_bridge
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(tmp)
+            params = {"url": self.MR_URL, "discussion_id": "discussion", "body": "done"}
+            store.upsert_operation("bridge-reply", {"command": "reply", "params": params, "status": "completed", "result": {"note_id": True}})
+            with mock.patch("t_gitlab.bridge_runner._load_key_checked", return_value=b"key"), mock.patch(
+                "t_gitlab.bridge_runner.reconcile_via_bridge", return_value=({"ok": False}, EXIT_UNKNOWN_MUTATION)
+            ) as reconcile:
+                _, code = execute_via_bridge(command="reply", params=params, cfg={"queue_dir": tmp}, store=store, op_id="bridge-reply")
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION)
+            reconcile.assert_called_once()
+
     def test_matching_reply_without_note_id_remains_unknown(self) -> None:
         client = mock.Mock(spec=GitLabClient)
         actor = {"username": "agent-bot"}

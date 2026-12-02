@@ -85,8 +85,13 @@ def execute_via_bridge(
                     exit_code=EXIT_INVALID,
                     hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
                 )
-            if existing.get("status") == "completed" and isinstance(existing.get("result"), dict):
-                return {**completed_result(existing), "resumed": True}, EXIT_OK
+            if existing.get("status") == "completed" and (command == "reply" or isinstance(existing.get("result"), dict)):
+                try:
+                    return {**completed_result(existing), "resumed": True}, EXIT_OK
+                except TGitlabError as exc:
+                    if exc.code != "reply_identity_unconfirmed":
+                        raise
+                    return reconcile_via_bridge(op_record={**existing, "status": "unknown"}, cfg=cfg, store=store, original_could_run=False)
             if existing.get("status") == "failed":
                 term = existing.get("terminal_outcome") or existing.get("error_code") or "failed"
                 next_acts = (

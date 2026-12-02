@@ -28,7 +28,10 @@ STATE_FILE_NAME = "t-gitlab-state.json"
 
 def completed_result(record: dict[str, Any]) -> dict[str, Any]:
     """Present verified replies saved by older CLI versions in the current format."""
-    result = dict(record["result"])
+    saved = record.get("result")
+    if not isinstance(saved, dict):
+        raise TGitlabError("reply_identity_unconfirmed", "Saved result is not an object", exit_code=EXIT_UNKNOWN_MUTATION)
+    result = dict(saved)
     if record.get("command") == "reply":
         params = record.get("params") or {}
         receipt_url = result.get("mr_url")
