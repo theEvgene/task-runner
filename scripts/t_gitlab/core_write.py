@@ -82,8 +82,10 @@ def reply_discussion(
         raise TGitlabError("discussion_resolved", f"Discussion {clean_disc} is already resolved", exit_code=EXIT_BLOCKED, hint="Reopen first or pass --allow-resolved", next_actions=[{"kind": "resolve", "command": f"t-gitlab resolve --url {canonical} --discussion-id {clean_disc} --unresolve", "reason": "Reopen discussion", "args": {"url": canonical, "discussion_id": clean_disc, "resolved": False}}])
 
     existing_ids = reply_note_ids(disc)
+    snapshot = {"existing_note_ids": existing_ids} if existing_ids else {"baseline_complete": False}
     if on_before is not None:
-        on_before({"existing_note_ids": existing_ids} if existing_ids else {"baseline_complete": False})
+        on_before(snapshot)
+    existing_ids = snapshot.get("existing_note_ids")
     created = client.post(host, notes_path, {"body": clean_body})
     created_id = created.get("id") if isinstance(created, dict) else None
     if not valid_note_id(created_id):

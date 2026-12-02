@@ -74,6 +74,8 @@ def reconcile_mutation_readback(
         if any(not valid_note_id(n.get("id")) for n in candidates):
             return unconfirmed("reply_reconcile_note_id_unconfirmed", "Matching reply has no valid GitLab note ID")
         candidates = [n for n in candidates if n["id"] not in existing_ids]
+        if "acknowledged_note_id" not in pre_write:
+            return unconfirmed("reply_ownership_unconfirmed", "No operation-owned reply ID was acknowledged")
         if "acknowledged_note_id" in pre_write:
             acknowledged = pre_write["acknowledged_note_id"]
             candidates = [n for n in candidates if valid_note_id(acknowledged) and n["id"] == acknowledged]
@@ -114,7 +116,7 @@ def reconcile_mutation_readback(
                     ]
                 ),
             }, EXIT_OK
-        return _not_observed(op_id, cmd, canonical)
+        return unconfirmed("reply_reconcile_unconfirmed", "Reply identity could not be verified")
 
     if cmd == "resolve":
         ident = parse_mr_url(str(params.get("url") or ""))
