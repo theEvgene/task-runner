@@ -1,9 +1,8 @@
 ﻿"""Conservative Playwright list-reporter attempt evidence."""
-import hashlib
 import re
 from pathlib import Path
 
-from .chunks import write_chunks
+from .chunks import operation_chunk_handle, write_chunks
 
 TOTAL = re.compile(r'^\s*(\d+) (failed|passed|flaky|interrupted|skipped|did not run)(?:\s+\([^)]*\))?\s*$')
 IDENTITY = re.compile(r'\[(.+)\]\s*(?:›|â€º)\s*(.+)$')
@@ -126,17 +125,9 @@ def parse_attempt_summary(trace: str) -> dict:
     return {"totals": totals, "tests": list(tests.values()), "evidence": "observed" if complete else "incomplete"}
 
 
-def job_chunk_handle(kind: str, value: str) -> str:
-    if kind == "log":
-        if len("log-") + len(value) <= 64:
-            return f"log-{value}"
-        kind = "trace"
-    return f"{kind}-" + hashlib.sha256(value.encode()).hexdigest()[:56]
-
-
 def store_job_trace(trace: str, chunk_dir: str | Path | None, key: str, job_id: int, sha: str, name: str | None) -> dict:
     return write_chunks(
-        kind="job-log", payload=trace, chunk_dir=chunk_dir, handle=job_chunk_handle("log", key),
+        kind="job-log", payload=trace, chunk_dir=chunk_dir, handle=operation_chunk_handle("trace", key),
         metadata={"job_id": job_id, "sha": sha, "job_name": name},
     )
 
@@ -146,6 +137,6 @@ def store_attempt_summary(trace: str, chunk_dir: str | Path | None, handle_key: 
     tests = summary.pop("tests")
     chunks = write_chunks(
         kind="attempt-summary", payload=tests, chunk_dir=chunk_dir,
-        handle=job_chunk_handle("attempt", handle_key), metadata={"job_id": job_id, "sha": sha},
+        handle=operation_chunk_handle("attempt", handle_key), metadata={"job_id": job_id, "sha": sha},
     )
     return {**summary, "tests": [], "omitted_count": len(tests), "chunks": chunks}

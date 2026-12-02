@@ -31,7 +31,7 @@ def readiness(mr, mr_after, sha, after_sha, approved_by, approvers_valid, rules_
         "reason": "mr_sha_changed" if not stable else ("approval_evidence_incomplete" if not approvers_valid or not rules_valid else None),
     }
     status = mr.get("detailed_merge_status")
-    known_blockers = {"status_checks_must_pass", "not_approved", "discussions_not_resolved", "ci_must_pass", "ci_still_running", "conflict", "draft_status", "blocked_status", "need_rebase", "merge_request_blocked", "locked_paths"}
+    known_blockers = {"status_checks_must_pass", "not_approved", "discussions_not_resolved", "ci_must_pass", "ci_still_running", "conflict", "draft_status", "blocked_status", "need_rebase", "merge_request_blocked", "locked_paths", "requested_changes"}
     if not stable:
         mergeability = {"mergeable": None, "block_reason": None, "reason": "mr_sha_changed"}
     elif status != mr_after.get("detailed_merge_status"):

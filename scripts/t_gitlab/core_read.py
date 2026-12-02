@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import SCHEMA_VERSION
-from .chunks import _json_size, read_chunk as _read_chunk, write_chunks
+from .chunks import _json_size, operation_chunk_handle, read_chunk as _read_chunk, write_chunks
 from .diff_parser import build_inline_positions, summarize_diff_item
 from .discussion_selection import fetch_discussions
 from .gitlab_client import GitLabClient
@@ -182,7 +182,7 @@ def read_discussions(
         kind="discussions",
         payload=formatted,
         chunk_dir=chunk_dir,
-        handle=f"disc-{handle_prefix}" if handle_prefix else None,
+        handle=operation_chunk_handle("thread", handle_prefix) if handle_prefix else None,
         metadata={"mr_url": canonical, "unresolved_only": unresolved_only, "include_system": include_system},
     )
 

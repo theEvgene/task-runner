@@ -31,6 +31,12 @@ class AffectedTestsSelectorTests(unittest.TestCase):
         transport = files("scripts/t_gitlab/models.py")
         self.assertIn(real, transport)
         self.assertNotIn(fixture, transport)
+        observer_fixtures = {"tests/lan_bridge/test_producer_timeout_contract.py",
+                             *("tests/pipeline_observer/" + name for name in
+                               ("test_cli_e2e.py", "test_worker.py", "test_readback.py"))}
+        self.assertTrue(observer_fixtures.isdisjoint(transport))
+        self.assertIn("tests/pipeline_observer/test_probe.py", transport)
+        self.assertTrue(observer_fixtures <= files("scripts/pipeline_observer/gate.py"))
         self.assertTrue({real, fixture} <= files("scripts/mirror_mr/lenovo_mr_export.py"))
         runbook = "tests/runbook/test_runbook.py"
         self.assertIn(runbook, files("tests/lan_bridge/test_lan_bridge_recovery.py"))

@@ -307,6 +307,11 @@ class CIAndEvalTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertNotIn("chunks", invalid)
             api.mr_sha = api.jobs[2]["commit"]["id"] = SHA_A
+            project_args = ["--host", "gitlab.corp.internal", "--project", "org/svc",
+                            "--job-id", "102", "--attempt-summary", *common]
+            for entry in (["validate", "--target-command", "job-log"], ["job-log", "--plan"]):
+                code, payload = _cli([*entry, *project_args], client)
+                self.assertEqual((code, payload["error"]["code"]), (2, "expected_sha_required"))
 
             # job-log strips ANSI and redacts secrets + supports chunked read
             c2, o2 = _cli(["job-log", "--url", MR_URL, "--job-id", "102",

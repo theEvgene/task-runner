@@ -270,6 +270,8 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         if command == "job-log" and args.expected_sha:
             out["expected_sha"] = validate_sha(args.expected_sha)
         if command == "job-log" and args.attempt_summary:
+            if not args.url and "expected_sha" not in out:
+                raise TGitlabError("expected_sha_required", "Attempt summary requires --expected-sha for project scope", exit_code=EXIT_INVALID)
             out["attempt_summary"] = True
         return out
 

@@ -67,7 +67,12 @@ RUNTIME_INPUTS = {
 # changes to the test itself still follow the ordinary graph.
 _JIRA_LAUNCHER = "scripts/t-jira.mjs"
 _HOST_APPLIER = "scripts/two_host_rollout/apply-host.mjs"
+_OBSERVER_LIVE_IMPORTS = {"scripts/t_gitlab/gitlab_client.py", "scripts/t_gitlab/models.py"}
 FIXTURE_INPUTS = {
+    "tests/lan_bridge/test_producer_timeout_contract.py": _OBSERVER_LIVE_IMPORTS,
+    "tests/pipeline_observer/test_cli_e2e.py": _OBSERVER_LIVE_IMPORTS,
+    "tests/pipeline_observer/test_worker.py": _OBSERVER_LIVE_IMPORTS,
+    "tests/pipeline_observer/test_readback.py": _OBSERVER_LIVE_IMPORTS,
     "tests/two_host_rollout/diagnose-checkouts.test.mjs": {_JIRA_LAUNCHER},
     "tests/two_host_rollout/diagnose-host-role.test.mjs": {_JIRA_LAUNCHER},
     "tests/two_host_rollout/dual-scenario.test.mjs": {_JIRA_LAUNCHER},

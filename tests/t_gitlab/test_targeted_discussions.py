@@ -69,6 +69,9 @@ class TargetedDiscussions(unittest.TestCase):
             argv, *_ = build_lenovo_argv('discussions', plan['validated_params'], {'lenovo_checkout': 'X:/repo', 'lenovo_python': 'python'}, 'test')
             self.assertIn('--note-id', argv)
             fake = FakeGitLabAPI()
+            invalid, _ = _run_cli(['discussions', '--url', url, '--note-id', '1' * 4301] + common, GitLabClient(runner=fake))
+            self.assertEqual(invalid, 2)
+            self.assertFalse(fake.calls)
             args = ['discussions', '--url', url + '#note_101', '--op-id', 'exact'] + common
             code, first = _run_cli(args, GitLabClient(runner=fake))
             self.assertEqual(code, 0)
@@ -108,5 +111,14 @@ class TargetedDiscussions(unittest.TestCase):
         self.assertEqual(len(selected["discussions"]), 1)
         self.assertEqual(selected["discussions"][0]["latest_note"]["id"], 102)
         self.assertEqual(selected["discussions"][0]["note_url"], url + "#note_102")
+        with tempfile.TemporaryDirectory() as chunk_dir:
+            handles = set()
+            for op in ("case-AB", "case-ab", "x" * 64, "valid..op"):
+                result, code = read_discussions(client, mr_url=url, discussion_id="abc", handle_prefix=op, chunk_dir=chunk_dir)
+                self.assertEqual(code, 0)
+                handles.add(result["chunks"]["handle"].lower())
+            self.assertEqual(len(handles), 4)
+        del thread['id']
+        self.assertEqual(read_discussions(client, mr_url=url, note_id=101)[1], 6)
         thread['id'] = 'wrong'
         self.assertEqual(read_discussions(client, mr_url=url, discussion_id='abc')[1], 6)

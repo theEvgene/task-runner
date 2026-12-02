@@ -17,6 +17,12 @@ HANDLE_RE = re.compile(r"^[A-Za-z0-9._-]{4,64}$")
 DEFAULT_CHUNK_BYTES = 16000
 
 
+def operation_chunk_handle(kind: str, op_id: str) -> str:
+    """Keep distinct operation IDs distinct on case-insensitive filesystems."""
+    digest = hashlib.sha256(op_id.encode("utf-8")).hexdigest()
+    return f"{kind}-{digest[:56]}"
+
+
 def default_chunk_dir(explicit: str | Path | None = None) -> Path:
     if explicit:
         return Path(explicit)

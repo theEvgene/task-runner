@@ -200,6 +200,10 @@ class PipelineVerifyTests(unittest.TestCase):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 paths, frames, sleeps = [], [], []
                 class Client:
+                    def get_page(self, host, path):
+                        more = case == "sequence" and "/1/jobs?" in path and "page=2" not in path
+                        return self.get(host, path), {"X-Next-Page": "2" if more else ""}
+
                     def get(self, host, path):
                         paths.append(path)
                         n = len(frames)
@@ -216,7 +220,7 @@ class PipelineVerifyTests(unittest.TestCase):
                             return [] if n == 0 else [{"name": "child", "downstream_pipeline": {"id": 2}}]
                         if "/jobs?" in path:
                             if case == "sequence" and "/1/" in path and "page=2" not in path:
-                                return [job(f"other-{i}", "success", 100+i) for i in range(100)]
+                                return [job("other", "success", 100)]
                             if "/2/" in path:
                                 return [job("browser", "waiting_for_callback" if n == 1 else "success", 7)]
                             return [job("unit", "canceling" if case == "sequence" and n == 0 else "success", 8)]

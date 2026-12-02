@@ -16,7 +16,11 @@ def fetch_discussions(client, host, path, discussion_id, note_id):
     items, completeness = paged["items"], paged["completeness"]
     if note_id is not None:
         # Older persisted requests may contain either a decimal string or an integer.
-        selector = int(note_id) if type(note_id) is int or (isinstance(note_id, str) and note_id.isdecimal()) else None
+        selector = str(note_id)
         items = [d for d in items if isinstance(d, dict) and isinstance(d.get("notes"), list) and any(
-            isinstance(n, dict) and positive_id(n.get("id")) and n["id"] == selector for n in d["notes"])]
+            isinstance(n, dict) and positive_id(n.get("id")) and str(n["id"]) == selector for n in d["notes"])]
+        if any(not isinstance(d.get("id"), str) or not d["id"].strip() for d in items):
+            completeness = {**completeness, "comprehensive": False,
+                            "reasons": [*completeness.get("reasons", []), "missing_discussion_identity"]}
+            items = [d for d in items if isinstance(d.get("id"), str) and d["id"].strip()]
     return items, completeness

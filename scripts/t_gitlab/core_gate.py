@@ -101,8 +101,13 @@ def pipeline_verify(
             return {"approval_evidence": approval, "discussions": discussions, "mergeability": mergeability}
         return finish
 
+    def read_page(host, path):
+        rows, headers = client.get_page(host, path)
+        return rows, GitLabClient._has_next_page(headers)
+
     try:
-        status = observe(canonical, profile, client.get, expected_sha=want, review_read=read_review)
+        status = observe(canonical, profile, client.get, expected_sha=want, review_read=read_review,
+                         read_page=read_page if hasattr(client, "get_page") else None)
     except GateInputError as exc:
         raise TGitlabError("invalid_profile", str(exc)[:300], exit_code=EXIT_INVALID) from exc
     except Exception as exc:
