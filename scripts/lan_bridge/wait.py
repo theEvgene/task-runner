@@ -89,7 +89,7 @@ def classify_result(payload: dict) -> dict:
     if isinstance(exit_code, bool) or exit_code != 0:
         return {**base, "outcome": "worker_failure",
                 "detail": f"worker terminal failure exit={exit_code!r}",
-                "action": "fix the remote command; re-run as a NEW job id"}
+                "action": f"fetch original job {payload.get('id')}; inspect authenticated output and reconcile potentially mutating work before retry; for Jira use Lenovo t-jira status/resume for the original op-id before further writes"}
     return {**base, "outcome": "success",
             "detail": "worker terminal success (verified)",
             "action": "consume stdout/files"}
