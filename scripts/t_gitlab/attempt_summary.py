@@ -6,10 +6,10 @@ from pathlib import Path
 from .chunks import write_chunks
 
 TOTAL = re.compile(r'^\s*(\d+) (failed|passed|flaky|interrupted|skipped|did not run)(?:\s+\([^)]*\))?\s*$')
-IDENTITY = re.compile(r'\[([^]]+)\]\s*(?:›|â€º)\s*(.+)$')
+IDENTITY = re.compile(r'\[(.+)\]\s*(?:›|â€º)\s*(.+)$')
 RESULT_RETRY = re.compile(r'\s+\(retry #(\d+)\)$', re.I)
 DETAIL_RETRY = re.compile(r'\s*Retry #(\d+)(?:\s+[-─━]+)?\s*', re.I)
-RESULT = re.compile(r'^\s*[✓✘✔×]\s*\d+\s+')
+RESULT = re.compile(r'^\s*[-✓✘✔×]\s*\d+\s+')
 HEADING = re.compile(r'^\s*\d+\)\s+')
 UNNAMED = re.compile(r'([^\r\n]+?:\d+(?::\d+)?\s+(?:›|â€º)\s+.+)$')
 
@@ -61,7 +61,7 @@ def parse_attempt_summary(trace: str) -> dict:
                 conflicting_totals = True
             totals[group] = count
             continue
-        heading = HEADING.match(line)
+        heading = HEADING.match(line) if line.startswith('  ') else None
         is_result = RESULT.match(line)
         row = is_result or heading
         content = line[row.end():] if row else line.strip()
@@ -81,7 +81,7 @@ def parse_attempt_summary(trace: str) -> dict:
             if retry and names_complete:
                 plain_title = title[:retry.start()]
                 plain_row = content.removesuffix(title) + plain_title
-                if plain_row not in footer_tests and (project, plain_title) not in tests:
+                if plain_row not in footer_tests and not any(a['status'] == 'failed' for a in tests.get((project, plain_title), {}).get('attempts', [])):
                     retry = None
             title = (title[:retry.start()] if retry else title).strip()
             if '›' not in title and 'â€º' not in title:
@@ -94,11 +94,13 @@ def parse_attempt_summary(trace: str) -> dict:
                 details.add(key)
             if is_result:
                 number = int(retry.group(1)) if retry else 0
-                status = 'passed' if line.lstrip().startswith(('✓', '✔')) else 'failed'
+                status = 'skipped' if line.lstrip().startswith('-') else 'passed' if line.lstrip().startswith(('✓', '✔')) else 'failed'
                 item['attempts'].append({"attempt": number, "status": status})
                 if number and number not in item['retries_seen']:
                     item['retries_seen'].append(number)
-                if status == 'passed':
+                if status == 'skipped':
+                    item['outcome'] = 'skipped'
+                elif status == 'passed':
                     item['outcome'] = 'passed_on_retry' if number else 'passed'
             elif group in ('failed', 'flaky') and (item['attempts'] or key in details) and not re.match(r'^\s*\d+\)', line):
                 outcome = 'all_failed' if group == 'failed' else 'passed_on_retry'
@@ -111,7 +113,7 @@ def parse_attempt_summary(trace: str) -> dict:
                 group = None
             continue
         retry = DETAIL_RETRY.fullmatch(line)
-        if retry and current is not None:
+        if retry and current is not None and current in details:
             number = int(retry.group(1))
             if number not in tests[current]['retries_seen']:
                 tests[current]['retries_seen'].append(number)

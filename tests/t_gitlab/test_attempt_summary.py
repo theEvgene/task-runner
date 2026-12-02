@@ -71,3 +71,18 @@ class AttemptSummaryTests(unittest.TestCase):
         self.assertEqual(result['tests'][1]['retries_seen'], [])
         self.assertEqual(result['evidence'], 'observed')
         self.assertEqual(parse_attempt_summary(f"  1 failed\n    {alpha}")['evidence'], 'incomplete')
+
+    def test_independent_reporter_fixtures(self):
+        cases = [
+            ("\u2713 1 [desktop] \u203a cart.spec.ts:1:1 \u203a accepts (7ms)\n\u2713 2 [desktop] \u203a cart.spec.ts:1:1 \u203a accepts (retry #1) (8ms)\n 2 passed", [("desktop", "cart.spec.ts:1:1 \u203a accepts"), ("desktop", "cart.spec.ts:1:1 \u203a accepts (retry #1)")]),
+            ("\u2713 1 [desktop [ci]] \u203a cart.spec.ts:1:1 \u203a accepts (8ms)\n 1 passed", [("desktop [ci]", "cart.spec.ts:1:1 \u203a accepts")]),
+            ("\u2713 1 [desktop] \u203a cart.spec.ts:1:1 \u203a accepts (7ms)\nRetry #1\n\u2713 2 [desktop] \u203a cart.spec.ts:1:1 \u203a accepts again (8ms)\n 2 passed", [("desktop", "cart.spec.ts:1:1 \u203a accepts"), ("desktop", "cart.spec.ts:1:1 \u203a accepts again")]),
+            ("1) [app] \u203a cart \u203a checkout\n\u2713 1 [desktop] \u203a cart.spec.ts:1:1 \u203a accepts (8ms)", [("desktop", "cart.spec.ts:1:1 \u203a accepts")]),
+            ("  -  1 [desktop] \u203a cart.spec.ts:1:1 \u203a accepts\n  1 skipped", [("desktop", "cart.spec.ts:1:1 \u203a accepts")]),
+        ]
+        for trace, expected in cases:
+            with self.subTest(trace=trace):
+                result = parse_attempt_summary(trace)
+                self.assertEqual([(t["project"], t["title"]) for t in result["tests"]], expected)
+                self.assertTrue(all(not t["retries_seen"] for t in result["tests"]))
+        self.assertEqual(parse_attempt_summary(cases[-1][0])["tests"][0]["outcome"], "skipped")
