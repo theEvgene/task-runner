@@ -216,7 +216,7 @@ class ReplyNoteIdTests(unittest.TestCase):
             with self.subTest(posted=posted, observed=observed):
                 client = mock.Mock(spec=GitLabClient)
                 client.post.return_value = {"id": posted}
-                client.get.side_effect = [actor, {"id": "discussion"}, {
+                client.get.side_effect = [actor, {"id": "discussion", "notes": [{"id": 100}]}, {
                     "id": "discussion", "notes": [{"id": observed, "author": actor, "body": "done"}],
                 }]
                 with self.assertRaises(TGitlabError) as raised:

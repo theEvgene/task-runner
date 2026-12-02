@@ -15,6 +15,17 @@ URL = "https://gitlab.corp.internal/platform/task-runner/-/merge_requests/88"
 
 
 class ReplyIdentityRegressionTests(unittest.TestCase):
+    def test_incomplete_note_baseline_refuses_post(self):
+        api = FakeGitLabAPI()
+        del api.discussions[0]["notes"][0]["id"]
+        code, result = _run_cli([
+            "reply", "--mode", "lenovo-local", "--url", URL, "--discussion-id", "disc-bot-1",
+            "--body", "ack", "--state-dir", str(self.root), "--log-file", str(self.root / "log"),
+        ], GitLabClient(runner=api))
+        self.assertEqual(code, 1)
+        self.assertEqual(result["error"]["code"], "reply_baseline_incomplete")
+        self.assertFalse(any(call["method"] == "POST" for call in api.calls))
+
     def test_foreign_discussion_cannot_verify_a_matching_reply(self):
         actor = {"username": "agent-bot"}
         note = {"id": 998, "author": actor, "body": "done"}

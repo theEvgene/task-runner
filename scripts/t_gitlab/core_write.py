@@ -82,15 +82,17 @@ def reply_discussion(
         raise TGitlabError("discussion_resolved", f"Discussion {clean_disc} is already resolved", exit_code=EXIT_BLOCKED, hint="Reopen first or pass --allow-resolved", next_actions=[{"kind": "resolve", "command": f"t-gitlab resolve --url {canonical} --discussion-id {clean_disc} --unresolve", "reason": "Reopen discussion", "args": {"url": canonical, "discussion_id": clean_disc, "resolved": False}}])
 
     existing_ids = reply_note_ids(disc)
-    snapshot = {"existing_note_ids": existing_ids} if existing_ids else {"baseline_complete": False}
+    if existing_ids is None:
+        raise TGitlabError("reply_baseline_incomplete", "Cannot verify the existing note IDs before posting", exit_code=EXIT_BLOCKED)
+    snapshot = {"existing_note_ids": existing_ids}
     if on_before is not None:
         on_before(snapshot)
-    existing_ids = snapshot.get("existing_note_ids")
+    existing_ids = snapshot["existing_note_ids"]
     created = client.post(host, notes_path, {"body": clean_body})
     created_id = created.get("id") if isinstance(created, dict) else None
     if not valid_note_id(created_id):
         raise TGitlabError("reply_unconfirmed", "GitLab POST reply returned no valid note ID", exit_code=EXIT_UNKNOWN_MUTATION)
-    if existing_ids is None or created_id in existing_ids:
+    if created_id in existing_ids:
         raise TGitlabError("reply_unconfirmed", "GitLab POST returned an existing note ID", exit_code=EXIT_UNKNOWN_MUTATION)
     if on_before is not None:
         on_before({"acknowledged_note_id": created_id})

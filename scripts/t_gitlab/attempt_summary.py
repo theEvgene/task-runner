@@ -23,11 +23,12 @@ def _complete_history(test: dict) -> bool:
     if test["outcome"] == "passed":
         return (attempts[-1]["status"] == "passed" and all(a["status"] in ("passed", "skipped") for a in attempts)
                 and all(n < len(attempts) for n in test["retries_seen"]))
-    expected = "failed" if test["outcome"] == "all_failed" else "passed"
-    expected_outcome = ("passed_on_retry" if len(attempts) > 1 else "passed") if expected == "passed" else "all_failed"
-    return (test["outcome"] == expected_outcome and attempts[-1]["status"] == expected
-            and all(entry["status"] == "failed" for entry in attempts[:-1])
-            and all(retry < len(attempts) for retry in test["retries_seen"]))
+    if any(n >= len(attempts) for n in test["retries_seen"]):
+        return False
+    statuses = [entry["status"] for entry in attempts]
+    if test["outcome"] == "passed_on_retry":
+        return statuses[-1] == "passed" and "failed" in statuses
+    return test["outcome"] == "all_failed" and all(status == "failed" for status in statuses)
 
 
 def _named_footer_tests(lines: list[str]) -> tuple[dict[str, str], dict[str, str], bool, Counter]:
@@ -72,7 +73,7 @@ def _recover_serial_reruns(tests, test_count):
         if not all(a == {"attempt": 0, "status": test["outcome"]} for a in test["attempts"]):
             continue
         parent = (project, title[:suffix.start()])
-        if parent in tests and tests[parent]["outcome"] in ("passed", "skipped"):
+        if parent in tests and tests[parent]["outcome"] in ("passed", "skipped", "passed_on_retry"):
             candidates.append(((project, title), parent, int(suffix.group(1))))
     # Collapse only when the complete reporter totals force every such row
     # to be a rerun. Otherwise an identically spelled literal title is possible.
@@ -84,7 +85,7 @@ def _recover_serial_reruns(tests, test_count):
             continue
         status = tests[key]["outcome"]
         base["attempts"].append({"attempt": attempt, "status": status})
-        if status == "passed":
+        if status == "passed" and base["outcome"] == "skipped":
             base["outcome"] = "passed"
         if attempt not in base["retries_seen"]:
             base["retries_seen"].append(attempt)
@@ -139,11 +140,11 @@ def parse_attempt_summary(trace: str) -> dict:
                 history = tests.get((project, plain_title), {}).get("attempts", [])
                 number = int(retry.group(1))
                 occupied = any(a["attempt"] == number or a["status"] == "passed" for a in history)
-                previous_failed = any(a["attempt"] == number - 1 and a["status"] == "failed" for a in history)
+                previous_attempt = any(a["attempt"] == number - 1 for a in history)
                 exact_attempts = tests.get((project, title), {}).get("attempts", [])
                 needs_initial = content in footer_tests and not any(a["attempt"] == 0 for a in exact_attempts)
                 if (occupied or outcome is None or (needs_initial and not remaining[content])
-                        or (not previous_failed and (needs_initial or remaining[plain_row]))
+                        or (not previous_attempt and (needs_initial or remaining[plain_row]))
                         or (is_result.group(1) in ('ok', '✓', '✔') and outcome != 'flaky')):
                     retry = None
             elif retry and content in footer_tests:

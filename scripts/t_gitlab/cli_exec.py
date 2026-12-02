@@ -135,8 +135,8 @@ def execute_local(
     explicit_op = bool(getattr(args, "op_id", None))
     if command in ("overview", "diff", "discussions", "job-log", "pipeline-verify", "source-identity"):
         exact = command == "discussions" and (params.get("discussion_id") or params.get("note_id"))
-        with store.operation_lock(op_id) if explicit_op and exact else nullcontext():
-            if explicit_op:
+        with store.operation_lock(op_id) if exact else nullcontext():
+            if explicit_op or exact:
                 existing = store.get_operation(op_id)
                 if existing and not operation_matches_request(existing, command, params):
                     raise TGitlabError(
@@ -149,7 +149,7 @@ def execute_local(
                 if cached is not None:
                     return cached
             res, code = _run_read_command(command, params, client, chunk_dir, op_id)
-            if explicit_op:
+            if explicit_op or exact:
                 def _save_read(cur: dict[str, Any] | None) -> dict[str, Any]:
                     if cur and not operation_matches_request(cur, command, params):
                         raise TGitlabError("op_id_request_mismatch", f"--op-id {op_id} is already bound to a different request payload", exit_code=EXIT_INVALID)

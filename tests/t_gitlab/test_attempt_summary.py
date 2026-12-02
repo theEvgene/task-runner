@@ -134,3 +134,17 @@ class AttemptSummaryTests(unittest.TestCase):
         self.assertEqual(result["evidence"], "observed")
         self.assertEqual([(t["outcome"], [a["status"] for a in t["attempts"]]) for t in result["tests"]],
                          [("passed", ["passed", "passed"]), ("passed_on_retry", ["failed", "passed"])])
+
+    def test_flaky_serial_member_remains_flaky_after_another_group_retry(self):
+        first = "[desktop] › serial.spec.js:3:1 › first"
+        second = "[desktop] › serial.spec.js:4:1 › second"
+        result = parse_attempt_summary(
+            f"Running 2 tests using 1 worker\n  x 1 {first}\n  - 2 {second}\n"
+            f"  ok 3 {first} (retry #1)\n  x 4 {second} (retry #1)\n"
+            f"  ok 5 {first} (retry #2)\n  ok 6 {second} (retry #2)\n"
+            f"  2 flaky\n    {first} ─────\n    {second} ─────")
+        self.assertEqual(result["evidence"], "observed")
+        self.assertEqual([t["outcome"] for t in result["tests"]], ["passed_on_retry", "passed_on_retry"])
+        self.assertEqual([[(a["attempt"], a["status"]) for a in t["attempts"]] for t in result["tests"]],
+                         [[(0, "failed"), (1, "passed"), (2, "passed")],
+                          [(0, "skipped"), (1, "failed"), (2, "passed")]])

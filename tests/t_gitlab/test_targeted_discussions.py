@@ -72,7 +72,7 @@ class TargetedDiscussions(unittest.TestCase):
             invalid, _ = _run_cli(['discussions', '--url', url, '--note-id', '1' * 4301] + common, GitLabClient(runner=fake))
             self.assertEqual(invalid, 2)
             self.assertFalse(fake.calls)
-            args = ['discussions', '--url', url + '#note_101', '--op-id', 'exact'] + common
+            args = ['discussions', '--url', url + '#note_101'] + common
             code, first = _run_cli(args, GitLabClient(runner=fake))
             self.assertEqual(code, 0)
             self.assertEqual(first['discussions'][0]['id'], 'disc-bot-1')
@@ -82,8 +82,12 @@ class TargetedDiscussions(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(explicit['discussions'], first['discussions'])
             count = len(fake.calls)
-            self.assertEqual(_run_cli(args, GitLabClient(runner=fake))[0], 0)
-            self.assertEqual(_run_cli(['resume', '--op-id', 'exact'] + common, GitLabClient(runner=fake))[0], 0)
+            operation = ['--op-id', first['op_id']]
+            self.assertEqual(_run_cli(args + operation, GitLabClient(runner=fake))[0], 0)
+            self.assertEqual(_run_cli(['status', *operation] + common, GitLabClient(runner=fake))[0], 0)
+            resumed_code, resumed = _run_cli(['resume', *operation] + common, GitLabClient(runner=fake))
+            self.assertEqual(resumed_code, 0)
+            self.assertEqual(resumed['discussions'], first['discussions'])
             self.assertEqual(len(fake.calls), count)
             old = {'url': url, 'unresolved': False, 'include_system': False}
             StateStore(d).upsert_operation('legacy', {'command': 'discussions', 'params': old, 'request_digest': compute_op_request_digest('discussions', old), 'status': 'completed'})
