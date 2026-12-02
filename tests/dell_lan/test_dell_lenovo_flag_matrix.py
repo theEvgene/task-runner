@@ -70,13 +70,10 @@ class LenovoFlagMatrixTests(unittest.TestCase):
         self.assertNotIn("--lenovo-flow-dir", opts)
         self.assertNotIn("--lenovo-client-dir", opts)
 
-    def test_bridge_doc_keeps_jira_transports_separate(self):
+    def test_bridge_doc_routes_jira_to_lenovo_t_jira(self):
         text = (ROOT / "docs" / "lan-bridge-config.md").read_text(encoding="utf-8")
-        self.assertIn("scripts/jira-protocol.mjs", text)
-        self.assertIn("nessy-jira-workflow", text)
-        lowered = text.lower()
-        self.assertIn("generic signed-queue route", lowered)
-        self.assertIn("never route an existing `dp`", lowered)
+        self.assertIn("skills/t-jira/SKILL.md", text)
+        self.assertIn("lenovo-hosted-scripts.md", text)
         # The doc must never claim base takes a worktree.
         self.assertNotIn("take the same skill/driver/python", text)
         self.assertIn("`base` takes `--lenovo-checkout`", text)

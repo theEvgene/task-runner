@@ -7,7 +7,7 @@ function runExtract(origin, issueKey) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      ["scripts/jira-protocol.mjs", "extract", "--issue", issueKey],
+      ["scripts/t-jira.mjs", "extract", "--issue", issueKey],
       {
         cwd: process.cwd(),
         env: {

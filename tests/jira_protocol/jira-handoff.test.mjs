@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { serializeReceipt } from "../../scripts/jira-protocol.mjs";
+import { redactSecrets } from "../../scripts/jira_protocol/protocol.mjs";
 import { createSubtask } from "../../scripts/jira_protocol/operations.mjs";
 import {
   HANDOFF_SCHEMA,
@@ -12,7 +12,6 @@ import {
   JiraAmbiguousOutcome,
   JiraProtocolError,
 } from "../../scripts/jira_protocol/protocol.mjs";
-import { errorReceipt } from "../../scripts/jira-protocol.mjs";
 
 function createmeta() {
   return {
@@ -245,7 +244,7 @@ test("fixture proves the plan, write, and readback path with clean evidence", as
     }),
   ];
   assert.equal(assertHandoffClean({ receipt: done, evidence }), true);
-  const serialized = serializeReceipt({ done, evidence });
+  const serialized = JSON.stringify(redactSecrets({ done, evidence }));
   assert.doesNotMatch(serialized, /cookie/i);
   assert.doesNotMatch(serialized, /atl_token|formToken/);
 });
@@ -265,9 +264,15 @@ test("ambiguous fixture claims no success and performs exactly one write", async
     (error) => {
       assert.ok(error instanceof JiraAmbiguousOutcome);
       assert.equal(error.issueKey, "LEL-99");
-      const receipt = errorReceipt(error);
-      assert.equal(receipt.state, "UnknownOutcome");
-      assert.equal(assertHandoffClean(receipt), true);
+      assert.equal(
+        assertHandoffClean({
+          message: error.message,
+          stage: error.stage,
+          status: error.status,
+          issueKey: error.issueKey,
+        }),
+        true
+      );
       return true;
     }
   );
@@ -292,11 +297,17 @@ test("denied fixture keeps the 401/403 rule, stage, and no secret", async () => 
     }),
     (error) => {
       assert.ok(error instanceof JiraProtocolError);
-      const receipt = errorReceipt(error);
-      assert.equal(receipt.state, "Failed");
-      assert.equal(receipt.httpStatus, 403);
-      assert.equal(receipt.stage, "subtask_submission");
-      assert.equal(assertHandoffClean(receipt), true);
+      assert.equal(error.status, 403);
+      assert.equal(error.stage, "subtask_submission");
+      assert.equal(
+        assertHandoffClean({
+          message: error.message,
+          stage: error.stage,
+          status: error.status,
+          issueKey: error.issueKey,
+        }),
+        true
+      );
       return true;
     }
   );
@@ -320,10 +331,9 @@ test("denied fixture keeps the 401 rule as well", async () => {
       confirm: preview.confirmation,
     }),
     (error) => {
-      const receipt = errorReceipt(error);
-      assert.equal(receipt.state, "Failed");
-      assert.equal(receipt.httpStatus, 401);
-      assert.equal(receipt.stage, "subtask_submission");
+      assert.ok(error instanceof JiraProtocolError);
+      assert.equal(error.status, 401);
+      assert.equal(error.stage, "subtask_submission");
       return true;
     }
   );

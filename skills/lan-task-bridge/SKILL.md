@@ -1,6 +1,6 @@
 ---
 name: lan-task-bridge
-description: Agent-operable signed LAN command route to the Lenovo worker. Use for task-runner scenarios and, when local Nessy is absent, the managed Jira read required by existing Jira skills; submit and fetch the MAC-bound result without an intermediary.
+description: Agent-operable signed LAN command route to the Lenovo worker. Use for task-runner scenarios, including Lenovo-local t-jira commands sent from Dell; submit and fetch the MAC-bound result without an intermediary.
 ---
 
 # LAN task bridge
@@ -35,17 +35,9 @@ worker/caller error apart from queue unavailability.
 For a stuck or failed job, diagnose via `docs/lan-queue-diagnosis.md`
 (same id every 30 s for 10 min; timeout is unknown, never a resubmit).
 
-For the managed Jira read, `lenovo_python`, `lenovo_jira_working_dir`, and
-`jira_instance` come from the shared settings file per
-`docs/lan-bridge-config.md`. That read is the installed external
-`nessy-jira-workflow` workflow (`jira_task.py read ...`), not the
-task-runner CLI. For task-runner Jira work on Lenovo, `skills/t-jira/SKILL.md`
-(`scripts/t-jira.mjs`, `docs/t-jira.md`) is the sole Lenovo-local Jira skill,
-while `scripts/jira-protocol.mjs` inside the verified Lenovo clone keeps the
-generic signed-queue route (see `docs/lenovo-hosted-scripts.md` and
-`docs/lan-bridge-config.md` for the username-free checkout path and the exact
-supported access route); this skill carries the generic submit/fetch/observe
-mechanism shared across routes and never substitutes one transport for another. Any task-runner checkout path used by another
+Run corporate Jira commands with `t-jira` on Lenovo. Use
+`docs/lenovo-hosted-scripts.md` for the signed submit, fetch, and recovery
+sequence. Resolve the queue settings in `docs/lan-bridge-config.md`. Any task-runner checkout path used by another
 route is that route's own per-run `--lenovo-checkout` flag: the verified
 Lenovo clone is `Documents\repositories\task-runner` under the Lenovo user
 profile (resolve on Lenovo with

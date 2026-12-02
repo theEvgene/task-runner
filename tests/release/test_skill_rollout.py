@@ -59,7 +59,7 @@ class SkillIdentityTests(unittest.TestCase):
         bridge = read_text(ROOT / "skills" / "lan-task-bridge" / "SKILL.md")
         self.assertIn("scripts/lan_bridge/lan_bridge.py", bridge)
         self.assertIn("docs/lan-bridge-config.md", bridge)
-        self.assertIn("parent.presence", read_text(ROOT / "docs" / "lan-bridge-config.md"))
+        self.assertIn("skills/t-jira/SKILL.md", read_text(ROOT / "docs" / "lan-bridge-config.md"))
 
 
 class InstallerSafetyTests(unittest.TestCase):

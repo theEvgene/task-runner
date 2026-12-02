@@ -87,7 +87,9 @@ function makeCheckout() {
     const src = join(repoRoot, relative);
     const dst = join(work, relative);
     mkdirSync(dirname(dst), { recursive: true });
-    cpSync(src, dst);
+    if (relative === "scripts/jira-protocol.mjs")
+      writeFileSync(dst, "// Historical runtime payload fixture\n");
+    else cpSync(src, dst);
   }
   git(["add", "-A"], work);
   commitAs(work, "runtime");

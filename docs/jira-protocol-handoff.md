@@ -1,7 +1,7 @@
 # Jira protocol handoff contract
 
 This document is the portable handoff contract for the Jira CLI protocol in
-`scripts/jira-protocol.mjs` and `scripts/jira_protocol/`. It lets an agent
+`t-jira` and its domain modules. It lets an agent
 that never saw the original captures execute one authorized scenario on
 another machine and tell apart, for every step, what was **observed** in the
 application, what was **inferred** from code or contracts, and what is still
@@ -11,7 +11,7 @@ The chosen scenario below is single subtask creation (`create-subtask`),
 because it exercises the full write path the CLI actually proves: live
 model, confirmation, submission, and key-specific readback. The same
 categories and evidence rules apply to the follow-up commands
-(`transition-to-status`, `create-subtasks`); their command references live
+(`transition-to-status`, batch `create-subtask`); their command references live
 in `docs/jira-protocol.md`.
 
 ## Step ledger for `create-subtask`
@@ -93,7 +93,7 @@ Rules:
 1. Read-only first: every write has a planning invocation that performs no
    mutation.
 2. Confirm bound to live state: repeat identical inputs with the exact
-   `--confirm` digest; anything else is a new plan.
+   operation ID and digest through `t-jira confirm`.
 3. Before each next step, re-discover: current status, available
    transitions, live metadata, existing children. Already-reached targets
    cause no further writes.

@@ -6,14 +6,7 @@ signed queue. No Jira- or DCO-specific wrapper exists; every run below uses
 exactly as `docs/lan-bridge.md` states. Local execution stays intact: use a
 skill's local command when its credentials already live on the calling host.
 
-Scope: the Lenovo-hosted Jira protocol CLI (`extract`, `transitions`,
-`transition`, `transition-to-status`, `assign`, `flag`, `create-epic`,
-`create-subtask`, `create-subtasks` in `scripts/jira-protocol.mjs`, kept
-for signed-queue and backward compatibility while Lenovo-local runs use
-`skills/t-jira/SKILL.md` / `scripts/t-jira.mjs`) and the DCO protocol CLI
-(`scripts/dco-feature-flags.mjs` `plan`/`apply`). The managed Nessy
-`dp jira` read keeps its own route in `docs/lan-bridge-config.md` and is not
-this route.
+Use `t-jira` for Jira and `scripts/dco-feature-flags.mjs` for DCO. Run both on Lenovo.
 
 ## Lenovo-side identities (owner-provided, never invented)
 
@@ -22,7 +15,7 @@ this route.
   `Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Documents\repositories\task-runner'`.
   Never send `%USERPROFILE%`, `$env:...`, or a username; pass the expanded
   absolute path per run. The Jira CLI is
-  `<checkout>\scripts\jira-protocol.mjs`; the DCO CLI is
+  `<checkout>\scripts\t-jira.mjs`; the DCO CLI is
   `<checkout>\scripts\dco-feature-flags.mjs` (thin entry to the installed
   skill runtime). Verify both files exist on Lenovo before submitting.
 - Lenovo `node` executable: absolute path on Lenovo, discovered on Lenovo.
@@ -59,39 +52,21 @@ checked-in generic renderer `scripts/dell_lan/shell_command.py`
 - Refusals (fail closed before submit): NUL/CR/LF in any part, `"` in any
   part under the `powershell` transport, `%`/`!`/`"` under `cmd`. The
   `powershell` dialect is mandatory here; there is no `cmd` form in this doc.
-- Free text (`flag --comment`, `create-epic` / `create-subtask`
-  `--summary/--description`, `--field` values, DCO `--description`) with `"`,
-  newlines, or other
-  unsafe shapes never travels inline. Write the exact UTF-8 bytes to a file
-  on the existing owner-provided LAN share (the same share that already hosts
-  the queue, readable and writable from both hosts; not a new mount) and pass
-  the Lenovo-side absolute share path through the new
-  file-backed options: `flag --comment-file`, `create-epic` /
-  `create-subtask --summary-file` /
-  `--description-file`. Staging uses only that share: write the UTF-8 file
-  locally, copy it to the share over the existing SMB mount (Explorer or copy),
-  and pass the Lenovo-side absolute path of that same file; the queue carries
-  only the path and digests, never the text. Inline and file forms of one field
-  are mutually exclusive; the CLI refuses both together and reads the file as
-  UTF-8.
-  `--field` has no file form: an unsafe custom-field value stays local.
+- Use file-backed inputs where command help declares them. Keep staged files
+  on the existing LAN share, and use their Lenovo-side absolute paths.
+  For Jira values that cannot be represented safely in the rendered command,
+  prepare the inputs and run the CLI on Lenovo.
 
-Jira examples (Lenovo argv before transport rendering; read plus file-backed writes):
+Jira examples (Lenovo argv before transport rendering):
 
 ```text
-<node-on-lenovo> <checkout>\scripts\jira-protocol.mjs extract --issue LEL-1234
-<node-on-lenovo> <checkout>\scripts\jira-protocol.mjs flag --issue LEL-1234 --action add --comment-file <lenovo-share-path>\comment.md
-<node-on-lenovo> <checkout>\scripts\jira-protocol.mjs create-epic --summary-file <lenovo-share-path>\summary.txt --description-file <lenovo-share-path>\description.md
-<node-on-lenovo> <checkout>\scripts\jira-protocol.mjs create-subtask --parent LEL-1234 --summary-file <lenovo-share-path>\summary.txt --description-file <lenovo-share-path>\description.md
-<node-on-lenovo> <checkout>\scripts\jira-protocol.mjs transition-to-status --issue LEL-1234 --status 10217
-<node-on-lenovo> <checkout>\scripts\jira-protocol.mjs create-subtasks --parent LEL-1234 --file <lenovo-share-path>\subtasks.json
+<node-on-lenovo> <checkout>\scripts\t-jira.mjs read-fields --issue LEL-1234 --fields summary,status
+<node-on-lenovo> <checkout>\scripts\t-jira.mjs create-subtask --op-id <OP_ID> --parent LEL-1234 --file <lenovo-share-path>\subtasks.json
+<node-on-lenovo> <checkout>\scripts\t-jira.mjs confirm --op-id <OP_ID> --digest <DIGEST>
 ```
 
-The batch `--file` is a UTF-8 JSON array of `{ "summary", "description"?,
-"fields"? }` staged to the share exactly like the other file-backed forms;
-`--confirm` digests for every write command travel inline as 64-hex.
-`transition-to-status` takes no free text, only the issue key and the target
-status id.
+Set `NODE_USE_SYSTEM_CA=1` in the Lenovo Node environment and use the session
+described in [Jira session inputs](jira-protocol.md#session-inputs).
 
 DCO example (plan bytes staged to the share first, then referenced on Lenovo;
 state stays Lenovo-local, see below):
@@ -118,66 +93,19 @@ submit while the outcome is unknown is a new id, never a retry.
 
 ## Acceptance (transport first, receipt authoritative)
 
-1. Transport: require a MAC-verified result bound to the JOBID with no
-   `timed_out`, no `output_truncated`, and a complete authenticated
-   stdout receipt available (`classify_result` in `docs/lan-bridge.md`).
-   Both `completed`/`ok` and `error` statuses proceed to step-2 receipt
-   parsing when stdout is complete: the worker seals `status: error`
-   for any nonzero process exit, so CLI plan exits such as `3` arrive
-   as `error` envelopes. An `error` status is never success by itself;
-   only a `Completed` receipt (step 2) is success. `timed_out` is
-   terminal worker timeout (NEW id); `output_truncated` is terminal
-   incomplete (NEW id with larger `--max-output`). An unrecognized
-   `status`, missing stdout, or truncated output is unknown, never
-   success. The envelope `exit_code` is a transport outcome, not the
-   CLI verdict: never re-interpret a nonzero envelope code as a
-   different CLI state and never infer the exact CLI code survived —
-   the exact CLI state always comes from the stdout receipt JSON,
-   never from the envelope code alone.
-2. CLI: the stdout receipt `state` is authoritative for Jira/DCO runs.
-   Parse the receipt JSON first. `Completed` (CLI exit `0`) is the only
-   success; `AwaitingConfirmation` (CLI exit `3`: Jira write plans and
-   DCO `apply` preflight, including `ReadyToCreate`/`TestVerified`
-   preflight states) is an expected non-success plan state, not a
-   transport failure — continue the two-phase flow with `--confirm`
-   instead of treating the envelope as failed. Split exit `4` by CLI:
-   Jira exit `4` is `MissingRequiredFields` only (`create-epic`; Jira
-   has no `Duplicate` state) while DCO exit `4` is `Duplicate`. Jira
-   incomplete extraction is exit `6`; DCO `FailedTest` is exit `6`,
-   `Partial` is exit `7`. Exit-`2` receipts (`Failed` for Jira, `Error`
-   for DCO) are terminal for the attempted inputs: fix inputs, then a
-   NEW JOBID, never a mutation retry. Any unlisted or unparsable
-   receipt `state` is unknown, never success. Exit tables live in
-   `docs/jira-protocol.md` (Exit states) and `docs/dco-feature-flags.md`.
-   Jira writes are two-phase: a read-only plan returning
-   `AwaitingConfirmation` (or `MissingRequiredFields`), then a later
-   invocation repeating identical inputs with `--confirm <confirmation>`.
-   Report `Completed` only with the documented readback (returned key plus
-   field-verified LEL Epic on rapid view `298290` for create; exact assignee
-   login for assign; planned target status id for transition; flag state plus
-   new comment id for flag). DCO `apply` without confirmation performs
-   preflight only; a later invocation may carry `--confirm <planDigest>`,
-   and `--renew-confirm` only after proven absence. Reuse the same plan and
-   state paths for recovery.
-3. Unknown writes: receipt `state` `UnknownOutcome` /
-   `AwaitingRenewedConfirmation` (CLI exit `5`; Jira `UnknownOutcome`) is
-   never permission to retry a mutation, regardless of the envelope
-   `exit_code`. DCO `Error` (CLI exit `2`) is a catch-all that can hide
-   an unknown mutation outcome: an escaping `AmbiguousOutcome` or a
-   `Completed` re-verification readback failure surfaces as `Error`/`2`,
-   not `5`. Treat any DCO `Error`/`2` after a mutation-capable `apply`
-   as possibly-unknown and fail closed with the same handling as exit
-   `5`. Re-read the same JOBID first; then re-run the read-only step
-   on Lenovo (Jira plan
-   without `--confirm`; DCO `apply` without confirmation for readback-only
-   recovery) and verify flag state, comment presence, or exact-path toggle
-   readback before deciding. HTTP 401/403 (Jira) is terminal for that route.
-   Envelope caution (single unverified observation, no JOBID, receipt,
-   log, or stdout hash attached): one Lenovo smoke run reportedly
-   surfaced a CLI exit `2` as envelope `1` with byte-identical stdout,
-   so a nonzero envelope code must never be re-interpreted as a
-   different CLI state and never authorizes a blind replay — always
-   decide from the receipt.
+1. Verify the signed result for the submitted JOBID and check for timeout or
+   truncation before interpreting stdout.
+2. Jira reads report completeness. Jira write plans return
+   `AwaitingConfirmation`; submit `confirm --op-id <OP_ID> --digest <DIGEST>`
+   only after checking the plan. A successful write returns `Completed` with
+   readback. See [t-jira](t-jira.md) for recovery by operation ID and audience
+   limits on returned fields. A truncated or interrupted write result calls
+   for fetching the original JOBID, then `status` and `resume` with the
+   original operation ID as needed.
+3. DCO `apply` without confirmation performs preflight. Use the same plan and
+   state paths for readback and recovery. Follow the [DCO receipt
+   contract](dco-feature-flags.md) for confirmation and renewed confirmation,
+   and reconcile ambiguous results before any repeat mutation.
 
 ## DCO same-host files
 

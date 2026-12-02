@@ -1,19 +1,10 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { createServer } from "node:http";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
 import test from "node:test";
 import {
   createSubtask,
   getSubtaskCreateMeta,
 } from "../../scripts/jira_protocol/operations.mjs";
 import { JiraAmbiguousOutcome } from "../../scripts/jira_protocol/protocol.mjs";
-
-const here = dirname(fileURLToPath(import.meta.url));
-const cli = join(here, "..", "..", "scripts", "jira-protocol.mjs");
 
 function createmeta(extraSubtaskFields = {}) {
   return {
@@ -78,12 +69,17 @@ class FakeTransport {
     if (request.method === "POST" && request.path === "/rest/api/2/issue") {
       const fields = request.json?.fields ?? {};
       this.created = structuredClone(fields);
-      const summary = typeof fields.summary === "string" ? fields.summary : fields.summary;
+      const summary =
+        typeof fields.summary === "string" ? fields.summary : fields.summary;
       const description =
-        typeof fields.description === "string" ? fields.description : fields.description;
+        typeof fields.description === "string"
+          ? fields.description
+          : fields.description;
       const team = fields.customfield_10481;
       const createdTypeId =
-        fields.issuetype && fields.issuetype.id !== undefined && fields.issuetype.id !== null
+        fields.issuetype &&
+        fields.issuetype.id !== undefined &&
+        fields.issuetype.id !== null
           ? String(fields.issuetype.id)
           : "10101";
       this.createdState = {
@@ -103,10 +99,13 @@ class FakeTransport {
     if (request.path === "/rest/api/2/issue/LEL-42")
       return { payload: structuredClone(this.parent) };
     if (request.path === "/rest/api/2/issue/LEL-99") {
-      if (this.readbackOverride) return { payload: this.readbackOverride(request) };
+      if (this.readbackOverride)
+        return { payload: this.readbackOverride(request) };
       return { payload: structuredClone(this.createdState) };
     }
-    throw new Error(`unexpected request ${request.method ?? "GET"} ${request.path}`);
+    throw new Error(
+      `unexpected request ${request.method ?? "GET"} ${request.path}`
+    );
   }
 }
 
@@ -134,11 +133,15 @@ test("subtask reports live required fields before any write", async () => {
     summary: "Fix it",
   });
   assert.equal(result.state, "MissingRequiredFields");
-  assert.deepEqual(result.model.missingFields, [{ id: "customfield_10481", label: "Team" }]);
+  assert.deepEqual(result.model.missingFields, [
+    { id: "customfield_10481", label: "Team" },
+  ]);
   assert.equal(result.model.subtaskType.id, "10101");
   assert.equal(result.model.parent.key, "LEL-42");
   assert.equal(
-    transport.calls.some((c) => c.method === "POST" && c.path === "/rest/api/2/issue"),
+    transport.calls.some(
+      (c) => c.method === "POST" && c.path === "/rest/api/2/issue"
+    ),
     false
   );
 });
@@ -155,7 +158,10 @@ test("subtask plan then confirmed write verifies parent linkage and fields", asy
   assert.equal(preview.state, "AwaitingConfirmation");
   assert.equal(preview.operation.parentKey, "LEL-42");
   assert.equal(preview.operation.issueTypeId, "10101");
-  const result = await createSubtask(transport, { ...input, confirm: preview.confirmation });
+  const result = await createSubtask(transport, {
+    ...input,
+    confirm: preview.confirmation,
+  });
   assert.equal(result.state, "Completed");
   assert.equal(result.issue.key, "LEL-99");
   assert.equal(result.readback.projectKey, "LEL");
@@ -181,11 +187,16 @@ test("subtask confirmation changes when live metadata changes", async () => {
     name: "Extra",
     required: false,
   };
-  const second = await createSubtask(transport, { ...input, confirm: preview.confirmation });
+  const second = await createSubtask(transport, {
+    ...input,
+    confirm: preview.confirmation,
+  });
   assert.equal(second.state, "AwaitingConfirmation");
   assert.notEqual(second.confirmation, preview.confirmation);
   assert.equal(
-    transport.calls.some((c) => c.method === "POST" && c.path === "/rest/api/2/issue"),
+    transport.calls.some(
+      (c) => c.method === "POST" && c.path === "/rest/api/2/issue"
+    ),
     false
   );
 });
@@ -201,7 +212,9 @@ test("subtask rejects fields absent from live metadata", async () => {
     /absent from the live create metadata/
   );
   assert.equal(
-    transport.calls.some((c) => c.method === "POST" && c.path === "/rest/api/2/issue"),
+    transport.calls.some(
+      (c) => c.method === "POST" && c.path === "/rest/api/2/issue"
+    ),
     false
   );
 });
@@ -218,7 +231,9 @@ test("subtask rejects reserved system fields even when live metadata declares th
       /managed by the subtask CLI/
     );
     assert.equal(
-      transport.calls.some((c) => c.method === "POST" && c.path === "/rest/api/2/issue"),
+      transport.calls.some(
+        (c) => c.method === "POST" && c.path === "/rest/api/2/issue"
+      ),
       false,
       `reserved field ${reserved} must not reach submission`
     );
@@ -239,7 +254,9 @@ test("subtask rejects a parent without an issue type id", async () => {
       /does not declare an issue type id/
     );
     assert.equal(
-      transport.calls.some((c) => c.method === "POST" && c.path === "/rest/api/2/issue"),
+      transport.calls.some(
+        (c) => c.method === "POST" && c.path === "/rest/api/2/issue"
+      ),
       false
     );
   }
@@ -332,100 +349,6 @@ test("subtask wrong-parent readback is UnknownOutcome", async () => {
   );
 });
 
-test("CLI create-subtask keeps file forms mutually exclusive and requires parent", () => {
-  for (const args of [
-    ["create-subtask", "--parent", "LEL-1", "--summary", "x", "--summary-file", "y"],
-    ["create-subtask", "--parent", "LEL-1", "--description", "x", "--description-file", "y"],
-  ]) {
-    const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
-    assert.notEqual(result.status, 0, args.join(" "));
-    assert.match(`${result.stdout}${result.stderr}`, /mutually exclusive/);
-  }
-});
-
-function runCreateSubtask(origin, args, env = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, "create-subtask", ...args], {
-      cwd: join(here, "..", ".."),
-      env: {
-        ...process.env,
-        JIRA_BASE_URL: origin,
-        JIRA_PROTOCOL_TEST_MODE: "1",
-        JIRA_SESSION_COOKIE: "loopback-session",
-        ...env,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", reject);
-    child.on("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
-  });
-}
-
-test("CLI create-subtask --summary-file/--description-file reach the operation with Russian text", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "jira-subtask-cli-ru-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const summaryInner = "Заголовок подзадачи «Проверка»";
-  const summaryOnDisk = `  ${summaryInner}  \n`;
-  const description = "Описание подзадачи:\n- строка 1\n{noformat}text{noformat}\nКонец.";
-  const summaryFile = join(dir, "summary.txt");
-  const descriptionFile = join(dir, "description.md");
-  await writeFile(summaryFile, summaryOnDisk, "utf8");
-  await writeFile(descriptionFile, description, "utf8");
-  const requests = [];
-  const server = createServer((request, response) => {
-    requests.push(`${request.method} ${request.url}`);
-    if (request.url.startsWith("/rest/api/2/issue/createmeta")) {
-      response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify(createmeta()));
-      return;
-    }
-    if (request.url.startsWith("/rest/api/2/issue/LEL-42")) {
-      response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify(parentState()));
-      return;
-    }
-    response.statusCode = 404;
-    response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify({ errorMessages: ["unexpected fixture path"] }));
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const result = await runCreateSubtask(origin, [
-    "--parent",
-    "LEL-42",
-    "--summary-file",
-    summaryFile,
-    "--description-file",
-    descriptionFile,
-    "--field",
-    "customfield_10481=SERVICE",
-  ]);
-  assert.equal(result.status, 3, result.stderr || result.stdout);
-  const receipt = JSON.parse(result.stdout);
-  assert.equal(receipt.state, "AwaitingConfirmation");
-  assert.equal(receipt.operation.parentKey, "LEL-42");
-  assert.equal(receipt.operation.fields.summary, summaryInner);
-  assert.equal(receipt.operation.fields.description, description);
-  assert.equal(
-    requests.filter((url) => url.includes("/rest/api/2/issue/createmeta")).length,
-    1
-  );
-  assert.equal(
-    requests.some((url) => url.startsWith("POST /rest/api/2/issue ")),
-    false
-  );
-});
-
 function createmetaMulti() {
   const base = createmeta();
   base.projects[0].issuetypes.push({
@@ -465,7 +388,9 @@ test("subtask with multiple live types stays fail-closed without --issue-type-id
     }
   );
   assert.equal(
-    transport.calls.some((c) => c.method === "POST" && c.path === "/rest/api/2/issue"),
+    transport.calls.some(
+      (c) => c.method === "POST" && c.path === "/rest/api/2/issue"
+    ),
     false
   );
 });
@@ -482,9 +407,15 @@ test("subtask --issue-type-id selects one live subtask type and binds confirmati
   assert.equal(preview.state, "AwaitingConfirmation");
   assert.equal(preview.operation.issueTypeId, "10340");
   assert.equal(preview.model.subtaskType.id, "10340");
-  const other = await createSubtask(transport, { ...input, issueTypeId: "10101" });
+  const other = await createSubtask(transport, {
+    ...input,
+    issueTypeId: "10101",
+  });
   assert.notEqual(other.confirmation, preview.confirmation);
-  const result = await createSubtask(transport, { ...input, confirm: preview.confirmation });
+  const result = await createSubtask(transport, {
+    ...input,
+    confirm: preview.confirmation,
+  });
   assert.equal(result.state, "Completed");
   assert.equal(result.readback.issueTypeId, "10340");
   assert.equal(transport.created.issuetype.id, "10340");
@@ -503,7 +434,9 @@ test("subtask rejects an --issue-type-id that is not a live subtask type", async
       /not a live LEL subtask issue type/
     );
     assert.equal(
-      transport.calls.some((c) => c.method === "POST" && c.path === "/rest/api/2/issue"),
+      transport.calls.some(
+        (c) => c.method === "POST" && c.path === "/rest/api/2/issue"
+      ),
       false
     );
   }
@@ -532,7 +465,9 @@ test("subtask rejects a malformed --issue-type-id before any write", async () =>
       /issue-type-id must be a positive integer/
     );
     assert.equal(
-      transport.calls.some((c) => c.method === "POST" && c.path === "/rest/api/2/issue"),
+      transport.calls.some(
+        (c) => c.method === "POST" && c.path === "/rest/api/2/issue"
+      ),
       false
     );
   }
@@ -553,7 +488,9 @@ test("subtask refuses a parent matching any live subtask type, not only the sele
     /cannot have a child subtask/
   );
   assert.equal(
-    transport.calls.some((c) => c.method === "POST" && c.path === "/rest/api/2/issue"),
+    transport.calls.some(
+      (c) => c.method === "POST" && c.path === "/rest/api/2/issue"
+    ),
     false
   );
 });

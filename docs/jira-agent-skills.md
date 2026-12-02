@@ -2,9 +2,8 @@
 
 `skills/t-jira/SKILL.md` (`t-jira`) is the sole repository Jira agent skill, installed alone on Lenovo around `scripts/t-jira.mjs` (`docs/t-jira.md`).
 
-The previous ten per-operation `cli-*-jira-*` skill entrypoints (`cli-create-lel-service-backlog-issue`, `cli-assign-jira-issue`, `cli-transition-jira-issue`, `cli-transition-jira-status`, `cli-extract-jira-content`, `cli-find-sibling-issues`, `cli-read-selected-fields`, `cli-flag-jira-issue`, `cli-create-jira-subtask`, `cli-create-jira-subtasks`) are retired in this repository. `scripts/jira-protocol.mjs`, `scripts/jira_protocol/`, and `docs/jira-protocol*.md` remain in place for internal modules, the signed-queue route (`docs/lenovo-hosted-scripts.md`), and backward compatibility with older checkouts.
-
-`t-jira` coexists with Personal Agent Toolkit Jira skills and does not replace or silently fall back to `dp jira`, Nessy, browser automation, or an Atlassian connector.
+Run the same `t-jira` CLI on Lenovo when a task starts on Dell. The
+[signed LAN bridge](lenovo-hosted-scripts.md) handles transport.
 
 ## Installation (sole `t-jira` on Lenovo)
 

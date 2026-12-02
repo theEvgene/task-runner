@@ -2,7 +2,7 @@
 
 ```powershell
 $env:NODE_USE_SYSTEM_CA = '1'
-node scripts/jira-protocol.mjs read-fields --issue LEL-4122 --fields summary,status,assignee
+node scripts/t-jira.mjs read-fields --issue LEL-4122 --fields summary,status,assignee
 ```
 
 The read-only `read-fields` command returns only explicitly selected
