@@ -143,7 +143,9 @@ def execute_local(
                         hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
                     )
                 if existing and command == "discussions" and (params.get("discussion_id") or params.get("note_id")) and isinstance(existing.get("result"), dict):
-                    return completed_result(existing), EXIT_OK
+                    summary = existing.get("result_summary") or {}
+                    code = summary.get("exit_code", EXIT_OK if existing["result"].get("ok") else 6)
+                    return completed_result(existing), code
         res, code = _run_read_command(command, params, client, chunk_dir, op_id)
         if explicit_op:
             def _save_read(cur: dict[str, Any] | None) -> dict[str, Any]:
