@@ -21,6 +21,8 @@ sys.path.insert(0, str(SCRIPTS_DIR / "lan_bridge"))
 
 import lan_bridge as bridge  # noqa: E402
 from t_gitlab.cli import main  # noqa: E402
+from t_gitlab.core_reconcile import reconcile_mutation_readback  # noqa: E402
+from t_gitlab.models import EXIT_UNKNOWN_MUTATION  # noqa: E402
 from t_gitlab.gitlab_client import GitLabClient  # noqa: E402
 from t_gitlab.spec import COMMAND_SPECS, MAX_COMMANDS_THRESHOLD  # noqa: E402
 
@@ -179,6 +181,19 @@ def _run_cli(argv: list[str], client: GitLabClient | None = None) -> tuple[int, 
 
 class Slice1DiscussionsReplyTests(unittest.TestCase):
     MR_URL = "https://gitlab.corp.internal/platform/task-runner/-/merge_requests/88"
+
+    def test_matching_reply_without_note_id_remains_unknown(self) -> None:
+        client = mock.Mock(spec=GitLabClient)
+        actor = {"username": "agent-bot"}
+        client.get.side_effect = [actor, {"notes": [{"author": actor, "body": "done"}]}]
+        result, code = reconcile_mutation_readback(client, {
+            "command": "reply", "op_id": "interrupted",
+            "params": {"url": self.MR_URL, "discussion_id": "discussion", "body": "done"},
+            "pre_write": {"actor": "agent-bot", "existing_note_ids": []},
+        })
+        self.assertEqual(code, EXIT_UNKNOWN_MUTATION)
+        self.assertFalse(result.get("verified"))
+        self.assertNotIn("note_url", result)
 
     def test_derived_help_and_workflows_offline(self) -> None:
         self.assertLessEqual(len(COMMAND_SPECS), MAX_COMMANDS_THRESHOLD)

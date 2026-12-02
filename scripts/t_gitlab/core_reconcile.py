@@ -74,7 +74,12 @@ def reconcile_mutation_readback(
                 details={"candidate_note_ids": [c.get("id") for c in candidates]},
             )
         if len(candidates) == 1:
-            winner = candidates[0]
+            note_id = candidates[0].get("id")
+            if type(note_id) is not int or note_id <= 0:
+                return _unknown_reconcile(
+                    op_id, cmd, canonical, "reply_reconcile_note_id_unconfirmed",
+                    "Matching reply has no valid GitLab note ID",
+                )
             return {
                 "schema": SCHEMA_VERSION,
                 "ok": True,
@@ -84,8 +89,8 @@ def reconcile_mutation_readback(
                 "command": "reply",
                 "mr_url": canonical,
                 "discussion_id": disc_id,
-                "note_id": winner.get("id"),
-                "note_url": f"{canonical}#note_{winner.get('id')}",
+                "note_id": note_id,
+                "note_url": f"{canonical}#note_{note_id}",
                 "author": actor,
                 "next_actions": build_next_actions(
                     [
