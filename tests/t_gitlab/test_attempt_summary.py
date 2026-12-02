@@ -115,3 +115,11 @@ class AttemptSummaryTests(unittest.TestCase):
         self.assertEqual(result["evidence"], "observed")
         self.assertEqual([(t["outcome"], [a["attempt"] for a in t["attempts"]]) for t in result["tests"]],
                          [("passed_on_retry", [0, 1]), ("passed", [0])])
+        literal = test + " (retry #1)"
+        for repeated in (False, True):
+            retries = f"  x 3 {literal} (5ms)\n  x 4 {literal} (retry #1) (5ms)\n" if repeated else ""
+            result = parse_attempt_summary(f"  x 1 {test} (5ms)\n  x 2 {literal} (5ms)\n{retries}"
+                                           f"  2 failed\n    {test} ─────\n    {literal} ─────")
+            self.assertEqual(result["evidence"], "observed")
+            attempts = [0, 1] if repeated else [0]
+            self.assertEqual([[a["attempt"] for a in t["attempts"]] for t in result["tests"]], [attempts, attempts])

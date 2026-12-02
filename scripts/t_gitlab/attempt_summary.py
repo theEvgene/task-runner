@@ -1,5 +1,6 @@
 ﻿"""Conservative Playwright list-reporter attempt evidence."""
 import re
+from collections import Counter
 from pathlib import Path
 
 from .chunks import operation_chunk_handle, write_chunks
@@ -25,17 +26,18 @@ def _complete_history(test: dict) -> bool:
             and all(retry < len(attempts) for retry in test["retries_seen"]))
 
 
-def _named_footer_tests(lines: list[str]) -> tuple[dict[str, str], dict[str, str], bool]:
+def _named_footer_tests(lines: list[str]) -> tuple[dict[str, str], dict[str, str], bool, Counter]:
     """Footer entries preserve literal titles without reporter retry decorations."""
     titles = {}
     outcomes = {}
-    result_rows = set()
+    result_rows = Counter()
     listing = False
     expected = {}
     for line in lines:
         result = RESULT.match(line)
         if result:
-            result_rows.add(RESULT_DURATION.sub('', line[result.end():]).strip())
+            entry = RESULT_DURATION.sub('', line[result.end():]).strip()
+            result_rows[entry] += 1
         total = TOTAL.match(line)
         if total:
             category = total.group(2)
@@ -48,7 +50,7 @@ def _named_footer_tests(lines: list[str]) -> tuple[dict[str, str], dict[str, str
         else:
             listing = False
     named_count = sum(expected.get(category, 0) for category in ("failed", "flaky", "interrupted"))
-    return titles, outcomes, bool(expected) and len(outcomes) == named_count
+    return titles, outcomes, bool(expected) and len(outcomes) == named_count, result_rows
 
 
 def parse_attempt_summary(trace: str) -> dict:
@@ -58,7 +60,7 @@ def parse_attempt_summary(trace: str) -> dict:
     current = None
     group = None
     lines = trace.splitlines()
-    footer_rows, footer_tests, names_complete = _named_footer_tests(lines)
+    footer_rows, footer_tests, names_complete, remaining = _named_footer_tests(lines)
     for line in lines:
         match = TOTAL.match(line)
         if match:
@@ -78,6 +80,7 @@ def parse_attempt_summary(trace: str) -> dict:
             content = re.sub(r'\s+[─-]{2,}\s*$', '', content)
         if is_result:
             content = RESULT_DURATION.sub('', content)
+            remaining[content] -= 1
         identity = None
         if row or (group in ("failed", "flaky", "interrupted") and content in footer_tests):
             identity = IDENTITY.fullmatch(content) or UNNAMED.fullmatch(content)
@@ -97,7 +100,10 @@ def parse_attempt_summary(trace: str) -> dict:
                 number = int(retry.group(1))
                 occupied = any(a["attempt"] == number or a["status"] == "passed" for a in history)
                 previous_failed = any(a["attempt"] == number - 1 and a["status"] == "failed" for a in history)
-                if (occupied or outcome is None or (content in footer_tests and not previous_failed)
+                exact_attempts = tests.get((project, title), {}).get("attempts", [])
+                needs_initial = content in footer_tests and not any(a["attempt"] == 0 for a in exact_attempts)
+                if (occupied or outcome is None or (needs_initial and not remaining[content])
+                        or (not previous_failed and (needs_initial or remaining[plain_row]))
                         or (is_result.group(1) in ('ok', '✓', '✔') and outcome != 'flaky')):
                     retry = None
             elif retry and content in footer_tests:
