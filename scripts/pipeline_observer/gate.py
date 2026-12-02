@@ -204,11 +204,11 @@ def _check_job_state(state: str) -> str:
         return "skipped"
     if s in MANUAL:
         return "policy_blocked"
-    return "pending"
+    return "unavailable"
 
 
 def observe(mr_url: str, profile: dict[str, Any] | None,
-            get: Callable[[str, str], Any]) -> dict[str, Any]:
+            get: Callable[[str, str], Any], expected_sha: str | None = None) -> dict[str, Any]:
     """Observe the current head SHA pipeline once; never waits, never mutates."""
     ident = parse_mr_url(mr_url)
     host = ident["host"]
@@ -220,6 +220,9 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
         if not isinstance(mr, dict) or not mr.get("sha"):
             raise GitlabUnavailable("merge request head unavailable")
         sha = str(mr["sha"]).lower()
+        if expected_sha and sha != expected_sha.lower():
+            return _receipt(canonical, sha, None, None, "mismatch", "sha_mismatch",
+                            "the MR head does not equal the expected SHA", required, [], None, None, project=proj)
         pipelines = _wrap(
             get, host, f"/projects/{proj}/merge_requests/{ident['iid']}/pipelines")
         if not isinstance(pipelines, list):

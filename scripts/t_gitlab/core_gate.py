@@ -70,12 +70,12 @@ def pipeline_verify(
             "endpoint": "GET /projects/:id/merge_requests/:iid + pipelines/jobs/bridges",
         }, EXIT_OK
     try:
-        status = observe(canonical, profile, client.get)
+        status = observe(canonical, profile, client.get, expected_sha=want)
     except GateInputError as exc:
         raise TGitlabError("invalid_profile", str(exc)[:300], exit_code=EXIT_INVALID) from exc
     except Exception as exc:
         raise TGitlabError("gitlab_unavailable", str(exc)[:300], exit_code=EXIT_BLOCKED) from exc
-    observed = status.get("sha")
+    observed = status.get("new_sha") if status.get("outcome") == "changed_head" else status.get("sha")
     base: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "ok": False,
