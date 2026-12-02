@@ -17,6 +17,22 @@ from affected_tests import _all_suites, build_dependency_graph, select_affected 
 
 
 class AffectedTestsSelectorTests(unittest.TestCase):
+    def test_jira_source_and_mirror_transport_consumers(self):
+        def files(path):
+            plan = select_affected(REPO_ROOT, [path])
+            return {f for s in plan["selected_suites"] for f in s["test_files"]}
+
+        jira = files("scripts/t-jira.mjs")
+        self.assertIn("tests/jira_protocol_skills/system-ca.test.mjs", jira)
+        self.assertEqual({Path(f).name for f in jira if f.startswith("tests/two_host_rollout/")},
+                         {"apply-host.test.mjs", "apply-host-skills.test.mjs"})
+        real = "tests/mirror_mr/test_production_transport_import.py"
+        fixture = "tests/mirror_mr/test_mirror_mr_real_cli.py"
+        transport = files("scripts/t_gitlab/models.py")
+        self.assertIn(real, transport)
+        self.assertNotIn(fixture, transport)
+        self.assertTrue({real, fixture} <= files("scripts/mirror_mr/lenovo_mr_export.py"))
+
     def test_docstring_mentions_are_not_dependencies(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
