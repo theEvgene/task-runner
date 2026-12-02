@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import EVAL_SCHEMA_VERSION
+from .eval_reply import check_reply_recovery
 from .gitlab_client import GitLabClient
 from .models import EXIT_INVALID, TGitlabError
 from .spec import COMMAND_SPECS, MAX_COMMANDS_THRESHOLD
@@ -99,6 +100,7 @@ class EvalGitLabHarness:
         self.next_id = 600
         self.post_count = 0
         self.drop_next_reply_error = False
+        self.delayed_reply_id = None
 
     def __call__(self, argv: list[str], *, input=None, **kwargs) -> subprocess.CompletedProcess:
         method = argv[argv.index("--method") + 1]
@@ -150,6 +152,10 @@ class EvalGitLabHarness:
         if "/discussions?" in path and method == "GET":
             return _ok(self.discussions if "&page=1" in path else [])
         if path.endswith("/discussions/d-open-1") and method == "GET":
+            notes = self.discussions[0]["notes"]
+            if self.delayed_reply_id is not None and notes[-1]["id"] == self.delayed_reply_id:
+                self.delayed_reply_id = None
+                return _ok({**self.discussions[0], "notes": notes[:-1]})
             return _ok(self.discussions[0])
         if path.endswith("/discussions/d-open-1") and method == "PUT":
             for n in self.discussions[0]["notes"]:
@@ -357,14 +363,7 @@ def run_evals(
             c_plan, plan_out = call(["apply-commit", "--url", EVAL_MR_URL, "--commit", "HEAD", "--plan"])
         record("apply_commit_plan", c_plan == 0 and plan_out.get("planned") is True, expected_calls=1)
 
-        # 8. Interruption reconciliation by op-id without duplicate POST
-        harness.discussions[0]["notes"][0]["resolved"] = False
-        harness.drop_next_reply_error = True
-        c_drop, _ = call(["reply", "--url", EVAL_MR_URL, "--discussion-id", "d-open-1", "--body", "Unique reconciled message.", "--op-id", "op-eval-rec"])
-        posts_before = harness.post_count
-        c_rec, rec_out = call(["resume", "--op-id", "op-eval-rec"])
-        posts_after = harness.post_count
-        record("op_id_reconcile_no_duplicate", c_drop == 5 and c_rec == 5 and rec_out.get("error", {}).get("code") == "reply_ownership_unconfirmed" and rec_out.get("applied") is None and not rec_out.get("verified") and not rec_out.get("note_url") and posts_after == posts_before, expected_calls=2, error_recovery=True)
+        check_reply_recovery(harness, EVAL_MR_URL, call, record)
 
         # 9. Rebase MR onto target tip + async resume without duplicate PUT (AC11)
         harness.mr["state"] = "opened"

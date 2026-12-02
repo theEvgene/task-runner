@@ -94,6 +94,24 @@ class ReplyNoteIdTests(unittest.TestCase):
             self.assertNotIn("note_url", result)
             self.assertEqual(store.get_operation(op)["status"], "unknown")
 
+    def test_pending_unknown_reply_keeps_original_resume_action(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(tmp)
+            op = "pending-reply"
+            record = store.upsert_operation(op, {
+                "command": "reply", "mode": "bridge", "status": "submitting", "params": {"url": self.MR_URL},
+            })
+            receipt = {"command": "reply", "op_id": op, "ok": False, "applied": None, "exit_code": EXIT_UNKNOWN_MUTATION}
+            envelope = {"status": "completed", "exit_code": 0, "stdout": json.dumps(receipt)}
+            with mock.patch("t_gitlab.bridge_runner.bridge.fetch_result", return_value=envelope):
+                result, code = fetch_pending_reconcile_job(
+                    rec_job_id="b" * 32, op_record=record, cfg={"queue_dir": tmp, "wait": 1, "poll": 1}, store=store, key=b"test",
+                )
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION)
+            self.assertEqual(result["status"], "unknown")
+            self.assertIsNone(result["applied"])
+            self.assertEqual(result["next_actions"][0]["args"], {"op_id": op})
+
     def test_completed_legacy_reply_replays_without_gitlab_calls(self) -> None:
         fake = FakeGitLabAPI()
         client = GitLabClient(runner=fake)
