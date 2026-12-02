@@ -100,3 +100,13 @@ class AttemptSummaryTests(unittest.TestCase):
                 self.assertEqual([(t["project"], t["title"]) for t in result["tests"]], expected)
                 self.assertTrue(all(not t["retries_seen"] for t in result["tests"]))
         self.assertEqual(parse_attempt_summary(cases[-1][0])["tests"][0]["outcome"], "skipped")
+
+    def test_literal_retry_title_next_to_failed_test_at_same_location(self):
+        test = "[desktop] › collision.spec.js:2:58 › checkout"
+        result = parse_attempt_summary(f"  x 1 {test} (5ms)\n  ok 2 {test} (retry #1) (5ms)\n"
+                                       f"  1 failed\n    {test} ─────\n  1 passed (1s)")
+        self.assertEqual(result["evidence"], "observed")
+        self.assertEqual([(t["title"], t["outcome"], t["attempts"]) for t in result["tests"]], [
+            ("collision.spec.js:2:58 › checkout", "all_failed", [{"attempt": 0, "status": "failed"}]),
+            ("collision.spec.js:2:58 › checkout (retry #1)", "passed", [{"attempt": 0, "status": "passed"}]),
+        ])

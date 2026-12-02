@@ -25,9 +25,10 @@ def _complete_history(test: dict) -> bool:
             and all(retry < len(attempts) for retry in test["retries_seen"]))
 
 
-def _named_footer_tests(lines: list[str]) -> tuple[dict[str, str], bool]:
+def _named_footer_tests(lines: list[str]) -> tuple[dict[str, str], dict[str, str], bool]:
     """Footer entries preserve literal titles without reporter retry decorations."""
     titles = {}
+    outcomes = {}
     result_rows = set()
     listing = False
     expected = {}
@@ -43,10 +44,11 @@ def _named_footer_tests(lines: list[str]) -> tuple[dict[str, str], bool]:
         elif listing and line.startswith("    ") and (IDENTITY.fullmatch(line.strip()) or UNNAMED.fullmatch(line.strip())):
             entry = line.strip()
             titles[entry] = entry if entry in result_rows else re.sub(r'\s+─+$', '', entry)
+            outcomes[titles[entry]] = category
         else:
             listing = False
     named_count = sum(expected.get(category, 0) for category in ("failed", "flaky", "interrupted"))
-    return titles, bool(expected) and len(set(titles.values())) == named_count
+    return titles, outcomes, bool(expected) and len(outcomes) == named_count
 
 
 def parse_attempt_summary(trace: str) -> dict:
@@ -56,8 +58,7 @@ def parse_attempt_summary(trace: str) -> dict:
     current = None
     group = None
     lines = trace.splitlines()
-    footer_rows, names_complete = _named_footer_tests(lines)
-    footer_tests = set(footer_rows.values())
+    footer_rows, footer_tests, names_complete = _named_footer_tests(lines)
     for line in lines:
         match = TOTAL.match(line)
         if match:
@@ -89,7 +90,10 @@ def parse_attempt_summary(trace: str) -> dict:
             if retry and names_complete:
                 plain_title = title[:retry.start()]
                 plain_row = content.removesuffix(title) + plain_title
-                if plain_row not in footer_tests and not any(a['status'] == 'failed' for a in tests.get((project, plain_title), {}).get('attempts', [])):
+                # A successful retry is listed as flaky, even when a separate
+                # passing test has a literal retry suffix at the same location.
+                outcome = footer_tests.get(plain_row)
+                if outcome is None or (is_result.group(1) in ('ok', '✓', '✔') and outcome != 'flaky'):
                     retry = None
             title = (title[:retry.start()] if retry else title).strip()
             if '›' not in title and 'â€º' not in title:
