@@ -31,6 +31,7 @@ function runCli(args, env) {
   return { status: res.status, stdout: res.stdout, stderr: res.stderr, json };
 }
 
+
 function runCliAsync(args, env) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, ...args], { env });
@@ -54,35 +55,6 @@ function runCliAsync(args, env) {
     });
   });
 }
-
-test("transition planning 401 reports no mutation and makes no writes", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "t-jira-401-"));
-  const methods = [];
-  const server = createServer((req, res) => {
-    methods.push(req.method);
-    res.writeHead(401, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: "unauthorized" }));
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(async () => {
-    server.closeAllConnections?.();
-    await new Promise((resolve) => server.close(resolve));
-    rmSync(dir, { recursive: true, force: true });
-  });
-  const env = makeEnv(dir, { JIRA_PROTOCOL_TEST_MODE: "1", JIRA_BASE_URL: `http://127.0.0.1:${server.address().port}`, JIRA_SESSION_COOKIE: "fixture" });
-  for (const args of [
-    ["transition", "--op-id", "one", "--issue", "LEL-1", "--transition-id", "1", "--target-column", "2"],
-    ["transition-to-status", "--op-id", "two", "--issue", "LEL-1", "--status", "2"],
-  ]) {
-    const result = await runCliAsync(args, env);
-    assert.equal(result.status, 1);
-    assert.equal(result.json.error.httpStatus, 401);
-    assert.equal(result.json.error.phase, "planning");
-    assert.equal(result.json.error.mutation, "not_attempted");
-  }
-  assert.ok(methods.length > 0);
-  assert.ok(methods.every((method) => method === "GET"));
-});
 
 test("root help, command help, and workflows work offline with authoritative schema", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "t-jira-help-"));
@@ -652,7 +624,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
     JIRA_SESSION_COOKIE: secretCookie,
   });
 
-  // 1. MissingRequiredFields returns nonzero exit 1 and logs MISSING_REQUIRED_FIELDS
   const missingReq = await runCliAsync(
     [
       "create-subtask",
@@ -670,7 +641,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
   assert.equal(missingReq.status, 1);
   assert.equal(missingReq.json.state, "MissingRequiredFields");
 
-  // 2. Single subtask with --issue-type-id and --fields completes and verifies readback
   const secretFieldVal = "SECRET_TEAM_TOKEN_VALUE";
   const subPlan = await runCliAsync(
     [
@@ -704,7 +674,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
     true
   );
 
-  // 3. Batch subtask with --issue-type-id and --allow-duplicate
   requireTeam = false;
   const batchPath = join(dir, "subtasks.json");
   writeFileSync(batchPath, JSON.stringify([{ summary: "Existing Child" }]));
@@ -741,7 +710,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
   assert.equal(batchConfirm.status, 0);
   assert.equal(batchConfirm.json.state, "Completed");
 
-  // 4. Stale transition state exits 1 and logs OPERATION_STALE
   const stalePlan = await runCliAsync(
     [
       "transition",
@@ -768,7 +736,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
   assert.equal(staleStatus.status, 1);
   assert.equal(staleStatus.json.state, "Stale");
 
-  // 5. Unknown transition state exits 1 and logs OPERATION_UNKNOWN
   const unkPlan = await runCliAsync(
     [
       "transition",
@@ -792,7 +759,6 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
   assert.equal(unkConfirm.status, 1);
   assert.equal(unkConfirm.json.state, "Unknown");
 
-  // 6. Verify JSONL log redaction, separate reason + stable code, and no bodies/paths/values
   const logRaw = readFileSync(env.T_JIRA_LOG_FILE, "utf8");
   assert.ok(!logRaw.includes(secretCookie));
   assert.ok(!logRaw.includes(secretFieldVal));

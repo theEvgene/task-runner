@@ -104,6 +104,7 @@ class StatusCase(unittest.TestCase):
 
 
 class FinishedTests(StatusCase):
+
     def test_failure_action_reconciles_original_operation(self):
         job_id = self.submit()
         self.publish_result(job_id, exit_code=1, stdout='{"state":"Unknown"}')

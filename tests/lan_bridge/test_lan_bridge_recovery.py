@@ -144,10 +144,27 @@ class ConfirmedVsUnknownTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.queue = str(self.root / "queue")
-        self.key, _ = make_key(self.root)
+        self.key, self.key_file = make_key(self.root)
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_signed_repeatable_echo_actions(self):
+        for mark, remedy in (("timed_out", "worker time limit"),
+                             ("output_truncated", "--max-output")):
+            with self.subTest(mark=mark):
+                job_id = bridge.submit_job(self.queue, self.key, "echo control", "C:\\s")
+                payload = bridge.build_result_payload(job_id, "completed", exit_code=0,
+                                                      stdout="echo", **{mark: True})
+                bridge.publish(os.path.join(self.queue, "results"), job_id,
+                               bridge.seal(payload, self.key))
+                proc = subprocess.run([sys.executable, str(SCRIPT.parent / "get.py"),
+                                       "--queue", self.queue, "--key-file", str(self.key_file),
+                                       "--id", job_id, "--status"], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                action = json.loads(proc.stdout)["nextAction"]
+                for expected in (job_id, "original op-id", "proven repeatable", remedy):
+                    self.assertIn(expected, action)
 
     def test_absence_is_unknown_not_running(self):
         job_id = bridge.submit_job(self.queue, self.key, "cmd", "C:\\s")
