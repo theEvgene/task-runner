@@ -142,7 +142,15 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         disc = (args.discussion_id or "").strip()
         if disc and not re.fullmatch(r"[A-Za-z0-9_-]+", disc):
             raise TGitlabError("invalid_discussion_id", "Invalid --discussion-id", exit_code=EXIT_INVALID)
-        return {"url": url, "discussion_id": disc or None, "note_id": note_id or (match.group(1) if match else None), "unresolved": bool(args.unresolved), "include_system": bool(args.include_system)}
+        note_id = note_id or (match.group(1) if match else None)
+        if disc and note_id:
+            raise TGitlabError("selector_conflict", "Choose one discussion selector", exit_code=EXIT_INVALID)
+        result = {"url": url, "unresolved": bool(args.unresolved), "include_system": bool(args.include_system)}
+        if disc:
+            result["discussion_id"] = disc
+        if note_id:
+            result["note_id"] = note_id
+        return result
 
     if command == "reply":
         url = parse_mr_url(args.url or "")["url"]
@@ -331,6 +339,7 @@ def build_validate_result(
         ("source_branch", "--source-branch"),
         ("target_branch", "--target-branch"),
         ("discussion_id", "--discussion-id"),
+        ("note_id", "--note-id"),
         ("handle", "--handle"),
         ("op_id", "--op-id"),
         ("path", "--path"),

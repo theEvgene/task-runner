@@ -139,6 +139,8 @@ def execute_local(
                         exit_code=EXIT_INVALID,
                         hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
                     )
+                if existing and command == "discussions" and (params.get("discussion_id") or params.get("note_id")) and isinstance(existing.get("result"), dict):
+                    return completed_result(existing), EXIT_OK
         res, code = _run_read_command(command, params, client, chunk_dir, op_id)
         if explicit_op:
             def _save_read(cur: dict[str, Any] | None) -> dict[str, Any]:
@@ -157,6 +159,7 @@ def execute_local(
                     "request_digest": digest,
                     "status": "completed" if code == EXIT_OK else "blocked",
                     "target": params.get("url") or params.get("project") or "",
+                    **({"result": res} if code == EXIT_OK and command == "discussions" and (params.get("discussion_id") or params.get("note_id")) else {}),
                 }
             store.transition(op_id, _save_read)
         return res, code
