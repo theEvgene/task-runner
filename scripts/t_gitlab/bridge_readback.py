@@ -2,12 +2,29 @@
 
 from typing import Any
 
-from .models import EXIT_OK, TGitlabError, build_next_actions
+from .models import EXIT_OK, EXIT_UNKNOWN_MUTATION, TGitlabError, build_next_actions, parse_mr_url
 from .state import completed_result
 
 
 def normalize_fetched_reply(record: dict[str, Any], receipt: dict[str, Any], code: int) -> tuple[dict[str, Any], int]:
-    if code != EXIT_OK or record.get("command") != "reply":
+    if record.get("command") != "reply":
+        return receipt, code
+    if code != EXIT_OK:
+        params = record.get("params") or {}
+        try:
+            mismatch = any(key in receipt and receipt[key] != expected for key, expected in (
+                ("op_id", record.get("op_id")), ("command", "reply"),
+                ("discussion_id", params.get("discussion_id")),
+            ))
+            if "mr_url" in receipt:
+                mismatch |= parse_mr_url(receipt["mr_url"])["url"] != parse_mr_url(params.get("url"))["url"]
+            if "note_url" in receipt or "note_id" in receipt:
+                mismatch = True
+        except (TGitlabError, TypeError):
+            mismatch = True
+        if mismatch:
+            exc = TGitlabError("reply_identity_unconfirmed", "Reply receipt identity is unconfirmed", exit_code=EXIT_UNKNOWN_MUTATION)
+            return {**exc.to_dict(), "command": "reply", "op_id": record.get("op_id")}, exc.exit_code
         return receipt, code
     try:
         return completed_result({**record, "result": receipt}), code
