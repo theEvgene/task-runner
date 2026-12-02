@@ -269,7 +269,7 @@ def _mutate(
     if command == "reply":
         return reply_discussion(
             client, mr_url=params["url"], discussion_id=params["discussion_id"],
-            body=params["body"], allow_resolved=params["allow_resolved"], plan_only=plan_only,
+            body=params["body"], allow_resolved=params["allow_resolved"], plan_only=plan_only, on_before=on_before,
         )
     if command == "resolve":
         return resolve_discussion(

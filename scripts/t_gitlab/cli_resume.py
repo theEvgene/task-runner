@@ -76,6 +76,12 @@ def execute_resume(
             (local_rec and not operation_matches_request(local_rec, command, params)) or
             (remote_snap.get("request_digest") and not operation_matches_request(remote_snap, command, params))):
             raise TGitlabError("reply_identity_unconfirmed", "Staged snapshot identifies a different operation or request", exit_code=EXIT_INVALID)
+        if local_rec.get("status") == "completed":
+            try:
+                return {**completed_result(local_rec), "resumed": True}, EXIT_OK, local_rec.get("job_id")
+            except TGitlabError as exc:
+                if exc.code != "reply_identity_unconfirmed":
+                    raise
         merged_pre = {**remote_pre, **local_pre}
         merged = {**remote_snap, "op_id": op_id, "pre_write": merged_pre}
         result_payload, exit_code = reconcile_mutation_readback(active_client, merged)

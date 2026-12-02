@@ -71,6 +71,8 @@ def reconcile_mutation_readback(
         if any(not valid_note_id(n.get("id")) for n in candidates):
             return _unknown_reconcile(op_id, cmd, canonical, "reply_reconcile_note_id_unconfirmed", "Matching reply has no valid GitLab note ID")
         candidates = [n for n in candidates if n["id"] not in existing_ids]
+        if "acknowledged_note_id" in pre_write:
+            candidates = [n for n in candidates if n["id"] == pre_write["acknowledged_note_id"]]
         if len(candidates) > 1:
             return _unknown_reconcile(
                 op_id,

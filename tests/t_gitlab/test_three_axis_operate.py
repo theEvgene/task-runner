@@ -86,7 +86,11 @@ class ThreeAxisOperateTests(unittest.TestCase):
         self.assertIn("ambiguous", r_amb["error"]["code"])
 
         # direct reply rejects omitted readback author
-        rc.disc_notes.append({"id": 15, "body": "direct", "author": {}})
+        original_post = rc.post
+        def post_direct(*args: Any, **kwargs: Any) -> Any:
+            rc.disc_notes.append({"id": 15, "body": "direct", "author": {}})
+            return original_post(*args, **kwargs)
+        rc.post = post_direct
         with self.assertRaises(TGitlabError) as ctx_auth:
             reply_discussion(rc, mr_url=MR_URL, discussion_id="d-1", body="direct")
         self.assertEqual(ctx_auth.exception.code, "readback_actor_mismatch")

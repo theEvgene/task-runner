@@ -20,7 +20,7 @@ def prewrite_snapshot_reply(client: GitLabClient, *, mr_url: str, discussion_id:
     if not actor or not isinstance(disc, dict) or disc.get("id") != discussion_id:
         return {"baseline_complete": False}
     raw_notes = disc.get("notes")
-    if not isinstance(raw_notes, list) or not all(isinstance(n, dict) and valid_note_id(n.get("id")) for n in raw_notes):
+    if not isinstance(raw_notes, list) or not raw_notes or not all(isinstance(n, dict) and valid_note_id(n.get("id")) for n in raw_notes):
         return {"baseline_complete": False}
     notes = [n["id"] for n in raw_notes]
     return {"baseline_complete": True, "actor": actor, "existing_note_ids": notes}

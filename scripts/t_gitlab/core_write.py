@@ -42,6 +42,7 @@ def reply_discussion(
     body: str,
     allow_resolved: bool = False,
     plan_only: bool = False,
+    on_before: Any | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Reply to any author's open discussion thread and verify presence via readback."""
     ident = parse_mr_url(mr_url)
@@ -80,10 +81,15 @@ def reply_discussion(
     if _is_resolved_thread(disc) and not allow_resolved:
         raise TGitlabError("discussion_resolved", f"Discussion {clean_disc} is already resolved", exit_code=EXIT_BLOCKED, hint="Reopen first or pass --allow-resolved", next_actions=[{"kind": "resolve", "command": f"t-gitlab resolve --url {canonical} --discussion-id {clean_disc} --unresolve", "reason": "Reopen discussion", "args": {"url": canonical, "discussion_id": clean_disc, "resolved": False}}])
 
+    existing_ids = {n.get("id") for n in (disc.get("notes") or []) if isinstance(n, dict) and valid_note_id(n.get("id"))}
     created = client.post(host, notes_path, {"body": clean_body})
     created_id = created.get("id") if isinstance(created, dict) else None
     if not valid_note_id(created_id):
         raise TGitlabError("reply_unconfirmed", "GitLab POST reply returned no valid note ID", exit_code=EXIT_UNKNOWN_MUTATION)
+    if created_id in existing_ids:
+        raise TGitlabError("reply_unconfirmed", "GitLab POST returned an existing note ID", exit_code=EXIT_UNKNOWN_MUTATION)
+    if on_before is not None:
+        on_before({"acknowledged_note_id": created_id})
 
     verified_disc = client.get(host, disc_path)
     if not isinstance(verified_disc, dict) or verified_disc.get("id") != clean_disc:
