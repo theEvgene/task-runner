@@ -208,7 +208,8 @@ def _check_job_state(state: str) -> str:
 
 
 def observe(mr_url: str, profile: dict[str, Any] | None,
-            get: Callable[[str, str], Any], expected_sha: str | None = None) -> dict[str, Any]:
+            get: Callable[[str, str], Any], expected_sha: str | None = None,
+            review_read: Callable[[dict[str, Any]], Any] | None = None) -> dict[str, Any]:
     """Observe the current head SHA pipeline once; never waits, never mutates."""
     ident = parse_mr_url(mr_url)
     host = ident["host"]
@@ -351,6 +352,7 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
             outcome = "missing_required_check"
         pipeline_url = (detail.get("web_url")
                         if isinstance(detail, dict) else None)
+        review = review_read(mr) if review_read else None
         check = _wrap(
             get, host, f"/projects/{proj}/merge_requests/{ident['iid']}")
         if (not isinstance(check, dict)
@@ -380,9 +382,12 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
         else:
             reason = f"required_check_{outcome}"
             error = f"a required check is {outcome}"
-        return _receipt(canonical, sha, pid, pipeline_url, outcome, reason,
-                        error, required, required_checks, failed_job,
-                        missing or [], project=proj)
+        receipt = _receipt(canonical, sha, pid, pipeline_url, outcome, reason,
+                           error, required, required_checks, failed_job,
+                           missing or [], project=proj)
+        if review_read:
+            receipt["review"] = review(mr, check, sha)
+        return receipt
     except GitlabUnavailable as error:
         return {"schema": "pipeline-observer-gate/1", "read_only": True,
                 "mr_url": canonical, "sha": None, "pipeline_id": None,
