@@ -174,6 +174,37 @@ def _pipeline_id(entry: dict[str, Any]) -> int | None:
         return None
 
 
+def _collection(get: Callable[[str, str], Any], host: str, path: str,
+                first_limit: int) -> list:
+    first = _wrap(get, host, path)
+    if not isinstance(first, list):
+        raise GitlabUnavailable("collection unavailable")
+    if len(first) < first_limit:
+        return first
+    base = path.split("?")[0]
+    items = []
+    seen = set()
+    for page in range(1, 101):
+        rows = _wrap(get, host, f"{base}?per_page=100&page={page}")
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise GitlabUnavailable("invalid collection page")
+        signature = json.dumps(rows, sort_keys=True)
+        if rows and signature in seen:
+            raise GitlabUnavailable("repeated collection page")
+        seen.add(signature)
+        items.extend(rows)
+        if len(rows) < 100:
+            return items
+    raise GitlabUnavailable("collection page limit reached")
+
+
+def _head(mr: Any) -> str:
+    sha = mr.get("sha") if isinstance(mr, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+        raise GitlabUnavailable("merge request head unavailable")
+    return sha.lower()
+
+
 def _newest_by_name(jobs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     newest: dict[str, dict[str, Any]] = {}
     for job in jobs:
@@ -218,14 +249,12 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
     required = normalize_profile(profile)
     try:
         mr = _wrap(get, host, f"/projects/{proj}/merge_requests/{ident['iid']}")
-        if not isinstance(mr, dict) or not mr.get("sha"):
-            raise GitlabUnavailable("merge request head unavailable")
-        sha = str(mr["sha"]).lower()
+        sha = _head(mr)
         if expected_sha and sha != expected_sha.lower():
             return _receipt(canonical, sha, None, None, "mismatch", "sha_mismatch",
                             "the MR head does not equal the expected SHA", required, [], None, None, project=proj)
-        pipelines = _wrap(
-            get, host, f"/projects/{proj}/merge_requests/{ident['iid']}/pipelines")
+        pipelines = _collection(
+            get, host, f"/projects/{proj}/merge_requests/{ident['iid']}/pipelines", 20)
         if not isinstance(pipelines, list):
             raise GitlabUnavailable("pipeline list unavailable")
         same = [p for p in pipelines
@@ -235,7 +264,7 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
             review = review_read(mr) if review_read else None
             if review_read:
                 check = _wrap(get, host, f"/projects/{proj}/merge_requests/{ident['iid']}")
-                if not isinstance(check, dict) or str(check.get("sha", "")).lower() != sha:
+                if _head(check) != sha:
                     return _receipt(canonical, sha, None, None, "changed_head", "head_sha_changed",
                                     "the MR head moved during the observation; prior evidence is invalidated",
                                     required, [], None, None,
@@ -254,10 +283,10 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
         root = max(usable, key=lambda p: int(p["id"]))
         pid = root.get("id")
         detail = _wrap(get, host, f"/projects/{proj}/pipelines/{pid}")
-        jobs_raw = _wrap(
-            get, host, f"/projects/{proj}/pipelines/{pid}/jobs?per_page=100")
-        bridges_raw = _wrap(
-            get, host, f"/projects/{proj}/pipelines/{pid}/bridges?per_page=100")
+        jobs_raw = _collection(
+            get, host, f"/projects/{proj}/pipelines/{pid}/jobs?per_page=100", 100)
+        bridges_raw = _collection(
+            get, host, f"/projects/{proj}/pipelines/{pid}/bridges?per_page=100", 100)
         if not isinstance(jobs_raw, list) or not isinstance(bridges_raw, list):
             raise GitlabUnavailable("job or bridge list unavailable")
         newest = _newest_by_name([j for j in jobs_raw
@@ -322,9 +351,9 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
                                         "note": "child pipeline "
                                                 "does not prove this SHA"})
                 continue
-            cjobs_raw = _wrap(
+            cjobs_raw = _collection(
                 get, host,
-                f"/projects/{cproj}/pipelines/{child_id}/jobs?per_page=100")
+                f"/projects/{cproj}/pipelines/{child_id}/jobs?per_page=100", 100)
             if not isinstance(cjobs_raw, list):
                 raise GitlabUnavailable("child job list unavailable")
             cnewest = _newest_by_name([j for j in cjobs_raw
@@ -375,8 +404,7 @@ def observe(mr_url: str, profile: dict[str, Any] | None,
         review = review_read(mr) if review_read else None
         check = _wrap(
             get, host, f"/projects/{proj}/merge_requests/{ident['iid']}")
-        if (not isinstance(check, dict)
-                or str(check.get("sha", "")).lower() != sha):
+        if _head(check) != sha:
             new_sha = str(check.get("sha", "")) if isinstance(
                 check, dict) else ""
             return _receipt(canonical, sha, pid, pipeline_url,
