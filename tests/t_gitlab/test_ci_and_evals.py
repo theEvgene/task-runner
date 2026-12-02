@@ -302,6 +302,11 @@ class CIAndEvalTests(unittest.TestCase):
             self.assertEqual(foreign["error"]["code"], "job_id_mismatch")
             self.assertNotIn("chunks", foreign)
             api.jobs[2]["id"] = 102
+            api.mr_sha = api.jobs[2]["commit"]["id"] = "unknown"
+            code, invalid = _cli(["job-log", "--url", MR_URL, "--job-id", "102", "--attempt-summary", *common], client)
+            self.assertEqual(code, 1)
+            self.assertNotIn("chunks", invalid)
+            api.mr_sha = api.jobs[2]["commit"]["id"] = SHA_A
 
             # job-log strips ANSI and redacts secrets + supports chunked read
             c2, o2 = _cli(["job-log", "--url", MR_URL, "--job-id", "102",

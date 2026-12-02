@@ -16,6 +16,7 @@ from .models import (
     EXIT_INCOMPLETE,
     EXIT_INVALID,
     EXIT_OK,
+    SHA_RE,
     TGitlabError,
     build_next_actions,
     parse_mr_url,
@@ -342,9 +343,10 @@ def read_job_log(
         ident = parse_mr_url(mr_url)
         resolved_host, proj_enc, canonical_mr = ident["host"], ident["project_encoded"], ident["url"]
         mr = client.get(resolved_host, f"/projects/{proj_enc}/merge_requests/{ident['iid']}")
-        mr_sha = str((mr or {}).get("sha") or "").lower() if isinstance(mr, dict) else ""
-        if not mr_sha:
+        mr_sha = mr.get("sha") if isinstance(mr, dict) else None
+        if not isinstance(mr_sha, str) or not SHA_RE.fullmatch(mr_sha.lower()):
             raise TGitlabError("mr_unavailable", f"MR !{ident['iid']} head SHA unavailable", exit_code=EXIT_BLOCKED)
+        mr_sha = mr_sha.lower()
         if pinned_sha and mr_sha != pinned_sha:
             raise TGitlabError(
                 "job_sha_mismatch",
@@ -367,7 +369,9 @@ def read_job_log(
         raise TGitlabError("job_not_found", f"Job {clean_jid} not found", exit_code=EXIT_BLOCKED)
     if type(job["id"]) is not int or job["id"] != clean_jid:
         raise TGitlabError("job_id_mismatch", f"GitLab did not return job {clean_jid}", exit_code=EXIT_BLOCKED)
-    observed_sha = str(((job.get("commit") or {}).get("id")) or "").lower()
+    commit = job.get("commit")
+    job_sha = commit.get("id") if isinstance(commit, dict) else None
+    observed_sha = job_sha.lower() if isinstance(job_sha, str) and SHA_RE.fullmatch(job_sha.lower()) else ""
     if pinned_sha:
         next_c = [{"kind": "overview", "command": f"t-gitlab overview --url {canonical_mr}", "reason": "Inspect current head SHA pipeline", "args": {"url": canonical_mr}}] if canonical_mr else []
         if not observed_sha:

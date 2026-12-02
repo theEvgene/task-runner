@@ -20,10 +20,11 @@ class AttemptSummaryTests(unittest.TestCase):
         self.assertEqual(interrupted["tests"][1]["outcome"], "interrupted")
         repeated = parse_attempt_summary(f"  ✓ 1 {test} (8ms)\n  2 passed\n  1 passed")
         self.assertEqual(repeated["evidence"], "incomplete")
-        timed_title = test + " (2s)"
-        retry = parse_attempt_summary(f"  ✘ 1 {timed_title} (8ms)\n  ✓ 2 {timed_title} (retry #1) (9ms)\n  1 flaky\n    {timed_title}")
-        self.assertEqual(retry["evidence"], "observed")
-        self.assertEqual([item["title"] for item in retry["tests"]], [timed_title])
+        for suffix in (" (2s)", " --"):
+            title = test + suffix
+            retry = parse_attempt_summary(f"  ✘ 1 {title} (8ms)\n  ✓ 2 {title} (retry #1) (9ms)\n  1 flaky\n    {title}")
+            self.assertEqual(retry["evidence"], "observed")
+            self.assertEqual([item["title"] for item in retry["tests"]], [title])
 
     def test_retry_and_failed_summary(self):
         result = parse_attempt_summary('''  1) [desktop] › a.spec.ts › retries

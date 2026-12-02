@@ -6,12 +6,12 @@ from pathlib import Path
 from .chunks import write_chunks
 
 TOTAL = re.compile(r'^\s*(\d+) (failed|passed|flaky|interrupted|skipped|did not run)(?:\s+\([^)]*\))?\s*$')
-IDENTITY = re.compile(r'\[([^]]+)\]\s*(?:›|â€º)\s*(.+?)(?:\s+[─-]{2,}\s*)?$')
+IDENTITY = re.compile(r'\[([^]]+)\]\s*(?:›|â€º)\s*(.+)$')
 RESULT_RETRY = re.compile(r'\s+\(retry #(\d+)\)$', re.I)
 DETAIL_RETRY = re.compile(r'\s*Retry #(\d+)(?:\s+[-─━]+)?\s*', re.I)
 RESULT = re.compile(r'^\s*[✓✘✔×]\s*\d+\s+')
 HEADING = re.compile(r'^\s*\d+\)\s+')
-UNNAMED = re.compile(r'([^\r\n]+?:\d+(?::\d+)?\s+(?:›|â€º)\s+.+?)(?:\s+[─-]{2,}\s*)?$')
+UNNAMED = re.compile(r'([^\r\n]+?:\d+(?::\d+)?\s+(?:›|â€º)\s+.+)$')
 
 
 def _complete_history(test: dict) -> bool:
@@ -40,8 +40,11 @@ def parse_attempt_summary(trace: str) -> dict:
                 conflicting_totals = True
             totals[group] = count
             continue
-        row = RESULT.match(line) or HEADING.match(line)
+        heading = HEADING.match(line)
+        row = RESULT.match(line) or heading
         content = line[row.end():] if row else line.strip()
+        if heading:
+            content = re.sub(r'\s+[─-]{2,}\s*$', '', content)
         identity = IDENTITY.fullmatch(content)
         if not identity and (row or group in ("failed", "flaky", "interrupted")):
             identity = UNNAMED.fullmatch(content)
