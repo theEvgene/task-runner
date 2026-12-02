@@ -262,6 +262,8 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             raise TGitlabError("missing_project_scope", f"Pass --url or both --host and --project for {command}", exit_code=EXIT_INVALID)
         if command == "job-log" and args.expected_sha:
             out["expected_sha"] = validate_sha(args.expected_sha)
+        if command == "job-log":
+            out["attempt_summary"] = bool(args.attempt_summary)
         return out
 
     if command == "read-chunk":

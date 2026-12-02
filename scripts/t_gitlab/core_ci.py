@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .attempt_summary import parse_attempt_summary
 from .overview_readiness import parse_approvers, readiness
 from . import SCHEMA_VERSION
 from .chunks import _encoded_str_len, write_chunks
@@ -362,6 +363,7 @@ def read_job_log(
     expected_sha: str | None = None,
     chunk_dir: str | Path | None = None,
     handle_prefix: str | None = None,
+    attempt_summary: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Fetch raw job trace separately with SHA verification, ANSI strip, secret redaction, and chunks."""
     clean_jid = validate_job_id(job_id)
@@ -445,7 +447,7 @@ def read_job_log(
             }
         )
 
-    return {
+    result = {
         "schema": SCHEMA_VERSION,
         "ok": True,
         "command": "job-log",
@@ -470,4 +472,7 @@ def read_job_log(
         "completeness": {"comprehensive": True, "truncated": False, "server_limits_hit": False, "reasons": []},
         "chunks": chunks_info,
         "next_actions": build_next_actions(next_candidates),
-    }, EXIT_OK
+    }
+    if attempt_summary:
+        result["attempt_summary"] = parse_attempt_summary(cleaned)
+    return result, EXIT_OK
