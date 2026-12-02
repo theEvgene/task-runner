@@ -200,7 +200,7 @@ def execute_resume(
     if exit_code == EXIT_OK:
         result_payload["resumed"] = True
         store.upsert_operation(op_id, {"status": "completed", "original_could_run": False, "result": result_payload})
-    elif result_payload.get("applied") is False:
+    elif exit_code == EXIT_UNKNOWN_MUTATION and result_payload.get("applied") is not True:
         could_run = bool(
             rec.get("original_could_run")
             or (rec.get("mode") == "bridge" and rec.get("status") in ("submitting", "submitted", "unknown") and not rec.get("job_id"))

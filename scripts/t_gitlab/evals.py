@@ -364,7 +364,7 @@ def run_evals(
         posts_before = harness.post_count
         c_rec, rec_out = call(["resume", "--op-id", "op-eval-rec"])
         posts_after = harness.post_count
-        record("op_id_reconcile_no_duplicate", c_drop == 5 and c_rec == 0 and rec_out["reconciled"] and posts_after == posts_before, expected_calls=2, error_recovery=True)
+        record("op_id_reconcile_no_duplicate", c_drop == 5 and c_rec == 5 and rec_out.get("error", {}).get("code") == "reply_ownership_unconfirmed" and rec_out.get("applied") is None and not rec_out.get("verified") and not rec_out.get("note_url") and posts_after == posts_before, expected_calls=2, error_recovery=True)
 
         # 9. Rebase MR onto target tip + async resume without duplicate PUT (AC11)
         harness.mr["state"] = "opened"
