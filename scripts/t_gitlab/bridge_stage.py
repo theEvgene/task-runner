@@ -242,6 +242,7 @@ def build_lenovo_argv(
         ("--target-branch", "target_branch"),
         ("--expected-sha", "expected_sha"),
         ("--discussion-id", "discussion_id"),
+        ("--note-id", "note_id"),
         ("--path", "path"),
         ("--new-line", "new_line"),
         ("--job-id", "job_id"),
