@@ -14,8 +14,7 @@ from typing import Any
 
 from . import SCHEMA_VERSION
 from .gitlab_client import GitLabClient
-from .overview_readiness import parse_approvers, readiness
-from .core_read import summarize_discussion_threads
+from .overview_readiness import parse_approvers, readiness, summarize_discussion_threads
 from .models import EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, TGitlabError, parse_mr_url, validate_sha
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

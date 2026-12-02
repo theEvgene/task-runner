@@ -91,7 +91,9 @@ class TGitlabError(Exception):
 
 def parse_mr_url(url: str) -> dict[str, Any]:
     """Parse an https GitLab MR URL into canonical identity fields."""
-    raw = (url or "").strip()
+    if not isinstance(url, str):
+        raise TGitlabError("invalid_mr_url", "MR URL must be a string", exit_code=EXIT_INVALID)
+    raw = url.strip()
     if not raw:
         raise TGitlabError(
             "invalid_mr_url",

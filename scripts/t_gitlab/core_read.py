@@ -110,62 +110,6 @@ def _bound_discussion_preview(discussions: list[dict[str, Any]], budget: int = D
     return preview, max(0, total_notes - included_notes), truncated
 
 
-def summarize_discussion_threads(
-    raw_discussions: list[dict[str, Any]],
-    pagination_completeness: dict[str, Any],
-) -> tuple[dict[str, Any], bool, list[str]]:
-    """Compute compact unresolved resolvable-thread presence/count with zero note bodies."""
-    extra_reasons: list[str] = []
-    ambiguous = False
-    unresolved_count = 0
-    resolvable_count = 0
-
-    for disc in raw_discussions:
-        if not isinstance(disc, dict):
-            ambiguous = True
-            continue
-        notes_raw = [n for n in (disc.get("notes") or []) if isinstance(n, dict)]
-        resolvable = [n for n in notes_raw if bool(n.get("resolvable"))]
-        if not resolvable:
-            continue
-        resolvable_count += 1
-        states = [n.get("resolved") for n in resolvable]
-        if any(type(st) is not bool for st in states):
-            ambiguous = True
-            continue
-        if any(st is False for st in states):
-            unresolved_count += 1
-
-    if ambiguous:
-        extra_reasons.append("non_boolean_resolved_state")
-    complete = bool(pagination_completeness.get("comprehensive", False)) and not ambiguous
-    if not complete:
-        return (
-            {
-                "status": "unknown",
-                "complete": False,
-                "has_unresolved": None,
-                "unresolved_count": None,
-                "resolvable_count": None,
-                "total_discussions_seen": len(raw_discussions),
-            },
-            False,
-            extra_reasons,
-        )
-    return (
-        {
-            "status": "known",
-            "complete": True,
-            "has_unresolved": unresolved_count > 0,
-            "unresolved_count": unresolved_count,
-            "resolvable_count": resolvable_count,
-            "total_discussions": len(raw_discussions),
-        },
-        True,
-        extra_reasons,
-    )
-
-
 def _norm_diff_refs(refs: Any) -> dict[str, str]:
     if not isinstance(refs, dict):
         return {"base_sha": "", "start_sha": "", "head_sha": ""}

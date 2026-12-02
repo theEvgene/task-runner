@@ -65,11 +65,17 @@ def execute_resume(
                 hint="Run --reconcile-file/--reconcile-b64 on Lenovo with --mode lenovo-local",
             )
         local_rec = store.get_operation(op_id) or {}
-        if (remote_snap.get("op_id") not in (None, op_id) or
-            (local_rec and not operation_matches_request(local_rec, str(remote_snap.get("command") or ""), remote_snap.get("params") or {})) or
-            (remote_snap.get("request_digest") and not operation_matches_request(remote_snap, str(remote_snap.get("command") or ""), remote_snap.get("params") or {}))):
+        command = remote_snap["command"]
+        params = remote_snap.get("params", {})
+        remote_pre = remote_snap.get("pre_write", {})
+        local_pre = local_rec.get("pre_write", {})
+        if not isinstance(command, str) or not all(isinstance(value, dict) for value in (params, remote_pre, local_pre)):
+            raise TGitlabError("reconcile_payload_invalid", "Invalid command, parameters or pre-write snapshot", exit_code=EXIT_INVALID)
+        if (remote_snap.get("op_id", op_id) != op_id or
+            (local_rec and not operation_matches_request(local_rec, command, params)) or
+            (remote_snap.get("request_digest") and not operation_matches_request(remote_snap, command, params))):
             raise TGitlabError("reply_identity_unconfirmed", "Staged snapshot identifies a different operation or request", exit_code=EXIT_INVALID)
-        merged_pre = {**(remote_snap.get("pre_write") or {}), **(local_rec.get("pre_write") or {})}
+        merged_pre = {**remote_pre, **local_pre}
         merged = {**remote_snap, "op_id": op_id, "pre_write": merged_pre}
         result_payload, exit_code = reconcile_mutation_readback(active_client, merged)
         if exit_code == EXIT_OK:

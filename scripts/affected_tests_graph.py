@@ -255,7 +255,7 @@ def _resolve_py_imports(
                         deps.add(cand)
                 elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
                     value = node.value
-                    candidates = [value, *PLAIN_REPO_PATH_RE.findall(value)]
+                    candidates = [value, *PATH_MENTION_RE.findall(value), *PLAIN_REPO_PATH_RE.findall(value)]
                     for raw in candidates:
                         token = _normalize_rel(raw)
                         if "/" not in token:

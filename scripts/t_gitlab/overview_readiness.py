@@ -1,5 +1,7 @@
 """Current-head approval rules and GitLab merge status for overview."""
 
+from typing import Any
+
 
 def parse_approvers(payload):
     entries = payload.get("approved_by") if isinstance(payload, dict) else None
@@ -42,3 +44,62 @@ def readiness(mr, mr_after, sha, after_sha, approved_by, approvers_valid, rules_
         mergeability = {"mergeable": None, "block_reason": None, "reason": "merge_status_unknown"}
     mergeability["sha"] = sha if stable else None
     return approval_evidence, mergeability
+
+
+def summarize_discussion_threads(
+    raw_discussions: list[dict[str, Any]],
+    pagination_completeness: dict[str, Any],
+) -> tuple[dict[str, Any], bool, list[str]]:
+    """Compute compact unresolved resolvable-thread presence/count with zero note bodies."""
+    extra_reasons: list[str] = []
+    ambiguous = False
+    unresolved_count = 0
+    resolvable_count = 0
+
+    for disc in raw_discussions:
+        if not isinstance(disc, dict):
+            ambiguous = True
+            continue
+        notes_raw = [n for n in (disc.get("notes") or []) if isinstance(n, dict)]
+        if any("resolvable" in n and type(n["resolvable"]) is not bool for n in notes_raw):
+            ambiguous = True
+            continue
+        resolvable = [n for n in notes_raw if n.get("resolvable") is True]
+        if not resolvable:
+            continue
+        resolvable_count += 1
+        states = [n.get("resolved") for n in resolvable]
+        if any(type(st) is not bool for st in states):
+            ambiguous = True
+            continue
+        if any(st is False for st in states):
+            unresolved_count += 1
+
+    if ambiguous:
+        extra_reasons.append("non_boolean_resolved_state")
+    complete = bool(pagination_completeness.get("comprehensive", False)) and not ambiguous
+    if not complete:
+        return (
+            {
+                "status": "unknown",
+                "complete": False,
+                "has_unresolved": None,
+                "unresolved_count": None,
+                "resolvable_count": None,
+                "total_discussions_seen": len(raw_discussions),
+            },
+            False,
+            extra_reasons,
+        )
+    return (
+        {
+            "status": "known",
+            "complete": True,
+            "has_unresolved": unresolved_count > 0,
+            "unresolved_count": unresolved_count,
+            "resolvable_count": resolvable_count,
+            "total_discussions": len(raw_discussions),
+        },
+        True,
+        extra_reasons,
+    )

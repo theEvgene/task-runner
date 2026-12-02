@@ -6,11 +6,10 @@ from pathlib import Path
 from typing import Any
 
 from .attempt_summary import store_attempt_summary, store_job_trace
-from .overview_readiness import parse_approvers, readiness
+from .overview_readiness import parse_approvers, readiness, summarize_discussion_threads
 from . import SCHEMA_VERSION
 from .chunks import bound_log_tail, write_chunks
 from .ci_retry import prewrite_snapshot_job_retry, reconcile_job_retry, retry_job
-from .core_read import summarize_discussion_threads
 from .gitlab_client import GitLabClient, encode_project
 from .models import (
     EXIT_BLOCKED,
