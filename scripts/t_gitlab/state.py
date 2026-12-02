@@ -33,6 +33,8 @@ def completed_result(record: dict[str, Any]) -> dict[str, Any]:
         raise TGitlabError("reply_identity_unconfirmed", "Saved result is not an object", exit_code=EXIT_UNKNOWN_MUTATION)
     result = dict(saved)
     if record.get("command") == "reply":
+        if "op_id" in result and result["op_id"] != record.get("op_id"):
+            raise TGitlabError("reply_identity_unconfirmed", "Reply receipt identifies a different operation", exit_code=EXIT_UNKNOWN_MUTATION)
         params = record.get("params") or {}
         receipt_url = result.get("mr_url")
         requested_url = params.get("url")
