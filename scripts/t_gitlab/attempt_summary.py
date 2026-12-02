@@ -25,13 +25,30 @@ def _complete_history(test: dict) -> bool:
             and all(retry < len(attempts) for retry in test["retries_seen"]))
 
 
+def _named_footer_tests(lines: list[str]) -> set[str]:
+    """Footer entries preserve literal titles without reporter retry decorations."""
+    titles = set()
+    listing = False
+    for line in lines:
+        total = TOTAL.match(line)
+        if total:
+            listing = total.group(2) in ("failed", "flaky", "interrupted")
+        elif listing and line.startswith("    "):
+            titles.add(line.strip())
+        else:
+            listing = False
+    return titles
+
+
 def parse_attempt_summary(trace: str) -> dict:
     tests, totals = {}, {}
     details = set()
     conflicting_totals = False
     current = None
     group = None
-    for line in trace.splitlines():
+    lines = trace.splitlines()
+    footer_tests = _named_footer_tests(lines)
+    for line in lines:
         match = TOTAL.match(line)
         if match:
             group, current = match.group(2), None
@@ -41,19 +58,19 @@ def parse_attempt_summary(trace: str) -> dict:
             totals[group] = count
             continue
         heading = HEADING.match(line)
-        row = RESULT.match(line) or heading
+        is_result = RESULT.match(line)
+        row = is_result or heading
         content = line[row.end():] if row else line.strip()
         if heading:
             content = re.sub(r'\s+[─-]{2,}\s*$', '', content)
-        identity = IDENTITY.fullmatch(content)
-        if not identity and (row or group in ("failed", "flaky", "interrupted")):
-            identity = UNNAMED.fullmatch(content)
+        if is_result:
+            content = re.sub(r'\s*\([\d.]+(?:ms|s|m|h)\)\s*$', '', content, flags=re.I)
+        identity = None
+        if row or (group in ("failed", "flaky", "interrupted") and content in footer_tests):
+            identity = IDENTITY.fullmatch(content) or UNNAMED.fullmatch(content)
         if identity:
             project, title = identity.groups() if identity.re is IDENTITY else ("", identity.group(1))
-            is_result = RESULT.match(line)
-            if is_result:
-                title = re.sub(r'\s*\([\d.]+(?:ms|s|m|h)\)\s*$', '', title, flags=re.I)
-            retry = RESULT_RETRY.search(title) if is_result else None
+            retry = RESULT_RETRY.search(title) if is_result and content not in footer_tests else None
             title = (title[:retry.start()] if retry else title).strip()
             if '›' not in title and 'â€º' not in title:
                 current = None

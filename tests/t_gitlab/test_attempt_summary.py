@@ -20,7 +20,7 @@ class AttemptSummaryTests(unittest.TestCase):
         self.assertEqual(interrupted["tests"][1]["outcome"], "interrupted")
         repeated = parse_attempt_summary(f"  ✓ 1 {test} (8ms)\n  2 passed\n  1 passed")
         self.assertEqual(repeated["evidence"], "incomplete")
-        for suffix in (" (2s)", " --"):
+        for suffix in (" (2s)", " --", " (retry #1)"):
             title = test + suffix
             retry = parse_attempt_summary(f"  ✘ 1 {title} (8ms)\n  ✓ 2 {title} (retry #1) (9ms)\n  1 flaky\n    {title}")
             self.assertEqual(retry["evidence"], "observed")
@@ -60,7 +60,7 @@ class AttemptSummaryTests(unittest.TestCase):
     def test_timed_reviewer_report(self):
         alpha = "[alpha] \u203a a.spec.ts:1:1 \u203a displays Retry #2 message"
         beta = alpha.replace("alpha", "beta")
-        trace = f"  \u2718  1 {alpha} (35ms)\n  \u2713  2 {alpha} (retry #1) (9ms)\n  \u2713  3 {beta} (8ms)\n  1) {alpha} \u2500\u2500\u2500\u2500\u2500\u2500\n    Retry #1\n  1 flaky\n    {alpha}\n  1 passed (1.2s)"
+        trace = f"[app] › cart › checkout\n  \u2718  1 {alpha} (35ms)\n  \u2713  2 {alpha} (retry #1) (9ms)\n  \u2713  3 {beta} (8ms)\n  1) {alpha} \u2500\u2500\u2500\u2500\u2500\u2500\u2500\n    Retry #1\n  1 flaky\n    {alpha}\n  1 passed (1.2s)"
         result = parse_attempt_summary(trace)
         self.assertEqual(len(result['tests']), 2)
         self.assertEqual([x['outcome'] for x in result['tests']], ['passed_on_retry', 'passed'])
