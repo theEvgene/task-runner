@@ -128,6 +128,26 @@ class ReplyNoteIdTests(unittest.TestCase):
             code, resumed = _run_cli(["resume"] + common, client)
             self.assertTrue(code != 0 or resumed.get("verified"))
             self.assertEqual(sum(1 for call in fake.calls if "POST" in str(call)), posts)
+
+    def test_legacy_reconciled_result_requires_its_post_acknowledgement(self) -> None:
+        fake = FakeGitLabAPI()
+        client = GitLabClient(runner=fake)
+        with tempfile.TemporaryDirectory() as tmp:
+            common = ["--op-id", "old-reconciled", "--state-dir", tmp, "--log-file", str(Path(tmp) / "log")]
+            reply = ["reply", "--url", self.MR_URL, "--discussion-id", "disc-bot-1", "--body", "same"]
+            code, result = _run_cli(reply + common, client)
+            self.assertEqual(code, 0)
+            store = StateStore(tmp)
+            record = store.get_operation("old-reconciled")
+            pre = dict(record["pre_write"])
+            del pre["acknowledged_note_id"]
+            result.pop("acknowledged_note_id", None)
+            store.upsert_operation("old-reconciled", {"pre_write": pre, "result": {**result, "reconciled": True}})
+            for args in (["resume"], reply):
+                code, output = _run_cli(args + common, client)
+                self.assertEqual(code, EXIT_UNKNOWN_MUTATION)
+                self.assertNotIn("note_url", output)
+            self.assertEqual(sum(call["method"] == "POST" for call in fake.calls), 1)
     def test_malformed_completed_reply_never_posts_twice(self) -> None:
         for saved in (None, "broken", 42, [], {"note_id": True}):
             with self.subTest(saved=saved), tempfile.TemporaryDirectory() as tmp:

@@ -103,6 +103,7 @@ def reconcile_mutation_readback(
                 "mr_url": canonical,
                 "discussion_id": disc_id,
                 "note_id": note_id,
+                "acknowledged_note_id": acknowledged,
                 "note_url": f"{canonical}#note_{note_id}",
                 "author": actor,
                 "next_actions": build_next_actions(

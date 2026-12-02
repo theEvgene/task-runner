@@ -73,6 +73,15 @@ def completed_result(record: dict[str, Any]) -> dict[str, Any]:
         note_id = result.get("note_id")
         if result.get("planned", False) is not False or result.get("verified") is not True or not valid_note_id(note_id):
             raise TGitlabError("reply_identity_unconfirmed", "Expected a verified reply write receipt with a valid note ID", exit_code=EXIT_UNKNOWN_MUTATION)
+        # Older reconcilers inferred authorship from the text of a newly seen note.
+        journal = record.get("pre_write")
+        proofs = [source["acknowledged_note_id"] for source in (journal, result)
+                  if isinstance(source, dict) and "acknowledged_note_id" in source]
+        if (result.get("reconciled") and not proofs) or any(
+            not valid_note_id(proof) or proof != note_id for proof in proofs
+        ):
+            raise TGitlabError("reply_identity_unconfirmed", "Reply ID is not supported by its POST acknowledgement", exit_code=EXIT_UNKNOWN_MUTATION)
+        result["acknowledged_note_id"] = note_id
         result["note_url"] = f"{canonical}#note_{note_id}"
     return result
 
