@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .attempt_summary import attempt_handle, parse_attempt_summary
+from .attempt_summary import store_attempt_summary, store_job_trace
 from .overview_readiness import parse_approvers, readiness
 from . import SCHEMA_VERSION
 from .chunks import _encoded_str_len, write_chunks
@@ -423,13 +423,8 @@ def read_job_log(
     lines = cleaned.splitlines()
     tail_preview, tail_truncated = _bound_log_tail(lines)
 
-    chunks_info = write_chunks(
-        kind="job-log",
-        payload=cleaned,
-        chunk_dir=chunk_dir,
-        handle=f"log-{handle_prefix or clean_jid}",
-        metadata={"job_id": clean_jid, "sha": observed_sha, "job_name": job.get("name")},
-    )
+    chunk_key = handle_prefix or str(clean_jid)
+    chunks_info = store_job_trace(cleaned, chunk_dir, chunk_key, clean_jid, observed_sha, job.get("name"))
 
     next_candidates: list[dict[str, Any]] = [
         {
@@ -477,13 +472,5 @@ def read_job_log(
         "next_actions": build_next_actions(next_candidates),
     }
     if attempt_summary:
-        summary = parse_attempt_summary(cleaned)
-        all_tests = summary["tests"]
-        summary_chunks = write_chunks(kind="attempt-summary", payload=all_tests, chunk_dir=chunk_dir,
-                                      handle=attempt_handle(handle_prefix or clean_jid),
-                                      metadata={"job_id": clean_jid, "sha": observed_sha})
-        summary["tests"] = []
-        summary["omitted_count"] = len(all_tests)
-        summary["chunks"] = summary_chunks
-        result["attempt_summary"] = summary
+        result["attempt_summary"] = store_attempt_summary(cleaned, chunk_dir, chunk_key, clean_jid, observed_sha)
     return result, EXIT_OK
