@@ -20,22 +20,31 @@ class AffectedTestsSelectorTests(unittest.TestCase):
     def test_docstring_mentions_are_not_dependencies(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for directory in ("scripts/data", "docs", "tests/example"):
+            for directory in ("scripts/data", "docs/data", "tests/example"):
                 (root / directory).mkdir(parents=True)
             (root / "docs/explanation.md").write_text("", encoding="utf-8")
             (root / "docs/runtime.md").write_text("", encoding="utf-8")
             (root / "scripts/data/runtime.json").write_text("{}", encoding="utf-8")
+            (root / "docs/data/runtime.json").write_text("{}", encoding="utf-8")
+            (root / "docs/data/input.md").write_text("input", encoding="utf-8")
             (root / "scripts/example.py").write_text(
                 '"""See docs/explanation.md."""\n'
                 '# docs/explanation.md\n'
                 'open("docs/runtime.md")\n'
-                '''child_command = "open('data/runtime.json').read()"\n''', encoding="utf-8"
+                '''child_command = "open('data/runtime.json').read()"\n'''
+                r"""open(json.loads(r'"docs/data\/input.md"')).read()""", encoding="utf-8"
             )
             (root / "tests/example/test_example.py").write_text("import example\n", encoding="utf-8")
             fwd, _, _, _ = build_dependency_graph(root)
             self.assertNotIn("docs/explanation.md", fwd["scripts/example.py"])
             self.assertIn("docs/runtime.md", fwd["scripts/example.py"])
             self.assertIn("scripts/data/runtime.json", fwd["scripts/example.py"])
+            for path, expected in (("scripts/data/runtime.json", True), ("docs/data/runtime.json", False),
+                                   ("docs/data/input.md", True)):
+                with self.subTest(path=path):
+                    suites = select_affected(root, [path])["selected_suites"]
+                    files = [test for suite in suites for test in suite["test_files"]]
+                    self.assertEqual(files, ["tests/example/test_example.py"] if expected else [])
             self.assertIn("tests/example", [s["id"] for s in select_affected(root, ["docs/runtime.md"])["selected_suites"]])
 
     def test_transitive_dependency_selects_only_affected_fast_unit_suites(self) -> None:

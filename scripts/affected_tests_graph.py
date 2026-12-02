@@ -254,15 +254,17 @@ def _resolve_py_imports(
                     if cand and cand in all_set and cand != rel:
                         deps.add(cand)
                 elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
-                    value = node.value
+                    value = node.value.replace("\\/", "/")
                     candidates = [value, *PATH_MENTION_RE.findall(value), *PLAIN_REPO_PATH_RE.findall(value)]
                     for raw in candidates:
                         token = _normalize_rel(raw)
                         if "/" not in token:
                             continue
                         for candidate in (token, f"scripts/{token}", f"docs/{token}"):
-                            if candidate in all_set and candidate != rel:
-                                deps.add(candidate)
+                            if candidate in all_set:
+                                if candidate != rel:
+                                    deps.add(candidate)
+                                break
     return deps
 
 
