@@ -246,6 +246,10 @@ def operation_matches_request(existing: dict[str, Any], command: str, params: di
         return False
     digest = compute_op_request_digest(command, params)
     stored_digest = existing.get("request_digest")
+    stored_params = existing.get("params")
+    if command == "discussions" and stored_digest and isinstance(stored_params, dict):
+        if compute_op_request_digest(command, stored_params) != stored_digest:
+            return False
     if stored_digest:
         if str(stored_digest) == digest:
             return True
@@ -255,11 +259,13 @@ def operation_matches_request(existing: dict[str, Any], command: str, params: di
         clean_params = {k: v for k, v in (params or {}).items() if k != "op_id"}
         stored_params = {k: v for k, v in existing["params"].items() if k != "op_id"}
         if command == "discussions":
-            for key in ("discussion_id", "note_id"):
-                if clean_params.get(key) is None:
-                    clean_params.pop(key, None)
-                if stored_params.get(key) is None:
-                    stored_params.pop(key, None)
+            for values in (clean_params, stored_params):
+                for key in ("discussion_id", "note_id"):
+                    if values.get(key) is None:
+                        values.pop(key, None)
+                note = values.get("note_id")
+                if valid_note_id(note) and note < 10**19:
+                    values["note_id"] = str(note)
         return stored_params == clean_params
     return True
 

@@ -41,3 +41,12 @@ class DiscussionReplayShapeTest(unittest.TestCase):
     def test_other_commands_do_not_normalize(self):
         record = {"command": "overview", "params": {"note_id": None}}
         self.assertFalse(operation_matches_request(record, "overview", {}))
+
+    def test_integer_note_selector_matches_its_decimal_form_only(self):
+        old = {"url": "https://example.test/a", "note_id": 101}
+        record = {"command": "discussions", "params": old, "request_digest": compute_op_request_digest("discussions", old)}
+        self.assertTrue(operation_matches_request(record, "discussions", {**old, "note_id": "101"}))
+        for different in ("102", "0101", True, 101.0):
+            self.assertFalse(operation_matches_request(record, "discussions", {**old, "note_id": different}))
+        modified = {**record, "params": {**old, "note_id": 102}}
+        self.assertFalse(operation_matches_request(modified, "discussions", {**old, "note_id": "102"}))
