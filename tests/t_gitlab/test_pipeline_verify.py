@@ -72,6 +72,28 @@ def write_profile(jobs: tuple = ("unit",)) -> str:
 
 
 class PipelineVerifyTests(unittest.TestCase):
+    def test_final_head_missing_is_unavailable(self):
+        class Client:
+            reads = 0
+
+            def get(self, host, path):
+                if path == BASE:
+                    self.reads += 1
+                    return {"sha": SHA1} if self.reads == 1 else {}
+                if path.endswith('/pipelines'):
+                    return []
+                return {}
+
+            def paginate(self, host, path):
+                return {"items": [], "completeness": {"comprehensive": True}}
+
+        profile = write_profile()
+        self.addCleanup(Path(profile).unlink)
+        payload, code = pipeline_verify(Client(), mr_url=URL, expected_sha=SHA1,
+                                        profile_file=profile)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(payload['verdict'], 'unavailable')
+
     def test_pending_pipeline_still_collects_review_and_rejects_malformed_fields(self):
         class Client:
             notes = [None]
