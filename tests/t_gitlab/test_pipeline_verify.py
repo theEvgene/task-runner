@@ -72,6 +72,28 @@ def write_profile(jobs: tuple = ("unit",)) -> str:
 
 
 class PipelineVerifyTests(unittest.TestCase):
+    def test_pending_pipeline_still_collects_review_and_rejects_malformed_fields(self):
+        class Client:
+            def get(self, host, path):
+                if path == BASE:
+                    return {"sha": SHA1, "detailed_merge_status": "not_approved"}
+                if path.endswith("/pipelines"):
+                    return []
+                if path.endswith("/approvals"):
+                    return {"approved_by": []}
+                return {"rules": [{"name": "review", "approvals_required": -1, "approved": False}]}
+
+            def paginate(self, host, path):
+                return {"items": [{"notes": [None]}], "completeness": {}}
+
+        payload, code = pipeline_verify(Client(), mr_url=URL, expected_sha=SHA1,
+                                        profile_file=write_profile())
+        self.assertNotEqual(code, 0)
+        self.assertEqual(payload["verdict"], "pending")
+        self.assertEqual(payload["discussions"]["status"], "unknown")
+        self.assertIsNone(payload["approval_evidence"]["required_rules"])
+        self.assertEqual(payload["mergeability"]["block_reason"], "not_approved")
+
     def test_passed_for_expected_sha(self) -> None:
         client = make_client(SHA1, [pipe(1, SHA1, "success")],
                              {"1": pipe(1, SHA1, "success")},

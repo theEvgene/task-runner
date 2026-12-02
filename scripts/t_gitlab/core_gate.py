@@ -83,9 +83,17 @@ def pipeline_verify(
                 return None
         approvals = safe_get("/approvals")
         rules = safe_get("/approval_state")
+        if isinstance(rules, dict) and isinstance(rules.get("rules"), list) and any(
+            isinstance(rule, dict) and type(rule.get("approvals_required")) is int
+            and rule["approvals_required"] < 0 for rule in rules["rules"]
+        ):
+            rules = None
         names, valid = parse_approvers(approvals)
         try:
             paged = client.paginate(host, prefix + "/discussions")
+            if any(not isinstance(d, dict) or not isinstance(d.get("notes"), list)
+                   or any(not isinstance(n, dict) for n in d["notes"]) for d in paged["items"]):
+                raise ValueError("malformed discussion notes")
             discussions, _, _ = summarize_discussion_threads(paged["items"], paged["completeness"])
         except Exception:
             discussions = {"status": "unknown", "complete": False, "unresolved_count": None}
