@@ -151,8 +151,12 @@ class CIAndEvalTests(unittest.TestCase):
             *[(value, value, None, "merge_status_unknown") for value in ([], {}, None, 0, False)],
             ([], {}, None, "merge_status_changed"),
             ("mergeable", "mergeable", True, None),
-            ("status_checks_must_pass", "status_checks_must_pass", False, None),
-            ("discussions_not_resolved", "discussions_not_resolved", False, None),
+            ("checking", "checking", None, "merge_status_unknown"),
+            *[(value, value, False, None) for value in (
+                "status_checks_must_pass", "discussions_not_resolved", "commits_status",
+                "jira_association_missing", "locked_lfs_files", "merge_time", "not_open",
+                "security_policy_pipeline_check", "security_policy_violations", "title_regex",
+            )],
         ]
         for before, after, mergeable, reason in cases:
             with self.subTest(before=before, after=after), tempfile.TemporaryDirectory() as tmp:

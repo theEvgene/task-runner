@@ -3,6 +3,16 @@
 from typing import Any
 
 
+MERGE_BLOCKERS = {
+    "blocked_status", "ci_must_pass", "ci_still_running", "commits_status",
+    "conflict", "discussions_not_resolved", "draft_status", "jira_association_missing",
+    "locked_lfs_files", "locked_paths", "merge_request_blocked", "merge_time",
+    "need_rebase", "not_approved", "not_open", "requested_changes",
+    "security_policy_pipeline_check", "security_policy_violations",
+    "status_checks_must_pass", "title_regex",
+}
+
+
 def parse_approvers(payload):
     entries = payload.get("approved_by") if isinstance(payload, dict) else None
     if not isinstance(entries, list):
@@ -31,12 +41,11 @@ def readiness(mr, mr_after, sha, after_sha, approved_by, approvers_valid, rules_
         "reason": "mr_sha_changed" if not stable else ("approval_evidence_incomplete" if not approvers_valid or not rules_valid else None),
     }
     status = mr.get("detailed_merge_status")
-    known_blockers = {"status_checks_must_pass", "not_approved", "discussions_not_resolved", "ci_must_pass", "ci_still_running", "conflict", "draft_status", "blocked_status", "need_rebase", "merge_request_blocked", "locked_paths", "requested_changes"}
     if not stable:
         mergeability = {"mergeable": None, "block_reason": None, "reason": "mr_sha_changed"}
     elif status != mr_after.get("detailed_merge_status"):
         mergeability = {"mergeable": None, "block_reason": None, "reason": "merge_status_changed"}
-    elif isinstance(status, str) and status in known_blockers:
+    elif isinstance(status, str) and status in MERGE_BLOCKERS:
         mergeability = {"mergeable": False, "block_reason": status, "reason": None}
     elif status == "mergeable":
         mergeability = {"mergeable": True, "block_reason": None, "reason": None}
