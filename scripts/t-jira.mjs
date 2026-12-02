@@ -538,7 +538,18 @@ try {
 
   errorCode = code;
   errorReason = sanitizeLogReason(message) ?? code;
-  emit({ ok: false, error: { code, message }, next_actions });
+  emit({
+    ok: false,
+    error: {
+      code,
+      message,
+      ...(Number.isInteger(error.status) ? { httpStatus: error.status } : {}),
+      ...(["transition", "transition-to-status"].includes(cmd) && requestValidated
+        ? { phase: "planning", mutation: "not_attempted" }
+        : {}),
+    },
+    next_actions,
+  });
   process.exitCode = exitCode;
 } finally {
   try {
