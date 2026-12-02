@@ -213,6 +213,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--host", "type": "string", "help": "GitLab host (historical/project-only mode when --url omitted)"},
             {"name": "--project", "type": "string", "help": "GitLab project path (historical/project-only mode when --url omitted)"},
             {"name": "--expected-sha", "type": "string", "help": "Explicit 40-hex SHA to require (must also match MR head when --url passed)"},
+            {"name": "--attempt-summary", "type": "boolean", "help": "Summarize Playwright list-reporter attempt evidence"},
         ],
     },
     {

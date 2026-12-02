@@ -1,0 +1,87 @@
+﻿"""Conservative Playwright list-reporter attempt evidence."""
+import hashlib
+import re
+from pathlib import Path
+
+from .chunks import write_chunks
+
+TOTAL = re.compile(r'^\s*(\d+) (failed|passed|flaky|skipped|did not run)(?:\s+\([^)]*\))?\s*$')
+IDENTITY = re.compile(r'\[([^]]+)\]\s*(?:›|â€º)\s*(.+?)(?:\s+[─-]{2,}\s*)?$')
+RETRY = re.compile(r'Retry #(\d+)', re.I)
+RESULT = re.compile(r'^\s*[✓✘✔×]\s*\d+\s+')
+
+
+def parse_attempt_summary(trace: str) -> dict:
+    tests, totals = {}, {}
+    details = set()
+    current = None
+    group = None
+    for line in trace.splitlines():
+        match = TOTAL.match(line)
+        if match:
+            totals[match.group(2)] = int(match.group(1))
+            group, current = match.group(2), None
+            continue
+        retry = RETRY.search(line)
+        identity = IDENTITY.search(line)
+        if identity:
+            project, title = identity.groups()
+            title = re.sub(r'\s*\([\d.]+(?:ms|s|m|h)\)\s*$', '', title, flags=re.I)
+            title = re.sub(r'\s*\(retry #\d+\)\s*$', '', title, flags=re.I).strip()
+            if '›' not in title and 'â€º' not in title:
+                current = None
+                continue
+            key = (project, title)
+            item = tests.setdefault(key, {"project": project, "title": title, "retries_seen": [], "attempts": [], "outcome": "unknown"})
+            current = key
+            if re.match(r'^\s*\d+\)', line):
+                details.add(key)
+            if RESULT.match(line):
+                number = int(retry.group(1)) if retry else 0
+                status = 'passed' if line.lstrip().startswith(('✓', '✔')) else 'failed'
+                item['attempts'].append({"attempt": number, "status": status})
+                if number and number not in item['retries_seen']:
+                    item['retries_seen'].append(number)
+                if status == 'passed':
+                    item['outcome'] = 'passed_on_retry' if number else 'passed'
+            elif group in ('failed', 'flaky') and (item['attempts'] or key in details) and not re.match(r'^\s*\d+\)', line):
+                item['outcome'] = 'all_failed' if group == 'failed' else 'passed_on_retry'
+            else:
+                group = None
+            continue
+        if retry and current is not None:
+            number = int(retry.group(1))
+            if number not in tests[current]['retries_seen']:
+                tests[current]['retries_seen'].append(number)
+    complete = bool(totals and tests) and all(t['outcome'] != 'unknown' for t in tests.values())
+    for category, outcome in [('failed', 'all_failed'), ('flaky', 'passed_on_retry'), ('passed', 'passed')]:
+        if sum(t['outcome'] == outcome for t in tests.values()) != totals.get(category, 0):
+            complete = False
+    if totals.get('skipped', 0) or totals.get('did not run', 0):
+        complete = False
+    return {"totals": totals, "tests": list(tests.values()), "evidence": "observed" if complete else "incomplete"}
+
+
+def job_chunk_handle(kind: str, value: str) -> str:
+    if kind == "log":
+        if len("log-") + len(value) <= 64:
+            return f"log-{value}"
+        kind = "trace"
+    return f"{kind}-" + hashlib.sha256(value.encode()).hexdigest()[:56]
+
+
+def store_job_trace(trace: str, chunk_dir: str | Path | None, key: str, job_id: int, sha: str, name: str | None) -> dict:
+    return write_chunks(
+        kind="job-log", payload=trace, chunk_dir=chunk_dir, handle=job_chunk_handle("log", key),
+        metadata={"job_id": job_id, "sha": sha, "job_name": name},
+    )
+
+
+def store_attempt_summary(trace: str, chunk_dir: str | Path | None, handle_key: str, job_id: int, sha: str) -> dict:
+    summary = parse_attempt_summary(trace)
+    tests = summary.pop("tests")
+    chunks = write_chunks(
+        kind="attempt-summary", payload=tests, chunk_dir=chunk_dir,
+        handle=job_chunk_handle("attempt", handle_key), metadata={"job_id": job_id, "sha": sha},
+    )
+    return {**summary, "tests": [], "omitted_count": len(tests), "chunks": chunks}

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .attempt_summary import store_attempt_summary, store_job_trace
 from .overview_readiness import parse_approvers, readiness
 from . import SCHEMA_VERSION
 from .chunks import _encoded_str_len, write_chunks
@@ -362,6 +363,7 @@ def read_job_log(
     expected_sha: str | None = None,
     chunk_dir: str | Path | None = None,
     handle_prefix: str | None = None,
+    attempt_summary: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Fetch raw job trace separately with SHA verification, ANSI strip, secret redaction, and chunks."""
     clean_jid = validate_job_id(job_id)
@@ -389,6 +391,9 @@ def read_job_log(
             raise TGitlabError("missing_project_scope", "Pass --url or both --host and --project for job-log", exit_code=EXIT_INVALID)
         resolved_host = validate_host(host)
         proj_enc = encode_project(validate_project_path(project))
+
+    if attempt_summary and not pinned_sha:
+        raise TGitlabError("expected_sha_required", "Attempt summary requires --expected-sha for project scope", exit_code=EXIT_INVALID)
 
     job = client.get(resolved_host, f"/projects/{proj_enc}/jobs/{clean_jid}")
     if not isinstance(job, dict) or not job.get("id"):
@@ -418,13 +423,8 @@ def read_job_log(
     lines = cleaned.splitlines()
     tail_preview, tail_truncated = _bound_log_tail(lines)
 
-    chunks_info = write_chunks(
-        kind="job-log",
-        payload=cleaned,
-        chunk_dir=chunk_dir,
-        handle=f"log-{handle_prefix or clean_jid}",
-        metadata={"job_id": clean_jid, "sha": observed_sha, "job_name": job.get("name")},
-    )
+    chunk_key = handle_prefix or str(clean_jid)
+    chunks_info = store_job_trace(cleaned, chunk_dir, chunk_key, clean_jid, observed_sha, job.get("name"))
 
     next_candidates: list[dict[str, Any]] = [
         {
@@ -445,7 +445,7 @@ def read_job_log(
             }
         )
 
-    return {
+    result = {
         "schema": SCHEMA_VERSION,
         "ok": True,
         "command": "job-log",
@@ -470,4 +470,7 @@ def read_job_log(
         "completeness": {"comprehensive": True, "truncated": False, "server_limits_hit": False, "reasons": []},
         "chunks": chunks_info,
         "next_actions": build_next_actions(next_candidates),
-    }, EXIT_OK
+    }
+    if attempt_summary:
+        result["attempt_summary"] = store_attempt_summary(cleaned, chunk_dir, chunk_key, clean_jid, observed_sha)
+    return result, EXIT_OK

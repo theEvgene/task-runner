@@ -263,6 +263,7 @@ def build_lenovo_argv(
         ("--draft", "draft"),
         ("--ready", "ready"),
         ("--plan", "plan"),
+        ("--attempt-summary", "attempt_summary"),
     ):
         _add_flag(flag, key)
 

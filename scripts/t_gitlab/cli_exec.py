@@ -113,6 +113,7 @@ def _run_read_command(
         host=params.get("host"),
         project=params.get("project"),
         expected_sha=params.get("expected_sha"),
+        attempt_summary=params.get("attempt_summary", False),
         chunk_dir=chunk_dir,
         handle_prefix=op_id,
     )

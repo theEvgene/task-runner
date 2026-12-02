@@ -298,10 +298,15 @@ class CIAndEvalTests(unittest.TestCase):
             self.assertEqual(o_sha["error"]["code"], "job_sha_mismatch")
 
             # job-log strips ANSI and redacts secrets + supports chunked read
-            c2, o2 = _cli(["job-log", "--url", MR_URL, "--job-id", "102", *common], client)
+            c2, o2 = _cli(["job-log", "--url", MR_URL, "--job-id", "102",
+                           "--attempt-summary", "--op-id", "x" * 64, *common], client)
             self.assertEqual(c2, 0)
             self.assertNotIn("\x1b", o2["tail_preview"])
             self.assertNotIn("supersecretjwtvalue12345", o2["tail_preview"])
+            for kind, chunks in (("job-log", o2["chunks"]), ("attempt-summary", o2["attempt_summary"]["chunks"])):
+                code, page = _cli(["read-chunk", "--handle", chunks["handle"], "--chunk", "1", *common], client)
+                self.assertEqual(code, 0)
+                self.assertEqual(page["kind"], kind)
 
             # job-retry verifies new attempt 199 appeared
             c3, o3 = _cli(["job-retry", "--url", MR_URL, "--job-id", "102", *common], client)
