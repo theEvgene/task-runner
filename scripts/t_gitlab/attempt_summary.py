@@ -25,19 +25,23 @@ def _complete_history(test: dict) -> bool:
             and all(retry < len(attempts) for retry in test["retries_seen"]))
 
 
-def _named_footer_tests(lines: list[str]) -> set[str]:
+def _named_footer_tests(lines: list[str]) -> tuple[set[str], bool]:
     """Footer entries preserve literal titles without reporter retry decorations."""
     titles = set()
     listing = False
+    expected = {}
     for line in lines:
         total = TOTAL.match(line)
         if total:
-            listing = total.group(2) in ("failed", "flaky", "interrupted")
-        elif listing and line.startswith("    "):
+            category = total.group(2)
+            expected[category] = int(total.group(1))
+            listing = category in ("failed", "flaky", "interrupted")
+        elif listing and line.startswith("    ") and (IDENTITY.fullmatch(line.strip()) or UNNAMED.fullmatch(line.strip())):
             titles.add(line.strip())
         else:
             listing = False
-    return titles
+    named_count = sum(expected.get(category, 0) for category in ("failed", "flaky", "interrupted"))
+    return titles, bool(expected) and len(titles) == named_count
 
 
 def parse_attempt_summary(trace: str) -> dict:
@@ -47,7 +51,7 @@ def parse_attempt_summary(trace: str) -> dict:
     current = None
     group = None
     lines = trace.splitlines()
-    footer_tests = _named_footer_tests(lines)
+    footer_tests, names_complete = _named_footer_tests(lines)
     for line in lines:
         match = TOTAL.match(line)
         if match:
@@ -70,7 +74,15 @@ def parse_attempt_summary(trace: str) -> dict:
             identity = IDENTITY.fullmatch(content) or UNNAMED.fullmatch(content)
         if identity:
             project, title = identity.groups() if identity.re is IDENTITY else ("", identity.group(1))
+            if heading and names_complete and content not in footer_tests and (project, title) not in tests:
+                current = None
+                continue
             retry = RESULT_RETRY.search(title) if is_result and content not in footer_tests else None
+            if retry and names_complete:
+                plain_title = title[:retry.start()]
+                plain_row = content.removesuffix(title) + plain_title
+                if plain_row not in footer_tests and (project, plain_title) not in tests:
+                    retry = None
             title = (title[:retry.start()] if retry else title).strip()
             if '›' not in title and 'â€º' not in title:
                 current = None

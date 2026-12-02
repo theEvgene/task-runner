@@ -43,6 +43,9 @@ def _encoded_str_len(text: str) -> int:
 
 def _split_discussion_item(item: dict[str, Any], max_bytes: int) -> list[dict[str, Any]] | None:
     shell = {**item, "notes": [], "chunked_part": 9999, "chunked_total_parts": 9999}
+    if "latest_note" in shell:
+        latest = shell["latest_note"]
+        shell["latest_note"] = {**latest, "body": "", "body_truncated": bool(latest.get("body"))}
     disc_budget = max(256, max_bytes - _json_size([shell]) - 32)
     expanded_notes: list[Any] = []
     for note in item["notes"]:
@@ -72,7 +75,7 @@ def _split_discussion_item(item: dict[str, Any], max_bytes: int) -> list[dict[st
 
     note_pages = _chunk_items(expanded_notes, disc_budget)
     total = len(note_pages)
-    slices = [{**item, "notes": note_slice, "chunked_part": idx, "chunked_total_parts": total} for idx, note_slice in enumerate(note_pages, 1)]
+    slices = [{**shell, "notes": note_slice, "chunked_part": idx, "chunked_total_parts": total} for idx, note_slice in enumerate(note_pages, 1)]
     if slices and all(_json_size([s]) <= max_bytes for s in slices):
         return slices
     return None

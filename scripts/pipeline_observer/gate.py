@@ -40,7 +40,7 @@ SKIPPED = {"skipped"}
 MANUAL = {"manual"}
 TERMINAL = SUCCESS | FAILURES | CANCELED | SKIPPED | MANUAL
 PENDING = {"created", "pending", "running", "preparing",
-           "waiting_for_resource", "scheduled"}
+           "waiting_for_resource", "waiting_for_callback", "canceling", "scheduled"}
 
 MR_URL_RE = re.compile(
     r"^(?P<scheme>https?)://(?P<host>[^/]+)/(?P<project>.+?)"

@@ -25,6 +25,9 @@ class AttemptSummaryTests(unittest.TestCase):
             retry = parse_attempt_summary(f"  ✘ 1 {title} (8ms)\n  ✓ 2 {title} (retry #1) (9ms)\n  1 flaky\n    {title}")
             self.assertEqual(retry["evidence"], "observed")
             self.assertEqual([item["title"] for item in retry["tests"]], [title])
+            passed = parse_attempt_summary(f"1) [app] › cart › checkout\n  ✓ 1 {title} (8ms)\n  1 passed")
+            self.assertEqual(passed["evidence"], "observed")
+            self.assertEqual([(t["title"], t["outcome"]) for t in passed["tests"]], [(title, "passed")])
 
     def test_retry_and_failed_summary(self):
         result = parse_attempt_summary('''  1) [desktop] › a.spec.ts › retries

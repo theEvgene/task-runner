@@ -217,7 +217,9 @@ class PipelineVerifyTests(unittest.TestCase):
                         if "/jobs?" in path:
                             if case == "sequence" and "/1/" in path and "page=2" not in path:
                                 return [job(f"other-{i}", "success", 100+i) for i in range(100)]
-                            return [job("browser", "running" if n == 1 else "success", 7)] if "/2/" in path else [job("unit", "success", 8)]
+                            if "/2/" in path:
+                                return [job("browser", "waiting_for_callback" if n == 1 else "success", 7)]
+                            return [job("unit", "canceling" if case == "sequence" and n == 0 else "success", 8)]
                         raise AssertionError(path)
                 def traced(*args, **kwargs):
                     result = real(*args, **kwargs)

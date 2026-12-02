@@ -17,7 +17,7 @@ def prewrite_snapshot_reply(client: GitLabClient, *, mr_url: str, discussion_id:
         disc = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{discussion_id}")
     except TGitlabError:
         return {"baseline_complete": False}
-    if not actor or not isinstance(disc, dict) or not disc.get("id"):
+    if not actor or not isinstance(disc, dict) or disc.get("id") != discussion_id:
         return {"baseline_complete": False}
     raw_notes = disc.get("notes")
     if not isinstance(raw_notes, list) or not all(isinstance(n, dict) and valid_note_id(n.get("id")) for n in raw_notes):

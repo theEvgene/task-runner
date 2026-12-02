@@ -16,7 +16,8 @@ class TargetedDiscussions(unittest.TestCase):
 
         entered, release, competing = Event(), Event(), Event()
         first = FakeGitLabAPI()
-        first.discussions[0]["notes"][1]["body"] = "x" * 25000
+        body = "x" * 23600
+        first.discussions[0]["notes"][1]["body"] = body
         second = FakeGitLabAPI()
         second.discussions[0]["notes"][1]["id"] = 105
         url = Slice1DiscussionsReplyTests.MR_URL
@@ -46,6 +47,16 @@ class TargetedDiscussions(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(result["discussions"][0]["note_url"], url + "#note_102")
                 self.assertTrue(result["discussions"][0]["latest_note"]["body_truncated"])
+            from scripts.t_gitlab.chunks import read_chunk
+            chunks = result["chunks"]
+            parts = []
+            for page in range(1, chunks["total_chunks"] + 1):
+                for thread in read_chunk(chunks["handle"], page, chunk_dir=d)["data"]:
+                    self.assertEqual(thread["id"], "disc-bot-1")
+                    parts.extend(note for note in thread["notes"] if note["id"] == 102)
+            self.assertEqual([p["body_part"] for p in parts], list(range(1, len(parts) + 1)))
+            self.assertTrue(all(p["body_total_parts"] == len(parts) for p in parts))
+            self.assertEqual("".join(p["body"] for p in parts), body)
             self.assertFalse(second.calls)
 
     def test_public_selector_replay_and_resume(self):

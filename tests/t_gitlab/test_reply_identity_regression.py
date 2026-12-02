@@ -9,6 +9,7 @@ from t_gitlab.bridge_runner import fetch_and_reconcile_job, fetch_pending_reconc
 from t_gitlab.core_reconcile import reconcile_mutation_readback
 from t_gitlab.gitlab_client import GitLabClient
 from t_gitlab.state import StateStore
+from t_gitlab.write_baseline import prewrite_snapshot_reply
 
 URL = "https://gitlab.corp.internal/platform/task-runner/-/merge_requests/88"
 
@@ -19,6 +20,9 @@ class ReplyIdentityRegressionTests(unittest.TestCase):
         note = {"id": 998, "author": actor, "body": "done"}
         record = {"command": "reply", "op_id": "op-one", "params": {"url": URL, "discussion_id": "thread", "body": "done"},
                   "pre_write": {"actor": actor["username"], "existing_note_ids": []}}
+        with patch.object(GitLabClient, "get", side_effect=[actor, {"id": "other", "notes": [note]}]):
+            baseline = prewrite_snapshot_reply(GitLabClient(), mr_url=URL, discussion_id="thread")
+        self.assertFalse(baseline["baseline_complete"])
         with patch.object(GitLabClient, "get", side_effect=[actor, {"id": "other", "notes": [note]}]):
             result, code = reconcile_mutation_readback(GitLabClient(), record)
         self.assertEqual(code, 5)
