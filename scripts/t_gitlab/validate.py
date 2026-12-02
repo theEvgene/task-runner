@@ -336,7 +336,7 @@ def build_validate_result(
             parts.extend([flag, ps_quote(sval)])
             compact_args[key] = sval
 
-    for key, flag in (("job_id", "--job-id"), ("new_line", "--new-line"), ("chunk", "--chunk")):
+    for key, flag in (("job_id", "--job-id"), ("new_line", "--new-line"), ("chunk", "--chunk"), ("max_polls", "--max-polls"), ("interval_seconds", "--interval-seconds")):
         if out_vp.get(key) is not None:
             parts.extend([flag, str(out_vp[key])])
             compact_args[key] = out_vp[key]
