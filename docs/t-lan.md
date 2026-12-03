@@ -42,6 +42,8 @@ All existing standalone scripts and tests remain unchanged and supported.
 
 ## Discovery, Invocation & Secret-Safe Call Logging
 
+For Dell skill discovery, installed CLI resolution, and the separate pinned installer step, see [t-lan skill](../skills/t-lan/SKILL.md). The two-host rollout does not install Dell skills in `t-jira` mode.
+
 Root help and subcommand help derive from a single metadata source (`scripts/t_lan/spec.py`, `13` commands `<= 20`) and have **zero side effects** — `--help` and no-arg help perform no queue writes, no state updates, and no log-file creation/appends:
 
 ```powershell

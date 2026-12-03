@@ -38,8 +38,7 @@ Choose one canonical route:
   `t-gitlab pipeline-verify` (legacy `docs/pipeline-observer.md` `probe.py`
   uses the same gate via t-gitlab transport); explicit private GitHub mirroring:
   `skills/mirror-mr/SKILL.md` (`docs/mirror-mr.md`).
-- Operate or recover the signed queue itself: `docs/lan-bridge.md` and
-  `scripts/lan_bridge/`.
+- Generic short jobs, caller-owned pipelines, queue diagnostics, original-ID recovery, and worker verification: `skills/t-lan/SKILL.md`. Raw transport for dedicated flows remains in `docs/lan-bridge.md` and `scripts/lan_bridge/`.
 
 Use paths from the task-runner checkout on both hosts. Keep development,
 build, lint, and tests on Dell; use Lenovo only for the corporate and
