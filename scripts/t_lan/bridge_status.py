@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import SCHEMA_VERSION
-from ._foundation import bridge_wait
+from ._foundation import bridge, bridge_wait
 from .config import load_target_key
 from .models import (
     EXIT_FAILED,
@@ -270,14 +270,22 @@ def wait_existing_job(
         )
 
     key = load_target_key(cfg)
-    payload, report = bridge_wait.wait_many_windows(
-        str(cfg["queue_dir"]),
-        key,
-        resolved_job_id,
-        total_timeout=float(cfg["wait"]),
-        window_timeout=min(float(cfg["wait"]), 60.0),
-        poll_seconds=float(cfg["poll"]),
-    )
+    try:
+        payload, report = bridge_wait.wait_many_windows(
+            str(cfg["queue_dir"]),
+            key,
+            resolved_job_id,
+            total_timeout=float(cfg["wait"]),
+            window_timeout=min(float(cfg["wait"]), 60.0),
+            poll_seconds=float(cfg["poll"]),
+        )
+    except bridge.ProtocolError:
+        payload = None
+        report = {"status": {
+            "schema": bridge_wait.STATUS_SCHEMA,
+            "jobId": resolved_job_id,
+            "outcome": bridge_wait.REFUSED,
+        }}
     if payload is not None:
         receipt, exit_code = build_receipt_from_payload(
             command="wait",

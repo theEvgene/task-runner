@@ -203,6 +203,14 @@ class Mechanic1ShortJobTest(unittest.TestCase):
                 self.assertFalse(ro_out["ok"])
                 self.assertEqual(ro_out["error"]["code"], "bridge_result_unverifiable")
                 self.assertEqual(ro_out["error"]["details"]["lan_job_status"]["outcome"], "refused")
+
+                for ref, value in (("--op-id", "op-tamper-1"), ("--job-id", jid)):
+                    rc, result, _ = helpers.call_cli(["wait", ref, value], env=env)
+                    self.assertEqual(rc, 5)
+                    detail = result.get("error", {}).get("details", result)
+                    self.assertEqual(detail["job_id"], jid)
+                    self.assertEqual(detail["lan_job_status"]["outcome"], "refused")
+                self.assertEqual(len(list((env["queue"] / "jobs").glob("*.json"))), 1)
             finally:
                 helpers.stop_worker_pids(env["worker_state_dirs"])
 
