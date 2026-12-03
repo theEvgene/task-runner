@@ -36,6 +36,21 @@ class Mechanic1ShortJobTest(unittest.TestCase):
             self.assertTrue(p_out["planned"])
             self.assertEqual(list((env["queue"] / "jobs").glob("*.json")), [])
 
+    def test_relative_queue_or_key_refused_without_publish(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            env = helpers.make_single_queue_env(Path(tmp))
+            config = json.loads(env["cfg_path"].read_text(encoding="utf-8"))
+            for key, path in (("queue_dir", "queue-default"), ("key_file", "keys/default.key")):
+                env["cfg_path"].write_text(json.dumps({**config, key: path}), encoding="utf-8")
+                for plan in ([], ["--plan"]):
+                    rc, result, _ = helpers.call_cli(
+                        ["run", "--command", "Write-Output ok", *plan], env=env
+                    )
+                    self.assertEqual(rc, 2)
+                    self.assertEqual(result["error"]["code"], "config_invalid")
+                    self.assertIn(key, result["error"]["message"])
+            self.assertEqual(list((env["queue"] / "jobs").glob("*.json")), [])
+
     def test_plan_and_run_refuse_unknown_target_and_invalid_signed_binding(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             env = helpers.make_single_queue_env(

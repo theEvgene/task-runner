@@ -116,6 +116,13 @@ def _normalize_target_block(
             exit_code=EXIT_INVALID,
             hint="Supply --queue/--key-file/--lenovo-checkout or declare the queue in config JSON",
         )
+    for name, value in (("queue_dir", queue_dir), ("key_file", key_file)):
+        if not Path(str(value)).is_absolute():
+            raise TLanError(
+                "config_invalid",
+                f"{name} must be an absolute path on the invoking host",
+                exit_code=EXIT_INVALID,
+            )
     if key_format not in ("raw", "base64"):
         raise TLanError("config_invalid", f"key_format must be raw or base64 (got {key_format!r})", exit_code=EXIT_INVALID)
 
