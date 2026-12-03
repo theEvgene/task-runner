@@ -16,24 +16,6 @@ _SENSITIVE_KEY_RE = re.compile(
     r"(?i)(password|passwd|secret|token|cookie|api[_-]?key|authorization|key_content|key_bytes|hmac_key|raw_key|b64_key)"
 )
 
-_SENSITIVE_ARG_FLAGS = frozenset(
-    {
-        "--secret",
-        "--token",
-        "--password",
-        "--passwd",
-        "--api-key",
-        "--authorization",
-        "--access-token",
-        "--hmac-key",
-        "-secret",
-        "-token",
-        "-password",
-        "-passwd",
-        "-apikey",
-    }
-)
-
 
 def default_log_path(explicit: str | Path | None = None) -> Path:
     if explicit:
@@ -59,7 +41,10 @@ def _sanitize_value(value: Any, *, key_name: str | None = None) -> Any:
 
 def redact_cli_argv(argv: list[str] | None) -> list[str]:
     """Record only known option names and command names, never opaque values."""
-    allowed = {"run", "status", "wait", "validate", "workflows", "eval", "--plan", "--help", "--json", "--command", "--argv-json", "--command-file", "--target", "--op-id", "--job-id", "--config", "--state-dir", "--log-file", "--dialect", "--timeout", "--wait", "--poll", "--cwd", "--expected-cwd", "--max-output", "--return-file", "--claim", "--target-command", "--baseline", "--metrics-out"}
+    from .spec import COMMAND_SPECS, COMMON_OPTIONS
+    allowed = {spec["name"] for spec in COMMAND_SPECS} | {"--help", "--json", "--dry-run"}
+    allowed.update(option["name"] for option in COMMON_OPTIONS)
+    allowed.update(option["name"] for spec in COMMAND_SPECS for option in spec.get("options", []))
     return [token.split("=", 1)[0] for token in (argv or []) if token.split("=", 1)[0] in allowed]
 
 
@@ -98,10 +83,7 @@ def log_event(
             "exit_code": int(exit_code),
             "duration_ms": int(duration_ms),
             "error_code": error_code,
-            "error_reason": (
-                _SAFE_ERROR_REASONS.get(error_reason, error_code.replace("_", " "))
-                if error_code else None
-            ),
+            "error_reason": _SAFE_ERROR_REASONS.get(error_reason, error_code.replace("_", " ")) if error_code else None,
             "args": {"argv": redact_cli_argv(args.get("argv", []))} if isinstance(args, dict) else {"argv": redact_cli_argv(args)},
         }
     )

@@ -1,1 +1,1 @@
-"""Offline contract and Mechanic 1 tests for standalone t-lan."""
+"""Offline fixture & regression tests for scripts/t-lan.py."""

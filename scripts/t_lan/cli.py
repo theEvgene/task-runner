@@ -7,17 +7,23 @@ import base64
 import json
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from . import SCHEMA_VERSION
 from .bridge_ops import inspect_status, run_short_job, wait_existing_job
-from .config import resolve_target_config
+from .config import list_targets_config, resolve_target_config
+from .diagnostics import diagnose_targets
 from .evals import run_evals
 from .logging_jsonl import default_log_path, log_event, redact_cli_argv
-from .models import EXIT_INVALID, EXIT_OK, TLanError, redact_secrets, validate_op_id
+from .models import EXIT_INVALID, EXIT_OK, TLanError, validate_op_id
+from .pipeline import run_pipeline
+from .recovery import recover_target_operation
+from .relay import relay_diagnose, relay_recover, relay_worker_start, relay_worker_verify
 from .spec import COMMAND_SPECS, COMMON_OPTIONS, get_command_spec, render_human_help, render_json_help
 from .state import StateStore, generate_op_id
 from .validate import _read_command_text, validate_command_offline
+from .worker_ops import run_canary, start_target_worker, verify_worker_and_queue
 from .workflows import render_workflows
 
 
@@ -85,8 +91,10 @@ def _cfg_overrides(args: argparse.Namespace) -> dict[str, Any]:
         "queue",
         "key_file",
         "key_format",
+        "lenovo_python",
         "lenovo_checkout",
         "expected_cwd",
+        "worker_config",
         "shared_dell_dir",
         "shared_lenovo_dir",
         "state_dir",
@@ -246,10 +254,62 @@ def main(argv: list[str] | None = None) -> int:
             result_payload = validate_command_offline(args.target_command, args)
         elif command == "eval":
             result_payload, exit_code = run_evals(baseline_path=args.baseline, metrics_out=args.metrics_out)
+        elif command == "targets":
+            cfgs = list_targets_config(config_path=args.config, target=args.target, overrides=overrides)
+            result_payload = {
+                "schema": SCHEMA_VERSION,
+                "ok": True,
+                "exit_code": EXIT_OK,
+                "command": "targets",
+                "target_count": len(cfgs),
+                "targets": [
+                    {
+                        "target": c["target"],
+                        "queue_dir": c["queue_dir"],
+                        "lenovo_checkout": c["lenovo_checkout"],
+                        "worker_config": c["worker_config"],
+                        "worker_state_dir": c["worker_state_dir"],
+                    }
+                    for c in cfgs
+                ],
+                "next_actions": [],
+            }
+        elif command == "diagnose":
+            via_name = getattr(args, "via", None)
+            if via_name:
+                if getattr(args, "all_targets", False):
+                    raise TLanError(
+                        "via_with_all_targets",
+                        "Pass --target <name> (not --all-targets) when using --via",
+                        exit_code=EXIT_INVALID,
+                    )
+                cfg = resolve_target_config(config_path=args.config, target=args.target, overrides=overrides)
+                via_ov = {k: overrides.get(k) for k in ("state_dir", "wait", "poll", "job_timeout", "max_output")}
+                via_cfg = resolve_target_config(config_path=args.config, target=via_name, overrides=via_ov)
+                via_store = StateStore(args.state_dir or via_cfg.get("state_dir"), target=via_cfg["target"])
+                target_logged = cfg["target"]
+                result_payload, exit_code = relay_diagnose(
+                    cfg=cfg,
+                    via_cfg=via_cfg,
+                    via_store=via_store,
+                    op_id=op_id,
+                    state_dir_override=args.state_dir,
+                )
+            else:
+                target_arg = None if getattr(args, "all_targets", False) else args.target
+                cfgs = list_targets_config(config_path=args.config, target=target_arg, overrides=overrides)
+                result_payload, exit_code = diagnose_targets(cfgs, state_dir_override=args.state_dir)
         else:
             cfg = resolve_target_config(config_path=args.config, target=args.target, overrides=overrides)
             target_logged = cfg["target"]
             store = StateStore(args.state_dir or cfg.get("state_dir"), target=cfg["target"])
+            via_name = getattr(args, "via", None)
+            via_cfg = None
+            via_store = None
+            if via_name:
+                via_ov = {k: overrides.get(k) for k in ("state_dir", "wait", "poll", "job_timeout", "max_output")}
+                via_cfg = resolve_target_config(config_path=args.config, target=via_name, overrides=via_ov)
+                via_store = StateStore(args.state_dir or via_cfg.get("state_dir"), target=via_cfg["target"])
 
             if command == "run":
                 cmd_text = _read_command_text(args)
@@ -269,6 +329,15 @@ def main(argv: list[str] | None = None) -> int:
                     op_id=op_id,
                     plan=bool(args.plan),
                 )
+            elif command == "pipeline":
+                result_payload, exit_code = run_pipeline(
+                    cfg=cfg,
+                    store=store,
+                    steps_file=args.steps_file,
+                    steps_json=args.steps_json,
+                    op_id=op_id,
+                    plan=bool(args.plan),
+                )
             elif command == "status":
                 if not op_id and not args.job_id:
                     raise TLanError("id_required", "status requires --op-id and/or --job-id", exit_code=EXIT_INVALID)
@@ -277,6 +346,57 @@ def main(argv: list[str] | None = None) -> int:
                 result_payload, exit_code = wait_existing_job(
                     cfg=cfg, store=store, op_id=op_id, job_id=args.job_id, plan=bool(args.plan)
                 )
+            elif command == "recover":
+                if via_cfg is not None and via_store is not None:
+                    result_payload, exit_code = relay_recover(
+                        cfg=cfg,
+                        store=store,
+                        via_cfg=via_cfg,
+                        via_store=via_store,
+                        op_id=op_id,
+                        job_id=args.job_id,
+                        plan=bool(args.plan),
+                        settle_crash=bool(args.settle_crash),
+                    )
+                else:
+                    result_payload, exit_code = recover_target_operation(
+                        cfg=cfg,
+                        store=store,
+                        op_id=op_id,
+                        job_id=args.job_id,
+                        plan=bool(args.plan),
+                        settle_crash=bool(args.settle_crash),
+                    )
+            elif command == "worker-start":
+                if via_cfg is not None and via_store is not None:
+                    result_payload, exit_code = relay_worker_start(
+                        cfg=cfg,
+                        via_cfg=via_cfg,
+                        via_store=via_store,
+                        op_id=op_id,
+                        plan=bool(args.plan),
+                    )
+                else:
+                    result_payload, exit_code = start_target_worker(cfg=cfg, plan=bool(args.plan))
+            elif command == "canary":
+                result_payload, exit_code = run_canary(
+                    cfg=cfg, store=store, op_id=op_id, plan=bool(args.plan), dialect=args.dialect or "powershell"
+                )
+            elif command == "worker-verify":
+                if via_cfg is not None and via_store is not None:
+                    result_payload, exit_code = relay_worker_verify(
+                        cfg=cfg,
+                        store=store,
+                        via_cfg=via_cfg,
+                        via_store=via_store,
+                        op_id=op_id,
+                        plan=bool(args.plan),
+                        dialect=args.dialect or "powershell",
+                    )
+                else:
+                    result_payload, exit_code = verify_worker_and_queue(
+                        cfg=cfg, store=store, op_id=op_id, plan=bool(args.plan), dialect=args.dialect or "powershell"
+                    )
 
             job_id_logged = result_payload.get("job_id") or job_id_logged
             if result_payload.get("op_id"):
@@ -286,22 +406,22 @@ def main(argv: list[str] | None = None) -> int:
         error_reason = exc.log_reason
         exit_code = exc.exit_code
         result_payload = {"schema": SCHEMA_VERSION, "op_id": op_id, "target": target_logged, "command": command, **exc.to_dict()}
-    except Exception as exc:
-        error_code = "unexpected_error"
-        error_reason = redact_secrets(f"{type(exc).__name__}: {exc}")
-        exit_code = EXIT_INVALID
-        err_obj = TLanError(error_code, error_reason, exit_code=EXIT_INVALID)
-        result_payload = {"schema": SCHEMA_VERSION, "op_id": op_id, "target": target_logged, "command": command, **err_obj.to_dict()}
+        if "resubmit_performed" in exc.details:
+            result_payload["resubmit_performed"] = exc.details["resubmit_performed"]
 
     if exit_code != 0 and not error_code:
         worker_outcome = ((result_payload.get("result") or {}).get("classification") or {}).get("outcome")
-        if result_payload.get("mac_verified") and worker_outcome in (
-            "worker_timeout", "worker_failure", "truncated", "unknown_status",
-        ):
+        if result_payload.get("mac_verified") and worker_outcome in ("worker_timeout", "worker_failure", "truncated", "unknown_status"):
             error_code = worker_outcome
         elif isinstance(result_payload.get("error"), dict):
             error_code = result_payload["error"].get("code")
             error_reason = result_payload["error"].get("message")
+        elif result_payload.get("recovery_action"):
+            error_code = str(result_payload["recovery_action"])
+            error_reason = str(result_payload.get("detail") or result_payload["recovery_action"])
+        elif result_payload.get("isolation_conflicts"):
+            error_code = "isolation_conflict"
+            error_reason = f"Isolation conflicts detected: {len(result_payload['isolation_conflicts'])}"
         elif result_payload.get("status"):
             error_code = f"job_{result_payload['status']}"
             error_reason = f"Command '{command}' returned status {result_payload['status']} (exit {exit_code})"
@@ -323,6 +443,7 @@ def main(argv: list[str] | None = None) -> int:
             "argv": redact_cli_argv(argv),
             "plan": bool(args.plan),
             "dialect": getattr(args, "dialect", None),
+            "via": getattr(args, "via", None),
         },
         log_path=args.log_file,
     )

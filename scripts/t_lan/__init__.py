@@ -1,4 +1,4 @@
-"""Agent-first signed LAN bridge CLI package (Mechanic 1 standalone)."""
+"""Agent-first LAN bridge, recovery, and worker verification package."""
 
 from __future__ import annotations
 

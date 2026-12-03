@@ -15,17 +15,15 @@ EXIT_REFUSED = 5
 OP_ID_RE = re.compile(r"^[A-Za-z0-9._-]{4,64}$")
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 TARGET_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
+STEP_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
 
 _SECRET_PATTERNS = (
     re.compile(r"(?i)\b(?:glpat|glrt|gldt|glsa|gloas)-[A-Za-z0-9_.-]{6,}"),
     re.compile(r"(?i)\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,})"),
-    re.compile(r"(?i)\b(Bearer)\s+(?!<redacted\b)[A-Za-z0-9._~+/=-]{8,}"),
-    re.compile(r"(?i)(PRIVATE-TOKEN|Authorization)\s*[:=]\s*(?!<redacted\b)[^\s,;\"']+"),
+    re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"(?i)(PRIVATE-TOKEN|Authorization)\s*[:=]\s*[^\s,;\"']+"),
     re.compile(
-        r"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|session[_-]?cookie|hmac[_-]?key)\s*[:=]\s*(?!<redacted\b)[^\s,;\"']+"
-    ),
-    re.compile(
-        r"(?i)((?:--|-)(?:password|passwd|secret|token|api[-_]?key|access[-_]?token|authorization|hmac[-_]?key))\s+(?!-)(?!<redacted\b)(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+        r"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|session[_-]?cookie|hmac[_-]?key)\s*[:=]\s*[^\s,;\"']+"
     ),
 )
 
@@ -40,7 +38,6 @@ def redact_secrets(text: str) -> str:
     result = _SECRET_PATTERNS[2].sub(r"\1 <redacted>", result)
     result = _SECRET_PATTERNS[3].sub(r"\1: <redacted>", result)
     result = _SECRET_PATTERNS[4].sub(r"\1=<redacted>", result)
-    result = _SECRET_PATTERNS[5].sub(r"\1 <redacted>", result)
     return result
 
 
@@ -82,12 +79,12 @@ class TLanError(Exception):
     ) -> None:
         super().__init__(message)
         self.code = code
+        self.log_reason = log_reason
         self.message = redact_secrets(message)
         self.exit_code = int(exit_code)
         self.hint = redact_secrets(hint) if hint else None
         self.next_actions = build_next_actions(next_actions or [])
         self.details = details or {}
-        self.log_reason = log_reason
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -131,6 +128,17 @@ def validate_target_name(name: str) -> str:
         raise TLanError(
             "invalid_target",
             f"Target name must match ^[A-Za-z0-9._-]{{1,48}}$ (got {name!r})",
+            exit_code=EXIT_INVALID,
+        )
+    return cleaned
+
+
+def validate_step_id(step_id: str) -> str:
+    cleaned = (step_id or "").strip()
+    if not STEP_ID_RE.fullmatch(cleaned) or cleaned in (".", ".."):
+        raise TLanError(
+            "invalid_step_id",
+            f"Step id must match ^[A-Za-z0-9._-]{{1,48}}$ (got {step_id!r})",
             exit_code=EXIT_INVALID,
         )
     return cleaned

@@ -17,7 +17,7 @@ class StateLocationTest(unittest.TestCase):
         cli = Path(__file__).resolve().parents[2] / "scripts" / "t-lan.py"
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
-            env = helpers.make_single_queue_env(root)
+            env = helpers.make_dual_target_env(root)
             config = json.loads(env["cfg_path"].read_text(encoding="utf-8"))
             callers = [root / "caller-a", root / "caller-b"]
             for caller in callers:
@@ -29,7 +29,8 @@ class StateLocationTest(unittest.TestCase):
                 "--wait", "0.05", "--poll", "0.01",
             ]
             for state in ("relative-state", str(env["state_dir"])):
-                env["cfg_path"].write_text(json.dumps({**config, "state_dir": state}), encoding="utf-8")
+                config["targets"]["primary"]["state_dir"] = state
+                env["cfg_path"].write_text(json.dumps(config), encoding="utf-8")
                 observed_ids = []
                 for caller in callers:
                     run = subprocess.run(command, cwd=caller, capture_output=True, encoding="utf-8", timeout=15)
@@ -40,6 +41,6 @@ class StateLocationTest(unittest.TestCase):
                     self.assertEqual(run.returncode, expected_exit, result)
                     self.assertEqual(result["error"]["code"], code)
                     observed_ids.append(result["error"]["details"].get("job_id"))
-                published = list((env["queue"] / "jobs").glob("*.json"))
+                published = list((env["queues"]["primary"] / "jobs").glob("*.json"))
                 self.assertEqual(len(published), 0 if state == "relative-state" else 1)
                 self.assertEqual(observed_ids[0], observed_ids[1])

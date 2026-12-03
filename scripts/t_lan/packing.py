@@ -1,4 +1,4 @@
-"""Short-job preparation, packing detector, domain boundaries, and transport gate."""
+"""Short-job packing detector, actionable split guidance, domain boundaries, and transport gate."""
 
 from __future__ import annotations
 
@@ -12,43 +12,13 @@ from typing import Any
 from ._foundation import bridge, bridge_syntax, shell_cmd
 from .models import EXIT_INVALID, TLanError, build_next_actions
 
-_GIT_MUTATING_SUBCOMMANDS = frozenset(
-    {
-        "add",
-        "am",
-        "apply",
-        "bisect",
-        "cherry-pick",
-        "checkout",
-        "clean",
-        "clone",
-        "commit",
-        "fetch",
-        "filter-branch",
-        "gc",
-        "init",
-        "merge",
-        "mv",
-        "notes",
-        "pack-refs",
-        "prune",
-        "pull",
-        "push",
-        "rebase",
-        "replace",
-        "reset",
-        "restore",
-        "revert",
-        "rm",
-        "stash",
-        "submodule",
-        "switch",
-        "tag",
-        "update-ref",
-        "worktree",
-    }
+# Permit only known non-mutating commands. New Git commands and aliases are
+# routed through the Git workflow until their read-only forms are supported.
+_GIT_READ_ONLY_SUBCOMMANDS = frozenset(
+    {"status", "rev-parse", "rev-list", "ls-files", "ls-tree", "show-ref", "diff", "log", "show"}
 )
-_GIT_OPTS_WITH_VALUE = frozenset({"-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path"})
+_GIT_OPTS_WITH_VALUE = frozenset({"--git-dir", "--work-tree", "--namespace"})
+_GIT_GLOBAL_READ_ONLY_FLAGS = frozenset({"--no-pager", "--no-optional-locks", "--bare"})
 _GIT_BRANCH_READ_ONLY_FLAGS = frozenset(
     {"-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current", "--no-abbrev", "--no-color", "--no-column"}
 )
@@ -94,7 +64,11 @@ def _is_git_branch_mutating(tail_tokens: list[str]) -> bool:
         if opt_lower in _GIT_BRANCH_VALUE_FLAGS:
             if opt_lower in _GIT_BRANCH_QUERY_VALUE_FLAGS:
                 has_query_filter = True
-            idx += 2
+                idx += 2
+            elif opt_lower in {"--abbrev", "--color", "--column"}:
+                idx += 1
+            else:
+                idx += 2
             continue
         if opt_lower in _GIT_BRANCH_READ_ONLY_FLAGS:
             idx += 1
@@ -126,17 +100,31 @@ def _has_git_mutation(raw_command: str) -> bool:
             if opt == "-C" or opt_lower in _GIT_OPTS_WITH_VALUE:
                 j += 2
                 continue
-            if opt.startswith("-"):
+            if opt_lower in _GIT_GLOBAL_READ_ONLY_FLAGS or opt_lower.split("=", 1)[0] in _GIT_OPTS_WITH_VALUE:
                 j += 1
                 continue
-            if opt_lower in _GIT_MUTATING_SUBCOMMANDS:
-                return True
+            if opt_lower == "config":
+                tail = [t.strip("\'\"").lower() for t in tokens[j + 1:]]
+                read_flags = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "--show-origin", "--show-scope", "--name-only", "--includes", "--no-includes", "--local", "--global", "--system", "--worktree", "--null", "-z"}
+                if any(t in ("--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "--edit", "-e") for t in tail):
+                    return True
+                if any(t in ("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l") for t in tail):
+                    return False
+                return any(t.startswith("-") and t not in read_flags for t in tail) or len([t for t in tail if not t.startswith("-")]) > 1
             if opt_lower == "branch":
                 return _is_git_branch_mutating(tokens[j + 1 :])
             if opt_lower == "remote":
-                if j + 1 < n and tokens[j + 1].strip("'\"").lower() in ("add", "remove", "rm", "rename", "set-url", "prune"):
-                    return True
-            break
+                tail = [t.strip("'\"").lower() for t in tokens[j + 1:]]
+                subcommands = [token for token in tail if token not in {"-v", "--verbose"}]
+                return bool(subcommands and subcommands[0] not in {"get-url", "show"})
+            if opt_lower in _GIT_READ_ONLY_SUBCOMMANDS:
+                return any(
+                    token.strip("'\"").split("=", 1)[0].lower()
+                    in {"--output", "--ext-diff", "--textconv", "--no-index"}
+                    for token in tokens[j + 1:]
+                )
+            return opt_lower not in {"--version", "version", "--help"}
+        return True
     return False
 
 
@@ -246,10 +234,12 @@ def _detect_compound_segments(command_text: str, dialect: str) -> tuple[list[str
         return (lines if len(lines) > 1 else [stripped]), ["newline-script"]
 
     analysis_target = stripped
+    # If already wrapped with canonical powershell launcher, inspect its inner -Command script.
     if dialect == "powershell":
         inner, _, refusal = bridge_syntax._extract_ps_script(stripped)
         if refusal is None and inner is not None:
             analysis_target = inner.strip()
+            # Leading PowerShell `&` call operator is allowed for ONE call.
             if analysis_target.startswith("&"):
                 analysis_target = analysis_target[1:].lstrip()
 
@@ -304,7 +294,7 @@ def check_domain_boundaries(raw_command: str) -> None:
     if _has_git_mutation(raw_command):
         raise TLanError(
             "boundary_git_delegation",
-            "Git mutations (add/commit/push/rebase/merge/checkout/branch create/tag) stay with `t-git`/`t-gitlab`, not `t-lan` short jobs",
+            "Git mutations (add/commit/push/rebase/merge/checkout/tag) stay with `t-git`/`t-gitlab`, not `t-lan` short jobs",
             exit_code=EXIT_INVALID,
             hint="Use `t-gitlab` / `docs/dell-lan.md` for Git and branch publication; keep publication contents caller-owned",
             next_actions=build_next_actions(
@@ -343,7 +333,7 @@ def prepare_short_command(
             "packed_operation_refused",
             f"Timeout {timeout_seconds}s exceeds short-job limit ({bridge.MAX_EXECUTION_TIMEOUT_SECONDS}s); split long work into bounded steps",
             exit_code=EXIT_INVALID,
-            hint="Split work into steps <= 600s and submit one `t-lan run` per step",
+            hint="Break long tasks into steps <= 600s and orchestrate via `t-lan pipeline`",
         )
 
     argv_list: list[str] | None = None
@@ -416,10 +406,16 @@ def _raise_split_guidance(segments: list[str], dialect: str, target: str, ops: l
         "packed_operation_refused",
         f"Refused packed multi-action command ({', '.join(ops)}; {len(proposed)} segments). Split into verified short steps.",
         exit_code=EXIT_INVALID,
-        hint="Submit one short step per `t-lan run` call and verify its MAC-bound result before running the next step.",
+        hint="Run one short step per `t-lan run` call or submit ordered steps via `t-lan pipeline --steps-file <path>` so each step verifies and halts progression on failure/unknown.",
         details={"detected_operators": ops, "segment_count": len(proposed), "proposed_steps": proposed},
         next_actions=build_next_actions(
             [
+                {
+                    "kind": "pipeline",
+                    "command": f"t-lan pipeline --target {target} --steps-file <steps.json>",
+                    "reason": "Execute split steps with per-step MAC verification and dependency stop-on-error",
+                    "args": {"target": target, "steps": proposed},
+                },
                 {
                     "kind": "run",
                     "command": f"t-lan run --target {target} --dialect {dialect} --command {json.dumps(first)}",

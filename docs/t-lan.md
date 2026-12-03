@@ -1,62 +1,90 @@
-# `t-lan` — Standalone Signed LAN Bridge CLI (Mechanic 1)
+# `t-lan` — Agent-First Signed LAN Bridge CLI
 
-`scripts/t-lan.py` (`scripts/t_lan/`) is the agent-first Dell-to-Lenovo single-queue CLI built over the canonical repository bridge (`scripts/lan_bridge/lan_bridge.py`, `scripts/lan_bridge/wait.py`, `scripts/lan_bridge/syntax.py`, `scripts/lan_bridge/managed_write.py`, and `scripts/dell_lan/shell_command.py`).
+`scripts/t-lan.py` (`scripts/t_lan/`) is the agent-first Dell-to-Lenovo LAN execution and recovery CLI built directly over canonical repository foundations: `scripts/lan_bridge/` (HMAC envelopes, `job_status`, `wait_many_windows`, `bridge_syntax`, `classify_result`), `scripts/lenovo_worker/` (`launch.py`, `job_ownership`, `job_reconciliation`), and `scripts/dell_lan/shell_command.py`.
 
-All existing `scripts/lan_bridge/`, `scripts/lenovo_worker/`, and `scripts/dell_lan/` callers remain unchanged and supported.
+All existing standalone scripts and tests remain unchanged and supported.
 
-## Scope & Guarantees
+## Core Design Guarantees
 
-- **Prepare on Dell -> Submit -> MAC-Verified Result (`t-lan run`)**:
-  - Validates command syntax (`syntax.check`), renders `--argv-json` deterministically via `shell_command.build_for_transport`, enforces the short-job cap (`<= 600s`, single command; packed `;`, `&&`, `||`, multiline scripts refuse with split guidance for separate `t-lan run` calls), and enforces ownership boundaries (Git/GitLab -> `t-gitlab`, Jira -> `t-jira`).
-  - Binds `workingDirectory` and `expectedWorkingDirectory`, loads the 32-byte key via `lan_bridge.load_key` (rejecting keys inside queue, share, or repo), seals the payload, publishes to `jobs/<id>.json`, and waits for a MAC-verified result classified via `wait.classify_result`.
-- **One Named/Default Queue & Deterministic Same-ID Resume**:
-  - Resolves either `--config` (`task-runner/lan-bridge-config/1` or named `--target` in `task-runner/lan-targets/1`) or explicit `--queue` / `--key-file` / `--lenovo-checkout`.
-  - Supplying `--op-id` persists `(request_digest, job_id, status)` atomically before publishing; repeating `--op-id` with matching parameters (`command`, `dialect`, `cwd`, `expected_cwd`, `timeout`, `max_output`, `return_files`, `claims`) resumes on the same `job_id` without a second publish. Changing parameters refuses (`op_id_request_mismatch`, exit `2`).
-- **Non-Replay of Inconclusive Prior Submissions**:
-  - Interrupted `submitting` operations, `submit_failed`, or absent queue files for an existing `--op-id` refuse replay (`exit 3`, `resubmit_performed: false`) and direct you to `t-lan status` / `t-lan wait`.
-- **Tampered MAC Refused by Both ID Forms**:
-  - `t-lan status --job-id <id>`, `t-lan status --op-id <op-id>`, and `t-lan run --op-id <op-id>` all verify live queue envelopes and refuse tampered/unverifiable envelopes with exit `5` (`refused`), even when an earlier cached completion exists.
+### 1. Short Verified Jobs & Split Guidance (AC1, AC2)
 
-## Discovery, Validation & Redacted Local Logging
+- **Prepare on Dell -> Send -> Verify**: `t-lan run` validates shell syntax (`bridge_syntax.check`), renders argv via `shell_command.build_for_transport` when `--argv-json` is passed, binds `workingDirectory` / `expectedWorkingDirectory`, seals with the target's 32-byte key (outside queue/share/checkout), publishes to `jobs/<id>.json`, and waits for a MAC-verified result classified via `classify_result`.
+- **Packing Guard (Short Jobs Only)**: Commands exceeding `600s` or packing multiple actions (`;`, `&&`, `||`, or multi-line scripts outside quotes) refuse offline with exit `2` (`packed_operation_refused`) and emit concrete `proposed_steps` plus `next_actions` pointing to `t-lan pipeline` or single-step `t-lan run`.
+- **Ordered Post-Publication Pipelines (`t-lan pipeline`)**: Executes caller-provided short steps in topological order (`depends_on`), verifies each step via MAC + exit status, and halts downstream progression immediately on failure (exit `1`) or unknown timeout (exit `3`).
+- **Strict Ownership Boundaries**:
+  - **Publication contents stay caller-owned**: `t-lan` never invents commit messages, release notes, or MR/issue text.
+  - **Jira stays with `t-jira`**: Jira operations refuse (`boundary_jira_delegation`, exit `2`) and route to `scripts/t-jira.mjs` (`docs/t-jira.md`).
+  - **Git & GitLab stay with `t-git` / `t-gitlab`**: Git mutations and `glab` / MR actions refuse (`boundary_git_delegation` / `boundary_gitlab_delegation`, exit `2`) and route to `scripts/t-gitlab.py` (`docs/t-gitlab.md`).
 
-`scripts/t_lan/spec.py` is the single metadata source for all `6` commands (`<= 20` ceiling). `--help`, `--help --json`, and no-arg help perform zero queue, state, or log writes:
+### 2. Multi-Queue Independence & Host-Bound Authority (AC3)
+
+- Multi-target config (`schema: "task-runner/lan-targets/1"`) binds each `--target` to its own `queue_dir`, `key_file`, `worker_config`, `worker_state_dir`, `execution_host` (default `lenovo`), and target-isolated operation log (`<state_dir>/targets/<target>/t-lan-state.json`).
+- `t-lan diagnose --all-targets` inspects queues read-only (`isolation_verified`, queue dirs, key custody, retained claims). Isolation conflicts (`shared_queue_dir`, `shared_op_state_file`, `shared_worker_state_dir`) fail with exit `2`.
+- Dell never assumes local PID authority over Lenovo workers (`caller_host=dell` != `execution_host=lenovo`). Pass `t-lan diagnose --target <primary> --via <secondary>` to relay strictly read-only Lenovo host PID diagnostics through a healthy secondary target without transmitting keys or credentials.
+- Cross-target `--op-id` lookups and worker configs pointing to a different `queueDir` or `keyFile` fail closed (`target_mismatch`, exit `2`).
+
+### 3. Unknown-First Recovery, Host-Bound Settlement & Lock Preservation (AC4)
+
+- On bridge wait timeout, interrupted `submitting` state with missing queue envelopes (`op_id_unknown_in_flight`, exit `3`), or unknown outcome, **never blindly replay** (`bridge.publish` is never called again). Repeating `--op-id` checks persisted state and live queue envelopes only.
+- Live tampered/unverifiable envelopes (`REFUSED`) always override cached `completed` state and exit `5` across `status --job-id`, `status --op-id`, and `run --op-id`.
+- `t-lan recover --target <T> --op-id <OP>` (or `--job-id <ID>`):
+  1. Checks original job status (`bridge_wait.job_status` / `peek_result`) first.
+  2. Adopts verified completed results without resubmitting (`adopted_verified_result`) and refuses tampered envelopes (`exit 5`).
+  3. Refuses locally (`host_authority_refused`, exit `2`) on Dell for PID inspection or crash settlement (`--plan` / `--settle-crash`). Pass `--via <secondary>` so Lenovo PID checks (`owner_alive`, `_claimed_tree_alive`) and `job_reconciliation.reconcile` (`lenovo-job-reconciliation/2`) execute on Lenovo, followed by independent Dell MAC verification of `results/<id>.json` and `releases/<id>.json`.
+  4. Refuses while keeping locks untouched (`lock_preserved: true`, exit `3`) if unclaimed, missing durable start, owner PID is still alive (`refused_owner_active`), or child process tree is active (`refused_child_tree_active`).
+
+### 4. Out-of-Job-Object Worker Start vs Bound Signed Canary (AC5)
+
+- Direct `worker-start` / `worker-verify` on Dell refuses (`host_authority_refused`, exit `2`). Pass `--via <secondary>` so the healthy secondary invokes a preconfigured target-bound Lenovo host launcher outside the secondary worker's Windows Job Object (`scheduled_task` via `schtasks /Run` or prestarted `local_service` trigger daemon — because `scripts/lenovo_worker/job_tree.py` terminates every Job Object descendant including `DETACHED_PROCESS` before sealing).
+- `worker-start` preserves the canonical launch contract: `process_started: true`, `scope: "worker-launch"`, `job_outcome: "not-evaluated"`, `queue_verified: false`.
+- `t-lan canary --target <T>` derives its marker deterministically from `(target, op_id)` (when `--op-id` is supplied) so interrupted/repeated canary calls resume cleanly, and verifies both MAC validity and exact stdout marker observation before setting `queue_verified: true`.
+- `t-lan worker-verify --target <T> --via <secondary>` performs the relayed out-of-Job-Object launch and then submits the bound signed canary on `<T>`, keeping `process_started` and `queue_verified` distinct.
+
+## Discovery, Invocation & Secret-Safe Call Logging
+
+Root help and subcommand help derive from a single metadata source (`scripts/t_lan/spec.py`, `13` commands `<= 20`) and have **zero side effects** — `--help` and no-arg help perform no queue writes, no state updates, and no log-file creation/appends:
 
 ```powershell
 $py = & uv python find
 & $py -X utf8 scripts/t-lan.py --help
 & $py -X utf8 scripts/t-lan.py --help --json
 & $py -X utf8 scripts/t-lan.py workflows
-& $py -X utf8 scripts/t-lan.py validate --target-command run --command "Write-Output 'ok'"
-& $py -X utf8 scripts/t-lan.py run --op-id op-check-1 --command "Write-Output 'ok'" --plan
+& $py -X utf8 scripts/t-lan.py validate --target-command run --target primary --command "Write-Output 'ok'" --config targets.json
 ```
 
-Invocation log precedence is `--log-file` -> `T_LAN_LOG_FILE` -> `~/.config/task-runner/logs/t-lan.jsonl`. Every command execution (including parse failures, invalid UTF-8 `--command-file` inputs, and refusals) appends one `t-lan/log/1` JSONL record with `op_id`, `command`, `target`, `job_id`, `status`, `exit_code`, `duration_ms`, `error_code`, `error_reason`, and redacted `args` (including sanitized `--argv-json` and `--command` arguments).
+Effective JSONL invocation log path precedence is `--log-file` -> `T_LAN_LOG_FILE` -> `~/.config/task-runner/logs/t-lan.jsonl`. Root `--help --json` reports `log_file`, and root `--help` prints the resolved path plus a direct PowerShell tail command:
+
+```powershell
+$log = (& $py -X utf8 scripts/t-lan.py --help --json | ConvertFrom-Json).log_file
+if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Encoding utf8 -Tail 20 } else { 'No log yet' }
+```
+
+Every command execution (including CLI parse/validation failures, refusals, and successes) appends one compact `t-lan/log/1` JSONL record containing `op_id`, `command`, `target`, `job_id`, `status`, `exit_code`, `duration_ms`, `error_code`, `error_reason`, and redacted `args` (including `args.argv`) with secrets/tokens/UNC credentials scrubbed.
 
 ## Exit Codes
 
 | Exit | Meaning |
 | ---- | ------- |
-| `0`  | Success (MAC-verified completion, clean `--plan` / `validate` / `eval`) |
-| `1`  | Verified worker failure (`status == error` or `exit_code != 0`) |
-| `2`  | Invalid CLI args, invalid UTF-8 input, packed operation refused, boundary violation, or missing/mismatched config |
-| `3`  | Bridge wait timeout, unknown state, or inconclusive prior submission (**never blindly replay**) |
-| `4`  | State/file lock contention or conflict (`state_lock_error`) |
+| `0`  | Success (verified job, clean plan/validation, recovered result/crash settlement, or healthy diagnostic) |
+| `1`  | Verified worker failure (`status == error` or `exit_code != 0`) or pipeline halted on dependency failure |
+| `2`  | Invalid CLI args, packed operation refused, Jira/Git boundary violation, target/host-authority mismatch, isolation conflict, or missing config |
+| `3`  | Bridge wait timeout, unknown state (`op_id_unknown_in_flight`), or active lock preventing recovery (**never blindly replay**) |
+| `4`  | State/file lock contention or conflict (`locked`) |
 | `5`  | Tampered/unverifiable queue envelope or failed MAC verification (`refused`) |
 
 ## Standalone Offline Fixture Evals
 
-Run on-demand offline fixture evaluations (never runs in CI/pre-commit; uses disposable temporary directories):
+Run on-demand offline fixture evaluations (never executes automatically in CI or pre-commit; uses disposable temporary directories and keys outside checkouts):
 
 ```powershell
-# First run (writes initial metrics):
 & $py -X utf8 scripts/t-lan.py eval --metrics-out $env:TEMP\t-lan-eval.jsonl
-# Subsequent run (compares against existing baseline):
-& $py -X utf8 scripts/t-lan.py eval --metrics-out $env:TEMP\t-lan-eval.jsonl --baseline $env:TEMP\t-lan-eval.jsonl
 ```
 
-## Best-Practice Alignment
+Recorded metrics include `scenarios_total`, `scenarios_passed`, `pass_rate`, `cli_calls_total`, `cli_calls_ok`, `cli_calls_error`, `expected_calls_total`, `extra_actions_total`, `error_recovery_scenarios`, `error_recovery_passed`, and `baseline_comparison`.
 
-- **Applied practices**: single `spec.py` metadata source for CLI & help; non-mutating zero-log human/JSON help with embedded rules and `log_file`; compact `t-lan/1` JSON output and structured errors with `next_actions`; secret-safe JSONL logging (including parsed `--argv-json` redaction); passive `AGENTS.md` pointer + short guide; `--plan`/`--dry-run` + offline `validate`; locked atomic `--op-id` state; on-demand offline `eval` with baseline check.
+## Best-Practice Alignment (PDF Compliance & Non-Applicability)
+
+- **Applied practices**: single `spec.py` metadata source for CLI & help; non-mutating, zero-log human/JSON help at all levels with root embedded workflow instructions and effective `log_file`; compact versioned JSON (`t-lan/1`) and structured errors with `next_actions`; secret-safe JSONL local logging with redacted `argv` and `error_reason`; minimal `AGENTS.md` index + dedicated `docs/t-lan.md`; `--plan` / `--dry-run` preview on mutating/wait operations plus offline `validate`; locked atomic `--op-id` state; on-demand fixture `eval` with baseline regression check.
 - **Justified non-applicability**:
-  - **Practice #1 (MCP over CLI)**: Shell access already hosts the HMAC-signed local file queue; adding an MCP server gives no security gain over HMAC envelopes, while `--help --json` avoids context bloat.
-  - **Practice #5 (Semantic discovery)**: `6` commands (`<= 20` threshold in `scripts/t_lan/spec.py`).
+  - **Practice #1 (MCP over CLI / Context bloat)**: `t-lan` exposes local signed-queue file operations and existing Dell/Lenovo Python runners where agents already have shell access; an MCP daemon adds no transport security value over the existing HMAC-signed bridge and `--help --json` schema discovery keeps schema overhead zero until requested.
+  - **Practice #5 (Semantic tool discovery / RAG)**: Not applicable because total commands equal `13` (`<= 20` ceiling enforced by `MAX_COMMANDS_THRESHOLD` in `scripts/t_lan/spec.py`).
