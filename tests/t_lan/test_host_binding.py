@@ -131,13 +131,27 @@ class HostLocalReceiptTest(unittest.TestCase):
             rc = host_local.main(["worker-start", "--target", "primary"])
         self.assertEqual(rc, 2)
         inner = json.loads(output.getvalue())
-        via = mock.Mock()
-        via.get_operation.return_value = {"raw_result": {"stdout": output.getvalue()}}
-        with mock.patch.object(relay, "validate_via_pair"), mock.patch.object(relay, "_build_host_local_argv", return_value=[]), mock.patch.object(relay, "run_short_job", return_value=({"job_id": "fixture"}, 1)):
-            with self.assertRaises(TLanError) as error:
-                relay.relay_worker_start(cfg={"target": "primary"}, via_cfg={"target": "secondary", "job_timeout": 5}, via_store=via)
-        self.assertEqual(error.exception.code, "host_launcher_not_configured")
-        self.assertEqual(error.exception.hint, inner["error"]["hint"])
+        with tempfile.TemporaryDirectory() as tmp:
+            env = helpers.make_dual_target_env(Path(tmp))
+            via_cfg = resolve_target_config(config_path=env["cfg_path"], target="secondary")
+            job_id = "b" * 32
+            payload = relay.bridge.build_result_payload(
+                job_id, "ok", exit_code=2, stdout=output.getvalue()
+            )
+            (env["queues"]["secondary"] / "results" / f"{job_id}.json").write_bytes(
+                relay.bridge.seal(payload, env["keys"]["secondary"])
+            )
+            with (
+                mock.patch.object(relay, "validate_via_pair"),
+                mock.patch.object(relay, "_build_host_local_argv", return_value=[]),
+                mock.patch.object(relay, "run_short_job", return_value=({"job_id": job_id}, 1)),
+                self.assertRaises(TLanError) as error,
+            ):
+                relay.relay_worker_start(
+                    cfg={"target": "primary"}, via_cfg=via_cfg, via_store=mock.Mock()
+                )
+            self.assertEqual(error.exception.code, "host_launcher_not_configured")
+            self.assertEqual(error.exception.hint, inner["error"]["hint"])
 
     def test_external_service_requires_cleaner(self):
         with tempfile.TemporaryDirectory() as tmp:
