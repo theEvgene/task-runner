@@ -143,11 +143,16 @@ def _acquire_file_lock(lock_path: Path, wait_seconds: float = LOCK_WAIT_SECONDS)
 
 
 def resolve_state_dir(explicit: str | Path | None = None) -> Path:
-    if explicit:
-        return Path(explicit)
-    env_dir = os.environ.get("T_LAN_STATE_DIR")
-    if env_dir:
-        return Path(env_dir)
+    configured = explicit or os.environ.get("T_LAN_STATE_DIR")
+    if configured:
+        path = Path(configured)
+        if not path.is_absolute():
+            raise TLanError(
+                "invalid_state_dir",
+                "The operation state directory must be an absolute path",
+                exit_code=EXIT_INVALID,
+            )
+        return path
     return Path.home() / ".config" / "task-runner" / "t-lan-state"
 
 
