@@ -16,6 +16,17 @@ from t_lan._foundation import bridge, job_reconciliation, worker_proc  # noqa: E
 
 
 class MultiQueueAndRecoveryTest(unittest.TestCase):
+    def test_unknown_relay_reuses_secondary_job(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            env = helpers.make_dual_target_env(Path(tmp))
+            jid = helpers.plant_retained_claim(env["queues"]["primary"], env["keys"]["primary"], env["workdir"], owner_pid=helpers.find_dead_pid(), child_pid=helpers.find_dead_pid())
+            args = ["recover", "--target", "primary", "--via", "secondary", "--job-id", jid, "--settle-crash", "--wait", "0.2", "--poll", "0.05"]
+            first_rc, first, _ = helpers.call_cli(args, env=env)
+            second_rc, second, _ = helpers.call_cli(args, env=env)
+            self.assertEqual((first_rc, second_rc), (3, 3))
+            self.assertEqual(first["error"]["details"]["job_id"], second["error"]["details"]["job_id"])
+            self.assertEqual(len(list((env["queues"]["secondary"] / "jobs").glob("*.json"))), 1)
+
     def test_stalled_primary_never_blocks_secondary_diagnostics_or_execution(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_str:
             tmp = Path(tmp_str)
@@ -171,11 +182,14 @@ class MultiQueueAndRecoveryTest(unittest.TestCase):
                 owner_pid=helpers.find_dead_pid(),
                 child_pid=helpers.find_dead_pid(),
             )
+            owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+            self.addCleanup(lambda: owner.poll() is None and owner.kill())
             live_jid = helpers.plant_retained_claim(
                 p_q,
                 p_key,
                 lenovo_env["workdir"],
-                owner_pid=os.getpid(),
+                owner_pid=owner.pid,
+                child_pid=helpers.find_dead_pid(),
             )
 
             # 1. Direct Dell recover (--plan and --settle-crash) must refuse BEFORE any local PID/reconcile calls.
@@ -211,11 +225,26 @@ class MultiQueueAndRecoveryTest(unittest.TestCase):
                 self.assertTrue(p_claims[dead_jid]["recoverable"])
                 self.assertTrue(p_claims[live_jid]["owner_alive"])
 
-                # Relayed live-owner recover refuses and preserves lock.
                 rc_rl, rl_out, _ = helpers.call_cli(["recover", "--target", "primary", "--job-id", live_jid, "--via", "secondary", "--settle-crash"], env=dell_env)
                 self.assertEqual(rc_rl, 3, rl_out)
                 self.assertEqual(rl_out["recovery_action"], "refused_owner_active")
                 self.assertTrue(rl_out["lock_preserved"])
+                relay_result = lenovo_env["queues"]["secondary"] / "results" / f'{rl_out["via_job_id"]}.json'
+                signed_result = relay_result.read_bytes()
+                relay_result.write_bytes(signed_result[:-5] + b"xxxxx")
+                rc_tamper, _, _ = helpers.call_cli(["recover", "--target", "primary", "--job-id", live_jid, "--via", "secondary", "--settle-crash"], env=dell_env)
+                self.assertNotEqual(rc_tamper, 0)
+                self.assertFalse((p_q / "releases" / f"{live_jid}.json").exists())
+                relay_result.write_bytes(signed_result)
+                owner.terminate()
+                owner.wait(timeout=10)
+                rc_retry, retry_out, _ = helpers.call_cli(["recover", "--target", "primary", "--job-id", live_jid, "--via", "secondary", "--settle-crash"], env=dell_env)
+                self.assertEqual(rc_retry, 0, retry_out)
+                self.assertNotEqual(rl_out["via_job_id"], retry_out["via_job_id"])
+                self.assertEqual(retry_out["job_id"], live_jid)
+                self.assertTrue(retry_out["dell_verified_settlement"])
+                bridge.open_envelope((p_q / "releases" / f"{live_jid}.json").read_bytes(), p_key, "release", live_jid)
+                bridge.open_envelope((p_q / "results" / f"{live_jid}.json").read_bytes(), p_key, "result", live_jid)
 
                 # Relayed --plan proves crash-settlement eligibility non-destructively.
                 rc_rp, rp_out, _ = helpers.call_cli(["recover", "--target", "primary", "--job-id", dead_jid, "--via", "secondary", "--plan"], env=dell_env)

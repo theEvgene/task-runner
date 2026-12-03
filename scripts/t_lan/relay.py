@@ -105,13 +105,12 @@ def _build_host_local_argv(
     return argv
 
 
-def _extract_relay_json(via_store: StateStore, relay_op_id: str, relay_receipt: dict[str, Any]) -> dict[str, Any]:
-    raw_stdout = ""
-    stored = via_store.get_operation(relay_op_id)
-    if stored and isinstance(stored.get("raw_result"), dict):
-        raw_stdout = str(stored["raw_result"].get("stdout") or "")
-    if not raw_stdout:
-        raw_stdout = str((relay_receipt.get("result") or {}).get("stdout_preview") or "")
+def _extract_relay_json(via_cfg: dict[str, Any], relay_receipt: dict[str, Any]) -> dict[str, Any]:
+    job_id = validate_job_id(str(relay_receipt.get("job_id") or ""))
+    payload = bridge_wait.peek_result(str(via_cfg["queue_dir"]), load_target_key(via_cfg), job_id)
+    if payload is None or payload.get("output_truncated"):
+        raise TLanError("relay_protocol_error", "Signed relay result missing or truncated", exit_code=EXIT_REFUSED)
+    raw_stdout = str(payload.get("stdout") or "")
     lines = [ln.strip() for ln in raw_stdout.splitlines() if ln.strip()]
     for line in reversed(lines):
         try:
@@ -151,7 +150,7 @@ def _run_relay(
     )
     if plan:
         return relay_receipt, relay_receipt
-    inner = _extract_relay_json(via_store, relay_op_id, relay_receipt)
+    inner = _extract_relay_json(via_cfg, relay_receipt)
     expected_command = {"diagnose": "host-diagnose", "recover": "recover", "worker-start": "worker-start"}[action]
     if inner.get("target") != cfg["target"] or inner.get("command") != expected_command:
         raise TLanError("relay_protocol_error", "Host-local response target or action mismatch", exit_code=EXIT_INVALID)
@@ -294,16 +293,38 @@ def relay_recover(
     if settle_crash:
         extra.append("--settle-crash")
     mode_tag = "plan" if plan else ("settle" if settle_crash else "inspect")
-    relay_op = _derive_relay_op_id(op_id or clean_jid, f"rec-{mode_tag}", target)
-    inner, relay_receipt = _run_relay(
-        action="recover",
-        cfg=cfg,
-        via_cfg=via_cfg,
-        via_store=via_store,
-        relay_op_id=relay_op,
-        extra_argv=extra,
-        plan=False,
-    )
+    relay_base = _derive_relay_op_id(op_id or clean_jid, f"rec-{mode_tag}", target)
+    pointer = _derive_relay_op_id(clean_jid, f"pointer-{mode_tag}", target)
+    with via_store.operation_lock(pointer):
+        previous = via_store.get_operation(pointer)
+        relay_op = str(previous["relay_op"]) if previous else relay_base
+        if previous:
+            record = via_store.get_operation(relay_op)
+            if record and record.get("job_id"):
+                jid = validate_job_id(str(record["job_id"]))
+                secondary_key = load_target_key(via_cfg)
+                status = bridge_wait.job_status(str(via_cfg["queue_dir"]), secondary_key, jid)
+                if status.get("outcome") == bridge_wait.REFUSED:
+                    raise TLanError("bridge_result_unverifiable", "Previous relay envelope failed verification", exit_code=EXIT_REFUSED)
+                if status.get("outcome") == bridge_wait.FINISHED:
+                    payload = bridge_wait.peek_result(str(via_cfg["queue_dir"]), secondary_key, jid)
+                    if (payload and payload.get("status") == "error" and payload.get("exit_code") == EXIT_UNKNOWN
+                            and payload.get("termination") == "exit" and not payload.get("output_truncated")):
+                        prior = _extract_relay_json(via_cfg, {"job_id": jid})
+                        if (prior.get("command") == "recover" and prior.get("target") == target
+                                and prior.get("job_id") == clean_jid and prior.get("exit_code") == EXIT_UNKNOWN
+                                and prior.get("ok") is False and prior.get("lock_preserved") is True
+                                and prior.get("resubmit_performed") is False
+                                and prior.get("recovery_action") in ("refused_owner_active", "refused_child_tree_active")):
+                            original = bridge_wait.job_status(str(queue_dir), key, clean_jid)
+                            if original.get("outcome") in (bridge_wait.FINISHED, bridge_wait.REFUSED):
+                                raise TLanError("recovery_recheck_required", "Original job changed; repeat recovery to read it back", exit_code=EXIT_UNKNOWN)
+                            relay_op = generate_op_id("via")
+        via_store.upsert_operation(pointer, {"relay_op": relay_op})
+        inner, relay_receipt = _run_relay(
+            action="recover", cfg=cfg, via_cfg=via_cfg, via_store=via_store,
+            relay_op_id=relay_op, extra_argv=extra, plan=False,
+        )
     if inner.get("error"):
         err = inner["error"]
         raise TLanError(
