@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-import contextlib
-import io
+import hashlib
 import json
 import math
 import os
 import signal
 import subprocess
 import sys
+import uuid
 from pathlib import Path
+from typing import Any
 
+from ._foundation import bridge, job_ownership, lenovo_worker
 from .models import EXIT_INVALID, TLanError
-
-SCRIPTS_DIR = Path(__file__).resolve().parents[1]
-LENOVO_WORKER_DIR = SCRIPTS_DIR / "lenovo_worker"
 
 
 def load_baseline_pass_rate(baseline_path: str) -> float:
@@ -85,22 +84,13 @@ def make_worker_cfg(
         "stateDir": str(state_dir),
         "workerCwd": str(cwd),
         "python": sys.executable,
-        "workerPoll": 0.15,
+        "workerPoll": 0.2,
         "cleanerInterval": 300,
         "smb": {"fixtureLocalDir": str(shared_dir)},
     }
     wpath = root / f"{name}-worker.json"
     wpath.write_text(json.dumps(wcfg), encoding="utf-8")
     return wpath
-
-
-def start_fixture_worker(worker_cfg_path: Path) -> int:
-    if str(LENOVO_WORKER_DIR) not in sys.path:
-        sys.path.insert(0, str(LENOVO_WORKER_DIR))
-    import launch as worker_launch  # noqa: E402
-
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        return worker_launch.main(["--config", str(worker_cfg_path)])
 
 
 def stop_pids_in_state_dirs(state_dirs: list[Path]) -> None:
@@ -123,3 +113,62 @@ def stop_pids_in_state_dirs(state_dirs: list[Path]) -> None:
                     pass
                 if os.name == "nt":
                     subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+_DEAD_PID_COUNTER = 4_195_004
+
+
+def find_dead_pid() -> int:
+    global _DEAD_PID_COUNTER
+    from ._foundation import worker_proc
+
+    while True:
+        cand = _DEAD_PID_COUNTER
+        _DEAD_PID_COUNTER += 4
+        if not worker_proc.is_alive(cand):
+            return cand
+
+
+def plant_claim(queue_dir: Path, key: bytes, workdir: Path, *, owner_pid: int, child_pid: int | None = None, cmd: str = "Write-Output 'stuck'") -> str:
+    jid = bridge.generate_job_id()
+    payload = bridge.build_job_payload(
+        job_id=jid,
+        command=cmd,
+        working_directory=str(workdir),
+        timeout_seconds=30,
+        max_output_bytes=65536,
+        expected_working_directory=str(workdir),
+    )
+    env = bridge.seal(payload, key)
+    bridge.publish(str(queue_dir / "jobs"), jid, env)
+    prep = lenovo_worker._prepare_job(queue_dir, key, jid)
+    res = list(prep.resources) if not isinstance(prep, str) else []
+    sha = hashlib.sha256(env).hexdigest()
+    owner = {"instance": "eval-lenovo", "pid": int(owner_pid)}
+    gen = uuid.uuid4().hex
+    claim = {
+        "schema": job_ownership.CLAIM_SCHEMA,
+        "kind": "claim",
+        "id": jid,
+        "owner": owner,
+        "generation": gen,
+        "claimed_at": "2026-01-01T00:00:00+00:00",
+        "resources": res,
+        "job_envelope_sha256": sha,
+        "state": "owned-unknown-until-signed-result",
+    }
+    (queue_dir / "claims" / f"{jid}.json").write_bytes(bridge.seal(claim, key))
+    if child_pid is not None:
+        start = {
+            "schema": job_ownership.START_SCHEMA,
+            "kind": "start",
+            "id": jid,
+            "owner": owner,
+            "generation": gen,
+            "child_pid": int(child_pid),
+            "started_at": "2026-01-01T00:00:01+00:00",
+            "resources": res,
+            "job_envelope_sha256": sha,
+        }
+        (queue_dir / "starts" / f"{jid}.json").write_bytes(bridge.seal(start, key))
+    return jid

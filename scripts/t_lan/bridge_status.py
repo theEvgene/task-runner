@@ -109,7 +109,7 @@ def unknown_timeout_error(
     if outcome == bridge_wait.REFUSED:
         return TLanError(
             "bridge_job_refused",
-            f"Queue envelope for job {job_id} on queue {target!r} failed MAC verification",
+            f"Queue envelope for job {job_id} on target {target!r} failed MAC verification",
             exit_code=EXIT_REFUSED,
             hint="Ask the queue owner to inspect queue integrity; never trust tampered files or resubmit",
             details={"target": target, "op_id": op_id, "job_id": job_id, "lan_job_status": status_obj},
@@ -118,12 +118,13 @@ def unknown_timeout_error(
         "bridge_wait_timeout",
         f"{message} (outcome={outcome}); do NOT blindly resubmit",
         exit_code=EXIT_UNKNOWN,
-        hint=f"Inspect original operation first via `t-lan status --target {target} --op-id {op_id}` or `t-lan wait --target {target} --op-id {op_id}`",
-        details={"target": target, "op_id": op_id, "job_id": job_id, "lan_job_status": status_obj, "resubmit_performed": False},
+        hint=f"Inspect original operation first via `t-lan status --target {target} --op-id {op_id}` or `t-lan recover --target {target} --op-id {op_id}`",
+        details={"target": target, "op_id": op_id, "job_id": job_id, "lan_job_status": status_obj},
         next_actions=build_next_actions(
             [
                 {"kind": "status", "command": f"t-lan status --target {target} --op-id {op_id}", "reason": "Inspect original job status without resubmitting", "args": {"target": target, "op_id": op_id, "job_id": job_id}},
                 {"kind": "wait", "command": f"t-lan wait --target {target} --op-id {op_id}", "reason": "Continue waiting on the SAME job_id", "args": {"target": target, "op_id": op_id, "job_id": job_id}},
+                {"kind": "recover", "command": f"t-lan recover --target {target} --op-id {op_id} --plan", "reason": "Plan evidence-gated crash/stuck recovery for the original job_id", "args": {"target": target, "op_id": op_id, "job_id": job_id}},
             ]
         ),
     )
@@ -134,7 +135,7 @@ def check_cross_target_op(store: StateStore, op_id: str) -> None:
     if other:
         raise TLanError(
             "target_mismatch",
-            f"--op-id {op_id} is bound to queue {other[0]!r}, refusing cross-queue access from {store.target!r}",
+            f"--op-id {op_id} is bound to target {other[0]!r}, refusing cross-target access from {store.target!r}",
             exit_code=EXIT_INVALID,
             hint=f"Pass `--target {other[0]}` or use a new --op-id scoped to {store.target!r}",
             details={"requested_target": store.target, "bound_targets": other, "op_id": op_id},
@@ -155,9 +156,9 @@ def inspect_status(
         check_cross_target_op(store, op_id)
         rec = store.get_operation(op_id)
         if rec is None:
-            raise TLanError("op_not_found", f"No operation {op_id!r} in queue {target!r}", exit_code=EXIT_INVALID)
+            raise TLanError("op_not_found", f"No operation {op_id!r} in target {target!r}", exit_code=EXIT_INVALID)
         if job_id and not rec.get("job_id"):
-            raise TLanError("job_op_mismatch", "Operation has no persisted job association", exit_code=EXIT_INVALID)
+            raise TLanError("job_op_mismatch", f"--op-id {op_id} has no bound job", exit_code=EXIT_INVALID)
         if rec and rec.get("job_id"):
             rec_jid = str(rec["job_id"])
             if job_id and validate_job_id(job_id) != rec_jid:
@@ -179,17 +180,12 @@ def inspect_status(
     if outcome == bridge_wait.REFUSED:
         ok = False
         exit_code = EXIT_REFUSED
-        if op_id:
-            rec = store.upsert_operation(
-                op_id,
-                {"status": "refused", "exit_code": EXIT_REFUSED, "job_id": clean_job_id, "lan_job_status": lan_status},
-            )
     elif verified_payload is not None:
         info = bridge_wait.classify_result(verified_payload)
         exit_code = exit_for_classification(info, verified_payload)
         ok = exit_code == EXIT_OK
         if op_id:
-            rec = store.upsert_operation(
+            store.upsert_operation(
                 op_id,
                 {"status": "completed" if ok else "failed", "exit_code": exit_code, "job_id": clean_job_id, "lan_job_status": lan_status, "raw_result": verified_payload},
             )
@@ -197,11 +193,12 @@ def inspect_status(
     actions: list[dict[str, Any]] = []
     if not ok and clean_job_id and outcome in (bridge_wait.WAITING, bridge_wait.UNKNOWN):
         ref = f"--op-id {op_id}" if op_id else f"--job-id {clean_job_id}"
-        actions.append({"kind": "wait", "command": f"t-lan wait --target {target} {ref}", "reason": "Wait for original job result without resubmitting", "args": {"target": target, "job_id": clean_job_id}})
+        actions.append({"kind": "wait", "command": f"t-lan wait --target {target} {ref}", "reason": "Wait for original job result", "args": {"target": target, "job_id": clean_job_id}})
+        actions.append({"kind": "recover", "command": f"t-lan recover --target {target} {ref} --plan", "reason": "Inspect/recover stuck original job", "args": {"target": target, "job_id": clean_job_id}})
 
     compact_rec = None
     if rec:
-        compact_rec = {k: rec[k] for k in ("op_id", "command", "target", "status", "exit_code", "job_id", "created_at", "updated_at") if k in rec}
+        compact_rec = {k: rec[k] for k in ("op_id", "command", "target", "status", "exit_code", "job_id", "created_at", "updated_at", "terminal_outcome", "reconciled") if k in rec}
 
     return (
         {
@@ -238,15 +235,14 @@ def wait_existing_job(
         check_cross_target_op(store, resolved_op_id)
         rec = store.get_operation(resolved_op_id)
         if rec is None:
-            raise TLanError("op_not_found", f"No operation {resolved_op_id!r} in queue {target!r}", exit_code=EXIT_INVALID)
-        bound_job_id = rec.get("job_id")
-        if resolved_job_id and resolved_job_id != bound_job_id:
-            raise TLanError(
-                "job_op_mismatch",
-                "The provided job is not bound to this operation",
-                exit_code=EXIT_INVALID,
-            )
-        resolved_job_id = validate_job_id(bound_job_id) if bound_job_id else None
+            raise TLanError("op_not_found", f"No operation {resolved_op_id!r} in target {target!r}", exit_code=EXIT_INVALID)
+        if resolved_job_id and not rec.get("job_id"):
+            raise TLanError("job_op_mismatch", f"--op-id {resolved_op_id} has no bound job", exit_code=EXIT_INVALID)
+        if rec.get("job_id"):
+            rec_jid = str(rec["job_id"])
+            if resolved_job_id and resolved_job_id != rec_jid:
+                raise TLanError("job_op_mismatch", f"--job-id {resolved_job_id} mismatches --op-id job {rec_jid}", exit_code=EXIT_INVALID)
+            resolved_job_id = rec_jid
     if not resolved_job_id:
         raise TLanError("job_id_required", "Provide --job-id or an --op-id that holds a submitted job_id", exit_code=EXIT_INVALID)
 
@@ -327,7 +323,7 @@ def wait_existing_job(
             "lan_job_status": status_obj,
             "wait_report": report,
             "next_actions": build_next_actions(
-                [{"kind": "status", "command": f"t-lan status --target {target} --job-id {resolved_job_id}", "reason": "Inspect status of original job without resubmitting", "args": {"target": target, "job_id": resolved_job_id}}]
+                [{"kind": "recover", "command": f"t-lan recover --target {target} --job-id {resolved_job_id} --plan", "reason": "Plan recovery for original job", "args": {"target": target, "job_id": resolved_job_id}}]
             ),
         },
         exit_code,

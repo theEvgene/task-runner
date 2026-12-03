@@ -1,4 +1,4 @@
-"""Canonical signed LAN bridge submission and result fetching for t-lan (Mechanic 1)."""
+"""Canonical signed LAN bridge submission and result fetching for t-lan."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from . import SCHEMA_VERSION
-from ._foundation import bridge, bridge_wait, managed_write
+from ._foundation import bridge, bridge_wait
 from .bridge_status import (
     build_receipt_from_payload as _build_receipt_from_payload,
     check_cross_target_op as _check_cross_target_op,
@@ -54,8 +54,7 @@ def run_short_job(
     clean_op_id = op_id or generate_op_id(command_label)
     target = cfg["target"]
     dialect = params.get("dialect") or "powershell"
-    timeout = params.get("timeout")
-    timeout_s = int(cfg["job_timeout"] if timeout is None else timeout)
+    timeout_s = int(cfg["job_timeout"] if params.get("timeout") is None else params["timeout"])
     prepared = prepare_short_command(
         command=params.get("command"),
         argv_json=params.get("argv_json"),
@@ -66,12 +65,7 @@ def run_short_job(
     expected_cwd = params.get("expected_cwd") or cfg.get("lenovo_checkout")
     working_dir = params.get("cwd") or expected_cwd or ""
     if not working_dir:
-        raise TLanError(
-            "config_missing",
-            f"Queue {target!r} requires --cwd or configured lenovo_checkout",
-            exit_code=EXIT_INVALID,
-            log_reason="working_directory_missing",
-        )
+        raise TLanError("config_missing", f"Target {target!r} requires --cwd or configured lenovo_checkout", exit_code=EXIT_INVALID)
     if not expected_cwd:
         expected_cwd = working_dir
 
@@ -120,9 +114,9 @@ def run_short_job(
     if not jobs_dir.is_dir() or not results_dir.is_dir():
         raise TLanError(
             "queue_missing",
-            f"Queue directories jobs/results unavailable for {target!r} at {queue_dir}",
+            f"Queue directories jobs/results unavailable for target {target!r} at {queue_dir}",
             exit_code=EXIT_INVALID,
-            hint="Verify queue mount/directory; nothing was submitted",
+            hint="Verify queue mount/directory for this target; nothing was submitted",
         )
 
     digest_params = {
@@ -144,23 +138,36 @@ def run_short_job(
             if not operation_matches_request(existing, command_label, target, digest_params):
                 raise TLanError(
                     "op_id_request_mismatch",
-                    f"--op-id {clean_op_id} is already bound to a different request/queue",
+                    f"--op-id {clean_op_id} is already bound to a different request/target",
                     exit_code=EXIT_INVALID,
                     hint=f"Inspect via `t-lan status --target {target} --op-id {clean_op_id}` or pick a new --op-id",
                 )
-            if existing.get("status") == "completed" and existing.get("job_id"):
+            if existing.get("status") == "completed" and isinstance(existing.get("raw_result"), dict) and existing.get("job_id"):
                 cached_jid = str(existing["job_id"])
                 live_st = bridge_wait.job_status(queue_dir, key, cached_jid)
-                if live_st.get("outcome") != bridge_wait.FINISHED:
-                    raise _unknown_timeout_error(target=target, op_id=clean_op_id, job_id=cached_jid, status_obj=live_st, store=store, message="Live result unavailable")
+                if live_st.get("outcome") == bridge_wait.REFUSED:
+                    store.upsert_operation(clean_op_id, {"status": "refused", "exit_code": EXIT_REFUSED, "lan_job_status": live_st})
+                    raise TLanError(
+                        "bridge_result_unverifiable",
+                        f"Signed queue envelope verification failed for job {cached_jid}",
+                        exit_code=EXIT_REFUSED,
+                        details={"target": target, "op_id": clean_op_id, "job_id": cached_jid, "lan_job_status": live_st},
+                    )
                 try:
-                    payload = bridge_wait.peek_result(queue_dir, key, cached_jid)
+                    verified = bridge_wait.peek_result(queue_dir, key, cached_jid) if live_st.get("outcome") == bridge_wait.FINISHED else None
                 except (bridge.BridgeError, bridge.FileQueueError, bridge.ProtocolError) as exc:
                     refused = {"schema": bridge_wait.STATUS_SCHEMA, "jobId": cached_jid, "outcome": bridge_wait.REFUSED}
                     raise _unknown_timeout_error(target=target, op_id=clean_op_id, job_id=cached_jid, status_obj=refused, store=store, message="Live result verification failed") from exc
-                if payload is None:
-                    raise _unknown_timeout_error(target=target, op_id=clean_op_id, job_id=cached_jid, status_obj=live_st, store=store, message="Live result unavailable")
-                return _build_receipt_from_payload(command=command_label, target=target, op_id=clean_op_id, job_id=cached_jid, payload=payload, resumed=True)
+                if verified is None:
+                    raise _unknown_timeout_error(target=target, op_id=clean_op_id, job_id=cached_jid, status_obj=live_st, store=store, message="Original signed result is missing or unavailable")
+                return _build_receipt_from_payload(
+                    command=command_label,
+                    target=target,
+                    op_id=clean_op_id,
+                    job_id=cached_jid,
+                    payload=verified,
+                    resumed=True,
+                )
             if existing.get("job_id"):
                 existing_job_id = str(existing["job_id"])
                 claims_dir = Path(queue_dir) / "claims"
@@ -175,18 +182,19 @@ def run_short_job(
                         "op_id_unknown_in_flight",
                         f"--op-id {clean_op_id} was interrupted in 'submitting' (job_id={existing_job_id}) and queue envelopes are absent; refusing blind resubmit",
                         exit_code=EXIT_UNKNOWN,
-                        hint=f"Inspect queue/share visibility via `t-lan status --target {target} --op-id {clean_op_id}`",
+                        hint=f"Inspect queue/share visibility via `t-lan status --target {target} --op-id {clean_op_id}` or `t-lan recover --target {target} --op-id {clean_op_id} --plan`",
                         details={"target": target, "op_id": clean_op_id, "job_id": existing_job_id, "resubmit_performed": False},
                         next_actions=build_next_actions(
                             [
                                 {"kind": "status", "command": f"t-lan status --target {target} --op-id {clean_op_id}", "reason": "Check original operation state without resubmitting", "args": {"target": target, "op_id": clean_op_id, "job_id": existing_job_id}},
+                                {"kind": "recover", "command": f"t-lan recover --target {target} --op-id {clean_op_id} --plan", "reason": "Check original operation recovery options", "args": {"target": target, "op_id": clean_op_id, "job_id": existing_job_id}},
                             ]
                         ),
                     )
                 else:
                     raise TLanError(
                         "unknown_existing_operation",
-                        f"--op-id {clean_op_id} has recorded job_id {existing_job_id} whose queue files are absent; check status instead of replaying",
+                        f"--op-id {clean_op_id} has recorded job_id {existing_job_id} whose queue files are absent; check status/recover instead of replaying",
                         exit_code=EXIT_UNKNOWN,
                         details={"target": target, "op_id": clean_op_id, "job_id": existing_job_id, "resubmit_performed": False},
                         next_actions=build_next_actions(
@@ -198,7 +206,7 @@ def run_short_job(
                     "op_id_unknown_in_flight",
                     f"--op-id {clean_op_id} is stuck in 'submitting' without a persisted job_id; refusing blind replay",
                     exit_code=EXIT_UNKNOWN,
-                    details={"target": target, "op_id": clean_op_id, "resubmit_performed": False},
+                    details={"target": target, "op_id": clean_op_id, "job_id": None, "resubmit_performed": False},
                 )
         else:
             job_id = new_job_id
@@ -216,7 +224,9 @@ def run_short_job(
             try:
                 claims = params.get("claims")
                 if claims:
-                    managed_write.publish_reserved(Path(queue_dir), key, bridge, payload, list(claims))
+                    from managed_write import publish_reserved
+
+                    publish_reserved(Path(queue_dir), key, bridge, payload, list(claims))
                 else:
                     bridge.publish(str(jobs_dir), job_id, sealed)
             except bridge.JobExistsError:
@@ -271,6 +281,10 @@ def fetch_verified_job(
             exit_code=EXIT_REFUSED,
             details={"target": target, "op_id": op_id, "job_id": job_id, "lan_job_status": status_obj},
         ) from exc
+
+    if payload is None:
+        status_obj = bridge_wait.job_status(queue_dir, key, job_id)
+        raise _unknown_timeout_error(target=target, op_id=op_id, job_id=job_id, status_obj=status_obj, store=store, message="Live result unavailable")
 
     receipt, exit_code = _build_receipt_from_payload(
         command=command_label, target=target, op_id=op_id, job_id=job_id, payload=payload, resumed=resumed

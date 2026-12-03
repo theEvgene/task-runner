@@ -1,4 +1,4 @@
-"""Target-scoped, locked atomic JSON operation journal for idempotency & non-replay."""
+"""Target-isolated, locked atomic JSON operation journal for idempotency & recovery."""
 
 from __future__ import annotations
 
@@ -202,7 +202,7 @@ def _redact_obj(value: Any) -> Any:
 
 
 class StateStore:
-    """Queue-scoped locked atomic JSON store keyed by op_id."""
+    """Target-isolated locked atomic JSON store keyed by op_id."""
 
     def __init__(self, state_dir: str | Path | None = None, *, target: str = "default") -> None:
         self.root_dir = resolve_state_dir(state_dir)

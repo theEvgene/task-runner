@@ -1,6 +1,6 @@
 ---
 name: lan-task-bridge
-description: Agent-operable signed LAN command route to the Lenovo worker. Use for task-runner scenarios, including Lenovo-local t-jira commands sent from Dell; submit and fetch the MAC-bound result without an intermediary.
+description: Raw signed LAN transport for dedicated task-runner flows, including Lenovo-hosted Jira and DCO scripts. For generic short jobs, pipelines, queue diagnostics, original-ID recovery, and worker verification use t-lan.
 ---
 
 # LAN task bridge
@@ -19,7 +19,7 @@ Ready/Draft toggle, CI `overview`/`job-log`/`job-retry`, `diff`, `discussions`,
 (strict SHA+profile verdict via the same t-gitlab gate) and
 `skills/mirror-mr/SKILL.md` (GitHub mirroring) on their dedicated routes.
 
-Follow the selected scenario and `docs/lan-bridge.md` using
+For generic short jobs, caller-owned pipelines, queue diagnostics, original-ID recovery, and worker verification, use `skills/t-lan/SKILL.md` and `docs/t-lan.md`. Raw transport remains available for dedicated flows. Follow the selected raw-transport scenario and `docs/lan-bridge.md` using
 `scripts/lan_bridge/lan_bridge.py`. Submit its exact command file, then
 observe the SAME JOBID every 30 s for 10 minutes until a MAC-verified
 result bound to that id or a concrete blocker arrives
@@ -31,7 +31,7 @@ After
 10 minutes with no response report no response, keeping a confirmed
 worker/caller error apart from queue unavailability.
 
-For a stuck or failed job, diagnose via `docs/lan-queue-diagnosis.md`
+For a stuck or failed raw-transport job, diagnose via `docs/lan-queue-diagnosis.md`
 (same id every 30 s for 10 min; timeout is unknown, never a resubmit).
 
 Run corporate Jira commands with `t-jira` on Lenovo. Use

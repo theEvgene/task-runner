@@ -24,7 +24,7 @@ def is_alive(pid: int) -> bool:
             # tasklist exits 0 and lists the row when the pid exists.
             proc = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                capture_output=True, text=True, timeout=15, check=False,
+                capture_output=True, text=True, errors="replace", timeout=15, check=False,
             )
             return proc.returncode == 0 and f'"{pid}"' in (proc.stdout or "")
         os.kill(pid, 0)
@@ -44,7 +44,7 @@ def cmdline(pid: int) -> str | None:
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command",
                  f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}' | "
                  "Select-Object -ExpandProperty CommandLine)"],
-                capture_output=True, text=True, timeout=30, check=False,
+                capture_output=True, text=True, errors="replace", timeout=30, check=False,
             )
             text = (proc.stdout or "").strip()
             return text or None
