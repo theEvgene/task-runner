@@ -16,12 +16,15 @@ from t_git.errors import TGitError
 
 
 class Fake:
-    def __init__(self, *, restore=None, verify=None):
+    def __init__(self, *, restore=None, verify=None, write_receipt=True,
+                 receipt_tests=None):
         self.calls: list[list[str]] = []
-        self.restore_result = restore or {"verdict": "ready",
-                                          "tests": {"exitCode": 0}}
+        self.restore_result = restore or {"schema": "dell-deps-restore/1",
+                                          "verdict": "ready"}
         self.verify_result = verify or {"verdict": "verified", "exitCode": 0,
                                         "offline": True}
+        self.write_receipt = write_receipt
+        self.receipt_tests = receipt_tests or {"ran": True, "exitCode": 0}
 
     def __call__(self, argv):
         argv = [str(item) for item in argv]
@@ -29,6 +32,18 @@ class Fake:
         name = next((Path(item).name for item in argv
                      if Path(item).name.endswith((".py", ".ps1"))), "")
         if name == "dell_deps_restore.py":
+            receipt = Path(argv[argv.index("--receipt") + 1])
+            project = argv[argv.index("--project") + 1]
+            if self.write_receipt:
+                receipt.parent.mkdir(parents=True, exist_ok=True)
+                receipt.write_text(json.dumps({
+                    "schema": "dell-deps-restore/1",
+                    "verdict": self.restore_result.get("verdict"),
+                    "project": project, "lockUnchanged": True,
+                    "projectUntouched": True,
+                    "npmArgv": ["npm", "ci", "--offline", "--no-audit"],
+                    "tests": self.receipt_tests,
+                }), encoding="utf-8")
             return 0, json.dumps(self.restore_result), ""
         if name == "setup-worktree-deps.ps1":
             return 0, json.dumps(self.verify_result), ""
@@ -95,19 +110,43 @@ class DepsTests(unittest.TestCase):
             deps.restore(path, runner=Fake())
         self.assertEqual(caught.exception.code, "config-invalid")
 
-    def test_restore_requires_the_offline_test_proof(self) -> None:
-        runner = Fake(restore={"verdict": "ready", "tests": {"exitCode": 0}})
+    def test_restore_reads_offline_proof_from_the_bound_receipt(self) -> None:
+        runner = Fake()
         payload, code = deps.restore(self.config(), runner=runner)
         self.assertEqual(code, 0, payload)
         self.assertTrue(payload["offlineProof"])
         self.assertTrue(payload["ok"])
+        # The driver prints only schema/verdict; proof and tests come from the
+        # receipt written by this invocation.
+        self.assertNotIn("tests", payload["restore"])
+        self.assertEqual(payload["testsVerdict"], {"ran": True, "exitCode": 0})
+        self.assertEqual(payload["receiptEvidence"]["verdict"], "ready")
+
+    def test_tests_skipped_still_proves_the_offline_install(self) -> None:
+        runner = Fake(restore={"schema": "dell-deps-restore/1",
+                               "verdict": "ready-tests-skipped"},
+                      receipt_tests={"ran": False, "reason": "not needed"})
+        payload, code = deps.restore(self.config(skip_tests=True,
+                                                 skip_tests_reason="offline"),
+                                     runner=runner)
+        self.assertEqual(code, 0, payload)
+        self.assertTrue(payload["offlineProof"])
+        self.assertEqual(payload["testsVerdict"], {"ran": False, "exitCode": None})
+
+    def test_missing_receipt_is_not_success(self) -> None:
+        with self.assertRaises(TGitError) as caught:
+            deps.restore(self.config(), runner=Fake(write_receipt=False))
+        self.assertEqual(caught.exception.code, "deps-receipt-unbound")
+        self.assertEqual(caught.exception.exit_code, 3)
 
     def test_failed_restore_is_not_success(self) -> None:
-        runner = Fake(restore={"verdict": "integrity-mismatch",
-                               "tests": {"exitCode": 1}})
+        runner = Fake(restore={"schema": "dell-deps-restore/1",
+                               "verdict": "integrity-mismatch"},
+                      receipt_tests={"ran": False, "exitCode": None})
         payload, code = deps.restore(self.config(), runner=runner)
         self.assertNotEqual(code, 0)
         self.assertFalse(payload["ok"])
+        self.assertFalse(payload["offlineProof"])
 
     def test_attach_uses_offline_owned_cache(self) -> None:
         runner = Fake(verify={"verdict": "attached", "offline": True})

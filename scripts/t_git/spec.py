@@ -58,7 +58,8 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "summary": "Prepare the corporate base, transfer only, or import and push a branch",
         "constraints": [
             "intent is explicit: base | transfer | branch",
-            "branch intent requires 'push' in authorize; transfer intent refuses it",
+            "branch intent requires 'push' in authorize; transfer requires 'import' and refuses push",
+            "transfer needs a separate anchor_repo at the base SHA",
             "never creates or edits a merge request",
         ],
         "options": [

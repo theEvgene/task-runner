@@ -184,15 +184,49 @@ if ($VerifyOnly) {
 $existingNm = Get-Item -LiteralPath $nmPath -Force -ErrorAction SilentlyContinue
 if ($null -ne $existingNm) {
     $isReparse = [bool]($existingNm.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+    $provenExisting = $false
+    $proofKind = $null
+    if ($isReparse) {
+        $targetText = ($existingNm.Target -join ', ')
+        if ($targetText) {
+            $targetFull = [System.IO.Path]::GetFullPath($targetText).TrimEnd('\', '/')
+            $byLockFull = [System.IO.Path]::GetFullPath($byLockNm).TrimEnd('\', '/')
+            if ($targetFull -ieq $byLockFull) {
+                $provenExisting = $true
+                $proofKind = 'junction->by-lock'
+            } else {
+                $targetManifest = Join-Path (Split-Path -Parent $targetFull) 'manifest.json'
+                if (Test-Path -LiteralPath $targetManifest -PathType Leaf) {
+                    try {
+                        $m = Get-Content -LiteralPath $targetManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+                        if (([string]$m.lockfileSha256).ToUpperInvariant() -eq $sha256) {
+                            $provenExisting = $true
+                            $proofKind = 'target-manifest-lock-match'
+                        }
+                    } catch { }
+                }
+            }
+        }
+    }
+    if ($OfflineOnly) {
+        if (-not $provenExisting) {
+            Write-Receipt @{ schema = 'worktree-deps-attach/1'; verdict = 'mismatch'
+                source = 'existing'; lockfileSha256 = $sha256; offline = $true
+                reason = 'existing node_modules does not prove the exact lock'
+                preserved = $true }
+            Write-Error "Refusing to certify existing node_modules at '$nmPath': it does not prove lock SHA256 $sha256. Existing contents were left intact."
+            exit 1
+        }
+        Write-Receipt @{ schema = 'worktree-deps-attach/1'; verdict = 'attached'
+            source = 'existing'; proof = $proofKind; lockfileSha256 = $sha256; offline = $true }
+        Write-Output "OK: node_modules already proves the exact lock at '$nmPath' ($proofKind)"
+        exit 0
+    }
     if ($isReparse) {
         $target = ($existingNm.Target -join ', ')
         Write-Output "OK: node_modules already exists at '$nmPath' as junction -> $target"
     } else {
         Write-Output "OK: node_modules already exists at '$nmPath' as real directory"
-    }
-    if ($OfflineOnly) {
-        Write-Receipt @{ schema = 'worktree-deps-attach/1'; verdict = 'attached'
-            source = 'existing'; lockfileSha256 = $sha256; offline = $true }
     }
     exit 0
 }

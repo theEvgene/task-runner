@@ -46,7 +46,19 @@ Read-only. The repository pair is proven by the existing
 `mirror-mapping/1` file (`version` plus `mirrors` mapping
 `<gitlab-host>/<group/project>` to `owner/repo`). A URL outside that pair is
 refused; titles and commit subjects are reported for audit but never used to
-match anything.
+match anything. The mapped repository is also read back with `gh repo view`
+on the same host: it must be `private`, and its canonical URL must name the
+requested host and owner/repo. A PR URL returned by `gh` that differs from the
+requested host/repository/number is refused.
+
+Patch evidence is accepted only when both sides prove the same revision:
+
+- GitHub: `gh pr view` is read before and after `gh pr diff`; a head or base
+  change during the diff read makes the patch `unavailable`.
+- GitLab: `t-gitlab diff` must exit `0` with
+  `completeness.comprehensive=true` and `completeness.pinned=true`, complete
+  `diff_refs`, and a head SHA matching the overview. Exit `6`, unpinned,
+  collapsed, oversized, or partially chunked file evidence is `unavailable`.
 
 Output (`t-git-compare/1`) reports for each side:
 
@@ -65,9 +77,13 @@ Output (`t-git-compare/1`) reports for each side:
 | `divergent`        | both sides produced patch evidence and it differs (exit `1`)                                  |
 | `unavailable`      | one side could not prove a head or a patch (exit `3`)                                         |
 
-Patch digests are computed locally per side: paths and hunk content are kept,
+Patch digests are computed locally per side: paths, changed payload bytes
+(including trailing spaces and line endings), significant file mode,
+new/deleted/rename markers, and missing-final-newline markers are kept, while
 provider headers and hunk line numbers are dropped, so a rebase that only
-moves lines stays equivalent. Commit `count` and `order` come from the GitHub
+moves lines stays equivalent. GitLab `chunked_part` file fragments are
+reassembled before comparison; an incomplete part set is `unavailable`.
+Commit `count` and `order` come from the GitHub
 API and, for GitLab, from a local mirror passed as `--repo`. Without `--repo`
 the GitLab commit list is explicitly `unavailable` rather than guessed.
 
@@ -91,6 +107,7 @@ Pass a local mirror that holds both heads when commit order matters:
   "schema": "t-git-deliver-config/1",
   "intent": "branch",
   "worktree": "C:/work/task",
+  "anchor_repo": "C:/work/source-copy",
   "branch": "feature/example",
   "target_branch": "team/main",
   "base": "<40-hex target base>",
@@ -112,6 +129,11 @@ Pass a local mirror that holds both heads when commit order matters:
   "provenance": "fixture"
 }
 ```
+
+`anchor_repo` is the read-only Dell copy checked out at `base`; `worktree` is
+the task worktree at the selected tip and `lenovo_worktree` is the distinct
+Lenovo target. `lenovo_driver_dir` defaults to
+`<lenovo_skill_dir>/scripts/dell_lan` (the owned driver location).
 
 Selection is exactly one of `commit` (a 40-hex commit that must exist in the
 worktree), `range` (`<base>..<tip>`), or `branch` (the checked-out branch
@@ -140,6 +162,7 @@ base ancestry.
       "ref_full": "refs/heads/team/main",
       "lenovo_checkout": "C:/work/source",
       "expected_project": "group/example",
+      "target_branch": "team/main",
       "task_worktree": "C:/work/task",
       "task_branch": "feature/example"
     }
@@ -149,13 +172,25 @@ base ancestry.
   The result carries `baseSha` from the verified import and the managed
   submit `reservation` proof, plus each stage's receipt path. When
   `task_worktree` and `task_branch` are present, the proven base is checked
-  out there with `git worktree add` and the result names that worktree and
-  `baseSha`. Set `"import_after": false` to stop after submission.
+  out there with `git worktree add`, the local
+  `refs/remotes/origin/<target_branch>` is set to the same proven `baseSha`
+  (local bookkeeping, no remote mutation), and the result names that
+  worktree, tracking ref, and `baseSha`. That tracking ref is what the
+  branch-only owner verifies before staging. Set `"import_after": false` to
+  stop after submission.
+
+  The managed submit is read from its announced `JOBID=<32hex>` and the
+  reservation receipt written by this invocation. A published job whose
+  receipt is missing or unbound returns exit `3` with `resubmit: forbidden`;
+  rerun the same config with `job_id` and the original `token` to resume the
+  import/readback instead of submitting again.
 
 - **`transfer`** — stages the selected tip, submits one import, and returns a
   readback. `authorize` must contain `import` and must not contain `push`.
-  The result says `transferOnly: true`, `published: false`, and has no MR
-  identity.
+  `anchor_repo` (the read-only copy at `base`) is required and must differ
+  from `worktree`; the Lenovo worktree is passed to the sealed transfer
+  result check. The result says `transferOnly: true`, `published: false`, and
+  has no MR identity.
 
 - **`branch`** — writes a branch-only config for the existing
   `branch_push.py` driver, imports and pushes the exact selected SHA, and
@@ -200,11 +235,18 @@ Exactly one Lenovo source is required: `npm_cache` (a cache root containing
 `dell_deps_restore.py` classifies every locked entry, pulls closed packages
 in one signed batch, re-verifies each byte against the lock, and finishes
 with `npm ci --offline` plus the project tests in a disposable copy.
-`offlineProof` is true only when that run exited `0`.
+`offlineProof` is true only when the receipt written by this invocation
+proves `lockUnchanged`, `projectUntouched`, and an `npm ci --offline`
+install. `testsVerdict` separately reports whether the optional project
+tests ran and their exit code; a skipped or absent test run does not erase
+the offline install proof.
 
 - `attach.cache_root` attaches the restored cache to the worktree through
   `scripts/dell_env/setup-worktree-deps.ps1 -OfflineOnly`. It is exact-lock
-  only: no fallback profile and no online install are accepted.
+  only: no fallback profile and no online install are accepted. An existing
+  `node_modules` is certified only when it is the exact by-lock junction (or
+  its target manifest names this lock SHA); otherwise it is refused with
+  `verdict: mismatch` and left untouched.
 - `--verify-only` skips the fill and re-proves the worktree lockfile with
   `npm ci --offline` in a disposable directory (`worktreeTouched: false`).
 
@@ -235,11 +277,12 @@ intervention telemetry is not available here and is not invented.
 - `deliver` `branch` unknown: keep the printed job id and rerun the same
   config with `job_id`; after a terminal unknown add `reconcile` and keep the
   original job. Never push a duplicate.
-- `deliver` `base`/`transfer` unknown or refused: the stage's receipt and the
-  driver JSON are in the result; reconcile the same job id before a new
-  submission.
+- `deliver` `base`/`transfer` unknown or refused: the result keeps the printed
+  `jobId` and the stage receipts; rerun the same config with `job_id` and the
+  original `token` to resume the import/readback. Never submit a second job.
 - `deps-restore` `unknown` (exit `3`): reconcile the signed job; `ready`
-  requires the disposable `npm ci --offline` and test exit `0`.
+  requires the bound receipt's disposable `npm ci --offline` proof, and
+  `testsVerdict` reports the optional project tests separately.
 - MR writes: `t-gitlab status --op-id <id>` then `resume --op-id <id>`.
   `t-git` never performs an MR write.
 

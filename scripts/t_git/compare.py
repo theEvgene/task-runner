@@ -16,7 +16,8 @@ from . import COMPARE_SCHEMA_VERSION
 from .errors import (EXIT_BLOCKED, EXIT_OK, EXIT_UNKNOWN, TGitError,
                      next_action)
 from .proc import Runner
-from .readers import parse_github_url, parse_gitlab_url, read_github_pr, read_gitlab_mr
+from .readers import (parse_github_url, parse_gitlab_url, read_github_pr,
+                      read_gitlab_mr, verify_github_repo)
 
 _MIRROR_DIR = Path(__file__).resolve().parents[1] / "mirror_mr"
 if str(_MIRROR_DIR) not in sys.path:
@@ -83,7 +84,8 @@ def _equivalence(gh: dict[str, Any], gl: dict[str, Any]) -> dict[str, Any]:
                 else "head SHAs are identical; base SHAs differ"}
     gh_patch = gh["patch"].get("normalized")
     gl_patch = gl["patch"].get("normalized")
-    if gh_patch and gl_patch:
+    if (gh_patch and gl_patch and gh_patch.get("digest")
+            and gl_patch.get("digest")):
         equal = gh_patch.get("digest") == gl_patch.get("digest")
         return {"verdict": "patch-equivalent" if equal else "divergent",
                 "headShaEqual": False, "baseShaEqual": base_equal,
@@ -103,6 +105,9 @@ def compare(*, gitlab_url: str, github_url: str, mapping_file: str | Path,
             runner: Runner, scripts_dir: Path, repo: Path | None = None,
             common: Sequence[str] = ()) -> tuple[dict[str, Any], int]:
     pairing = validate_pair(mapping_file, gitlab_url, github_url)
+    mirror_proof = verify_github_repo(pairing["github"]["host"],
+                                      pairing["mirror"], runner)
+    pairing = {**pairing, "githubRepository": mirror_proof}
     gh = read_github_pr(github_url, runner)
     gl = read_gitlab_mr(gitlab_url, runner, scripts_dir=scripts_dir,
                         common=common, repo=repo)

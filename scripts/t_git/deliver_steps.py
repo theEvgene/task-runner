@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Sequence
@@ -13,6 +14,8 @@ from .proc import Runner, last_json_object, run_json
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 DELL = SCRIPTS / "dell_lan"
+JOBID_RE = re.compile(r"^JOBID=([0-9a-f]{32})\s*$", re.MULTILINE)
+MANAGED_RECEIPT_SCHEMA = "dell-lan-managed-submit/1"
 
 
 def _py() -> str:
@@ -60,20 +63,94 @@ def _submit_argv(config: dict[str, Any], facts: dict[str, Any],
     return argv
 
 
+def _read_json(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _run_managed_submit(config: dict[str, Any], runner: Runner,
+                        facts: dict[str, Any], receipt: Path,
+                        repos: Sequence[str]) -> dict[str, Any]:
+    """Submit once and consume the owner's JOBID plus its bound disk receipt.
+
+    The owner announces ``JOBID=<32hex>`` on stdout and writes the reservation
+    proof to ``--receipt``. A published job whose proof cannot be bound keeps
+    its slot: this function returns an ``unknown`` result with the id instead of
+    retrying or dropping the handle.
+    """
+
+    argv = _submit_argv(config, facts, receipt, repos)
+    code, out, err = runner(argv)
+    match = JOBID_RE.search(out or "")
+    announced = match.group(1) if match else None
+    disk = _read_json(receipt)
+    detail = (err or out or "").strip()[:300]
+    if code == 0:
+        bound = (
+            isinstance(disk, dict)
+            and disk.get("schema") == MANAGED_RECEIPT_SCHEMA
+            and disk.get("outcome") == "reserved"
+            and announced is not None
+            and disk.get("jobId") == announced
+            and str(disk.get("requestPath") or "") == str(facts["requestPath"])
+            and str(disk.get("requestSha256") or "") == str(facts["requestSha256"])
+        )
+        if not bound:
+            job_id = announced or str((disk or {}).get("jobId") or "")
+            return {"outcome": "unknown",
+                    "jobId": job_id or None,
+                    "reason": "submit-receipt-unbound",
+                    "resubmit": "forbidden",
+                    "receiptPath": str(receipt),
+                    "receipt": disk,
+                    "nextAction": ("keep the same job id and re-read it; do not "
+                                   "submit another job")}
+        return {**disk, "driverExit": code, "receiptPath": str(receipt)}
+    if announced is None and not (isinstance(disk, dict) and disk.get("jobId")):
+        raise TGitError(
+            "driver-refused",
+            f"managed submit refused (exit {code})",
+            exit_code=code if code in (1, 2, 3, 4, 6) else EXIT_INVALID,
+            hint=str((disk or {}).get("nextAction") or "").strip() or None,
+            details={"exit": code, "detail": detail, "receipt": disk})
+    # The job is published. Its proof is unknown: keep the id and never resubmit.
+    job_id = announced or str((disk or {}).get("jobId") or "")
+    return {"outcome": "unknown",
+            "jobId": job_id,
+            "reason": str((disk or {}).get("reason") or "submit-outcome-unknown"),
+            "resubmit": "forbidden",
+            "driverExit": code,
+            "receiptPath": str(receipt),
+            "receipt": disk,
+            "detail": detail,
+            "nextAction": ("keep the same job id and re-read it; do not submit "
+                           "another job")}
+
+
 def execute_base(config: dict[str, Any], runner: Runner, token: str) -> dict[str, Any]:
     prep = config["base_prepare"]
     receipt_dir = Path(str(config["receipt_dir"]))
-    request = run_json(runner, build_base_steps(config, runner, token)[0]["argv"],
-                       what="base request")
-    stages = [{"stage": "base-request", "result": request}]
-    submit_receipt = receipt_dir / f"t-git-base-submit-{token}.json"
-    submit = run_json(runner, _submit_argv(config, request, submit_receipt, [prep["repo"]]),
-                      what="base submit")
-    stages.append({"stage": "base-submit", "result": submit,
-                   "receipt": str(submit_receipt)})
-    job_id = str(submit.get("jobId") or "")
+    stages: list[dict[str, Any]] = []
+    submit: dict[str, Any] = {}
+    request: dict[str, Any] = {}
+    job_id = str(config.get("job_id") or "")
+    if not job_id:
+        request = run_json(runner, build_base_steps(config, runner, token)[0]["argv"],
+                           what="base request")
+        stages.append({"stage": "base-request", "result": request})
+        submit_receipt = receipt_dir / f"t-git-base-submit-{token}.json"
+        submit = _run_managed_submit(config, runner, request, submit_receipt,
+                                     [prep["repo"]])
+        stages.append({"stage": "base-submit", "result": submit,
+                       "receipt": str(submit_receipt)})
+        job_id = str(submit.get("jobId") or "")
+    unknown = str(submit.get("outcome") or "") not in ("", "reserved")
     imported = None
-    if config.get("import_after", True) and job_id:
+    if (config.get("import_after", True) and job_id
+            and (not unknown or config.get("job_id"))):
         import_receipt = receipt_dir / f"t-git-base-import-{token}.json"
         argv = [_py(), str(DELL / "dell_base_import.py"),
                 "--queue", str(config["queue"]), "--key-file", str(config["key_file"]),
@@ -93,7 +170,8 @@ def execute_base(config: dict[str, Any], runner: Runner, token: str) -> dict[str
                        "receipt": str(import_receipt)})
     base_sha = (imported or {}).get("baseSha")
     payload = {"stages": stages, "jobId": job_id or None,
-               "baseSha": base_sha,
+               "baseSha": base_sha, "submitOutcome": submit.get("outcome"),
+               "resubmit": submit.get("resubmit"),
                "reservation": (submit.get("reservation") or None),
                "repoOut": str(prep["repo_out"])}
     if base_sha and prep.get("task_worktree"):
@@ -110,7 +188,28 @@ def execute_base(config: dict[str, Any], runner: Runner, token: str) -> dict[str
                             details={"detail": (err or out).strip()[:300]})
         payload["worktree"] = {"path": str(worktree), "branch": branch,
                                "baseSha": base_sha}
-    if not base_sha:
+        # The branch-only owner requires the verified target tracking ref to
+        # equal the base before it stages. This is local bookkeeping from the
+        # proven import, not an extra remote read or mutation.
+        target = str(prep.get("target_branch") or config.get("target_branch")
+                     or str(prep["ref_full"]).rsplit("/", 1)[-1])
+        ref = f"refs/remotes/origin/{target}"
+        code, out, err = runner(["git", "-C", str(worktree), "update-ref",
+                                 ref, base_sha])
+        if code != 0:
+            raise TGitError("worktree-tracking-failed",
+                            "proven base could not be installed as the target "
+                            "tracking ref",
+                            exit_code=1,
+                            details={"ref": ref,
+                                     "detail": (err or out).strip()[:300]})
+        payload["worktree"]["trackingRef"] = {"ref": ref, "sha": base_sha}
+    if unknown:
+        payload["nextAction"] = (
+            "the job is published but its reservation proof is unbound; keep "
+            f"job {job_id or 'unknown'} and rerun this config with "
+            '"job_id" (and the same token) to resume the import')
+    elif not base_sha:
         payload["nextAction"] = ("submit the base request and import it with the same "
                                  "receipt_dir to obtain baseSha")
     return payload
@@ -153,33 +252,53 @@ def build_transfer_steps(config: dict[str, Any], runner: Runner,
 
 def execute_transfer(config: dict[str, Any], runner: Runner, token: str) -> dict[str, Any]:
     sel = resolve_selection(config, runner)
-    stage_step, request_step = build_transfer_steps(config, runner, token)
-    stage = run_json(runner, stage_step["argv"], what="bundle stage")
-    request = run_json(runner, request_step["argv"], what="transfer request")
     receipt_dir = Path(str(config["receipt_dir"]))
-    submit_receipt = receipt_dir / f"t-git-transfer-submit-{token}.json"
-    repos = [Path(str(config["worktree"]))]
-    submit = run_json(runner, _submit_argv(config, request, submit_receipt, repos),
-                      what="transfer submit")
-    job_id = str(submit.get("jobId") or "")
+    job_id = str(config.get("job_id") or "")
+    stage = None
+    request = None
+    submit: dict[str, Any] = {}
+    if not job_id:
+        stage_step, request_step = build_transfer_steps(config, runner, token)
+        stage = run_json(runner, stage_step["argv"], what="bundle stage")
+        request = run_json(runner, request_step["argv"], what="transfer request")
+        submit_receipt = receipt_dir / f"t-git-transfer-submit-{token}.json"
+        repos = [Path(str(config["worktree"]))]
+        submit = _run_managed_submit(config, runner, request, submit_receipt, repos)
+        job_id = str(submit.get("jobId") or "")
+    unknown = str(submit.get("outcome") or "") not in ("", "reserved")
     readback_receipt = receipt_dir / f"t-git-transfer-readback-{token}.json"
     readback = None
-    if job_id:
+    if job_id and (not unknown or config.get("job_id")):
         argv = [_py(), str(DELL / "dell_readback.py"),
-                "--repo", str(config["worktree"]), "--expected-base", sel["base"],
+                # The anchored read-only copy must be at the base; the Dell task
+                # worktree holds the tip, and the Lenovo worktree is a distinct
+                # target the sealed transfer result must name.
+                "--repo", str(config["anchor_repo"]), "--expected-base", sel["base"],
                 "--task-commit", sel["commit"], "--worktree", str(config["worktree"]),
+                "--lenovo-worktree", str(config["lenovo_worktree"]),
                 "--bundle-manifest", str(Path(str(config["shared"])) /
                                          f"transfer-{token}.manifest.json"),
                 "--bundle-dir", str(config["shared"]), "--shared", str(config["shared"]),
                 "--queue", str(config["queue"]), "--key-file", str(config["key_file"]),
+                "--key-format", str(config.get("key_format") or "raw"),
                 "--job-id", job_id, "--project", str(config["project"]),
                 "--source-branch", sel["branch"], "--target-branch", str(config["target_branch"]),
                 "--provenance", str(config.get("provenance") or "fixture"),
                 "--receipt", str(readback_receipt)]
+        if config.get("bridge_dir"):
+            argv += ["--bridge-dir", str(config["bridge_dir"])]
         readback = run_json(runner, argv, what="transfer readback")
-    return {"selection": sel, "jobId": job_id or None,
-            "stage": stage, "request": request, "submit": submit,
-            "readback": readback, "transferOnly": True, "published": False}
+    payload = {"selection": sel, "jobId": job_id or None,
+               "stage": stage, "request": request, "submit": submit,
+               "submitOutcome": submit.get("outcome"), "resubmit": submit.get("resubmit"),
+               "reservation": (submit.get("reservation") or None),
+               "readback": readback, "transferOnly": True, "published": False}
+    if unknown:
+        payload["nextAction"] = (
+            "the job is published but its reservation proof is unbound; keep "
+            f"job {job_id or 'unknown'} and rerun this config with \"job_id\" "
+            "(and the same token) to resume the readback")
+    return payload
 
 
 def execute_branch(config: dict[str, Any], runner: Runner, token: str) -> dict[str, Any]:

@@ -126,6 +126,21 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
         raise TGitError("intent-invalid", f"intent must be one of {', '.join(INTENTS)}")
     if not _absolute(config.get("receipt_dir")):
         raise TGitError("config-invalid", "receipt_dir must be absolute")
+    job_id = str(config.get("job_id") or "").strip().lower()
+    if job_id and not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise TGitError("config-invalid", "job_id must be 32 lowercase hex")
+    if job_id:
+        config["job_id"] = job_id
+        if not str(config.get("token") or "").strip():
+            raise TGitError(
+                "config-invalid",
+                "resuming a job_id needs the original token",
+                hint="Keep the token from the run that submitted the job; never resubmit it.")
+    # The normal Lenovo target is the installed task-runner checkout; its owned
+    # drivers live in scripts/dell_lan, not directly in scripts/.
+    if not config.get("lenovo_driver_dir") and _absolute(config.get("lenovo_skill_dir")):
+        config["lenovo_driver_dir"] = str(
+            PureWindowsPath(str(config["lenovo_skill_dir"])) / "scripts" / "dell_lan")
     authorize = config.get("authorize") or []
     if isinstance(authorize, str):
         authorize = [item.strip() for item in authorize.split(",") if item.strip()]
@@ -146,6 +161,8 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
                 raise TGitError("config-invalid", f"{name} must be absolute")
         if not str(prep.get("ref_full") or "").startswith("refs/heads/"):
             raise TGitError("config-invalid", "base_prepare.ref_full must be refs/heads/<branch>")
+        if prep.get("target_branch"):
+            _safe_branch(prep["target_branch"], "base_prepare.target_branch")
         if prep.get("task_worktree"):
             if not _absolute(prep["task_worktree"]):
                 raise TGitError("config-invalid",
@@ -163,9 +180,27 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
             raise TGitError("mutation-not-authorized",
                             "branch intent requires 'push' in authorize",
                             hint="Add \"push\" only when the user authorized publication.")
-        if intent == "transfer" and "push" in authorize:
-            raise TGitError("mutation-not-authorized",
-                            "transfer intent must not authorize push")
+        if intent == "transfer":
+            if "push" in authorize:
+                raise TGitError("mutation-not-authorized",
+                                "transfer intent must not authorize push")
+            if "import" not in authorize:
+                raise TGitError("mutation-not-authorized",
+                                "transfer intent requires 'import' in authorize",
+                                hint="Add \"import\" only when the user authorized the branch import.")
+            _require(config, ["anchor_repo"])
+            if not _absolute(config.get("anchor_repo")):
+                raise TGitError("config-invalid", "anchor_repo must be absolute")
+            anchor = Path(str(config["anchor_repo"]))
+            worktree = Path(str(config["worktree"]))
+            if str(anchor).lower() == str(worktree).lower():
+                raise TGitError(
+                    "config-invalid",
+                    "anchor_repo must be a separate checkout at the base SHA",
+                    hint="Pass the read-only anchored copy; the task worktree holds the tip.")
+            if not anchor.is_dir():
+                raise TGitError("config-invalid",
+                                f"anchor_repo does not exist: {anchor}")
     if str(config.get("dialect") or "") not in ("cmd", "powershell"):
         raise TGitError("config-invalid", "dialect must be cmd or powershell")
     return {**config, "intent": intent, "authorize": authorize}

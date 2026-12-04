@@ -18,7 +18,7 @@ from . import DELIVER_SCHEMA_VERSION
 from .deliver_config import TOKEN_RE, load_config, resolve_selection, validate_config
 from .deliver_steps import (build_base_steps, build_transfer_steps,
                             execute_base, execute_branch, execute_transfer)
-from .errors import EXIT_INVALID, EXIT_OK, TGitError, next_action
+from .errors import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN, TGitError, next_action
 from .proc import Runner
 
 __all__ = ["load_config", "validate_config", "resolve_selection", "deliver"]
@@ -63,6 +63,8 @@ def deliver(config_path: str | Path, *, runner: Runner,
     if config["intent"] == "branch":
         code = int(result.get("exit") or 0)
         exit_code = code if code in (0, 1, 3) else EXIT_INVALID
+    elif result.get("submitOutcome") == "unknown":
+        exit_code = EXIT_UNKNOWN
     actions: list[dict[str, Any]] = []
     if config["intent"] == "branch" and result.get("published"):
         selection = result.get("selection") or {}

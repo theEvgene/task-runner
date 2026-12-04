@@ -20,10 +20,16 @@ JOB = "a" * 32
 
 
 class Fake:
-    def __init__(self, *, branch_outcome="published", base_sha="b" * 40):
+    def __init__(self, *, branch_outcome="published", base_sha="b" * 40,
+                 submit_outcome="reserved", submit_exit=0, announce=True,
+                 write_receipt=True):
         self.calls: list[list[str]] = []
         self.branch_outcome = branch_outcome
         self.base_sha = base_sha
+        self.submit_outcome = submit_outcome
+        self.submit_exit = submit_exit
+        self.announce = announce
+        self.write_receipt = write_receipt
 
     def __call__(self, argv):
         argv = [str(item) for item in argv]
@@ -44,8 +50,20 @@ class Fake:
                 "receiptScriptPath": "/lenovo/lenovo_publish.py",
                 "expectedCwd": "/lenovo/repo"}), ""
         if name == "dell_managed_submit.py":
-            return 0, json.dumps({"outcome": "reserved", "jobId": JOB,
-                                  "reservation": {"generation": 3}}), ""
+            receipt = Path(argv[argv.index("--receipt") + 1])
+            request = argv[argv.index("--request") + 1]
+            digest = argv[argv.index("--request-sha256") + 1]
+            disk = {"schema": "dell-lan-managed-submit/1",
+                    "outcome": self.submit_outcome, "jobId": JOB,
+                    "requestPath": request, "requestSha256": digest,
+                    "branch": "feature/x",
+                    "reservation": ({"generation": 3}
+                                    if self.submit_outcome == "reserved" else None)}
+            if self.write_receipt:
+                receipt.parent.mkdir(parents=True, exist_ok=True)
+                receipt.write_text(json.dumps(disk), encoding="utf-8")
+            out = f"JOBID={JOB}\n" if self.announce else ""
+            return self.submit_exit, out, ""
         if name == "dell_readback.py":
             return 0, json.dumps({"verdict": "ready", "baseSha": self.base_sha}), ""
         if name == "dell_base_import.py":
@@ -73,6 +91,8 @@ class DeliverTests(unittest.TestCase):
         self._git("add", "feature.txt")
         self._git("commit", "-m", "feature")
         self.tip = self._git("rev-parse", "HEAD").strip()
+        self.anchor = self.root / "anchor"
+        self.anchor.mkdir()
         self.shared = self.root / "share"
         self.queue = self.root / "queue"
         self.receipts = self.root / "receipts"
@@ -106,6 +126,7 @@ class DeliverTests(unittest.TestCase):
             "schema": "t-git-deliver-config/1",
             "intent": "branch",
             "worktree": str(self.repo),
+            "anchor_repo": str(self.anchor),
             "branch": "feature/x",
             "target_branch": "main",
             "base": self.base,
@@ -155,6 +176,12 @@ class DeliverTests(unittest.TestCase):
                             runner=Fake())
         self.assertEqual(caught.exception.code, "mutation-not-authorized")
 
+    def test_transfer_intent_requires_import_grant(self) -> None:
+        with self.assertRaises(TGitError) as caught:
+            deliver.deliver(self.config(intent="transfer", authorize=[]),
+                            runner=Fake())
+        self.assertEqual(caught.exception.code, "mutation-not-authorized")
+
     def test_transfer_intent_never_publishes(self) -> None:
         runner = Fake()
         payload, code = deliver.deliver(self.config(intent="transfer",
@@ -170,6 +197,68 @@ class DeliverTests(unittest.TestCase):
                        if any(Path(item).name == "dell_request.py" for item in c))
         self.assertIn("transfer", request)
         self.assertEqual(request[request.index("--authorize") + 1], "import")
+
+    def test_transfer_readback_uses_separate_anchor_and_lenovo_worktree(self) -> None:
+        runner = Fake()
+        payload, code = deliver.deliver(
+            self.config(intent="transfer", authorize=["import"],
+                        bridge_dir="C:/lenovo/bridge"), runner=runner)
+        self.assertEqual(code, 0, payload)
+        readback = next(c for c in runner.calls
+                        if any(Path(item).name == "dell_readback.py" for item in c))
+        self.assertEqual(readback[readback.index("--repo") + 1], str(self.anchor))
+        self.assertEqual(readback[readback.index("--worktree") + 1], str(self.repo))
+        self.assertEqual(readback[readback.index("--lenovo-worktree") + 1],
+                         "C:/lenovo/worktree")
+        self.assertEqual(readback[readback.index("--key-format") + 1], "raw")
+        self.assertEqual(readback[readback.index("--bridge-dir") + 1],
+                         "C:/lenovo/bridge")
+        self.assertNotEqual(readback[readback.index("--repo") + 1],
+                            readback[readback.index("--worktree") + 1])
+
+    def test_managed_submit_binds_jobid_and_disk_receipt(self) -> None:
+        payload, code = deliver.deliver(self.config(intent="transfer",
+                                                   authorize=["import"]),
+                                        runner=Fake())
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["jobId"], JOB)
+        receipt = self.receipts / f"t-git-transfer-submit-{payload['token']}.json"
+        self.assertTrue(receipt.is_file())
+        self.assertEqual(payload["reservation"], {"generation": 3})
+
+    def test_unknown_managed_submit_keeps_the_same_job(self) -> None:
+        runner = Fake(submit_outcome="unknown", submit_exit=3)
+        payload, code = deliver.deliver(
+            self.config(intent="base", base_prepare={
+                "repo": str(self.repo), "repo_out": str(self.root / "source"),
+                "ref_full": "refs/heads/main",
+                "lenovo_checkout": "C:/lenovo/repo"}, authorize=[]),
+            runner=runner)
+        self.assertEqual(code, 3, payload)
+        self.assertEqual(payload["jobId"], JOB)
+        self.assertEqual(payload["resubmit"], "forbidden")
+        self.assertIsNone(payload["baseSha"])
+        self.assertNotIn("dell_base_import.py",
+                         [Path(item).name for c in runner.calls for item in c])
+        self.assertIn("job_id", payload["nextAction"])
+
+    def test_base_intent_resumes_the_bound_job_without_resubmitting(self) -> None:
+        runner = Fake()
+        payload, code = deliver.deliver(
+            self.config(intent="base", token="0123456789abcdef", job_id=JOB,
+                        base_prepare={
+                            "repo": str(self.repo),
+                            "repo_out": str(self.root / "source"),
+                            "ref_full": "refs/heads/main",
+                            "lenovo_checkout": "C:/lenovo/repo"},
+                        authorize=[]),
+            runner=runner)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["jobId"], JOB)
+        self.assertNotIn("dell_managed_submit.py",
+                         [Path(item).name for c in runner.calls for item in c])
+        self.assertIn("dell_base_import.py",
+                      [Path(item).name for c in runner.calls for item in c])
 
     def test_plan_executes_nothing(self) -> None:
         payload, code = deliver.deliver(self.config(intent="transfer",
@@ -207,6 +296,8 @@ class DeliverTests(unittest.TestCase):
                        if any(Path(item).name == "dell_request.py" for item in c))
         self.assertEqual(request[request.index("--lenovo-checkout") + 1], "C:/lenovo/repo")
         self.assertEqual(request[request.index("--lenovo-skill-dir") + 1], "C:/lenovo/skill")
+        self.assertEqual(request[request.index("--lenovo-driver-dir") + 1],
+                         "C:\\lenovo\\skill\\scripts\\dell_lan")
 
     def test_base_intent_cuts_the_task_worktree_at_the_proven_base(self) -> None:
         source = self.root / "source-copy"
@@ -239,6 +330,11 @@ class DeliverTests(unittest.TestCase):
         head = subprocess.run(["git", "-C", str(task_wt), "rev-parse", "HEAD"],
                               capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(head, base_sha)
+        tracking = subprocess.run(
+            ["git", "-C", str(task_wt), "rev-parse", "refs/remotes/origin/main"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(tracking, base_sha)
+        self.assertEqual(payload["worktree"]["trackingRef"]["sha"], base_sha)
 
 
 if __name__ == "__main__":

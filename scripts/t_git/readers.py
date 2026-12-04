@@ -105,24 +105,103 @@ def _gh(runner: Runner, args: Sequence[str], what: str) -> str:
     return out
 
 
+_FAILED_CONCLUSIONS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT",
+                       "ACTION_REQUIRED", "STARTUP_FAILURE"}
+_GOOD_CONCLUSIONS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+_PENDING_STATES = {"PENDING", "IN_PROGRESS", "QUEUED", "WAITING", "EXPECTED",
+                   "REQUESTED", "STALE"}
+_COMPLETED_STATES = {"COMPLETED", "SUCCESS", "NEUTRAL", "SKIPPED", ""}
+
+
 def _rollup(checks: Any) -> dict[str, Any]:
     rows = [row for row in (checks or []) if isinstance(row, dict)]
-    states = {str(row.get("state") or row.get("status") or "").upper() for row in rows}
     if not rows:
         return {"state": "none", "checks": 0, "failed": []}
-    failed = [str(row.get("name") or row.get("context") or "check")
-              for row in rows
-              if str(row.get("conclusion") or row.get("state") or "").upper()
-              in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED")]
+    failed: list[str] = []
+    pending = False
+    unknown = False
+    for row in rows:
+        name = str(row.get("name") or row.get("context") or "check")
+        status = str(row.get("status") or row.get("state") or "").upper()
+        conclusion = str(row.get("conclusion") or "").upper()
+        effective = conclusion or status
+        if effective in _FAILED_CONCLUSIONS:
+            failed.append(name)
+        elif effective in _PENDING_STATES:
+            pending = True
+        elif status in _PENDING_STATES:
+            pending = True
+        elif effective in _GOOD_CONCLUSIONS and status in _COMPLETED_STATES:
+            continue
+        elif effective in _GOOD_CONCLUSIONS and status == "":
+            continue
+        else:
+            unknown = True
     if failed:
         state = "failed"
-    elif any(item in ("PENDING", "IN_PROGRESS", "QUEUED", "WAITING", "EXPECTED") for item in states):
+    elif pending:
         state = "pending"
-    elif states <= {"SUCCESS", "NEUTRAL", "SKIPPED"}:
+    elif not unknown:
         state = "success"
     else:
         state = "unknown"
     return {"state": state, "checks": len(rows), "failed": failed}
+
+
+def verify_github_repo(host: str, repo: str, runner: Runner) -> dict[str, Any]:
+    """Prove the mapped repository on the requested host is private.
+
+    The mirror route already treats a non-private destination as a refusal;
+    comparison uses the same rule and binds the returned canonical URL to the
+    requested host and owner/repo, so a mapping cannot be paired with a PR on
+    another host that happens to share the owner/name.
+    """
+
+    code, data = _call(
+        runner,
+        ["gh", "repo", "view", f"{host}/{repo}", "--json",
+         "url,visibility,nameWithOwner"],
+        "gh repo view")
+    if code != 0:
+        raise TGitError("github-repo-unreadable",
+                        f"gh repo view could not read {host}/{repo}",
+                        exit_code=EXIT_BLOCKED)
+    visibility = str(data.get("visibility") or "").lower()
+    if visibility != "private":
+        raise TGitError(
+            "pairing-not-private",
+            f"{host}/{repo} is {visibility or 'unknown'}, not private",
+            exit_code=EXIT_BLOCKED,
+            hint="Pair only the configured private mirror repository.")
+    returned = str(data.get("url") or "")
+    try:
+        parts = urlsplit(returned)
+    except ValueError as error:
+        raise TGitError("github-repo-mismatch", "gh repo view returned no URL",
+                        exit_code=EXIT_BLOCKED,
+                        details={"detail": str(error)[:DETAIL_MAX]}) from error
+    path = [item for item in parts.path.strip("/").split("/") if item]
+    got_repo = "/".join(path[-2:]) if len(path) >= 2 else ""
+    if (not parts.hostname or parts.hostname.lower() != host
+            or got_repo.lower() != repo.lower()):
+        raise TGitError(
+            "github-repo-mismatch",
+            f"gh repo view returned {returned or 'no URL'}, not {host}/{repo}",
+            exit_code=EXIT_BLOCKED,
+            hint="The mapped mirror must resolve on the same private host.")
+    name = str(data.get("nameWithOwner") or got_repo)
+    if name.lower() != repo.lower():
+        raise TGitError("github-repo-mismatch",
+                        f"gh reports canonical repository {name}, not {repo}",
+                        exit_code=EXIT_BLOCKED)
+    return {"host": host, "repo": repo, "visibility": visibility,
+            "url": returned, "canonical": "private-mirror-repository"}
+
+
+def _same_github_ident(got: dict[str, Any], want: dict[str, Any]) -> bool:
+    return (got["host"] == want["host"]
+            and got["repo"].lower() == want["repo"].lower()
+            and int(got["number"]) == int(want["number"]))
 
 
 def read_github_pr(pr_url: str, runner: Runner) -> dict[str, Any]:
@@ -133,11 +212,28 @@ def read_github_pr(pr_url: str, runner: Runner) -> dict[str, Any]:
     if code != 0 or not data.get("url"):
         raise TGitError("github-pr-unreadable", "gh pr view returned no PR",
                         exit_code=EXIT_BLOCKED)
+    try:
+        returned = parse_github_url(str(data.get("url") or ""))
+    except TGitError as error:
+        raise TGitError("github-pr-mismatch",
+                        "gh pr view returned no usable PR identity",
+                        exit_code=EXIT_BLOCKED,
+                        details={"detail": error.message[:DETAIL_MAX]}) from error
+    if not _same_github_ident(returned, ident):
+        raise TGitError(
+            "github-pr-mismatch",
+            f"gh returned {returned['host']}/{returned['repo']}#"
+            f"{returned['number']}, not the requested "
+            f"{ident['host']}/{ident['repo']}#{ident['number']}",
+            exit_code=EXIT_BLOCKED,
+            hint="Pass the PR that belongs to the configured private mirror host/repo.")
     commits = []
     for row in data.get("commits") or []:
         if isinstance(row, dict) and row.get("oid"):
             commits.append({"sha": str(row["oid"]).lower(),
                             "subject": str(row.get("messageHeadline") or "")})
+    head_sha = str(data.get("headRefOid") or "").lower()
+    base_sha = str(data.get("baseRefOid") or "").lower()
     patch: dict[str, Any] = {"evidence": "unavailable", "reason": None,
                              "files": None, "normalized": None}
     try:
@@ -145,9 +241,27 @@ def read_github_pr(pr_url: str, runner: Runner) -> dict[str, Any]:
     except TGitError as error:
         patch["reason"] = error.code
     else:
-        files = diffnorm.split_unified(diff_text)
-        patch = {"evidence": "github-diff", "reason": None, "files": files,
-                 "normalized": diffnorm.normalize(files)}
+        # `gh pr diff` reads a moving URL: re-read the same PR after the diff
+        # and only accept the bytes if both observed revisions are unchanged.
+        try:
+            after_raw = _gh(runner, ["pr", "view", pr_url, "--json", fields],
+                            "gh pr view (revision pin)")
+        except TGitError:
+            after_raw = ""
+        after = last_json_object(after_raw) if after_raw else None
+        if not isinstance(after, dict):
+            patch["reason"] = "github-revision-unverified"
+        elif (str(after.get("headRefOid") or "").lower() != head_sha
+              or str(after.get("baseRefOid") or "").lower() != base_sha):
+            patch["reason"] = "github-head-drift"
+        else:
+            files = diffnorm.split_unified(diff_text)
+            normalized = diffnorm.normalize(files)
+            if normalized.get("problems"):
+                patch["reason"] = "github-diff-unparsed"
+            else:
+                patch = {"evidence": "github-diff", "reason": None,
+                         "files": files, "normalized": normalized}
     state = str(data.get("state") or "")
     return {
         "identity": {**ident, "number": int(data.get("number") or ident["number"])},
@@ -157,8 +271,8 @@ def read_github_pr(pr_url: str, runner: Runner) -> dict[str, Any]:
         "ready": state.upper() == "OPEN" and not bool(data.get("isDraft")),
         "sourceRef": str(data.get("headRefName") or ""),
         "targetRef": str(data.get("baseRefName") or ""),
-        "headSha": str(data.get("headRefOid") or "").lower(),
-        "baseSha": str(data.get("baseRefOid") or "").lower(),
+        "headSha": head_sha,
+        "baseSha": base_sha,
         "commits": {"evidence": "github-api", "reason": None,
                     "count": len(commits), "order": commits},
         "ci": _rollup(data.get("statusCheckRollup")),
@@ -232,7 +346,17 @@ def read_gitlab_mr(mr_url: str, runner: Runner, *, scripts_dir: Path,
     patch: dict[str, Any] = {"evidence": "unavailable", "reason": None,
                              "files": None, "normalized": None}
     chunks = diff.get("chunks") if isinstance(diff.get("chunks"), dict) else {}
-    if dcode in (0, 6) and refs and chunks:
+    completeness = (diff.get("completeness")
+                    if isinstance(diff.get("completeness"), dict) else {})
+    pinned = (dcode == 0
+              and completeness.get("comprehensive") is True
+              and completeness.get("pinned") is True
+              and all(refs.get(name) for name in ("base_sha", "start_sha", "head_sha")))
+    if not pinned or not head or diff_head != head:
+        patch["reason"] = "diff-incomplete-or-unpinned"
+    elif not chunks:
+        patch["reason"] = "diff-incomplete"
+    else:
         total = int(chunks.get("total_chunks") or 0)
         if total > 100:
             patch["reason"] = "diff-too-large-to-prove"
@@ -244,10 +368,12 @@ def read_gitlab_mr(mr_url: str, runner: Runner, *, scripts_dir: Path,
         else:
             if raw or not total:
                 files = diffnorm.gitlab_files(raw)
-                patch = {"evidence": "gitlab-diff", "reason": patch["reason"],
-                         "files": files, "normalized": diffnorm.normalize(files)}
-    else:
-        patch["reason"] = "diff-incomplete"
+                normalized = diffnorm.normalize(files)
+                if normalized.get("problems"):
+                    patch["reason"] = "diff-parts-incomplete"
+                else:
+                    patch = {"evidence": "gitlab-diff", "reason": None,
+                             "files": files, "normalized": normalized}
     commits = (_git_commits(runner, repo, base, head) if repo is not None
                else {"evidence": "unavailable", "reason": "no-local-repository",
                      "count": None, "order": []})

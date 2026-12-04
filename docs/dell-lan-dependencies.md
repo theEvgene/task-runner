@@ -91,5 +91,8 @@ To attach the restored cache to the task worktree without any online
 install, add `attach.cache_root` to the config. The entry then runs
 `scripts/dell_env/setup-worktree-deps.ps1 -OfflineOnly -NpmCacheDir
 <cache_dir>`, which accepts only the exact lockfile SHA, copies no `.npmrc`,
-and refuses a fallback profile. `t-git deps-restore --verify-only` proves the
+and refuses a fallback profile. An existing `node_modules` is certified only
+when it proves that exact lock (the by-lock junction or a matching target
+manifest); a mismatched directory is refused with `verdict: mismatch` and
+left untouched. `t-git deps-restore --verify-only` proves the
 worktree lockfile in a disposable copy and leaves `node_modules` untouched.

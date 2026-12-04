@@ -26,7 +26,7 @@ _GL_HEAD = "b" * 40
 _PR = "https://github.example/owner/app/pull/1"
 _MR = "https://gitlab.example/group/app/-/merge_requests/2"
 _PATCH = "@@ -1 +1 @@\n-old\n+new\n"
-_GH_PATCH = "diff --git a/x b/x\n--- a/x\n+++ b/x\n" + _PATCH
+_GH_PATCH = "diff --git a/x b/x\nindex 1111111..2222222 100644\n--- a/x\n+++ b/x\n" + _PATCH
 
 
 class _Runner:
@@ -47,6 +47,10 @@ class _Runner:
                     "baseRefOid": "c" * 40,
                     "commits": [{"oid": _GH_HEAD, "messageHeadline": "change"}],
                     "statusCheckRollup": [], "mergeStateStatus": "CLEAN"}), ""
+            if argv[1:3] == ["repo", "view"]:
+                return 0, json.dumps({
+                    "url": "https://github.example/owner/app",
+                    "visibility": "private", "nameWithOwner": "owner/app"}), ""
             return 0, _GH_PATCH, ""
         if any(str(item).endswith("t-gitlab.py") for item in argv):
             command = argv[2]
@@ -57,14 +61,17 @@ class _Runner:
                     "title": "mirror"}, "pipeline": {
                     "id": 1, "sha": self.gitlab_head, "status": "success"}}), ""
             if command == "diff":
-                return 6, json.dumps({
+                return 0, json.dumps({
                     "sha": self.gitlab_head,
                     "diff_refs": {"base_sha": "d" * 40, "start_sha": "d" * 40,
                                   "head_sha": self.gitlab_head},
+                    "completeness": {"comprehensive": True, "pinned": True},
                     "chunks": {"handle": "diff-eval", "total_chunks": 1}}), ""
             if command == "read-chunk":
                 return 0, json.dumps({"has_more": False, "data": [
-                    {"old_path": "x", "new_path": "x", "diff": self.patch}]}), ""
+                    {"old_path": "x", "new_path": "x",
+                     "a_mode": "100644", "b_mode": "100644",
+                     "diff": self.patch}]}), ""
         return 1, "", "unexpected"
 
 

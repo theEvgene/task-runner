@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -42,32 +43,56 @@ index 1111111..2222222 100644
 class Runner:
     def __init__(self, *, github_patch=GITHUB_PATCH, gitlab_patch=PATCH,
                  with_chunks=True, commits=None, gitlab_head=GL_HEAD,
-                 gitlab_base=GL_BASE):
+                 gitlab_base=GL_BASE, complete=True, diff_exit=None,
+                 head_drift=False, returned_pr=None, visibility="private",
+                 repo_host=None, checks=None):
         self.github_patch = github_patch
         self.gitlab_patch = gitlab_patch
         self.with_chunks = with_chunks
         self.commits = commits or [("2" * 40, "feature"), ("4" * 40, "feature")]
         self.gitlab_head = gitlab_head
         self.gitlab_base = gitlab_base
+        self.complete = complete
+        self.diff_exit = diff_exit
+        self.head_drift = head_drift
+        self.returned_pr = returned_pr
+        self.visibility = visibility
+        self.repo_host = repo_host
+        self.checks = checks if checks is not None else [
+            {"name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}]
         self.calls: list[list[str]] = []
+        self.views = 0
 
     def __call__(self, argv):
         argv = [str(item) for item in argv]
         self.calls.append(argv)
         if argv[0] == "gh":
             if argv[1:3] == ["pr", "view"]:
+                self.views += 1
+                head = GH_HEAD
+                if self.head_drift and self.views > 1:
+                    head = "9" * 40
                 return 0, json.dumps({
-                    "url": PR_URL, "number": 11, "state": "OPEN", "isDraft": False,
+                    "url": self.returned_pr or PR_URL, "number": 11,
+                    "state": "OPEN", "isDraft": False,
                     "title": "totally unrelated title", "headRefName": "feature",
-                    "headRefOid": GH_HEAD, "baseRefName": "main",
+                    "headRefOid": head, "baseRefName": "main",
                     "baseRefOid": GH_BASE,
                     "commits": [{"oid": self.commits[0][0],
                                  "messageHeadline": self.commits[0][1]}],
-                    "statusCheckRollup": [{"name": "build", "conclusion": "SUCCESS"}],
+                    "statusCheckRollup": self.checks,
                     "mergeStateStatus": "CLEAN",
                 }), ""
             if argv[1:3] == ["pr", "diff"]:
-                return (0, self.github_patch, "") if self.github_patch else (1, "", "no diff")
+                return ((0, self.github_patch, "") if self.github_patch
+                        else (1, "", "no diff"))
+            if argv[1:3] == ["repo", "view"]:
+                host = self.repo_host or urlsplit(self.returned_pr or PR_URL).hostname
+                return 0, json.dumps({
+                    "url": f"https://{host}/owner/app",
+                    "visibility": self.visibility,
+                    "nameWithOwner": "owner/app",
+                }), ""
         if any(str(item).endswith("t-gitlab.py") for item in argv):
             command = argv[2]
             if command == "overview":
@@ -79,11 +104,16 @@ class Runner:
                     "id": 5, "sha": self.gitlab_head, "status": "success",
                     "failed_job_ids": []}}), ""
             if command == "diff":
-                return 6, json.dumps({
+                exit_code = self.diff_exit
+                if exit_code is None:
+                    exit_code = 0 if self.complete else 6
+                return exit_code, json.dumps({
                     "sha": self.gitlab_head,
                     "diff_refs": {"base_sha": self.gitlab_base,
                                   "start_sha": self.gitlab_base,
                                   "head_sha": self.gitlab_head},
+                    "completeness": {"comprehensive": self.complete,
+                                     "pinned": self.complete},
                     "chunks": {"handle": "diff-x", "total_chunks": 1}
                     if self.with_chunks else {"handle": None, "total_chunks": 0},
                 }), ""
@@ -93,6 +123,7 @@ class Runner:
                 return 0, json.dumps({
                     "has_more": False,
                     "data": [{"old_path": "src/app.js", "new_path": "src/app.js",
+                              "a_mode": "100644", "b_mode": "100644",
                               "diff": self.gitlab_patch}],
                 }), ""
         if argv[0] == "git":
@@ -112,8 +143,8 @@ class CompareTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def run_compare(self, runner, *, repo=None):
-        return compare.compare(gitlab_url=MR_URL, github_url=PR_URL,
+    def run_compare(self, runner, *, repo=None, github_url=PR_URL):
+        return compare.compare(gitlab_url=MR_URL, github_url=github_url,
                                mapping_file=self.mapping, runner=runner,
                                scripts_dir=ROOT / "scripts", repo=repo)
 
@@ -123,6 +154,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(code, 0, payload)
         self.assertEqual(payload["equivalence"]["verdict"], "exact")
         self.assertEqual(payload["pairing"]["matchedBy"], "configured-repository-pair")
+        self.assertEqual(payload["pairing"]["githubRepository"]["visibility"], "private")
         self.assertNotEqual(payload["github"]["titleObserved"],
                             payload["gitlab"]["titleObserved"])
 
@@ -133,8 +165,26 @@ class CompareTests(unittest.TestCase):
         self.assertTrue(payload["equivalence"]["patchEqual"])
         self.assertFalse(payload["equivalence"]["headShaEqual"])
 
+    def test_incomplete_or_unpinned_diff_is_unavailable(self) -> None:
+        payload, code = self.run_compare(Runner(complete=False))
+        self.assertEqual(code, 3, payload)
+        self.assertEqual(payload["equivalence"]["verdict"], "unavailable")
+        self.assertIn("incomplete", payload["equivalence"]["reason"])
+
+    def test_github_head_drift_is_unavailable(self) -> None:
+        payload, code = self.run_compare(Runner(head_drift=True))
+        self.assertEqual(code, 3, payload)
+        self.assertEqual(payload["equivalence"]["verdict"], "unavailable")
+        self.assertIn("github", payload["equivalence"]["reason"])
+
     def test_divergent_patch_is_blocked(self) -> None:
         runner = Runner(gitlab_patch=PATCH.replace("+added", "+different"))
+        payload, code = self.run_compare(runner)
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(payload["equivalence"]["verdict"], "divergent")
+
+    def test_trailing_space_is_significant(self) -> None:
+        runner = Runner(gitlab_patch=PATCH.replace("+added", "+added "))
         payload, code = self.run_compare(runner)
         self.assertEqual(code, 1, payload)
         self.assertEqual(payload["equivalence"]["verdict"], "divergent")
@@ -170,6 +220,32 @@ class CompareTests(unittest.TestCase):
         with self.assertRaises(TGitError) as caught:
             self.run_compare(Runner())
         self.assertEqual(caught.exception.code, "pairing-mapping-missing")
+
+    def test_other_host_or_returned_url_is_refused(self) -> None:
+        other = PR_URL.replace("github.example", "other.example")
+        with self.assertRaises(TGitError) as caught:
+            self.run_compare(Runner(), github_url=other)
+        self.assertIn(caught.exception.code,
+                      ("github-pr-mismatch", "github-repo-mismatch"))
+        with self.assertRaises(TGitError) as caught:
+            self.run_compare(Runner(returned_pr=PR_URL.replace("/11", "/12")))
+        self.assertEqual(caught.exception.code, "github-pr-mismatch")
+
+    def test_both_empty_patches_are_unavailable(self) -> None:
+        payload, code = self.run_compare(Runner(github_patch="",
+                                                gitlab_patch=""))
+        self.assertEqual(code, 3, payload)
+        self.assertEqual(payload["equivalence"]["verdict"], "unavailable")
+
+    def test_non_private_mirror_is_refused(self) -> None:
+        with self.assertRaises(TGitError) as caught:
+            self.run_compare(Runner(visibility="public"))
+        self.assertEqual(caught.exception.code, "pairing-not-private")
+
+    def test_completed_success_check_reports_success(self) -> None:
+        payload, code = self.run_compare(Runner())
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["github"]["ci"]["state"], "success")
 
 
 if __name__ == "__main__":

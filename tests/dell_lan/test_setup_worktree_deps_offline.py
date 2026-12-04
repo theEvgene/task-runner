@@ -108,6 +108,20 @@ class OfflineProvisionTests(unittest.TestCase):
         self.assertTrue((self.proj / "node_modules").exists())
         self.assertTrue((self.proj / "node_modules" / "fixture-pkg" / "package.json").is_file())
 
+    def test_existing_empty_node_modules_is_not_certified(self) -> None:
+        node_modules = self.proj / "node_modules"
+        node_modules.mkdir()
+        (node_modules / "keep.txt").write_text("keep\n", encoding="utf-8")
+        code, receipt = self.run_script("-OfflineOnly",
+                                        "-CacheRoot", str(self.root / "nm-cache"))
+        self.assertNotEqual(code, 0, receipt)
+        self.assertEqual(receipt["verdict"], "mismatch")
+        self.assertEqual(receipt["source"], "existing")
+        self.assertTrue(receipt["preserved"])
+        self.assertFalse((node_modules / "fixture-pkg").exists())
+        self.assertEqual((node_modules / "keep.txt").read_text(encoding="utf-8"),
+                         "keep\n")
+
 
 if __name__ == "__main__":
     unittest.main()

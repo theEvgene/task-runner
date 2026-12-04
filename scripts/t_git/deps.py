@@ -11,8 +11,10 @@ never copied: the worktree `.npmrc` is not used by the offline path.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
+import time
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -21,6 +23,7 @@ from .errors import EXIT_OK, EXIT_UNKNOWN, TGitError, next_action
 from .proc import Runner, last_json_object, run_json
 
 DEPS_CONFIG_SCHEMA = "t-git-deps-config/1"
+RESTORE_RECEIPT_SCHEMA = "dell-deps-restore/1"
 TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
 SCRIPTS = Path(__file__).resolve().parents[1]
 DELL = SCRIPTS / "dell_lan"
@@ -138,6 +141,42 @@ def build_provision_argv(config: dict[str, Any], *, verify_only: bool) -> list[s
     return argv
 
 
+def _same_path(left: Any, right: Any) -> bool:
+    try:
+        return os.path.normcase(os.path.abspath(str(left))) == \
+            os.path.normcase(os.path.abspath(str(right)))
+    except (OSError, ValueError):
+        return False
+
+
+def _bound_receipt(path: Path, *, started: float, result: dict[str, Any],
+                   project: Path) -> tuple[dict[str, Any] | None, str | None]:
+    """Read the driver receipt only when this invocation wrote it.
+
+    The driver prints only schema/verdict on stdout and keeps the offline
+    install proof in the receipt. A stale or foreign receipt must not be
+    accepted as this run's evidence.
+    """
+
+    try:
+        stat = path.stat()
+    except OSError:
+        return None, "receipt-missing"
+    if stat.st_mtime < started - 2.0:
+        return None, "receipt-stale"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return None, "receipt-unreadable"
+    if not isinstance(data, dict) or data.get("schema") != RESTORE_RECEIPT_SCHEMA:
+        return None, "receipt-schema-mismatch"
+    if data.get("verdict") != result.get("verdict"):
+        return None, "receipt-verdict-mismatch"
+    if data.get("project") and not _same_path(data.get("project"), project):
+        return None, "receipt-project-mismatch"
+    return data, None
+
+
 def restore(config_path: str | Path, *, runner: Runner, plan: bool = False,
             verify_only: bool = False) -> tuple[dict[str, Any], int]:
     config = validate_config(load_config(config_path))
@@ -170,9 +209,28 @@ def restore(config_path: str | Path, *, runner: Runner, plan: bool = False,
                        "restore", "t-git deps-restore --config <config>",
                        "Run the owned-cache restore before verifying offline")]}
         return payload, EXIT_OK if ok else EXIT_UNKNOWN
+    started = time.time()
     result = run_json(runner, restore_argv, what="deps restore")
     verdict = str(result.get("verdict") or "")
     ok = verdict in ("ready", "ready-tests-skipped")
+    receipt, receipt_problem = _bound_receipt(
+        Path(str(config["receipt"])), started=started, result=result,
+        project=Path(str(config["worktree"])))
+    if receipt is None:
+        raise TGitError(
+            "deps-receipt-unbound",
+            f"deps restore receipt is not bound to this run: {receipt_problem}",
+            exit_code=EXIT_UNKNOWN,
+            hint="Inspect the receipt path and rerun; never accept a stale receipt.",
+            details={"receipt": str(config["receipt"]),
+                     "problem": receipt_problem, "stdoutVerdict": verdict})
+    tests = receipt.get("tests") if isinstance(receipt.get("tests"), dict) else {}
+    npm_argv = [str(item) for item in receipt.get("npmArgv") or []]
+    offline_proof = bool(
+        ok
+        and receipt.get("lockUnchanged") is True
+        and receipt.get("projectUntouched") is True
+        and "--offline" in npm_argv)
     provisioned = None
     if ok and config.get("attach") and config["attach"].get("cache_root"):
         code, out, err = runner(provision_argv)
@@ -185,9 +243,12 @@ def restore(config_path: str | Path, *, runner: Runner, plan: bool = False,
                                      "detail": (err or out).strip()[:300]})
     payload = {"schema": DEPS_SCHEMA_VERSION, "ok": ok, "command": "deps-restore",
                "verdict": verdict, "receipt": str(config["receipt"]),
-               "restore": result, "verification": proof,
+               "restore": result, "receiptEvidence": receipt,
+               "verification": proof,
                "provisioned": provisioned,
-               "offlineProof": (result.get("tests") or {}).get("exitCode") == 0,
+               "offlineProof": offline_proof,
+               "testsVerdict": {"ran": bool(tests.get("ran")),
+                                "exitCode": tests.get("exitCode")},
                "next_actions": [] if ok else [next_action(
                    "inspect", f"Get-Content -LiteralPath '{config['receipt']}'",
                    "Inspect the recorded refusal before retrying")]}
