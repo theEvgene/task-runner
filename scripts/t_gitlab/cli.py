@@ -16,6 +16,7 @@ from .apply_commit import local_input, prepare_once, publish_prepared, signed_so
 from .apply_source_import import acquire_source
 from .core_source_identity import source_identity
 from .cli_exec import bridge_cfg_from_args, execute_local, execute_resume, resolve_mode, resolve_shared_dell_dir
+from .core_merge import MERGE_ATTEMPT_PHASE
 from .core_read import read_chunk_cmd
 from .evals import run_evals
 from .gitlab_client import GitLabClient
@@ -390,12 +391,16 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                         base["error_code"] = exc.code
                         return base
                     if cur is not None and cur.get("status") == "in_progress":
+                        # One PUT was already attempted; never let a later error
+                        # downgrade it to a resendable "blocked" state.
+                        attempted = (cur.get("pre_write") or {}).get("mutation_phase") == MERGE_ATTEMPT_PHASE
                         return {
                             **cur,
-                            "status": "blocked",
+                            "status": "unknown" if command == "merge-mr" and attempted else "blocked",
                             "error_code": exc.code,
                             "exit_code": exit_code,
-                            "terminal_outcome": "blocked",
+                            "terminal_outcome": None if command == "merge-mr" and attempted else "blocked",
+                            "original_could_run": False if command == "merge-mr" and attempted else cur.get("original_could_run"),
                             "result": result_payload,
                         }
                     return None

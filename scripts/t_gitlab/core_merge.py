@@ -25,6 +25,7 @@ from .models import (
 from .overview_readiness import parse_approvers, summarize_discussion_threads
 
 MERGEABLE_STATES = {"mergeable", "can_be_merged"}
+MERGE_ATTEMPT_PHASE = "put_attempted"
 
 
 def _native_status(mr: dict[str, Any]) -> str:
@@ -59,10 +60,13 @@ def _approval_assessment(
         rules_raw = None
     names, approvers_valid = parse_approvers(approvals)
     rules = rules_raw.get("rules") if isinstance(rules_raw, dict) else None
+    # Mirror core_gate: a negative required count is unreadable evidence, not an
+    # easy pass. Treat the whole rule set as unavailable so no merge is sent.
     rules_valid = isinstance(rules, list) and all(
         isinstance(rule, dict)
         and isinstance(rule.get("name"), str)
         and type(rule.get("approvals_required")) is int
+        and rule["approvals_required"] >= 0
         and type(rule.get("approved")) is bool
         for rule in rules
     )
@@ -95,6 +99,28 @@ def _discussion_assessment(
     client: GitLabClient, host: str, project: str, iid: int
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     paged = client.paginate(host, f"/projects/{project}/merge_requests/{iid}/discussions")
+    # Fail closed on unreadable threads: dropping a null/non-object note would
+    # otherwise look like a clean "no unresolved discussions" result.
+    unreadable = any(
+        not isinstance(disc, dict)
+        or not isinstance(disc.get("notes"), list)
+        or any(not isinstance(note, dict) for note in disc["notes"])
+        for disc in paged["items"]
+    )
+    if unreadable:
+        evidence = {
+            "summary": {
+                "status": "unknown",
+                "complete": False,
+                "has_unresolved": None,
+                "unresolved_count": None,
+            },
+            "complete": False,
+            "reasons": ["unreadable_discussion_notes"],
+        }
+        return evidence, [
+            {"code": "discussions_incomplete", "detail": "discussion notes unreadable"}
+        ]
     summary, complete, reasons = summarize_discussion_threads(
         paged["items"], paged["completeness"]
     )
@@ -321,6 +347,7 @@ def merge_mr(
     profile_file: str | None = None,
     profile_sha256: str | None = None,
     plan_only: bool = False,
+    on_attempt: Any | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Run every guard, then merge with the expected SHA and verify the result."""
     ident = parse_mr_url(mr_url)
@@ -367,8 +394,30 @@ def merge_mr(
         "squash": bool(squash),
         "should_remove_source_branch": bool(remove_source_branch),
     }
-    client.put(host, f"/projects/{project}/merge_requests/{iid}/merge", body)
-    readback = client.get(host, f"/projects/{project}/merge_requests/{iid}")
+    # Durably mark the mutation as attempted before the single PUT so any later
+    # acknowledgement failure can only be recovered by same-op readback.
+    if on_attempt is not None:
+        on_attempt({"mutation_phase": MERGE_ATTEMPT_PHASE, "attempted_sha": expected})
+    try:
+        client.put(host, f"/projects/{project}/merge_requests/{iid}/merge", body)
+    except TGitlabError as put_exc:
+        raise TGitlabError(
+            "merge_mr_unconfirmed",
+            f"Merge request for MR !{iid} may have been sent but was not acknowledged",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+            hint="Run `t-gitlab resume --op-id <OP_ID>` to verify the merge without repeating it",
+            details={"mr_url": canonical, "expected_sha": expected, "mutation_phase": MERGE_ATTEMPT_PHASE, "put_error": put_exc.code},
+        ) from put_exc
+    try:
+        readback = client.get(host, f"/projects/{project}/merge_requests/{iid}")
+    except TGitlabError as read_exc:
+        raise TGitlabError(
+            "merge_mr_unconfirmed",
+            f"MR !{iid} readback failed after the merge request was sent",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+            hint="Run `t-gitlab resume --op-id <OP_ID>` to verify the merge without repeating it",
+            details={"mr_url": canonical, "expected_sha": expected, "mutation_phase": MERGE_ATTEMPT_PHASE, "readback_error": read_exc.code},
+        ) from read_exc
     if not isinstance(readback, dict) or readback.get("state") != "merged":
         raise TGitlabError(
             "merge_mr_unconfirmed",
@@ -380,7 +429,17 @@ def merge_mr(
                 "expected_sha": expected,
                 "observed_sha": (readback or {}).get("sha") if isinstance(readback, dict) else None,
                 "state": (readback or {}).get("state") if isinstance(readback, dict) else None,
+                "mutation_phase": MERGE_ATTEMPT_PHASE,
             },
+        )
+    observed_head = str(readback.get("sha") or "").lower()
+    if observed_head != expected:
+        raise TGitlabError(
+            "merge_mr_head_unconfirmed",
+            f"MR !{iid} is merged but its head {observed_head or 'unavailable'} does not match the requested SHA",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+            hint="Run `t-gitlab resume --op-id <OP_ID>` to reconcile the merged state read-only",
+            details={"mr_url": canonical, "expected_sha": expected, "observed_sha": observed_head or None},
         )
     result_sha = _result_sha(readback, bool(squash))
     if not result_sha:

@@ -114,7 +114,11 @@ def _payload(
     completeness: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     evidence: list[str] = []
-    first_failed = next((job for job in failed_jobs if type(job.get("id")) is int), None)
+    verified_jobs = [
+        job for job in failed_jobs
+        if job.get("sha_verified") is True and type(job.get("id")) is int
+    ]
+    first_failed = verified_jobs[0] if verified_jobs else None
     if first_failed is not None and pipeline is not None:
         job_id = int(first_failed["id"])
         evidence.append(
@@ -148,6 +152,15 @@ def _payload(
                     "expected_sha": expected,
                     "attempt_summary": True,
                 },
+            }
+        )
+    elif failed_jobs and pipeline is not None:
+        candidates.append(
+            {
+                "kind": "overview",
+                "command": f"t-gitlab overview --url {canonical}",
+                "reason": "Pipeline failed but no failed job exposes the reviewed SHA; job evidence is unavailable",
+                "args": {"url": canonical},
             }
         )
     if outcome in ("absent", "pending"):
@@ -190,6 +203,8 @@ def _payload(
         "job_diagnostics": {
             "failed_job_count": len(failed_jobs),
             "failed_job_ids": [job.get("id") for job in failed_jobs if type(job.get("id")) is int],
+            "sha_verified_job_ids": [job.get("id") for job in verified_jobs],
+            "verified_evidence_available": bool(verified_jobs),
             "evidence_commands": evidence,
         },
         "polls": {

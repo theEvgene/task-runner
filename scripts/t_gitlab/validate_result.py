@@ -98,10 +98,11 @@ def build_validate_result(
         compact_args["resolved"] = bool(out_vp.get("resolved"))
         compact_args["unresolve"] = bool(out_vp.get("unresolve"))
     elif target == "merge-mr":
-        parts.append("--no-squash" if out_vp.get("no_squash") else "--squash")
+        squash = out_vp.get("squash")
+        parts.append("--no-squash" if squash is False else "--squash")
         parts.append("--remove-source-branch" if out_vp.get("remove_source_branch") else "--keep-source-branch")
-        compact_args["squash"] = bool(out_vp.get("squash"))
-        compact_args["no_squash"] = bool(out_vp.get("no_squash"))
+        compact_args["squash"] = bool(squash)
+        compact_args["no_squash"] = not bool(squash)
         compact_args["remove_source_branch"] = bool(out_vp.get("remove_source_branch"))
         compact_args["keep_source_branch"] = bool(out_vp.get("keep_source_branch"))
 

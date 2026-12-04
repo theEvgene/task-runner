@@ -234,9 +234,25 @@ def request_digest(payload: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+PROFILE_IDENTITY_MARKER = "<profile:sha256>"
+
+
+def canonical_request_params(params: dict[str, Any] | None) -> dict[str, Any]:
+    """Bind verified-profile requests to their bytes, not a host-local staging path.
+
+    Dell stages an identical profile at a different absolute path for the Lenovo
+    worker. Request identity must therefore use the verified ``profile_sha256``
+    bytes, so same-op read-only recovery still matches after staging.
+    """
+    clean = {k: v for k, v in (params or {}).items() if k != "op_id"}
+    if isinstance(clean.get("profile_sha256"), str) and clean.get("profile_file"):
+        clean["profile_file"] = PROFILE_IDENTITY_MARKER
+    return clean
+
+
 def compute_op_request_digest(command: str, params: dict[str, Any]) -> str:
     """Compute canonical SHA-256 over command, parameters, and local image bytes if present."""
-    clean_params = {k: v for k, v in (params or {}).items() if k != "op_id"}
+    clean_params = canonical_request_params(params)
     extra: dict[str, Any] = {}
     img = clean_params.get("image_file")
     if isinstance(img, str) and img.strip():
@@ -264,8 +280,8 @@ def operation_matches_request(existing: dict[str, Any], command: str, params: di
         if command != "discussions" or not isinstance(existing.get("params"), dict):
             return False
     if isinstance(existing.get("params"), dict):
-        clean_params = {k: v for k, v in (params or {}).items() if k != "op_id"}
-        stored_params = {k: v for k, v in existing["params"].items() if k != "op_id"}
+        clean_params = canonical_request_params(params)
+        stored_params = canonical_request_params(existing["params"])
         if command == "discussions":
             for values in (clean_params, stored_params):
                 for key in ("discussion_id", "note_id"):

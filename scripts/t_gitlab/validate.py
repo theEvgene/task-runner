@@ -316,6 +316,7 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             "url": parse_mr_url(args.url or "")["url"],
             "expected_sha": validate_sha(args.expected_sha or ""),
             "squash": not bool(args.no_squash),
+            "no_squash": bool(args.no_squash),
             "remove_source_branch": bool(args.remove_source_branch),
             "plan": bool(args.plan),
         }

@@ -21,7 +21,7 @@ from .status_monitor import monitor_gate
 from .core_gate import pipeline_verify
 from .core_source_identity import source_identity
 from .core_mr import append_image, close_mr, create_mr, prewrite_snapshot_append_image, requested_description, set_draft
-from .core_merge import merge_mr, prewrite_snapshot_merge
+from .core_merge import MERGE_ATTEMPT_PHASE, merge_mr, prewrite_snapshot_merge
 from .core_read import read_diff, read_discussions
 from .core_rebase import prewrite_snapshot_rebase, rebase_mr
 from .core_reconcile import reconcile_mutation_readback
@@ -210,7 +210,11 @@ def execute_local(
                     exit_code=EXIT_UNKNOWN_MUTATION,
                     details={"op_id": op_id, "terminal_outcome": term},
                 )
-            if existing.get("status") in ("unknown", "in_progress"):
+            if existing.get("status") in ("unknown", "in_progress") or (
+                command == "merge-mr"
+                and existing.get("status") == "blocked"
+                and (existing.get("pre_write") or {}).get("mutation_phase") == MERGE_ATTEMPT_PHASE
+            ):
                 rec_res, rec_code = reconcile_mutation_readback(client, existing)
                 if rec_code == EXIT_OK:
                     store.upsert_operation(op_id, {"status": "completed", "original_could_run": False, "result": rec_res})
@@ -349,6 +353,7 @@ def _mutate(
             profile_file=params.get("profile_file"),
             profile_sha256=params.get("profile_sha256"),
             plan_only=plan_only,
+            on_attempt=on_before,
         )
     raise TGitlabError("unknown_command", f"Unsupported command: {command}", exit_code=EXIT_INVALID)
 from .cli_resume import execute_resume

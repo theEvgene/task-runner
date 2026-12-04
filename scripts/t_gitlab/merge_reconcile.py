@@ -5,13 +5,22 @@ from __future__ import annotations
 from typing import Any
 
 from . import SCHEMA_VERSION
-from .core_merge import _result_sha
+from .core_merge import MERGE_ATTEMPT_PHASE, _result_sha
 from .gitlab_client import GitLabClient
-from .models import EXIT_OK, EXIT_UNKNOWN_MUTATION, parse_mr_url
+from .models import EXIT_OK, EXIT_UNKNOWN_MUTATION, build_next_actions, parse_mr_url
 
 
-def _unknown(op_id: Any, cmd: str, target: str, code: str, message: str):
-    return {
+def _unknown(
+    op_id: Any,
+    cmd: str,
+    target: str,
+    code: str,
+    message: str,
+    *,
+    hint: str | None = None,
+    next_actions: list[dict[str, Any]] | None = None,
+):
+    payload: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "ok": False,
         "reconciled": True,
@@ -20,8 +29,11 @@ def _unknown(op_id: Any, cmd: str, target: str, code: str, message: str):
         "command": cmd,
         "target": target,
         "error": {"code": code, "message": message, "details": {}},
-        "next_actions": [],
-    }, EXIT_UNKNOWN_MUTATION
+        "next_actions": build_next_actions(next_actions or []),
+    }
+    if hint:
+        payload["error"]["hint"] = hint
+    return payload, EXIT_UNKNOWN_MUTATION
 
 
 def _not_observed(op_id: Any, cmd: str, target: str):
@@ -42,6 +54,27 @@ def _not_observed(op_id: Any, cmd: str, target: str):
     }, EXIT_UNKNOWN_MUTATION
 
 
+def _pending(op_id: Any, cmd: str, target: str):
+    """A merge request was sent but GitLab still reads unmerged: read-only retry only."""
+    resume = f"t-gitlab resume --op-id {op_id}"
+    return _unknown(
+        op_id,
+        cmd,
+        target,
+        "merge_reconcile_outcome_pending",
+        "The merge request was already sent for this operation; its outcome is not yet visible",
+        hint=f"Re-run `{resume}`; do not send the merge again",
+        next_actions=[
+            {
+                "kind": "resume",
+                "command": resume,
+                "reason": "Repeat same-op readback only; never resend the merge",
+                "args": {"op_id": op_id},
+            }
+        ],
+    )
+
+
 def reconcile_merge(client: GitLabClient, op_record: dict[str, Any]) -> tuple[dict[str, Any], int]:
     params = op_record.get("params") or {}
     pre_write = op_record.get("pre_write") or {}
@@ -50,6 +83,8 @@ def reconcile_merge(client: GitLabClient, op_record: dict[str, Any]) -> tuple[di
     ident = parse_mr_url(str(params.get("url") or ""))
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
     expected = str(params.get("expected_sha") or "").lower()
+    # Only an operation that durably recorded its PUT may attribute a merged state.
+    attempted = pre_write.get("mutation_phase") == MERGE_ATTEMPT_PHASE
     mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
     if not isinstance(mr, dict):
         return _unknown(op_id, cmd, canonical, "merge_reconcile_mr_unavailable", "MR readback unavailable")
@@ -60,11 +95,22 @@ def reconcile_merge(client: GitLabClient, op_record: dict[str, Any]) -> tuple[di
                 op_id, cmd, canonical, "merge_reconcile_pre_state_unavailable",
                 "Pre-merge state was not durably recorded; cannot attribute the merged state",
             )
+        if not attempted:
+            return _unknown(
+                op_id, cmd, canonical, "merge_reconcile_attempt_unobserved",
+                "No durable record that this operation sent the merge request; the merged state cannot be attributed",
+            )
         pre_sha = str(pre_write.get("pre_sha") or "").lower()
-        if expected and pre_sha and pre_sha != expected:
+        if not expected or not pre_sha or pre_sha != expected:
             return _unknown(
                 op_id, cmd, canonical, "merge_reconcile_sha_mismatch",
                 "Pre-merge head SHA differs from the requested expected SHA",
+            )
+        observed_head = str(mr.get("sha") or "").lower()
+        if observed_head != expected:
+            return _unknown(
+                op_id, cmd, canonical, "merge_reconcile_source_sha_mismatch",
+                f"Merged MR head {observed_head or 'unavailable'} does not match the requested expected SHA",
             )
         result_sha = _result_sha(mr, bool(params.get("squash", True)))
         if not result_sha:
@@ -81,6 +127,7 @@ def reconcile_merge(client: GitLabClient, op_record: dict[str, Any]) -> tuple[di
             "command": "merge-mr",
             "mr_url": canonical,
             "expected_sha": expected or None,
+            "previous_head_sha": pre_sha or None,
             "state": state,
             "merge_commit_sha": mr.get("merge_commit_sha"),
             "squash_commit_sha": mr.get("squash_commit_sha"),
@@ -88,5 +135,7 @@ def reconcile_merge(client: GitLabClient, op_record: dict[str, Any]) -> tuple[di
             "next_actions": [],
         }, EXIT_OK
     if state in ("opened", "closed", "locked"):
+        if attempted:
+            return _pending(op_id, cmd, canonical)
         return _not_observed(op_id, cmd, canonical)
     return _unknown(op_id, cmd, canonical, "merge_reconcile_state_unknown", f"MR state {state!r} is not reconcilable")

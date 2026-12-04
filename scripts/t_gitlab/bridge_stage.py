@@ -268,14 +268,18 @@ def build_lenovo_argv(
         ("--unresolve", "unresolve"),
         ("--draft", "draft"),
         ("--ready", "ready"),
-        ("--squash", "squash"),
-        ("--no-squash", "no_squash"),
         ("--remove-source-branch", "remove_source_branch"),
         ("--keep-source-branch", "keep_source_branch"),
         ("--plan", "plan"),
         ("--attempt-summary", "attempt_summary"),
     ):
         _add_flag(flag, key)
+
+    if command == "merge-mr":
+        # Render the canonical boolean: validated params carry squash=False for
+        # --no-squash, so the worker must receive --no-squash (not the default).
+        no_squash = params.get("squash") is False or params.get("no_squash") is True
+        argv.append("--no-squash" if no_squash else "--squash")
 
     alt_val = params.get("alt")
     if alt_val is not None and alt_val != "":
