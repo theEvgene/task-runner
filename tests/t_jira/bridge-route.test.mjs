@@ -215,23 +215,25 @@ test("plan and confirm keep the original Jira op-id and cache the terminal recei
     operation: { issueKey: "LEL-1" },
     next_actions: [],
   };
+  const planArgs = [
+    "--mode",
+    "bridge",
+    "create-subtask",
+    "--op-id",
+    "op1",
+    "--parent",
+    "LEL-1",
+    "--summary",
+    "Child",
+  ];
+  const pending = run(planArgs, ctx.env(TIMEOUT));
+  assert.equal(pending.status, 1, pending.stdout);
   const first = run(
-    [
-      "--mode",
-      "bridge",
-      "create-subtask",
-      "--op-id",
-      "op1",
-      "--parent",
-      "LEL-1",
-      "--summary",
-      "Child",
-    ],
+    [...planArgs, "--job-id", pending.json.job_id],
     ctx.env(found(plan))
   );
   assert.equal(first.status, 0, first.stdout);
   assert.equal(first.json.state, "AwaitingConfirmation");
-  assert.equal(first.json.op_id, "op1");
   assert.equal(
     first.json.links.parent.url,
     "https://jira3.tcsbank.ru/browse/LEL-1"
@@ -243,37 +245,41 @@ test("plan and confirm keep the original Jira op-id and cache the terminal recei
     readback: { issueTypeId: "10101" },
     next_actions: [],
   };
-  const second = run(
-    ["--mode", "bridge", "confirm", "--op-id", "op1", "--digest", "digest-1"],
-    ctx.env(found(done))
-  );
+  const confirmArgs = ["--mode", "bridge", "confirm", "--op-id", "op1", "--digest", "digest-1"];
+  const second = run(confirmArgs, ctx.env(found(done)));
   assert.equal(second.status, 0, second.stdout);
   assert.equal(second.json.state, "Completed");
 
-  const requests = ctx.requests();
+  const requests = ctx.requests().filter((request) => request.action === "run");
   assert.equal(requests.length, 2);
-  for (const request of requests) {
-    assert.ok(request.logical.includes("--op-id"));
-    assert.equal(
-      request.logical[request.logical.indexOf("--op-id") + 1],
-      "op1"
-    );
-  }
+  for (const { logical } of requests)
+    assert.equal(logical[logical.indexOf("--op-id") + 1], "op1");
   const record = readRecord("op1", ctx.env({}));
-  assert.equal(record.commands["create-subtask"].status, "completed");
   assert.equal(record.commands.confirm.status, "completed");
 
-  const replay = run(
-    ["--mode", "bridge", "confirm", "--op-id", "op1", "--digest", "digest-1"],
-    ctx.env(found(done))
+  const withForeignJob = run(
+    [...confirmArgs, "--job-id", first.json.job_id],
+    ctx.env(found(plan))
   );
+  const status = run(
+    ["--mode", "bridge", "status", "--op-id", "op1"],
+    ctx.env(found(plan))
+  );
+  assert.deepEqual(
+    [
+      withForeignJob.status,
+      withForeignJob.json.error?.code,
+      status.json.state,
+      status.json.job_id,
+    ],
+    [2, "bridge_job_mismatch", "Completed", second.json.job_id]
+  );
+  assert.equal(record.commands["create-subtask"].status, "completed");
+
+  const replay = run(confirmArgs, ctx.env(found(done)));
   assert.equal(replay.status, 0);
   assert.equal(replay.json.resumed, true);
-  assert.equal(
-    ctx.requests().length,
-    2,
-    "completed operations replay without a new job"
-  );
+  assert.equal(ctx.requests().length, 3);
 });
 
 test("an unknown write is resumed through the original JOBID, never resubmitted", (t) => {

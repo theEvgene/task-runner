@@ -337,6 +337,25 @@ function shouldCache(result) {
   );
 }
 
+function cacheResult(record, entry, result, env, route) {
+  markEntry(
+    record,
+    entry.command,
+    {
+      ...entry,
+      status:
+        result.exitCode === 0
+          ? "completed"
+          : result.body?.error?.mutation === "not_attempted"
+            ? "no_mutation"
+            : "failed",
+      result,
+    },
+    env,
+    route
+  );
+}
+
 export async function routeBridgeCommand({
   command,
   options,
@@ -393,6 +412,7 @@ async function execute({
     );
 
   if (
+    !jobId &&
     previous?.status === "completed" &&
     previous.result &&
     !["status", "resume"].includes(command)
@@ -403,13 +423,12 @@ async function execute({
     };
   }
 
-  // The operation record keeps the route that first carried it. Recovery uses
-  // that authorized route; a new submission under a different route refuses
-  // instead of publishing the same operation to another queue.
+  // Recover on the original authorized route.
   const recoveryCommand = command === "status" || command === "resume";
-  const legacyJob = record && !record.route
-    ? Object.values(record.commands ?? {}).find((entry) => entry?.job_id)
-    : null;
+  const legacyJob =
+    record && !record.route
+      ? Object.values(record.commands ?? {}).find((entry) => entry?.job_id)
+      : null;
   if (legacyJob && !recoveryCommand)
     throw new BridgeRouteError(
       "bridge_route_unverified",
@@ -470,7 +489,7 @@ async function execute({
     cfg = routeConfig(cfg, record.route);
   }
 
-  const effectiveRoute = record?.route ?? routeIdentity(cfg);
+  const effectiveRoute = record?.route ?? route;
   const chunkDir = dellChunkDir(cfg);
   if (chunkDir && !env.T_JIRA_CHUNK_DIR)
     process.env.T_JIRA_CHUNK_DIR = chunkDir;
@@ -494,7 +513,8 @@ async function execute({
         }
       );
     const sameOp = (binding.op_id ?? null) === opId;
-    const sameRequest = binding.command === command && binding.digest === digest;
+    const sameRequest =
+      binding.command === command && binding.digest === digest;
     const recordedEntry = record?.commands
       ? Object.values(record.commands).find(
           (entry) => entry?.job_id === binding.job_id
@@ -556,8 +576,8 @@ async function execute({
         }
       );
     const receipt = receiptFromPayload(body.payload, jobId);
-    return shapeResult({
-      command,
+    const shaped = shapeResult({
+      command: binding.command,
       options,
       receipt,
       payload: body.payload,
@@ -567,9 +587,18 @@ async function execute({
       recovered: true,
       binding,
     });
+    if (recordedEntry && shouldCache(shaped))
+      cacheResult(record, recordedEntry, shaped, env, effectiveRoute);
+    return shaped;
   }
 
   if (recoveryCommand) {
+    const confirmed = commandEntry(record, "confirm");
+    if (
+      confirmed?.status === "completed" &&
+      confirmed.result?.state === "Completed"
+    )
+      return confirmed.result;
     const pending = pendingJobId(record, ["confirm"]);
     if (pending) {
       const { status, body } = fetchBridgeJob({
@@ -597,19 +626,8 @@ async function execute({
           command === "status" ||
           ["Completed", "AwaitingConfirmation"].includes(shaped.state)
         ) {
-          if (shaped.exitCode === 0) {
-            record = markEntry(
-              record,
-              pending.command,
-              {
-                ...pending.entry,
-                status: "completed",
-                result: shaped,
-              },
-              env,
-              effectiveRoute
-            );
-          }
+          if (shaped.exitCode === 0)
+            cacheResult(record, pending.entry, shaped, env, effectiveRoute);
           return shaped;
         }
       }
@@ -624,9 +642,8 @@ async function execute({
     opId,
     stagedOut: staged,
   });
-  const readOnlyReconcile = command === "status" || command === "resume";
   const newJobId =
-    opId && !readOnlyReconcile
+    opId && !recoveryCommand
       ? deriveJobId(opId, command, digest)
       : generateJobId();
   const entry = {
@@ -710,22 +727,7 @@ async function execute({
     binding,
   });
   if (opId && shouldCache(shaped)) {
-    record = markEntry(
-      record,
-      command,
-      {
-        ...entry,
-        status:
-          shaped.exitCode === 0
-            ? "completed"
-            : shaped.body?.error?.mutation === "not_attempted"
-              ? "no_mutation"
-              : "failed",
-        result: shaped,
-      },
-      env,
-      effectiveRoute
-    );
+    cacheResult(record, entry, shaped, env, effectiveRoute);
     cleanStaged(staged);
   }
   if (opId && shaped.exitCode === 1 && shaped.state === "Unknown")
