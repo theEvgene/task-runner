@@ -38,12 +38,11 @@ def _native_status(mr: dict[str, Any]) -> str:
 def _result_sha(mr: dict[str, Any], squash: bool) -> str:
     squash_sha = str(mr.get("squash_commit_sha") or "").lower()
     merge_sha = str(mr.get("merge_commit_sha") or "").lower()
-    chosen = squash_sha if squash and SHA_RE.fullmatch(squash_sha) else ""
-    if not chosen and SHA_RE.fullmatch(merge_sha):
-        chosen = merge_sha
-    if not chosen and SHA_RE.fullmatch(squash_sha):
-        chosen = squash_sha
-    return chosen
+    if not squash and squash_sha:
+        return ""
+    if squash and SHA_RE.fullmatch(squash_sha):
+        return squash_sha
+    return merge_sha if SHA_RE.fullmatch(merge_sha) else ""
 
 
 def _approval_assessment(
@@ -80,6 +79,12 @@ def _approval_assessment(
     }
     if approvals is None or not approvers_valid:
         blockers.append({"code": "approval_evidence_incomplete", "detail": "approved_by unavailable"})
+    if isinstance(approvals, dict) and "approvals_left" in approvals:
+        remaining = approvals["approvals_left"]
+        if type(remaining) is not int or remaining < 0:
+            blockers.append({"code": "approval_evidence_incomplete", "detail": "approvals_left invalid"})
+        elif remaining > 0:
+            blockers.append({"code": "approvals_outstanding", "detail": remaining})
     if not rules_valid:
         blockers.append({"code": "required_approval_rules_unavailable", "detail": "approval_state rules invalid"})
     else:
@@ -104,7 +109,10 @@ def _discussion_assessment(
     unreadable = any(
         not isinstance(disc, dict)
         or not isinstance(disc.get("notes"), list)
-        or any(not isinstance(note, dict) for note in disc["notes"])
+        or any(
+            not isinstance(note, dict) or ("resolved" in note and "resolvable" not in note)
+            for note in disc["notes"]
+        )
         for disc in paged["items"]
     )
     if unreadable:
@@ -399,8 +407,19 @@ def merge_mr(
     if on_attempt is not None:
         on_attempt({"mutation_phase": MERGE_ATTEMPT_PHASE, "attempted_sha": expected})
     try:
-        client.put(host, f"/projects/{project}/merge_requests/{iid}/merge", body)
+        acknowledgement = client.put(host, f"/projects/{project}/merge_requests/{iid}/merge", body)
     except TGitlabError as put_exc:
+        http_status = put_exc.details.get("http_status")
+        if http_status in (400, 401, 403, 404, 405, 409, 422):
+            if on_attempt is not None:
+                on_attempt({"put_rejected_http_status": http_status})
+            raise TGitlabError(
+                "merge_mr_rejected",
+                f"GitLab rejected the merge request for MR !{iid} with HTTP {http_status}",
+                exit_code=EXIT_UNKNOWN_MUTATION,
+                hint="Use the original operation ID for readback",
+                details={"mr_url": canonical, "expected_sha": expected, "http_status": http_status},
+            ) from put_exc
         raise TGitlabError(
             "merge_mr_unconfirmed",
             f"Merge request for MR !{iid} may have been sent but was not acknowledged",
@@ -408,6 +427,12 @@ def merge_mr(
             hint="Run `t-gitlab resume --op-id <OP_ID>` to verify the merge without repeating it",
             details={"mr_url": canonical, "expected_sha": expected, "mutation_phase": MERGE_ATTEMPT_PHASE, "put_error": put_exc.code},
         ) from put_exc
+    acknowledged_sha = ""
+    if (isinstance(acknowledgement, dict) and acknowledgement.get("state") == "merged"
+        and str(acknowledgement.get("sha") or "").lower() == expected):
+        acknowledged_sha = _result_sha(acknowledgement, squash)
+        if acknowledged_sha and on_attempt is not None:
+            on_attempt({"acknowledged_result_sha": acknowledged_sha})
     try:
         readback = client.get(host, f"/projects/{project}/merge_requests/{iid}")
     except TGitlabError as read_exc:
@@ -442,10 +467,10 @@ def merge_mr(
             details={"mr_url": canonical, "expected_sha": expected, "observed_sha": observed_head or None},
         )
     result_sha = _result_sha(readback, bool(squash))
-    if not result_sha:
+    if not result_sha or result_sha != acknowledged_sha:
         raise TGitlabError(
             "merge_mr_result_sha_unconfirmed",
-            f"MR !{iid} is merged but GitLab returned no verifiable resulting SHA",
+            f"MR !{iid} is merged but its resulting SHA cannot be tied to the merge acknowledgement",
             exit_code=EXIT_UNKNOWN_MUTATION,
             hint="Run `t-gitlab resume --op-id <OP_ID>` to reconcile the merged state",
             details={"mr_url": canonical, "expected_sha": expected},

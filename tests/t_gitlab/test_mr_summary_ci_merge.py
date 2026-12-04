@@ -199,10 +199,10 @@ class MergeTests(unittest.TestCase):
         self.assertTrue(out["planned"])
         self.assertEqual(out["controls"], {"squash": True, "remove_source_branch": False})
 
-    def test_unknown_merge_result_is_recovered_by_same_op_readback(self) -> None:
+    def test_acknowledged_merge_is_recovered_after_readback_failure(self) -> None:
         fake = FakeGitLab()
         self._ready(fake)
-        fake.merge_behavior = "leave_open"
+        fake.fail_mr_get_once_after_merge = 1
         with tempfile.TemporaryDirectory() as tmp:
             common = ["--state-dir", str(Path(tmp) / "state"), "--log-file", str(Path(tmp) / "log")]
             code, out = run_cli(
@@ -211,12 +211,6 @@ class MergeTests(unittest.TestCase):
             )
             self.assertEqual(code, 5)
             self.assertEqual(out["error"]["code"], "merge_mr_unconfirmed")
-            fake.mrs[KEY1].update(
-                state="merged",
-                merged_at="2026-12-04T10:00:00Z",
-                merge_commit_sha=MERGE_SHA,
-                squash_commit_sha=SQUASH_SHA,
-            )
             code, out = run_cli(["resume", "--op-id", "mergeop1", *common], fake)
         self.assertEqual(code, 0)
         self.assertTrue(out["reconciled"])

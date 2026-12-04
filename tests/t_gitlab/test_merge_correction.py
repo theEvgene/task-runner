@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from t_gitlab.bridge_stage import build_lenovo_argv  # noqa: E402
+from t_gitlab.models import TGitlabError  # noqa: E402
 from t_gitlab.state import StateStore, compute_op_request_digest  # noqa: E402
 from gitlab_fakes import (  # noqa: E402
     FakeGitLab,
@@ -81,6 +82,47 @@ class MergeCorrectionTests(unittest.TestCase):
         self.assertEqual(out["error"]["code"], "merge_reconcile_source_sha_mismatch")
         self.assertEqual(len(fake.merge_calls), 1)
 
+    def test_rejected_put_does_not_claim_an_independent_same_head_merge(self) -> None:
+        class RejectedMerge(FakeGitLab):
+            def put(self, host, path, body=None):
+                self.merge_calls.append(dict(body))
+                raise TGitlabError("gitlab_api_error", "HTTP 405", details={"http_status": 405})
+
+        fake = RejectedMerge()
+        self._ready(fake)
+        with tempfile.TemporaryDirectory() as tmp:
+            common = ["--op-id", "merge-rejected", "--state-dir", tmp,
+                      "--log-file", str(Path(tmp) / "log")]
+            code, rejected = run_cli(
+                ["merge-mr", "--url", URL1, "--expected-sha", SHA1, "--no-squash", *common],
+                fake,
+            )
+            self.assertEqual(code, 5)
+            self.assertIn(rejected["error"]["code"], ("merge_mr_unconfirmed", "merge_mr_rejected"))
+            fake.mrs[KEY1].update(state="merged", merge_commit_sha=MERGE_SHA, squash_commit_sha=SQUASH_SHA)
+            code, out = run_cli(["resume", *common], fake)
+        self.assertEqual(code, 5)
+        self.assertIsNone(out["applied"])
+        self.assertFalse(out.get("verified"))
+        self.assertEqual(len(fake.merge_calls), 1)
+
+    def test_conflicting_approvals_and_ambiguous_notes_block_before_put(self) -> None:
+        for conflict in ("approvals", "discussions"):
+            with self.subTest(conflict=conflict), tempfile.TemporaryDirectory() as tmp:
+                fake = FakeGitLab()
+                self._ready(fake)
+                if conflict == "approvals":
+                    fake.approvals[KEY1]["approvals_left"] = 1
+                else:
+                    fake.discussions[KEY1] = [{"id": "d", "notes": [{"id": 7, "resolved": False}]}]
+                code, out = run_cli(
+                    ["merge-mr", "--url", URL1, "--expected-sha", SHA1, "--state-dir", tmp,
+                     "--log-file", str(Path(tmp) / "log")],
+                    fake,
+                )
+                self.assertEqual((code, out.get("verdict")), (1, "blocked"))
+                self.assertEqual(fake.merge_calls, [])
+
     def test_resume_rejects_independent_merge_of_blocked_operation(self) -> None:
         fake = FakeGitLab()
         fake.add_mr(KEY1, SHA1)
@@ -135,6 +177,7 @@ class MergeCorrectionTests(unittest.TestCase):
                         "pre_state": "opened",
                         "pre_sha": SHA1,
                         "mutation_phase": "put_attempted",
+                        "acknowledged_result_sha": SQUASH_SHA,
                     },
                     "status": "unknown",
                     "target": URL1,

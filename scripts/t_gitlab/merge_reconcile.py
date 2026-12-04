@@ -89,6 +89,16 @@ def reconcile_merge(client: GitLabClient, op_record: dict[str, Any]) -> tuple[di
     if not isinstance(mr, dict):
         return _unknown(op_id, cmd, canonical, "merge_reconcile_mr_unavailable", "MR readback unavailable")
     state = str(mr.get("state") or "")
+    if pre_write.get("put_rejected_http_status") is not None:
+        payload, code = _unknown(
+            op_id, cmd, canonical, "merge_reconcile_put_rejected",
+            "GitLab rejected this operation's PUT; the observed MR state is independent of it",
+        )
+        payload["error"]["details"] = {
+            "observed_state": state,
+            "http_status": pre_write["put_rejected_http_status"],
+        }
+        return payload, code
     if state == "merged":
         if pre_write.get("pre_state") != "opened":
             return _unknown(
@@ -113,11 +123,13 @@ def reconcile_merge(client: GitLabClient, op_record: dict[str, Any]) -> tuple[di
                 f"Merged MR head {observed_head or 'unavailable'} does not match the requested expected SHA",
             )
         result_sha = _result_sha(mr, bool(params.get("squash", True)))
-        if not result_sha:
-            return _unknown(
-                op_id, cmd, canonical, "merge_reconcile_result_sha_unavailable",
-                "MR is merged but no resulting SHA is readable",
+        if not result_sha or result_sha != pre_write.get("acknowledged_result_sha"):
+            payload, code = _unknown(
+                op_id, cmd, canonical, "merge_reconcile_attribution_unconfirmed",
+                "MR is merged but the resulting SHA cannot be tied to this operation's acknowledgement",
             )
+            payload["error"]["details"] = {"observed_state": state, "observed_head_sha": observed_head}
+            return payload, code
         return {
             "schema": SCHEMA_VERSION,
             "ok": True,
