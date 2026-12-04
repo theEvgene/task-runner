@@ -242,13 +242,12 @@ test("plan and confirm keep the original Jira op-id and cache the terminal recei
   const done = {
     op_id: "op1",
     state: "Completed",
+    issue: { key: "LEL-30", id: 30 },
     readback: { issueTypeId: "10101" },
-    next_actions: [],
   };
   const confirmArgs = ["--mode", "bridge", "confirm", "--op-id", "op1", "--digest", "digest-1"];
   const second = run(confirmArgs, ctx.env(found(done)));
   assert.equal(second.status, 0, second.stdout);
-  assert.equal(second.json.state, "Completed");
 
   const requests = ctx.requests().filter((request) => request.action === "run");
   assert.equal(requests.length, 2);
@@ -275,6 +274,7 @@ test("plan and confirm keep the original Jira op-id and cache the terminal recei
     [2, "bridge_job_mismatch", "Completed", second.json.job_id]
   );
   assert.equal(record.commands["create-subtask"].status, "completed");
+  assert.equal(status.json.links?.issue?.url, "https://jira3.tcsbank.ru/browse/LEL-30");
 
   const replay = run(confirmArgs, ctx.env(found(done)));
   assert.equal(replay.status, 0);

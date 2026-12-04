@@ -54,6 +54,7 @@ function firstIssueKey(options, receipt) {
   const candidates = [
     options?.issue,
     receipt?.key,
+    receipt?.issue?.key,
     receipt?.operation?.issueKey,
     receipt?.operation?.args?.issueKey,
     receipt?.readback?.key,
