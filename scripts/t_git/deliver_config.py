@@ -1,0 +1,171 @@
+"""Delivery config validation and explicit revision selection."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path, PureWindowsPath
+from typing import Any, Sequence
+
+from . import CONFIG_SCHEMA_VERSION
+from .errors import EXIT_INVALID, TGitError
+from .proc import Runner
+
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
+RANGE_RE = re.compile(r"^([0-9a-f]{40})\.\.([0-9a-f]{40})$")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+INTENTS = ("base", "transfer", "branch")
+
+
+def _absolute(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        if Path(value).is_absolute():
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        return PureWindowsPath(value).is_absolute()
+    except (TypeError, ValueError):
+        return False
+
+
+def _require(config: dict[str, Any], keys: Sequence[str]) -> None:
+    missing = [key for key in keys if not config.get(key)]
+    if missing:
+        raise TGitError("config-incomplete",
+                        "deliver config is missing: " + ", ".join(missing),
+                        exit_code=EXIT_INVALID)
+
+
+def load_config(path: str | Path) -> dict[str, Any]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise TGitError("config-unreadable", f"deliver config is unreadable: {error}")
+    if not isinstance(data, dict) or data.get("schema") != CONFIG_SCHEMA_VERSION:
+        raise TGitError("config-malformed", f"expected schema {CONFIG_SCHEMA_VERSION}")
+    return data
+
+
+def _safe_branch(value: Any, label: str) -> str:
+    text = str(value or "").strip()
+    if not text or not BRANCH_RE.fullmatch(text) or ".." in text \
+            or text.startswith(("-", "/")) or text.endswith("/"):
+        raise TGitError("selection-invalid", f"{label} is not a safe branch name")
+    return text
+
+
+def _sha(value: Any, label: str) -> str:
+    text = str(value or "").strip().lower()
+    if not SHA_RE.fullmatch(text):
+        raise TGitError("selection-invalid", f"{label} must be a 40-hex SHA")
+    return text
+
+
+def _git(runner: Runner, worktree: Path, args: Sequence[str]) -> str:
+    code, out, err = runner(["git", "-C", str(worktree), *args])
+    if code != 0:
+        raise TGitError("git-refused", f"git {' '.join(args)} failed",
+                        exit_code=1, details={"detail": (err or out).strip()[:300]})
+    return out.strip()
+
+
+def resolve_selection(config: dict[str, Any], runner: Runner) -> dict[str, str]:
+    """Resolve the caller's explicit commit/range/branch into one tip and base."""
+    worktree = Path(str(config["worktree"]))
+    if not worktree.is_dir():
+        raise TGitError("worktree-missing", f"worktree does not exist: {worktree}")
+    selection = config.get("selection") or {}
+    if not isinstance(selection, dict):
+        raise TGitError("selection-invalid", "selection must be an object")
+    chosen = [key for key in ("commit", "range", "branch") if selection.get(key)]
+    if len(chosen) != 1:
+        raise TGitError("selection-invalid",
+                        "select exactly one of selection.commit, selection.range, "
+                        "selection.branch")
+    branch = _safe_branch(config.get("branch"), "branch")
+    mode = chosen[0]
+    base = str(config.get("base") or "").strip().lower()
+    if mode == "range":
+        match = RANGE_RE.match(str(selection["range"]).strip().lower())
+        if match is None:
+            raise TGitError("selection-invalid", "selection.range must be <sha>..<sha>")
+        range_base, commit = match.group(1), match.group(2)
+        if base and base != range_base:
+            raise TGitError("selection-invalid",
+                            "selection.range base differs from the configured base")
+        base = range_base
+        _git(runner, worktree, ["cat-file", "-e", f"{commit}^{{commit}}"])
+    elif mode == "commit":
+        commit = _sha(selection["commit"], "selection.commit")
+        _git(runner, worktree, ["cat-file", "-e", f"{commit}^{{commit}}"])
+    else:
+        branch = _safe_branch(selection["branch"], "selection.branch")
+        commit = _git(runner, worktree, ["rev-parse", f"{branch}^{{commit}}"]).lower()
+    commit = _sha(commit, "selected commit")
+    configured = str(config.get("commit") or "").strip().lower()
+    if configured and configured != commit:
+        raise TGitError("selection-invalid", "configured commit differs from the selection")
+    if not base:
+        raise TGitError("selection-invalid", "base is required to pin the delivery target")
+    _git(runner, worktree, ["merge-base", "--is-ancestor", base, commit])
+    head_branch = _git(runner, worktree, ["symbolic-ref", "--short", "HEAD"])
+    if head_branch != branch:
+        raise TGitError("branch-mismatch",
+                        f"worktree HEAD is {head_branch!r}, not {branch!r}",
+                        hint="Check out the selected branch in the task worktree first.")
+    return {"mode": mode, "base": base, "commit": commit, "branch": branch}
+
+
+def validate_config(config: dict[str, Any]) -> dict[str, Any]:
+    intent = str(config.get("intent") or "")
+    if intent not in INTENTS:
+        raise TGitError("intent-invalid", f"intent must be one of {', '.join(INTENTS)}")
+    if not _absolute(config.get("receipt_dir")):
+        raise TGitError("config-invalid", "receipt_dir must be absolute")
+    authorize = config.get("authorize") or []
+    if isinstance(authorize, str):
+        authorize = [item.strip() for item in authorize.split(",") if item.strip()]
+    if not isinstance(authorize, list) or not all(isinstance(item, str) for item in authorize):
+        raise TGitError("config-invalid", "authorize must be a string list")
+    if intent == "base":
+        prep = config.get("base_prepare") or {}
+        if not isinstance(prep, dict):
+            raise TGitError("config-invalid", "base_prepare must be an object")
+        _require(config, ["shared", "queue", "key_file", "lenovo_skill_dir",
+                          "lenovo_python"])
+        _require(prep, ["repo", "repo_out", "ref_full", "lenovo_checkout"])
+        for name in ("repo", "repo_out", "lenovo_checkout"):
+            if not _absolute(prep.get(name)):
+                raise TGitError("config-invalid", f"base_prepare.{name} must be absolute")
+        for name in ("shared", "queue", "key_file", "lenovo_skill_dir", "lenovo_python"):
+            if not _absolute(config.get(name)):
+                raise TGitError("config-invalid", f"{name} must be absolute")
+        if not str(prep.get("ref_full") or "").startswith("refs/heads/"):
+            raise TGitError("config-invalid", "base_prepare.ref_full must be refs/heads/<branch>")
+        if prep.get("task_worktree"):
+            if not _absolute(prep["task_worktree"]):
+                raise TGitError("config-invalid",
+                                "base_prepare.task_worktree must be absolute")
+            _safe_branch(prep.get("task_branch"), "base_prepare.task_branch")
+    else:
+        _require(config, ["worktree", "branch", "target_branch", "host", "project",
+                          "shared", "queue", "key_file", "lenovo_checkout",
+                          "lenovo_worktree", "lenovo_skill_dir", "lenovo_python"])
+        for name in ("worktree", "shared", "queue", "key_file", "lenovo_checkout",
+                     "lenovo_worktree", "lenovo_skill_dir", "lenovo_python"):
+            if not _absolute(config.get(name)):
+                raise TGitError("config-invalid", f"{name} must be absolute")
+        if intent == "branch" and "push" not in authorize:
+            raise TGitError("mutation-not-authorized",
+                            "branch intent requires 'push' in authorize",
+                            hint="Add \"push\" only when the user authorized publication.")
+        if intent == "transfer" and "push" in authorize:
+            raise TGitError("mutation-not-authorized",
+                            "transfer intent must not authorize push")
+    if str(config.get("dialect") or "") not in ("cmd", "powershell"):
+        raise TGitError("config-invalid", "dialect must be cmd or powershell")
+    return {**config, "intent": intent, "authorize": authorize}

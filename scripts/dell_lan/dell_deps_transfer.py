@@ -17,6 +17,7 @@ import dell_deps_lib as lib
 from dell_lan_common import (
     Stop, default_bridge_dir, sha256_bytes,
 )
+from shell_command import ShellDialectError, build_for_transport
 
 SCHEMA_NEEDS = "dell-deps-needs/1"
 SCHEMA_EXPORT = "dell-deps-export/1"
@@ -54,12 +55,22 @@ def run_batch(args, *, lock_sha: str, manifest_sha: str,
     needs_path.write_bytes(needs_text.encode("utf-8"))
     needs_digest = sha256_bytes(needs_text.encode("utf-8"))
     driver = Path(args.lenovo_driver_dir)
-    command = (f'"{args.lenovo_python}" "{driver / "lenovo_deps_fill.py"}"'
-               f' --request "{needs_path}" --request-sha256 {needs_digest}'
-               f' --source-dir "{Path(args.lenovo_source_dir)}"'
-               f" --out-name {export_name}")
-    job_id = bridge.submit_job(str(queue), key, command, str(driver),
-                               300, 65536, [str(shared / export_name)])
+    worker_share = Path(args.lenovo_shared) if args.lenovo_shared else shared
+    source = (["--npm-cache", args.lenovo_npm_cache] if args.lenovo_npm_cache
+              else ["--source-dir", args.lenovo_source_dir])
+    try:
+        command = build_for_transport(
+            [args.lenovo_python, str(driver / "lenovo_deps_fill.py"),
+             "--request", str(worker_share / needs_name), "--request-sha256", needs_digest,
+             *source, "--out-name", export_name],
+            "powershell" if args.lenovo_shared else "cmd")
+    except ShellDialectError as error:
+        raise Stop("transfer-unconfigured", detail=str(error)) from error
+    job_id = bridge.submit_job(
+        str(queue), key, command, str(driver), 300, 65536,
+        [str(worker_share / export_name)],
+        dialect="powershell" if args.lenovo_shared else None,
+        expected_working_directory=str(driver))
     print(f"JOBID={job_id}", flush=True)
     transfer: dict = {"attempted": True, "jobId": job_id, "needs": needs_name,
                       "export": export_name}

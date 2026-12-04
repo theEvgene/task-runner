@@ -6,7 +6,11 @@ Never runs npm install on top of an existing shared junction.
 param(
     [string]$WorktreePath = (Get-Location).Path,
     [string]$CacheRoot = (Join-Path $env:USERPROFILE '.cache\l-loans-ui-deps'),
+    [string]$NpmCacheDir = '',
     [switch]$NoOnlineInstall,
+    [switch]$OfflineOnly,
+    [switch]$VerifyOnly,
+    [string]$Receipt = '',
     [int]$RegistryTimeoutSec = 3
 )
 
@@ -94,6 +98,41 @@ function Write-Utf8NoBom {
     [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
 }
 
+function Write-Receipt {
+    param([Parameter(Mandatory)][hashtable]$Data)
+    if (-not $Receipt) { return }
+    $parent = Split-Path -Parent $Receipt
+    if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    $json = ($Data | ConvertTo-Json -Depth 6 -Compress)
+    Write-Utf8NoBom -Path $Receipt -Content ($json + "`n")
+    Write-Output $json
+}
+
+function Invoke-OfflineNpmCi {
+    param([Parameter(Mandatory)][string]$StageDir)
+    # No .npmrc is copied into the staging directory and the offline command
+    # cannot fetch, so credentials never travel with the restored cache.
+    $npm = Get-Command npm -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    Push-Location $StageDir
+    try {
+        # --userconfig points at a non-existent staging file so the operator's
+        # own .npmrc (registry auth) is never read for an offline install.
+        & $npm.Source ci --offline --no-audit --no-fund --ignore-scripts=false `
+            --userconfig (Join-Path $StageDir 'npmrc-disabled') --cache $NpmCacheDir 2>&1 | Out-Null
+        return $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+}
+
+function Copy-LockInputs {
+    param([Parameter(Mandatory)][string]$StageDir)
+    Copy-Item -LiteralPath (Join-Path $resolvedWorktree 'package.json') -Destination (Join-Path $StageDir 'package.json') -Force
+    Copy-Item -LiteralPath $lockfilePath -Destination (Join-Path $StageDir 'package-lock.json') -Force
+}
+
 $resolvedWorktree = [System.IO.Path]::GetFullPath($WorktreePath).TrimEnd('\', '/')
 if (-not (Test-Path -LiteralPath $resolvedWorktree -PathType Container)) {
     Write-Error "Worktree directory not found: $resolvedWorktree"
@@ -108,6 +147,39 @@ if (-not (Test-Path -LiteralPath $lockfilePath -PathType Leaf)) {
 
 $sha256 = Get-LockfileSha256 -Path $lockfilePath
 $nmPath = Join-Path $resolvedWorktree 'node_modules'
+$resolvedCacheRoot = [System.IO.Path]::GetFullPath($CacheRoot).TrimEnd('\', '/')
+$byLockDir = Join-Path $resolvedCacheRoot "by-lock\$sha256"
+$byLockNm = Join-Path $byLockDir 'node_modules'
+
+if ($VerifyOnly) {
+    if (-not $NpmCacheDir -or -not [System.IO.Path]::IsPathRooted($NpmCacheDir)) {
+        Write-Error '-VerifyOnly requires an absolute -NpmCacheDir'
+        exit 1
+    }
+    if (-not (Test-Path -LiteralPath $NpmCacheDir -PathType Container)) {
+        Write-Error "Offline npm cache not found: $NpmCacheDir"
+        exit 1
+    }
+    $verifyDir = Join-Path ([System.IO.Path]::GetTempPath()) ("t-git-deps-verify-{0}-{1}" -f $PID, [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $verifyDir -Force | Out-Null
+    try {
+        Copy-LockInputs -StageDir $verifyDir
+        $verifyCode = Invoke-OfflineNpmCi -StageDir $verifyDir
+        if ($null -eq $verifyCode) { $verifyCode = 1 }
+        $verifyVerdict = if ($verifyCode -eq 0) { 'verified' } else { 'failed' }
+        Write-Receipt @{
+            schema = 'worktree-deps-verify/1'
+            verdict = $verifyVerdict
+            offline = $true
+            lockfileSha256 = $sha256
+            exitCode = $verifyCode
+            worktreeTouched = $false
+        }
+        if ($verifyCode -eq 0) { exit 0 } else { exit 1 }
+    } finally {
+        Remove-Item -LiteralPath $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
 $existingNm = Get-Item -LiteralPath $nmPath -Force -ErrorAction SilentlyContinue
 if ($null -ne $existingNm) {
@@ -118,16 +190,67 @@ if ($null -ne $existingNm) {
     } else {
         Write-Output "OK: node_modules already exists at '$nmPath' as real directory"
     }
+    if ($OfflineOnly) {
+        Write-Receipt @{ schema = 'worktree-deps-attach/1'; verdict = 'attached'
+            source = 'existing'; lockfileSha256 = $sha256; offline = $true }
+    }
     exit 0
 }
-
-$resolvedCacheRoot = [System.IO.Path]::GetFullPath($CacheRoot).TrimEnd('\', '/')
-$byLockDir = Join-Path $resolvedCacheRoot "by-lock\$sha256"
-$byLockNm = Join-Path $byLockDir 'node_modules'
 
 if (Test-Path -LiteralPath $byLockNm -PathType Container) {
     New-DirectoryJunction -LinkPath $nmPath -TargetPath $byLockNm
     Write-Output "OK: attached node_modules junction -> $byLockNm (exact by-lock SHA256 $sha256)"
+    if ($OfflineOnly) {
+        Write-Receipt @{ schema = 'worktree-deps-attach/1'; verdict = 'attached'
+            source = 'by-lock'; lockfileSha256 = $sha256; offline = $true }
+    }
+    exit 0
+}
+
+if ($OfflineOnly) {
+    # Exact-lock offline attach from an owned npm cache. No fallback profile
+    # and no online install: a weaker verification is never accepted here.
+    if (-not $NpmCacheDir -or -not [System.IO.Path]::IsPathRooted($NpmCacheDir)) {
+        Write-Error '-OfflineOnly requires an absolute -NpmCacheDir'
+        exit 1
+    }
+    if (-not (Test-Path -LiteralPath $NpmCacheDir -PathType Container)) {
+        Write-Error "Offline npm cache not found: $NpmCacheDir"
+        exit 1
+    }
+    $byLockParent = Join-Path $resolvedCacheRoot 'by-lock'
+    New-Item -ItemType Directory -Path $byLockParent -Force | Out-Null
+    $stageDir = Join-Path $byLockParent ".staging-$sha256-$PID"
+    if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
+    New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+    try {
+        Copy-LockInputs -StageDir $stageDir
+        $offlineCode = Invoke-OfflineNpmCi -StageDir $stageDir
+        if ($null -eq $offlineCode -or $offlineCode -ne 0) {
+            throw "offline npm ci failed with exit code $offlineCode"
+        }
+        $manifest = [ordered]@{
+            schemaVersion = 1
+            createdAt = (Get-Date).ToUniversalTime().ToString('o')
+            lockfileSha256 = $sha256
+            snapshotKind = 'offline-owned-cache'
+            offline = $true
+        } | ConvertTo-Json -Depth 4
+        Write-Utf8NoBom -Path (Join-Path $stageDir 'manifest.json') -Content ($manifest + "`n")
+        if (-not (Test-Path -LiteralPath $byLockDir)) {
+            Move-Item -LiteralPath $stageDir -Destination $byLockDir -Force
+        } else {
+            Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Error $_.Exception.Message
+        exit 1
+    }
+    New-DirectoryJunction -LinkPath $nmPath -TargetPath $byLockNm
+    Write-Output "OK: installed exact offline cache and attached junction -> $byLockNm (SHA256 $sha256)"
+    Write-Receipt @{ schema = 'worktree-deps-attach/1'; verdict = 'attached'
+        source = 'offline-owned-cache'; lockfileSha256 = $sha256; offline = $true }
     exit 0
 }
 

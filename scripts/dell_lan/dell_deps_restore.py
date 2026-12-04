@@ -72,7 +72,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--shared", default="")
     parser.add_argument("--lenovo-python", default="")
     parser.add_argument("--lenovo-driver-dir", default="")
-    parser.add_argument("--lenovo-source-dir", default="")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--lenovo-source-dir", default="")
+    source.add_argument("--lenovo-npm-cache", default="",
+                        help="absolute npm cache root on Lenovo containing _cacache")
+    parser.add_argument("--lenovo-shared", default="",
+                        help="absolute path to the same LAN share as seen by Lenovo")
     parser.add_argument("--token", default="")
     parser.add_argument("--fetch-timeout", type=float, default=600.0)
     parser.add_argument("--fetch-poll", type=float, default=2.0)
@@ -249,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
                              for item in missing)] or list(buckets["private"])
         if wanted and not (args.queue and args.key_file and args.shared
                            and args.lenovo_python and args.lenovo_driver_dir
-                           and args.lenovo_source_dir):
+                           and (args.lenovo_source_dir or args.lenovo_npm_cache)):
             stub.stop()
             return done("transfer-unconfigured", 1, {
                 "reason": "the cache misses closed packages but no signed-queue "
@@ -261,7 +266,9 @@ def main(argv: list[str] | None = None) -> int:
             for value, what in ((args.queue, "--queue"), (args.shared, "--shared"),
                                 (args.lenovo_python, "--lenovo-python"),
                                 (args.lenovo_driver_dir, "--lenovo-driver-dir"),
-                                (args.lenovo_source_dir, "--lenovo-source-dir")):
+                                (args.lenovo_source_dir or args.lenovo_npm_cache,
+                                 "Lenovo package source"),
+                                (args.lenovo_shared or args.shared, "Lenovo LAN share")):
                 if not Path(value).is_absolute():
                     stub.stop()
                     return fail(f"{what} must be an absolute path")

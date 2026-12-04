@@ -171,7 +171,7 @@ class MixedRestoreTests(unittest.TestCase):
                                                      encoding="utf-8")
         self.lock_before = (self.proj / "package-lock.json").read_bytes()
 
-    def base_args(self, receipt: Path, token: str) -> list[str]:
+    def base_args(self, receipt: Path, token: str, npm_cache: Path | None) -> list[str]:
         return [
             "--project", str(self.proj), "--cache-dir", str(self.cache),
             "--scratch-root", str(self.scratch), "--receipt", str(receipt),
@@ -180,12 +180,15 @@ class MixedRestoreTests(unittest.TestCase):
             "--queue", str(self.queue), "--key-file", str(self.key_file),
             "--shared", str(self.shared), "--lenovo-python", PY,
             "--lenovo-driver-dir", str(SCRIPTS),
-            "--lenovo-source-dir", str(self.source), "--token", token,
+            *(["--lenovo-npm-cache", str(npm_cache)] if npm_cache
+              else ["--lenovo-source-dir", str(self.source)]),
+            *(["--lenovo-shared", str(self.shared)] if npm_cache and os.name == "nt" else []),
+            "--token", token,
             "--fetch-timeout", "120", "--fetch-poll", "0.2",
         ]
 
     def run_with_worker(self, token: str, tamper: str = "none",
-                        drop_priv_source: bool = False) -> dict:
+                        drop_priv_source: bool = False, npm_cache: Path | None = None) -> dict:
         if drop_priv_source:
             (self.source / "dell-priv-fixture-1.0.0.tgz").unlink()
         receipt = self.root / f"receipt-{token}.json"
@@ -194,7 +197,7 @@ class MixedRestoreTests(unittest.TestCase):
 
         def target() -> None:
             proc = subprocess.run(
-                [PY, str(RESTORE), *self.base_args(receipt, token)],
+                [PY, str(RESTORE), *self.base_args(receipt, token, npm_cache)],
                 capture_output=True, text=True, check=False)
             outcome["rc"] = proc.returncode
             outcome["stdout"] = proc.stdout
@@ -228,6 +231,20 @@ class MixedRestoreTests(unittest.TestCase):
         self.assertIn("dell-priv-fixture@1.0.0", names)
         pubs = receipt["classification"]["public"]
         self.assertIn("dell-pub-fixture@1.0.0", pubs)
+
+    def test_restores_from_lenovo_npm_cache_without_staged_tarballs(self) -> None:
+        cache = self.root / "lenovo-npm-cache"
+        tarball = self.source / "dell-priv-fixture-1.0.0.tgz"
+        seed = subprocess.run(
+            npm_argv() + ["cache", "add", str(tarball), "--cache", str(cache), "--offline"],
+            cwd=self.root, capture_output=True, text=True, check=False)
+        self.assertEqual(seed.returncode, 0, msg=seed.stderr)
+        outcome = self.run_with_worker("e" * 32, drop_priv_source=True, npm_cache=cache)
+        self.assertEqual(outcome["rc"], 0, msg=outcome["stderr"][-2000:])
+        self.assertEqual(outcome["receipt"]["verdict"], "ready")
+        self.assertEqual(outcome["receipt"]["tests"]["exitCode"], 0)
+        self.assertEqual((self.proj / "package-lock.json").read_bytes(), self.lock_before)
+        self.assertFalse((self.proj / "node_modules").exists())
 
     def test_swapped_tarball_never_succeeds(self) -> None:
         outcome = self.run_with_worker("b" * 32, tamper="swap")

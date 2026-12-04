@@ -13,8 +13,17 @@ python scripts/dell_lan/dell_deps_restore.py \
   --queue <queue-dir> --key-file <key-path> --shared <lan-share> \
   --lenovo-python <abs-python-on-lenovo> \
   --lenovo-driver-dir <abs-dell-lan-dir-on-lenovo> \
-  --lenovo-source-dir <abs-lenovo-tarball-dir>
+  --lenovo-shared <same-lan-share-as-seen-by-lenovo> \
+  --lenovo-npm-cache <abs-lenovo-npm-cache>
 ```
+
+Resolve the cache root on Lenovo with `npm config get cache` in the
+worker's npm environment. It must contain npm's `_cacache` directory.
+The exporter reads only blobs selected by the lockfile integrity and
+verifies their contents before sending them. A cache miss requires warming
+the Lenovo cache for the exact lockfile with the approved corporate npm
+workflow, or using `--lenovo-source-dir` in place of `--lenovo-npm-cache`
+with verified, staged tarballs.
 
 What it does, in order: checks Node/npm against `engines` and the
 lockfile version; classifies every locked entry on verifiable data only
@@ -70,3 +79,17 @@ Share artifacts accumulate (needs/export/tarballs, no TTL): a token
 collision fails closed — re-run with a fresh token. No new transport,
 no new secrets: the queue key travels via `--key-file` under the same
 containment rule as every other driver.
+
+## Agent entry and offline worktree attach
+
+`t-git deps-restore --config <deps.json>` is the consumer entry over this
+driver (see [t-git](t-git.md)). It requires exactly one Lenovo source
+(`lenovo.npm_cache` or `lenovo.source_dir`) and returns the driver receipt,
+the `offlineProof` flag, and the same refusal verdicts.
+
+To attach the restored cache to the task worktree without any online
+install, add `attach.cache_root` to the config. The entry then runs
+`scripts/dell_env/setup-worktree-deps.ps1 -OfflineOnly -NpmCacheDir
+<cache_dir>`, which accepts only the exact lockfile SHA, copies no `.npmrc`,
+and refuses a fallback profile. `t-git deps-restore --verify-only` proves the
+worktree lockfile in a disposable copy and leaves `node_modules` untouched.
