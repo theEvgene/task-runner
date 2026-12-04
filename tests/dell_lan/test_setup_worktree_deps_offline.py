@@ -122,6 +122,35 @@ class OfflineProvisionTests(unittest.TestCase):
         self.assertEqual((node_modules / "keep.txt").read_text(encoding="utf-8"),
                          "keep\n")
 
+    def test_package_lock_with_a_shrinkwrap_is_refused_before_success(self) -> None:
+        # npm would select the (here invalid) shrinkwrap over the valid
+        # package-lock.json, so proving package-lock.json is refused before
+        # any verified success can be reported.
+        (self.proj / "npm-shrinkwrap.json").write_text("{invalid", encoding="utf-8")
+        code, receipt = self.run_script("-VerifyOnly")
+        self.assertNotEqual(code, 0, receipt)
+        self.assertEqual(receipt["verdict"], "refused")
+        self.assertEqual(receipt["reason"], "npm-selects-shrinkwrap")
+        self.assertEqual(receipt["selectedLockfile"], "npm-shrinkwrap.json")
+        self.assertFalse(receipt.get("lockfileSha256"))
+        self.assertFalse((self.proj / "node_modules").exists())
+
+    def test_selected_shrinkwrap_lock_is_proven_by_its_own_hash(self) -> None:
+        # The shrinkwrap is the effective lock: it is forwarded to the
+        # provisioner and verified by its own content hash with offline npm ci.
+        shrinkwrap = self.proj / "npm-shrinkwrap.json"
+        shrinkwrap.write_text(
+            (self.proj / "package-lock.json").read_text(encoding="utf-8"),
+            encoding="utf-8")
+        code, receipt = self.run_script("-VerifyOnly",
+                                        "-LockfileName", "npm-shrinkwrap.json")
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(receipt["verdict"], "verified")
+        self.assertEqual(
+            receipt["lockfileSha256"],
+            hashlib.sha256(shrinkwrap.read_bytes()).hexdigest().upper())
+        self.assertFalse((self.proj / "node_modules").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

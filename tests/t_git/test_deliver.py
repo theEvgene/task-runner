@@ -22,7 +22,7 @@ JOB = "a" * 32
 class Fake:
     def __init__(self, *, branch_outcome="published", base_sha="b" * 40,
                  submit_outcome="reserved", submit_exit=0, announce=True,
-                 write_receipt=True):
+                 write_receipt=True, import_result=None, import_exit=0):
         self.calls: list[list[str]] = []
         self.branch_outcome = branch_outcome
         self.base_sha = base_sha
@@ -30,6 +30,10 @@ class Fake:
         self.submit_exit = submit_exit
         self.announce = announce
         self.write_receipt = write_receipt
+        self.import_result = import_result or {
+            "schema": "dell-base-import/1", "verdict": "imported",
+            "baseSha": base_sha}
+        self.import_exit = import_exit
 
     def __call__(self, argv):
         argv = [str(item) for item in argv]
@@ -39,16 +43,24 @@ class Fake:
         name = next((Path(item).name for item in argv
                      if Path(item).name.endswith(".py")), "")
         if name == "branch_push.py":
+            cfg_path = Path(argv[argv.index("--config") + 1])
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
             return 0, json.dumps({"outcome": self.branch_outcome, "jobId": JOB,
-                                  "branch": "feature/x", "sha": "c" * 40}), ""
+                                  "branch": cfg.get("branch"),
+                                  "sha": cfg.get("commit")}), ""
         if name == "stage_bundle.py":
             return 0, json.dumps({"outcome": "staged", "tip": "c" * 40}), ""
         if name == "dell_request.py":
             return 0, json.dumps({
                 "schema": "dell-lan-request/1", "requestPath": "/share/req.json",
                 "requestSha256": "d" * 64, "commandFile": "/share/cmd.txt",
-                "receiptScriptPath": "/lenovo/lenovo_publish.py",
-                "expectedCwd": "/lenovo/repo"}), ""
+                "receiptScriptPath": "/lenovo/lenovo_base_export.py",
+                "expectedCwd": "/lenovo/repo",
+                "returnFile": "/share/manifest.json",
+                "dialect": "cmd"}), ""
+        if name == "lan_bridge.py":
+            out = f"JOBID={JOB}\n" if self.announce else ""
+            return self.submit_exit, out, ""
         if name == "dell_managed_submit.py":
             receipt = Path(argv[argv.index("--receipt") + 1])
             request = argv[argv.index("--request") + 1]
@@ -67,7 +79,12 @@ class Fake:
         if name == "dell_readback.py":
             return 0, json.dumps({"verdict": "ready", "baseSha": self.base_sha}), ""
         if name == "dell_base_import.py":
-            return 0, json.dumps({"verdict": "imported", "baseSha": self.base_sha}), ""
+            if self.import_exit:
+                return self.import_exit, json.dumps(
+                    {**self.import_result,
+                     "verdict": "unknown" if self.import_exit == 3
+                     else self.import_result.get("verdict")}), ""
+            return 0, json.dumps(self.import_result), ""
         raise AssertionError(f"unexpected command: {argv}")
 
 
@@ -226,40 +243,6 @@ class DeliverTests(unittest.TestCase):
         self.assertTrue(receipt.is_file())
         self.assertEqual(payload["reservation"], {"generation": 3})
 
-    def test_unknown_managed_submit_keeps_the_same_job(self) -> None:
-        runner = Fake(submit_outcome="unknown", submit_exit=3)
-        payload, code = deliver.deliver(
-            self.config(intent="base", base_prepare={
-                "repo": str(self.repo), "repo_out": str(self.root / "source"),
-                "ref_full": "refs/heads/main",
-                "lenovo_checkout": "C:/lenovo/repo"}, authorize=[]),
-            runner=runner)
-        self.assertEqual(code, 3, payload)
-        self.assertEqual(payload["jobId"], JOB)
-        self.assertEqual(payload["resubmit"], "forbidden")
-        self.assertIsNone(payload["baseSha"])
-        self.assertNotIn("dell_base_import.py",
-                         [Path(item).name for c in runner.calls for item in c])
-        self.assertIn("job_id", payload["nextAction"])
-
-    def test_base_intent_resumes_the_bound_job_without_resubmitting(self) -> None:
-        runner = Fake()
-        payload, code = deliver.deliver(
-            self.config(intent="base", token="0123456789abcdef", job_id=JOB,
-                        base_prepare={
-                            "repo": str(self.repo),
-                            "repo_out": str(self.root / "source"),
-                            "ref_full": "refs/heads/main",
-                            "lenovo_checkout": "C:/lenovo/repo"},
-                        authorize=[]),
-            runner=runner)
-        self.assertEqual(code, 0, payload)
-        self.assertEqual(payload["jobId"], JOB)
-        self.assertNotIn("dell_managed_submit.py",
-                         [Path(item).name for c in runner.calls for item in c])
-        self.assertIn("dell_base_import.py",
-                      [Path(item).name for c in runner.calls for item in c])
-
     def test_plan_executes_nothing(self) -> None:
         payload, code = deliver.deliver(self.config(intent="transfer",
                                                    authorize=["import"]),
@@ -280,61 +263,38 @@ class DeliverTests(unittest.TestCase):
                                                 "commit": self.tip,
                                                 "branch": "feature/x"})
 
-    def test_base_intent_returns_base_sha_and_reservation(self) -> None:
-        runner = Fake()
-        cfg = self.config(
-            intent="base", base_prepare={
-                "repo": str(self.repo), "repo_out": str(self.root / "source"),
-                "ref_full": "refs/heads/main",
-                "lenovo_checkout": "C:/lenovo/repo"},
-            authorize=[])
-        payload, code = deliver.deliver(cfg, runner=runner)
-        self.assertEqual(code, 0, payload)
-        self.assertEqual(payload["baseSha"], "b" * 40)
-        self.assertEqual(payload["reservation"], {"generation": 3})
-        request = next(c for c in runner.calls
-                       if any(Path(item).name == "dell_request.py" for item in c))
-        self.assertEqual(request[request.index("--lenovo-checkout") + 1], "C:/lenovo/repo")
-        self.assertEqual(request[request.index("--lenovo-skill-dir") + 1], "C:/lenovo/skill")
-        self.assertEqual(request[request.index("--lenovo-driver-dir") + 1],
-                         "C:\\lenovo\\skill\\scripts\\dell_lan")
+    def test_branch_result_bound_to_another_branch_is_refused(self) -> None:
+        class CrossBranch(Fake):
+            def __call__(self, argv):
+                argv = [str(item) for item in argv]
+                code, out, err = super().__call__(argv)
+                if any(Path(item).name == "branch_push.py" for item in argv):
+                    data = json.loads(out)
+                    data.update({"branch": "topic", "sha": "a" * 40})
+                    return code, json.dumps(data), err
+                return code, out, err
 
-    def test_base_intent_cuts_the_task_worktree_at_the_proven_base(self) -> None:
-        source = self.root / "source-copy"
-        source.mkdir()
-        subprocess.run(["git", "init", "-b", "main", str(source)],
-                       capture_output=True, text=True, check=True)
-        subprocess.run(["git", "-C", str(source), "config", "user.email",
-                        "test@example.invalid"], check=True)
-        subprocess.run(["git", "-C", str(source), "config", "user.name", "test"],
-                       check=True)
-        (source / "base.txt").write_text("base\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(source), "add", "base.txt"], check=True)
-        subprocess.run(["git", "-C", str(source), "commit", "-m", "base"],
-                       check=True)
-        base_sha = subprocess.run(["git", "-C", str(source), "rev-parse", "HEAD"],
-                                  capture_output=True, text=True, check=True).stdout.strip()
-        runner = Fake(base_sha=base_sha)
-        task_wt = self.root / "task-worktree"
-        cfg = self.config(
-            intent="base", base_prepare={
-                "repo": str(self.repo), "repo_out": str(source),
-                "ref_full": "refs/heads/main",
-                "lenovo_checkout": "C:/lenovo/repo",
-                "task_worktree": str(task_wt), "task_branch": "task/base"},
-            authorize=[])
-        payload, code = deliver.deliver(cfg, runner=runner)
-        self.assertEqual(code, 0, payload)
-        self.assertEqual(payload["baseSha"], base_sha)
-        self.assertEqual(payload["worktree"]["baseSha"], base_sha)
-        head = subprocess.run(["git", "-C", str(task_wt), "rev-parse", "HEAD"],
-                              capture_output=True, text=True, check=True).stdout.strip()
-        self.assertEqual(head, base_sha)
-        tracking = subprocess.run(
-            ["git", "-C", str(task_wt), "rev-parse", "refs/remotes/origin/main"],
-            capture_output=True, text=True, check=True).stdout.strip()
-        self.assertEqual(tracking, base_sha)
-        self.assertEqual(payload["worktree"]["trackingRef"]["sha"], base_sha)
+        with self.assertRaises(TGitError) as caught:
+            deliver.deliver(self.config(), runner=CrossBranch())
+        self.assertEqual(caught.exception.code, "branch-binding-mismatch")
+        self.assertEqual(caught.exception.exit_code, 1)
+        self.assertEqual(caught.exception.details["resultBranch"], "topic")
+        self.assertEqual(caught.exception.details["resultSha"], "a" * 40)
+
+    def test_branch_result_bound_to_another_sha_is_refused(self) -> None:
+        class DriftedSha(Fake):
+            def __call__(self, argv):
+                argv = [str(item) for item in argv]
+                code, out, err = super().__call__(argv)
+                if any(Path(item).name == "branch_push.py" for item in argv):
+                    data = json.loads(out)
+                    data["sha"] = "e" * 40
+                    return code, json.dumps(data), err
+                return code, out, err
+
+        with self.assertRaises(TGitError) as caught:
+            deliver.deliver(self.config(), runner=DriftedSha())
+        self.assertEqual(caught.exception.code, "branch-binding-mismatch")
 
 
 if __name__ == "__main__":

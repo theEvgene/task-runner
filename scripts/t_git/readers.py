@@ -1,13 +1,12 @@
-"""Read-only adapters for the two authenticated sides.
+"""Read-only GitHub-side adapter: PR identity, state, and patch bytes.
 
-GitHub is read with the operator's `gh` context on Dell. GitLab is read by
-reusing the existing `t-gitlab` CLI, so the corporate `dp glab` context stays
-on Lenovo and this module never talks to either remote directly.
+GitHub is read with the operator's `gh` context on Dell. The GitLab side
+lives in `readers_gitlab.py` (the `t-gitlab` CLI context stays on Lenovo);
+neither module talks to a remote directly.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from typing import Any, Sequence
@@ -105,6 +104,44 @@ def _gh(runner: Runner, args: Sequence[str], what: str) -> str:
     return out
 
 
+def _gh_bytes(runner: Runner, args: Sequence[str], what: str) -> str:
+    """The patch as the subprocess emitted it, byte-faithful.
+
+    Line endings inside added content are significant patch bytes. Text mode
+    applies universal newlines, so a CRLF hunk would compare equal to an LF
+    hunk after transport; this protocol keeps the subprocess bytes and decodes
+    them strictly. A runner that cannot preserve bytes proves nothing: the
+    caller marks the patch evidence unavailable instead of comparing
+    newline-normalized text.
+    """
+
+    raw = getattr(runner, "raw", None)
+    if raw is None:
+        raise TGitError("github-patch-bytes-unavailable",
+                        f"{what} runner cannot preserve patch bytes",
+                        exit_code=EXIT_UNKNOWN,
+                        hint="Provide a runner whose raw protocol returns the "
+                             "subprocess bytes unchanged.")
+    try:
+        code, out, err = raw(["gh", *args])
+    except OSError as error:
+        raise TGitError("github-unavailable", f"gh could not start: {error}",
+                        exit_code=EXIT_UNKNOWN,
+                        hint="Install and authenticate the GitHub CLI on Dell.") from error
+    if code != 0:
+        raise TGitError("github-refused", f"{what} refused (exit {code})",
+                        exit_code=EXIT_BLOCKED,
+                        details={"detail": (err or out or b"").decode(
+                            "utf-8", errors="replace").strip()[:DETAIL_MAX]})
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise TGitError("github-diff-unreadable",
+                        f"{what} returned non-UTF-8 patch bytes",
+                        exit_code=EXIT_UNKNOWN,
+                        details={"detail": str(error)[:DETAIL_MAX]}) from error
+
+
 _FAILED_CONCLUSIONS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT",
                        "ACTION_REQUIRED", "STARTUP_FAILURE"}
 _GOOD_CONCLUSIONS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
@@ -149,28 +186,31 @@ def _rollup(checks: Any) -> dict[str, Any]:
 
 
 def verify_github_repo(host: str, repo: str, runner: Runner) -> dict[str, Any]:
-    """Prove the mapped repository on the requested host is private.
+    """Prove the mapped repository on the owning gh configuration's host.
 
-    The mirror route already treats a non-private destination as a refusal;
-    comparison uses the same rule and binds the returned canonical URL to the
-    requested host and owner/repo, so a mapping cannot be paired with a PR on
-    another host that happens to share the owner/name.
+    The mirror route passes ``owner/repo`` without a host prefix, so `gh`
+    resolves the repository against its own configured host context. This
+    comparison uses the same invocation and binds the returned canonical URL
+    to the requested host: the owning configuration â€” not the caller's URL and
+    not the agreement of responses served for that URL â€” decides where the
+    private mirror lives. The repository must also be private and name exactly
+    the mapped owner/repo.
     """
 
     code, data = _call(
         runner,
-        ["gh", "repo", "view", f"{host}/{repo}", "--json",
+        ["gh", "repo", "view", repo, "--json",
          "url,visibility,nameWithOwner"],
         "gh repo view")
     if code != 0:
         raise TGitError("github-repo-unreadable",
-                        f"gh repo view could not read {host}/{repo}",
+                        f"gh repo view could not read {repo}",
                         exit_code=EXIT_BLOCKED)
     visibility = str(data.get("visibility") or "").lower()
     if visibility != "private":
         raise TGitError(
             "pairing-not-private",
-            f"{host}/{repo} is {visibility or 'unknown'}, not private",
+            f"{repo} is {visibility or 'unknown'}, not private",
             exit_code=EXIT_BLOCKED,
             hint="Pair only the configured private mirror repository.")
     returned = str(data.get("url") or "")
@@ -182,8 +222,21 @@ def verify_github_repo(host: str, repo: str, runner: Runner) -> dict[str, Any]:
                         details={"detail": str(error)[:DETAIL_MAX]}) from error
     path = [item for item in parts.path.strip("/").split("/") if item]
     got_repo = "/".join(path[-2:]) if len(path) >= 2 else ""
-    if (not parts.hostname or parts.hostname.lower() != host
-            or got_repo.lower() != repo.lower()):
+    canonical_host = (parts.hostname or "").lower()
+    if not canonical_host:
+        raise TGitError(
+            "github-repo-mismatch",
+            f"gh repo view returned {returned or 'no URL'}, not {host}/{repo}",
+            exit_code=EXIT_BLOCKED,
+            hint="The mapped mirror must resolve on the same private host.")
+    if canonical_host != host:
+        raise TGitError(
+            "github-repo-mismatch",
+            f"gh's configured mirror host is {canonical_host}, not {host}",
+            exit_code=EXIT_BLOCKED,
+            hint="Pass the PR that lives on the mirror host gh itself "
+                 "resolves for this owner/repo.")
+    if got_repo.lower() != repo.lower():
         raise TGitError(
             "github-repo-mismatch",
             f"gh repo view returned {returned or 'no URL'}, not {host}/{repo}",
@@ -194,7 +247,7 @@ def verify_github_repo(host: str, repo: str, runner: Runner) -> dict[str, Any]:
         raise TGitError("github-repo-mismatch",
                         f"gh reports canonical repository {name}, not {repo}",
                         exit_code=EXIT_BLOCKED)
-    return {"host": host, "repo": repo, "visibility": visibility,
+    return {"host": canonical_host, "repo": repo, "visibility": visibility,
             "url": returned, "canonical": "private-mirror-repository"}
 
 
@@ -237,7 +290,7 @@ def read_github_pr(pr_url: str, runner: Runner) -> dict[str, Any]:
     patch: dict[str, Any] = {"evidence": "unavailable", "reason": None,
                              "files": None, "normalized": None}
     try:
-        diff_text = _gh(runner, ["pr", "diff", pr_url], "gh pr diff")
+        diff_text = _gh_bytes(runner, ["pr", "diff", pr_url], "gh pr diff")
     except TGitError as error:
         patch["reason"] = error.code
     else:
@@ -277,129 +330,5 @@ def read_github_pr(pr_url: str, runner: Runner) -> dict[str, Any]:
                     "count": len(commits), "order": commits},
         "ci": _rollup(data.get("statusCheckRollup")),
         "mergeStateStatus": data.get("mergeStateStatus"),
-        "patch": patch,
-    }
-
-
-def _gitlab_argv(scripts_dir: Path, command: str, extra: Sequence[str],
-                 common: Sequence[str]) -> list[str]:
-    import sys
-    return [sys.executable, str(scripts_dir / "t-gitlab.py"), command,
-            *extra, *common]
-
-
-def _read_chunks(runner: Runner, scripts_dir: Path, handle: str, total: int,
-                 common: Sequence[str]) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
-    for index in range(1, min(total, 100) + 1):
-        code, chunk = _call(
-            runner,
-            _gitlab_argv(scripts_dir, "read-chunk",
-                         ["--handle", handle, "--chunk", str(index)], common),
-            f"t-gitlab read-chunk {index}")
-        if code != 0:
-            raise TGitError("gitlab-chunk-unreadable", f"diff chunk {index} unreadable",
-                            exit_code=EXIT_BLOCKED)
-        data = chunk.get("data")
-        if isinstance(data, list):
-            items.extend(item for item in data if isinstance(item, dict))
-        if not chunk.get("has_more"):
-            break
-    return items
-
-
-def _git_commits(runner: Runner, repo: Path, base: str, head: str) -> dict[str, Any]:
-    if not base or not head:
-        return {"evidence": "unavailable", "reason": "missing-sha",
-                "count": None, "order": []}
-    code, out, _ = runner(["git", "-C", str(repo), "rev-list", "--reverse", f"{base}..{head}"])
-    if code != 0:
-        return {"evidence": "unavailable", "reason": "commit-objects-not-local",
-                "count": None, "order": []}
-    shas = [line.strip().lower() for line in out.splitlines() if line.strip()]
-    code, subjects, _ = runner(
-        ["git", "-C", str(repo), "log", "--reverse", "--format=%s", f"{base}..{head}"])
-    subject_rows = subjects.splitlines() if code == 0 else [""] * len(shas)
-    order = [{"sha": sha, "subject": subject_rows[i] if i < len(subject_rows) else ""}
-             for i, sha in enumerate(shas)]
-    return {"evidence": "local-git", "reason": None, "count": len(order), "order": order}
-
-
-def read_gitlab_mr(mr_url: str, runner: Runner, *, scripts_dir: Path,
-                   common: Sequence[str] = (), repo: Path | None = None) -> dict[str, Any]:
-    ident = parse_gitlab_url(mr_url)
-    code, overview = _call(runner, _gitlab_argv(scripts_dir, "overview", ["--url", mr_url], common),
-                           "t-gitlab overview")
-    if code not in (0, 6) or not isinstance(overview.get("mr"), dict):
-        raise TGitError("gitlab-mr-unreadable", "t-gitlab overview returned no MR",
-                        exit_code=EXIT_BLOCKED, details={"exit": code})
-    mr = overview["mr"]
-    head = str(mr.get("sha") or "").lower()
-    dcode, diff = _call(runner, _gitlab_argv(scripts_dir, "diff", ["--url", mr_url], common),
-                        "t-gitlab diff")
-    refs = diff.get("diff_refs") if isinstance(diff.get("diff_refs"), dict) else {}
-    base = str(refs.get("base_sha") or "").lower()
-    start = str(refs.get("start_sha") or "").lower()
-    diff_head = str(diff.get("sha") or refs.get("head_sha") or "").lower()
-    if head and diff_head and diff_head != head:
-        head = ""  # revision drifted between the two reads; prove nothing
-    patch: dict[str, Any] = {"evidence": "unavailable", "reason": None,
-                             "files": None, "normalized": None}
-    chunks = diff.get("chunks") if isinstance(diff.get("chunks"), dict) else {}
-    completeness = (diff.get("completeness")
-                    if isinstance(diff.get("completeness"), dict) else {})
-    pinned = (dcode == 0
-              and completeness.get("comprehensive") is True
-              and completeness.get("pinned") is True
-              and all(refs.get(name) for name in ("base_sha", "start_sha", "head_sha")))
-    if not pinned or not head or diff_head != head:
-        patch["reason"] = "diff-incomplete-or-unpinned"
-    elif not chunks:
-        patch["reason"] = "diff-incomplete"
-    else:
-        total = int(chunks.get("total_chunks") or 0)
-        if total > 100:
-            patch["reason"] = "diff-too-large-to-prove"
-        try:
-            raw = (_read_chunks(runner, scripts_dir, str(chunks.get("handle")), total, common)
-                   if 0 < total <= 100 else [])
-        except TGitError as error:
-            patch["reason"] = error.code
-        else:
-            if raw or not total:
-                files = diffnorm.gitlab_files(raw)
-                normalized = diffnorm.normalize(files)
-                if normalized.get("problems"):
-                    patch["reason"] = "diff-parts-incomplete"
-                else:
-                    patch = {"evidence": "gitlab-diff", "reason": None,
-                             "files": files, "normalized": normalized}
-    commits = (_git_commits(runner, repo, base, head) if repo is not None
-               else {"evidence": "unavailable", "reason": "no-local-repository",
-                     "count": None, "order": []})
-    pipeline = overview.get("pipeline") if isinstance(overview.get("pipeline"), dict) else None
-    if pipeline is None:
-        ci = {"state": "none", "pipelineId": None, "sha": None}
-    elif pipeline.get("sha") and str(pipeline["sha"]).lower() != head:
-        ci = {"state": "stale", "pipelineId": pipeline.get("id"),
-              "sha": pipeline.get("sha"), "reason": "pipeline-sha-mismatch"}
-    else:
-        ci = {"state": str(pipeline.get("status") or "unknown"),
-              "pipelineId": pipeline.get("id"), "sha": pipeline.get("sha"),
-              "failedJobIds": pipeline.get("failed_job_ids") or []}
-    state = str(mr.get("state") or "")
-    return {
-        "identity": ident,
-        "title": str(mr.get("title") or ""),
-        "state": state,
-        "draft": bool(mr.get("draft")),
-        "ready": state == "opened" and not bool(mr.get("draft")),
-        "sourceRef": str(mr.get("source_branch") or ""),
-        "targetRef": str(mr.get("target_branch") or ""),
-        "headSha": head,
-        "baseSha": base,
-        "startSha": start,
-        "commits": commits,
-        "ci": ci,
         "patch": patch,
     }

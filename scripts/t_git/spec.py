@@ -150,7 +150,10 @@ def render_workflows() -> dict[str, Any]:
             {"name": "Prepare the corporate base through Lenovo", "steps": [
                 "t-git deliver --config <BASE_CONFIG> --plan",
                 "t-git deliver --config <BASE_CONFIG>",
-                "Use baseSha from the result; the reservation receipt is returned with it",
+                "The base request is submitted through the standard signed "
+                "bridge client; baseSha comes from the verified import, and a "
+                "published job whose result is not ready returns exit 3 with "
+                "the same job id to resume",
             ]},
             {"name": "Transfer a task branch without publishing", "steps": [
                 "t-git deliver --config <TRANSFER_CONFIG> --plan",

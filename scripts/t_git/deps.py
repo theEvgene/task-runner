@@ -19,7 +19,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from . import DEPS_SCHEMA_VERSION
-from .errors import EXIT_OK, EXIT_UNKNOWN, TGitError, next_action
+from .errors import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN, TGitError, next_action
 from .proc import Runner, last_json_object, run_json
 
 DEPS_CONFIG_SCHEMA = "t-git-deps-config/1"
@@ -59,8 +59,25 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
         if not _absolute(config.get(name)):
             raise TGitError("config-invalid", f"{name} must be absolute")
     worktree = Path(str(config["worktree"]))
-    if not (worktree / str(config.get("lockfile") or "package-lock.json")).is_file():
-        raise TGitError("lockfile-missing", "worktree has no npm lockfile")
+    lockfile = str(config.get("lockfile") or "package-lock.json")
+    if lockfile not in ("package-lock.json", "npm-shrinkwrap.json"):
+        raise TGitError("config-invalid",
+                        f"lockfile {lockfile!r} is not an npm-supported lock "
+                        "name (package-lock.json or npm-shrinkwrap.json)")
+    if not (worktree / lockfile).is_file():
+        raise TGitError("lockfile-missing", f"worktree has no {lockfile}")
+    # npm selects npm-shrinkwrap.json over package-lock.json when both exist,
+    # so a package-lock.json proof would not be the lock npm actually applies.
+    if lockfile == "package-lock.json" \
+            and (worktree / "npm-shrinkwrap.json").is_file():
+        raise TGitError(
+            "lockfile-precedence-conflict",
+            "the worktree contains npm-shrinkwrap.json: npm ci would select it "
+            "over package-lock.json, so package-lock.json cannot be the "
+            "verified effective lock",
+            exit_code=EXIT_INVALID,
+            hint='Set "lockfile": "npm-shrinkwrap.json" to prove the lock npm '
+                 "actually selects, or remove the shrinkwrap.")
     if config.get("skip_tests") and not str(config.get("skip_tests_reason") or "").strip():
         raise TGitError("config-invalid", "skip_tests needs skip_tests_reason")
     if config.get("ignore_scripts") and not str(config.get("ignore_scripts_reason") or "").strip():
@@ -130,6 +147,9 @@ def _provision_receipt(config: dict[str, Any]) -> Path:
 def build_provision_argv(config: dict[str, Any], *, verify_only: bool) -> list[str]:
     argv = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
             str(SETUP), "-WorktreePath", str(config["worktree"]),
+            # The provisioner must prove the lock the config selected — the
+            # same content npm would apply — never a hardcoded default.
+            "-LockfileName", str(config.get("lockfile") or "package-lock.json"),
             "-NpmCacheDir", str(config["cache_dir"]),
             "-Receipt", str(_provision_receipt(config))]
     if verify_only:

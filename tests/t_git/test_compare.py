@@ -45,7 +45,7 @@ class Runner:
                  with_chunks=True, commits=None, gitlab_head=GL_HEAD,
                  gitlab_base=GL_BASE, complete=True, diff_exit=None,
                  head_drift=False, returned_pr=None, visibility="private",
-                 repo_host=None, checks=None):
+                 repo_host=None, checks=None, chunk_sha=None):
         self.github_patch = github_patch
         self.gitlab_patch = gitlab_patch
         self.with_chunks = with_chunks
@@ -58,6 +58,7 @@ class Runner:
         self.returned_pr = returned_pr
         self.visibility = visibility
         self.repo_host = repo_host
+        self.chunk_sha = chunk_sha or gitlab_head
         self.checks = checks if checks is not None else [
             {"name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}]
         self.calls: list[list[str]] = []
@@ -87,7 +88,10 @@ class Runner:
                 return ((0, self.github_patch, "") if self.github_patch
                         else (1, "", "no diff"))
             if argv[1:3] == ["repo", "view"]:
-                host = self.repo_host or urlsplit(self.returned_pr or PR_URL).hostname
+                # gh resolves a host-less owner/repo against its own
+                # configured host: this response is independent of the caller
+                # URL and of anything served for that URL.
+                host = self.repo_host or urlsplit(PR_URL).hostname
                 return 0, json.dumps({
                     "url": f"https://{host}/owner/app",
                     "visibility": self.visibility,
@@ -108,6 +112,7 @@ class Runner:
                 if exit_code is None:
                     exit_code = 0 if self.complete else 6
                 return exit_code, json.dumps({
+                    "mr_url": MR_URL,
                     "sha": self.gitlab_head,
                     "diff_refs": {"base_sha": self.gitlab_base,
                                   "start_sha": self.gitlab_base,
@@ -121,7 +126,13 @@ class Runner:
                 if not self.with_chunks or not self.gitlab_patch:
                     return 1, "", "no chunk"
                 return 0, json.dumps({
-                    "has_more": False,
+                    "handle": "diff-x", "kind": "diff", "chunk": 1,
+                    "total_chunks": 1, "has_more": False, "next_chunk": None,
+                    "metadata": {"mr_url": MR_URL, "sha": self.chunk_sha,
+                                 "pinned": True,
+                                 "diff_refs": {"base_sha": self.gitlab_base,
+                                               "start_sha": self.gitlab_base,
+                                               "head_sha": self.chunk_sha}},
                     "data": [{"old_path": "src/app.js", "new_path": "src/app.js",
                               "a_mode": "100644", "b_mode": "100644",
                               "diff": self.gitlab_patch}],
@@ -132,6 +143,11 @@ class Runner:
             if "log" in argv:
                 return 0, self.commits[1][1] + "\n", ""
         return 1, "", "unexpected"
+
+    def raw(self, argv):
+        argv = [str(item) for item in argv]
+        code, out, err = self(argv)
+        return code, out.encode("utf-8"), err.encode("utf-8")
 
 
 class CompareTests(unittest.TestCase):
@@ -194,6 +210,71 @@ class CompareTests(unittest.TestCase):
         payload, code = self.run_compare(runner)
         self.assertEqual(code, 3, payload)
         self.assertEqual(payload["equivalence"]["verdict"], "unavailable")
+
+    def test_chunk_recorded_for_another_head_is_unavailable(self) -> None:
+        # Real t-gitlab read-chunk metadata binds the payload to the revision
+        # it was recorded for; a chunk whose metadata.sha names another head
+        # is never this MR's patch evidence.
+        payload, code = self.run_compare(Runner(chunk_sha="9" * 40))
+        self.assertEqual(code, 3, payload)
+        self.assertEqual(payload["equivalence"]["verdict"], "unavailable")
+        self.assertEqual(payload["gitlab"]["patchEvidence"], "unavailable")
+        self.assertIn("gitlab-chunk-unbound", payload["equivalence"]["reason"])
+
+    def test_chunk_handle_and_count_are_bound(self) -> None:
+        class RenamedHandle(Runner):
+            def __call__(self, argv):
+                argv = [str(item) for item in argv]
+                code, out, err = super().__call__(argv)
+                if any(str(item).endswith("t-gitlab.py") for item in argv) \
+                        and len(argv) > 2 and argv[2] == "read-chunk":
+                    data = json.loads(out)
+                    data["handle"] = "diff-other"
+                    return code, json.dumps(data), err
+                return code, out, err
+
+        payload, code = self.run_compare(RenamedHandle())
+        self.assertEqual(code, 3, payload)
+        self.assertEqual(payload["gitlab"]["patchEvidence"], "unavailable")
+        self.assertIn("gitlab-chunk-unbound", payload["equivalence"]["reason"])
+
+    def test_crlf_added_content_is_significant(self) -> None:
+        # The GitHub side carries CRLF inside the added line while the GitLab
+        # hunk carries LF: newline bytes survive the subprocess and the sides
+        # are divergent, not patch-equivalent.
+        runner = Runner(github_patch=GITHUB_PATCH.replace("+added\n", "+added\r\n"))
+        payload, code = self.run_compare(runner)
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(payload["equivalence"]["verdict"], "divergent")
+
+    def test_runner_without_byte_fidelity_marks_patch_unavailable(self) -> None:
+        class StrOnly:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def __call__(self, argv):
+                return self.inner(argv)
+
+        payload, code = self.run_compare(StrOnly(Runner()))
+        self.assertEqual(code, 3, payload)
+        self.assertEqual(payload["equivalence"]["verdict"], "unavailable")
+        self.assertEqual(payload["github"]["patchEvidence"], "unavailable")
+        self.assertIn("github-patch-bytes-unavailable",
+                      payload["equivalence"]["reason"])
+
+    def test_mirror_host_comes_from_the_owning_gh_configuration(self) -> None:
+        # gh repo view is called host-less (gh resolves its own configured
+        # host), so a PR on another host that truthfully serves the same
+        # owner/repo and PR identity is still refused.
+        runner = Runner(returned_pr=PR_URL.replace("github.example",
+                                                   "other.example"))
+        other = PR_URL.replace("github.example", "other.example")
+        with self.assertRaises(TGitError) as caught:
+            self.run_compare(runner, github_url=other)
+        self.assertEqual(caught.exception.code, "github-repo-mismatch")
+        self.assertIn("mirror host", caught.exception.message)
+        repo_view = next(c for c in runner.calls if c[1:3] == ["repo", "view"])
+        self.assertEqual(repo_view[3], "owner/app")  # host-less: gh owns the host
 
     def test_commit_order_uses_local_git_evidence(self) -> None:
         payload, code = self.run_compare(Runner(), repo=Path(self.tmp.name))

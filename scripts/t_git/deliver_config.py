@@ -161,6 +161,21 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
                 raise TGitError("config-invalid", f"{name} must be absolute")
         if not str(prep.get("ref_full") or "").startswith("refs/heads/"):
             raise TGitError("config-invalid", "base_prepare.ref_full must be refs/heads/<branch>")
+        # The proven base ref names the branch exactly (nested names like
+        # team/main included). A target branch that names a different branch
+        # is contradictory input and is refused here, before any ref is
+        # written or any job is submitted.
+        branch = str(prep["ref_full"])[len("refs/heads/"):]
+        _safe_branch(branch, "base_prepare.ref_full branch")
+        for label, value in (("target_branch", config.get("target_branch")),
+                             ("base_prepare.target_branch", prep.get("target_branch"))):
+            if value and str(value) != branch:
+                raise TGitError(
+                    "config-invalid",
+                    f"{label} {str(value)!r} does not match the proven base ref "
+                    f"{str(prep['ref_full'])!r}",
+                    hint="Set target_branch to the branch the base ref "
+                         "advertises, or request that exact base ref.")
         if prep.get("target_branch"):
             _safe_branch(prep["target_branch"], "base_prepare.target_branch")
         if prep.get("task_worktree"):

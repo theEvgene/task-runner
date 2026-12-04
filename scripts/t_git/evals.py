@@ -62,17 +62,30 @@ class _Runner:
                     "id": 1, "sha": self.gitlab_head, "status": "success"}}), ""
             if command == "diff":
                 return 0, json.dumps({
+                    "mr_url": _MR,
                     "sha": self.gitlab_head,
                     "diff_refs": {"base_sha": "d" * 40, "start_sha": "d" * 40,
                                   "head_sha": self.gitlab_head},
                     "completeness": {"comprehensive": True, "pinned": True},
                     "chunks": {"handle": "diff-eval", "total_chunks": 1}}), ""
             if command == "read-chunk":
-                return 0, json.dumps({"has_more": False, "data": [
-                    {"old_path": "x", "new_path": "x",
-                     "a_mode": "100644", "b_mode": "100644",
-                     "diff": self.patch}]}), ""
+                return 0, json.dumps({
+                    "handle": "diff-eval", "kind": "diff", "chunk": 1,
+                    "total_chunks": 1, "has_more": False,
+                    "metadata": {"mr_url": _MR, "sha": self.gitlab_head,
+                                 "diff_refs": {"base_sha": "d" * 40,
+                                               "start_sha": "d" * 40,
+                                               "head_sha": self.gitlab_head},
+                                 "pinned": True},
+                    "data": [
+                        {"old_path": "x", "new_path": "x",
+                         "a_mode": "100644", "b_mode": "100644",
+                         "diff": self.patch}]}), ""
         return 1, "", "unexpected"
+
+    def raw(self, argv: list[str]) -> tuple[int, bytes, bytes]:
+        code, out, err = self(argv)
+        return code, out.encode("utf-8"), err.encode("utf-8")
 
 
 def _scenario(name: str, runner: _Runner, action, *, expect: int = 0) -> dict[str, Any]:

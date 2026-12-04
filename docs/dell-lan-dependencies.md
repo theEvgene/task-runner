@@ -94,5 +94,7 @@ install, add `attach.cache_root` to the config. The entry then runs
 and refuses a fallback profile. An existing `node_modules` is certified only
 when it proves that exact lock (the by-lock junction or a matching target
 manifest); a mismatched directory is refused with `verdict: mismatch` and
-left untouched. `t-git deps-restore --verify-only` proves the
-worktree lockfile in a disposable copy and leaves `node_modules` untouched.
+left untouched. `t-git deps-restore --verify-only` proves the selected
+effective npm lockfile in a disposable copy and leaves `node_modules`
+untouched; when `npm-shrinkwrap.json` and `package-lock.json` both exist the
+route refuses, because npm would select the shrinkwrap.

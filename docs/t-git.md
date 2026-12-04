@@ -47,18 +47,29 @@ Read-only. The repository pair is proven by the existing
 `<gitlab-host>/<group/project>` to `owner/repo`). A URL outside that pair is
 refused; titles and commit subjects are reported for audit but never used to
 match anything. The mapped repository is also read back with `gh repo view`
-on the same host: it must be `private`, and its canonical URL must name the
-requested host and owner/repo. A PR URL returned by `gh` that differs from the
-requested host/repository/number is refused.
+invoked the same way the mirror route invokes it — `owner/repo` without a host
+prefix, so `gh`'s own configured host context resolves it. The repository must
+be `private`, and its canonical URL must name the PR's host and the mapped
+owner/repo: a PR on another host that truthfully serves the same owner/repo is
+refused even when every returned field agrees. A PR URL returned by `gh` that
+differs from the requested host/repository/number is refused.
 
 Patch evidence is accepted only when both sides prove the same revision:
 
-- GitHub: `gh pr view` is read before and after `gh pr diff`; a head or base
-  change during the diff read makes the patch `unavailable`.
+- GitHub: `gh pr diff` is read through a byte-faithful protocol, so line
+  endings inside added content stay significant; a runner that cannot preserve
+  the subprocess bytes marks the patch `unavailable` instead of comparing
+  newline-normalized text. `gh pr view` is read before and after the diff; a
+  head or base change during the diff read also makes the patch `unavailable`.
 - GitLab: `t-gitlab diff` must exit `0` with
   `completeness.comprehensive=true` and `completeness.pinned=true`, complete
   `diff_refs`, and a head SHA matching the overview. Exit `6`, unpinned,
   collapsed, oversized, or partially chunked file evidence is `unavailable`.
+  Every `read-chunk` response must carry the real chunk schema (`handle`,
+  `kind`, `chunk`, `total_chunks`) and metadata recorded when the diff was
+  written (`mr_url`, `sha`, `diff_refs`, `pinned`); a chunk recorded for
+  another head, base, or MR is not this revision's evidence and the side is
+  `unavailable`.
 
 Output (`t-git-compare/1`) reports for each side:
 
@@ -169,21 +180,33 @@ base ancestry.
   }
   ```
 
-  The result carries `baseSha` from the verified import and the managed
-  submit `reservation` proof, plus each stage's receipt path. When
-  `task_worktree` and `task_branch` are present, the proven base is checked
-  out there with `git worktree add`, the local
-  `refs/remotes/origin/<target_branch>` is set to the same proven `baseSha`
-  (local bookkeeping, no remote mutation), and the result names that
-  worktree, tracking ref, and `baseSha`. That tracking ref is what the
-  branch-only owner verifies before staging. Set `"import_after": false` to
-  stop after submission.
+  The base request (`dell-lan-base-request/1`) is not a managed write: it is
+  submitted through the standard signed bridge client
+  (`scripts/lan_bridge/lan_bridge.py submit`) with the request's
+  `expectedCwd` sealed into the job (`--cwd` and `--expected-cwd`) and the
+  bundle manifest declared as a return file. The result carries `baseSha`
+  from the verified import (`dell_base_import.py` verifies the sealed job and
+  its MAC-bound result, the bundle digest, and the manifest) plus each
+  stage's receipt path; the base route carries no reservation claim. A
+  `fetch_timeout` in the config bounds the import's result wait.
 
-  The managed submit is read from its announced `JOBID=<32hex>` and the
-  reservation receipt written by this invocation. A published job whose
-  receipt is missing or unbound returns exit `3` with `resubmit: forbidden`;
-  rerun the same config with `job_id` and the original `token` to resume the
-  import/readback instead of submitting again.
+  The import branch name is the exact branch the proven base ref advertises
+  (`refs/heads/team/main` is the branch `team/main`, never its last
+  segment). A `target_branch` that names a different branch is contradictory
+  input and is refused before any ref is written or any job is submitted.
+  When `task_worktree` and `task_branch` are present, the proven base is
+  checked out there with `git worktree add`, and the verified `baseSha` goes
+  only into the exact tracking ref `refs/remotes/origin/<base branch>` (local
+  bookkeeping, no remote mutation); the result names that worktree, tracking
+  ref, and `baseSha`. That tracking ref is what the branch-only owner
+  verifies before staging. Set `"import_after": false` to stop after
+  submission.
+
+  The submit prints one `JOBID=<32hex>`. A published job whose verified
+  result is not ready (import exit `3`) returns exit `3` with
+  `resubmit: forbidden`; rerun the same config with `job_id` and the original
+  `token` to resume the import instead of submitting again. A refused submit
+  is `base-submit-refused` and writes nothing.
 
 - **`transfer`** — stages the selected tip, submits one import, and returns a
   readback. `authorize` must contain `import` and must not contain `push`.
@@ -194,11 +217,13 @@ base ancestry.
 
 - **`branch`** — writes a branch-only config for the existing
   `branch_push.py` driver, imports and pushes the exact selected SHA, and
-  returns `outcome: published` with the observed remote SHA. It requires
-  `push` in `authorize`. MR creation is deliberately separate:
-  `t-gitlab create-mr`/`set-draft` after the push. Pass `job_id` or
-  `reconcile` in the config to resume/observe an existing job; never
-  resubmit an unknown one.
+  returns `outcome: published` with the observed remote SHA. A signed
+  publication result bound to another branch or another SHA is refused
+  (`branch-binding-mismatch`, exit `1`) without claiming publication and
+  without proposing an MR. It requires `push` in `authorize`. MR creation is
+  deliberately separate: `t-gitlab create-mr`/`set-draft` after the push.
+  Pass `job_id` or `reconcile` in the config to resume/observe an existing
+  job; never resubmit an unknown one.
 
 ## 3. Restore exact npm dependencies (`deps-restore`)
 
@@ -249,6 +274,15 @@ the offline install proof.
   `verdict: mismatch` and left untouched.
 - `--verify-only` skips the fill and re-proves the worktree lockfile with
   `npm ci --offline` in a disposable directory (`worktreeTouched: false`).
+
+The config's `lockfile` names the lock npm actually selects: only
+`package-lock.json` and `npm-shrinkwrap.json` are supported, and the selected
+file is forwarded to the provisioner and verified by its own content hash —
+in the disposable copy it travels under its own name, so npm's lockfile
+precedence selects exactly the proven content. When the worktree contains
+both files, `npm ci` would select `npm-shrinkwrap.json`, so a
+`package-lock.json` configuration is refused (`lockfile-precedence-conflict`)
+before any success; prove the shrinkwrap explicitly or remove it.
 
 The worktree `.npmrc` is never copied into the offline staging directory, so
 registry credentials are not transported with the cache. A cache miss is a

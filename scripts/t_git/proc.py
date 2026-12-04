@@ -28,6 +28,29 @@ def default_runner(argv: Sequence[str], *, cwd: str | Path | None = None,
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def raw_default_runner(argv: Sequence[str], *, cwd: str | Path | None = None,
+                       timeout: float = 900.0) -> tuple[int, bytes, bytes]:
+    """The subprocess bytes unchanged.
+
+    Text mode applies universal newlines, which rewrites CRLF to LF inside
+    patch payloads and makes two different revisions compare as equal. Runners
+    that must preserve significant payload bytes (``gh pr diff``) use this
+    protocol instead; it is exposed as ``default_runner.raw``.
+    """
+
+    proc = subprocess.run(
+        [str(item) for item in argv],
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+default_runner.raw = raw_default_runner  # type: ignore[attr-defined]
+
+
 def last_json_object(text: str) -> dict | None:
     """The last complete JSON object printed on a line, if any."""
     for line in reversed((text or "").splitlines()):

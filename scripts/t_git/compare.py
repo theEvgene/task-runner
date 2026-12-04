@@ -17,7 +17,8 @@ from .errors import (EXIT_BLOCKED, EXIT_OK, EXIT_UNKNOWN, TGitError,
                      next_action)
 from .proc import Runner
 from .readers import (parse_github_url, parse_gitlab_url, read_github_pr,
-                      read_gitlab_mr, verify_github_repo)
+                      verify_github_repo)
+from .readers_gitlab import read_gitlab_mr
 
 _MIRROR_DIR = Path(__file__).resolve().parents[1] / "mirror_mr"
 if str(_MIRROR_DIR) not in sys.path:

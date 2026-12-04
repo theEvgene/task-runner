@@ -165,6 +165,42 @@ class DepsTests(unittest.TestCase):
         self.assertEqual(code, 0, payload)
         self.assertTrue(payload["verification"]["offline"])
         self.assertIn("-VerifyOnly", runner.calls[-1])
+        self.assertIn("-LockfileName", runner.calls[-1])
+        self.assertEqual(
+            runner.calls[-1][runner.calls[-1].index("-LockfileName") + 1],
+            "package-lock.json")
+
+    def test_selected_shrinkwrap_lock_is_forwarded_to_the_provisioner(self) -> None:
+        (self.worktree / "npm-shrinkwrap.json").write_text(
+            '{"lockfileVersion":3}', encoding="utf-8")
+        runner = Fake()
+        payload, code = deps.restore(self.config(lockfile="npm-shrinkwrap.json"),
+                                     runner=runner, verify_only=True)
+        self.assertEqual(code, 0, payload)
+        provision = runner.calls[-1]
+        self.assertEqual(provision[provision.index("-LockfileName") + 1],
+                         "npm-shrinkwrap.json")
+
+    def test_shrinkwrap_precedence_conflict_is_refused_before_any_success(self) -> None:
+        # npm selects npm-shrinkwrap.json over package-lock.json when both
+        # exist, so a package-lock.json verification would prove the wrong
+        # effective lock: refuse before running anything.
+        (self.worktree / "npm-shrinkwrap.json").write_text(
+            '{"lockfileVersion":3}', encoding="utf-8")
+        runner = Fake()
+        with self.assertRaises(TGitError) as caught:
+            deps.restore(self.config(), runner=runner, verify_only=True)
+        self.assertEqual(caught.exception.code, "lockfile-precedence-conflict")
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertEqual(runner.calls, [])
+
+    def test_unsupported_lockfile_name_is_refused(self) -> None:
+        runner = Fake()
+        with self.assertRaises(TGitError) as caught:
+            deps.restore(self.config(lockfile="npm-shrinkwrap.json.bak"),
+                         runner=runner)
+        self.assertEqual(caught.exception.code, "config-invalid")
+        self.assertEqual(runner.calls, [])
 
     def test_plan_executes_nothing(self) -> None:
         payload, code = deps.restore(self.config(), runner=NoCalls(), plan=True)
