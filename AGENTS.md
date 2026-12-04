@@ -17,8 +17,8 @@ Externally invoked agents start here explicitly; this repo assumes no global aut
 - Roll out one published revision to Dell and Lenovo and verify both hosts -> `docs/two-host-rollout.md` (separate authorization required for any live run).
 - Use raw signed queue transport when a dedicated flow requires it -> `docs/lan-bridge.md`.
 - Run generic signed short jobs and caller-owned pipelines, diagnose queues, recover original IDs, or verify workers -> `skills/t-lan/SKILL.md` + `docs/t-lan.md` (`--help --json`, `workflows`; Jira stays `t-jira`, Git/GitLab stays `t-git`/`t-gitlab`).
-- Corporate Jira locally on Lenovo (read, search, comment, plan, confirm, recovery; sole Jira skill) -> `skills/t-jira/SKILL.md` + `docs/t-jira.md` (CLI discovery via `--help --json`; see `docs/lenovo-hosted-scripts.md` for Dell-to-Lenovo signed-queue runs).
-- Run Lenovo-hosted Jira/DCO scripts through the signed queue -> `docs/lenovo-hosted-scripts.md` (generic `lan_bridge` submit/fetch/observe; credentials stay in the Lenovo host environment; DCO plan/state stay Lenovo-local; Jira uses `t-jira` on Lenovo).
+- Corporate Jira reads, writes, and recovery -> `skills/t-jira/SKILL.md` + `docs/t-jira.md`. Use the installed `t-jira` launcher from Dell via the signed queue or directly on Lenovo.
+- Run Lenovo-hosted DCO scripts or diagnose raw Jira queue results -> `docs/lenovo-hosted-scripts.md` (`lan_bridge` submit/fetch/observe; credentials and DCO state stay on Lenovo).
 - Mute or read the default Windows playback mute state on Lenovo through the signed queue -> `docs/lenovo-audio.md`.
 - Diagnose a generic stuck/failed signed LAN queue job -> `skills/t-lan/SKILL.md`; raw transport diagnosis remains in `docs/lan-queue-diagnosis.md`.
 - Admit an explicit managed-write footprint or a shared `capacity:<name>` quota (reservation referee, queue-local quota file, release proof) -> `docs/queue-reservations.md`.
@@ -81,4 +81,4 @@ See `skills/mirror-mr/SKILL.md`.
 
 ### Corporate Jira
 
-Sole Lenovo-local Jira skill (`scripts/t-jira.mjs`, discovery via `skills/t-jira/scripts/resolve.ps1`, two-phase plan/confirm plus `status`/`resume` recovery; replaces the retired ten `cli-*` skills). See `skills/t-jira/SKILL.md` and `docs/t-jira.md`.
+Use `skills/t-jira/scripts/resolve.ps1` to discover `scripts/t-jira.mjs`. For writes, plan and confirm. Recover with `status` or `resume` using the original operation ID.
