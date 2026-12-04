@@ -1,0 +1,419 @@
+"""Explicit, guarded MR merge pinned to one reviewed head SHA.
+
+No approval, discussion resolution, retry, or bypass is performed here. The
+pre-merge assessment is read-only; the only mutation is GitLab's merge
+endpoint carrying the expected SHA.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from . import SCHEMA_VERSION
+from .core_ci_wait import latest_pipeline_for_sha, pipeline_status_kind
+from .core_gate import pipeline_verify
+from .gitlab_client import GitLabClient
+from .models import (
+    EXIT_BLOCKED,
+    EXIT_UNKNOWN_MUTATION,
+    SHA_RE,
+    TGitlabError,
+    build_next_actions,
+    parse_mr_url,
+    validate_sha,
+)
+from .overview_readiness import parse_approvers, summarize_discussion_threads
+
+MERGEABLE_STATES = {"mergeable", "can_be_merged"}
+
+
+def _native_status(mr: dict[str, Any]) -> str:
+    value = mr.get("detailed_merge_status")
+    if not isinstance(value, str) or not value:
+        value = mr.get("merge_status")
+    return value if isinstance(value, str) else ""
+
+
+def _result_sha(mr: dict[str, Any], squash: bool) -> str:
+    squash_sha = str(mr.get("squash_commit_sha") or "").lower()
+    merge_sha = str(mr.get("merge_commit_sha") or "").lower()
+    chosen = squash_sha if squash and SHA_RE.fullmatch(squash_sha) else ""
+    if not chosen and SHA_RE.fullmatch(merge_sha):
+        chosen = merge_sha
+    if not chosen and SHA_RE.fullmatch(squash_sha):
+        chosen = squash_sha
+    return chosen
+
+
+def _approval_assessment(
+    client: GitLabClient, host: str, project: str, iid: int
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    blockers: list[dict[str, Any]] = []
+    try:
+        approvals = client.get(host, f"/projects/{project}/merge_requests/{iid}/approvals")
+    except TGitlabError:
+        approvals = None
+    try:
+        rules_raw = client.get(host, f"/projects/{project}/merge_requests/{iid}/approval_state")
+    except TGitlabError:
+        rules_raw = None
+    names, approvers_valid = parse_approvers(approvals)
+    rules = rules_raw.get("rules") if isinstance(rules_raw, dict) else None
+    rules_valid = isinstance(rules, list) and all(
+        isinstance(rule, dict)
+        and isinstance(rule.get("name"), str)
+        and type(rule.get("approvals_required")) is int
+        and type(rule.get("approved")) is bool
+        for rule in rules
+    )
+    evidence = {
+        "approvers": names if approvers_valid else None,
+        "required_rules": (
+            [{"name": rule["name"], "satisfied": rule["approved"]} for rule in rules if rule["approvals_required"] > 0]
+            if rules_valid
+            else None
+        ),
+    }
+    if approvals is None or not approvers_valid:
+        blockers.append({"code": "approval_evidence_incomplete", "detail": "approved_by unavailable"})
+    if not rules_valid:
+        blockers.append({"code": "required_approval_rules_unavailable", "detail": "approval_state rules invalid"})
+    else:
+        for rule in rules:
+            if rule["approvals_required"] > 0 and not rule["approved"]:
+                blockers.append(
+                    {
+                        "code": "approval_rule_unsatisfied",
+                        "detail": rule["name"],
+                        "required": rule["approvals_required"],
+                    }
+                )
+    return evidence, blockers
+
+
+def _discussion_assessment(
+    client: GitLabClient, host: str, project: str, iid: int
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    paged = client.paginate(host, f"/projects/{project}/merge_requests/{iid}/discussions")
+    summary, complete, reasons = summarize_discussion_threads(
+        paged["items"], paged["completeness"]
+    )
+    evidence = {"summary": summary, "complete": complete, "reasons": reasons}
+    blockers: list[dict[str, Any]] = []
+    if not complete:
+        blockers.append({"code": "discussions_incomplete", "detail": reasons})
+    elif summary.get("has_unresolved") is True:
+        blockers.append(
+            {
+                "code": "discussions_not_resolved",
+                "detail": summary.get("unresolved_count"),
+            }
+        )
+    return evidence, blockers
+
+
+def _ci_assessment(
+    client: GitLabClient,
+    *,
+    host: str,
+    project: str,
+    iid: int,
+    canonical: str,
+    expected: str,
+    profile_file: str | None,
+    profile_sha256: str | None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    if profile_file:
+        try:
+            gate, _ = pipeline_verify(
+                client,
+                mr_url=canonical,
+                expected_sha=expected,
+                profile_file=profile_file,
+                profile_sha256=profile_sha256,
+            )
+        except TGitlabError as exc:
+            return {"mode": "strict_profile", "gate": None, "error": exc.code}, [
+                {"code": "required_ci_unavailable", "detail": exc.code}
+            ]
+        evidence = {"mode": "strict_profile", "gate": gate}
+        verdict = gate.get("verdict")
+        if verdict != "passed":
+            return evidence, [
+                {
+                    "code": f"required_ci_{verdict or 'unavailable'}",
+                    "detail": gate.get("reason"),
+                    "failed_job": gate.get("failed_job"),
+                }
+            ]
+        return evidence, []
+
+    pipeline, completeness = latest_pipeline_for_sha(client, host, project, iid, expected)
+    if not completeness.get("comprehensive", True):
+        return {"mode": "pipeline", "pipeline": pipeline, "completeness": completeness}, [
+            {"code": "ci_unknown", "detail": "pipeline list incomplete"}
+        ]
+    if pipeline is None:
+        return {"mode": "pipeline", "pipeline": None}, [
+            {"code": "ci_absent", "detail": "no pipeline for the reviewed SHA"}
+        ]
+    pipeline_id = int(pipeline["id"])
+    detail = client.get(host, f"/projects/{project}/pipelines/{pipeline_id}")
+    detail_ok = (
+        isinstance(detail, dict)
+        and type(detail.get("id")) is int
+        and int(detail["id"]) == pipeline_id
+        and isinstance(detail.get("sha"), str)
+        and detail["sha"].lower() == expected
+    )
+    summary = {
+        "id": pipeline_id,
+        "sha": expected,
+        "status": (detail or pipeline).get("status"),
+        "web_url": (detail or pipeline).get("web_url"),
+        "completeness": completeness,
+    }
+    if not detail_ok:
+        return {"mode": "pipeline", "pipeline": summary}, [
+            {"code": "ci_unknown", "detail": "pipeline identity or SHA unverified"}
+        ]
+    kind = pipeline_status_kind(summary.get("status"))
+    if kind == "passed":
+        return {"mode": "pipeline", "pipeline": summary}, []
+    code = {"pending": "ci_pending", "failed": "ci_failed"}.get(kind, "ci_unknown")
+    return {"mode": "pipeline", "pipeline": summary}, [
+        {"code": code, "detail": summary.get("status")}
+    ]
+
+
+def assess_merge(
+    client: GitLabClient,
+    *,
+    mr_url: str,
+    expected_sha: str,
+    profile_file: str | None = None,
+    profile_sha256: str | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    """Read every required gate and return the MR, stable blockers, and evidence."""
+    ident = parse_mr_url(mr_url)
+    host, project, iid, canonical = (
+        ident["host"], ident["project_encoded"], ident["iid"], ident["url"],
+    )
+    expected = validate_sha(expected_sha)
+    mr = client.get(host, f"/projects/{project}/merge_requests/{iid}")
+    if not isinstance(mr, dict) or not mr.get("sha"):
+        raise TGitlabError("mr_unavailable", f"MR !{iid} metadata or head SHA unavailable", exit_code=EXIT_BLOCKED)
+    observed = str(mr["sha"]).lower()
+    blockers: list[dict[str, Any]] = []
+    if observed != expected:
+        blockers.append({"code": "head_drift", "detail": {"expected": expected, "observed": observed}})
+    if mr.get("state") != "opened":
+        blockers.append({"code": "not_open", "detail": mr.get("state")})
+    if bool(mr.get("draft")):
+        blockers.append({"code": "draft_status", "detail": True})
+    native = _native_status(mr)
+    if native not in MERGEABLE_STATES:
+        blockers.append({"code": "native_merge_blocked", "detail": native or "merge_status_unavailable"})
+    if bool(mr.get("has_conflicts")):
+        blockers.append({"code": "conflict", "detail": True})
+
+    approval_evidence, approval_blockers = _approval_assessment(client, host, project, iid)
+    blockers.extend(approval_blockers)
+    discussion_evidence, discussion_blockers = _discussion_assessment(client, host, project, iid)
+    blockers.extend(discussion_blockers)
+    ci_evidence, ci_blockers = _ci_assessment(
+        client, host=host, project=project, iid=iid, canonical=canonical,
+        expected=expected, profile_file=profile_file, profile_sha256=profile_sha256,
+    )
+    blockers.extend(ci_blockers)
+
+    after = client.get(host, f"/projects/{project}/merge_requests/{iid}")
+    after_sha = str((after or {}).get("sha") or "").lower() if isinstance(after, dict) else ""
+    if after_sha != observed:
+        blockers.append({"code": "head_drift", "detail": {"expected": expected, "observed": after_sha}})
+    elif isinstance(after, dict) and _native_status(after) != native:
+        blockers.append({"code": "mergeability_changed", "detail": _native_status(after)})
+
+    deduped: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for blocker in blockers:
+        code = str(blocker.get("code") or "")
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        deduped.append(blocker)
+    evidence = {
+        "head_sha": {"expected": expected, "observed": observed, "after_read": after_sha or None},
+        "state": mr.get("state"),
+        "draft": bool(mr.get("draft")),
+        "native_mergeability": {"status": native, "mergeable": native in MERGEABLE_STATES},
+        "approvals": approval_evidence,
+        "discussions": discussion_evidence,
+        "ci": ci_evidence,
+    }
+    return mr, deduped, evidence
+
+
+def _blocked_payload(
+    canonical: str, expected: str, mr: dict[str, Any], blockers: list[dict[str, Any]], evidence: dict[str, Any]
+) -> dict[str, Any]:
+    candidates: list[dict[str, Any]] = [
+        {
+            "kind": "overview",
+            "command": f"t-gitlab overview --url {canonical}",
+            "reason": "Inspect current approvals, CI, discussions, and mergeability",
+            "args": {"url": canonical},
+        }
+    ]
+    if any(b["code"] == "discussions_not_resolved" for b in blockers):
+        candidates.append(
+            {
+                "kind": "discussions",
+                "command": f"t-gitlab discussions --url {canonical} --unresolved",
+                "reason": "Read unresolved blocking discussions",
+                "args": {"url": canonical, "unresolved": True},
+            }
+        )
+    if any(str(b["code"]).startswith("ci_") or str(b["code"]).startswith("required_ci_") for b in blockers):
+        candidates.append(
+            {
+                "kind": "ci_wait",
+                "command": f"t-gitlab ci-wait --url {canonical} --expected-sha {expected}",
+                "reason": "Wait bounded for the exact SHA pipeline to reach a terminal verdict",
+                "args": {"url": canonical, "expected_sha": expected},
+            }
+        )
+    return {
+        "schema": SCHEMA_VERSION,
+        "ok": False,
+        "command": "merge-mr",
+        "mr_url": canonical,
+        "expected_sha": expected,
+        "observed_sha": str((mr or {}).get("sha") or "").lower() or None,
+        "verdict": "blocked",
+        "blockers": blockers,
+        "evidence": evidence,
+        "next_actions": build_next_actions(candidates),
+    }
+
+
+def prewrite_snapshot_merge(client: GitLabClient, *, mr_url: str) -> dict[str, Any]:
+    ident = parse_mr_url(mr_url)
+    mr = client.get(ident["host"], f"/projects/{ident['project_encoded']}/merge_requests/{ident['iid']}")
+    if not isinstance(mr, dict):
+        return {"pre_state": None, "pre_sha": None}
+    return {
+        "pre_state": mr.get("state"),
+        "pre_sha": str(mr.get("sha") or "").lower() or None,
+        "pre_native_status": _native_status(mr),
+        "pre_merge_commit_sha": mr.get("merge_commit_sha"),
+        "pre_squash_commit_sha": mr.get("squash_commit_sha"),
+    }
+
+
+def merge_mr(
+    client: GitLabClient,
+    *,
+    mr_url: str,
+    expected_sha: str,
+    squash: bool = True,
+    remove_source_branch: bool = False,
+    profile_file: str | None = None,
+    profile_sha256: str | None = None,
+    plan_only: bool = False,
+) -> tuple[dict[str, Any], int]:
+    """Run every guard, then merge with the expected SHA and verify the result."""
+    ident = parse_mr_url(mr_url)
+    host, project, iid, canonical = (
+        ident["host"], ident["project_encoded"], ident["iid"], ident["url"],
+    )
+    expected = validate_sha(expected_sha)
+    endpoint = f"PUT /projects/{project}/merge_requests/{iid}/merge"
+    if plan_only:
+        return {
+            "schema": SCHEMA_VERSION,
+            "ok": True,
+            "planned": True,
+            "command": "merge-mr",
+            "mr_url": canonical,
+            "expected_sha": expected,
+            "endpoint": endpoint,
+            "controls": {
+                "squash": bool(squash),
+                "remove_source_branch": bool(remove_source_branch),
+            },
+            "guards": [
+                "exact expected head SHA",
+                "satisfied approval rules",
+                "required CI on the same SHA",
+                "no unresolved blocking discussions",
+                "native GitLab mergeability",
+            ],
+            "next_actions": [],
+        }, 0
+
+    mr, blockers, evidence = assess_merge(
+        client,
+        mr_url=canonical,
+        expected_sha=expected,
+        profile_file=profile_file,
+        profile_sha256=profile_sha256,
+    )
+    if blockers:
+        return _blocked_payload(canonical, expected, mr, blockers, evidence), EXIT_BLOCKED
+
+    body = {
+        "sha": expected,
+        "squash": bool(squash),
+        "should_remove_source_branch": bool(remove_source_branch),
+    }
+    client.put(host, f"/projects/{project}/merge_requests/{iid}/merge", body)
+    readback = client.get(host, f"/projects/{project}/merge_requests/{iid}")
+    if not isinstance(readback, dict) or readback.get("state") != "merged":
+        raise TGitlabError(
+            "merge_mr_unconfirmed",
+            f"MR !{iid} did not read back as merged after the merge request",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+            hint="Run `t-gitlab resume --op-id <OP_ID>` to verify the merge without repeating it",
+            details={
+                "mr_url": canonical,
+                "expected_sha": expected,
+                "observed_sha": (readback or {}).get("sha") if isinstance(readback, dict) else None,
+                "state": (readback or {}).get("state") if isinstance(readback, dict) else None,
+            },
+        )
+    result_sha = _result_sha(readback, bool(squash))
+    if not result_sha:
+        raise TGitlabError(
+            "merge_mr_result_sha_unconfirmed",
+            f"MR !{iid} is merged but GitLab returned no verifiable resulting SHA",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+            hint="Run `t-gitlab resume --op-id <OP_ID>` to reconcile the merged state",
+            details={"mr_url": canonical, "expected_sha": expected},
+        )
+    return {
+        "schema": SCHEMA_VERSION,
+        "ok": True,
+        "verified": True,
+        "command": "merge-mr",
+        "mr_url": canonical,
+        "expected_sha": expected,
+        "previous_head_sha": evidence["head_sha"]["observed"],
+        "state": readback.get("state"),
+        "merged_at": readback.get("merged_at"),
+        "merge_commit_sha": readback.get("merge_commit_sha"),
+        "squash_commit_sha": readback.get("squash_commit_sha"),
+        "resulting_sha": result_sha,
+        "controls": body,
+        "evidence": evidence,
+        "next_actions": build_next_actions(
+            [
+                {
+                    "kind": "overview",
+                    "command": f"t-gitlab overview --url {canonical}",
+                    "reason": "Read the merged MR state",
+                    "args": {"url": canonical},
+                }
+            ]
+        ),
+    }, 0

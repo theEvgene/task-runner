@@ -251,6 +251,90 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             "plan": bool(args.plan),
         }
 
+    if command == "mr-summary":
+        raw_urls = args.url
+        if isinstance(raw_urls, str):
+            raw_urls = [raw_urls]
+        if not isinstance(raw_urls, list) or not raw_urls:
+            raise TGitlabError("missing_url", "mr-summary requires at least one --url", exit_code=EXIT_INVALID)
+        max_mrs = args.max_mrs if getattr(args, "max_mrs", None) is not None else 20
+        if not 1 <= max_mrs <= 50:
+            raise TGitlabError("invalid_max_mrs", "--max-mrs must be 1-50", exit_code=EXIT_INVALID)
+        urls: list[str] = []
+        for raw in raw_urls:
+            canonical = parse_mr_url(raw)["url"]
+            if canonical not in urls:
+                urls.append(canonical)
+        if len(urls) > max_mrs:
+            raise TGitlabError(
+                "too_many_mrs",
+                f"Selector contains {len(urls)} MRs but --max-mrs is {max_mrs}",
+                exit_code=EXIT_INVALID,
+            )
+        out: dict[str, Any] = {"url": urls, "max_mrs": max_mrs, "plan": bool(args.plan)}
+        if args.profile_file:
+            try:
+                profile_path = Path(args.profile_file).resolve()
+                raw = profile_path.read_bytes()
+            except OSError as exc:
+                raise TGitlabError("profile_unreadable", "Cannot read required-check profile", exit_code=EXIT_INVALID) from exc
+            digest = hashlib.sha256(raw).hexdigest()
+            if args.profile_sha256 and args.profile_sha256.lower() != digest:
+                raise TGitlabError("profile_digest_mismatch", "Required-check profile bytes have changed", exit_code=EXIT_INVALID)
+            try:
+                parse_profile(raw, profile_path)
+            except GateInputError as exc:
+                raise TGitlabError("invalid_profile", str(exc)[:300], exit_code=EXIT_INVALID) from exc
+            out.update(profile_file=str(profile_path), profile_sha256=digest)
+        return out
+
+    if command == "ci-wait":
+        max_polls = getattr(args, "max_polls", None)
+        interval = getattr(args, "interval_seconds", None)
+        if max_polls is not None and not 1 <= max_polls <= 60:
+            raise TGitlabError("invalid_monitor_options", "--max-polls must be 1-60", exit_code=EXIT_INVALID)
+        if interval is not None and not 0 <= interval <= 60:
+            raise TGitlabError("invalid_monitor_options", "--interval-seconds must be 0-60", exit_code=EXIT_INVALID)
+        return {
+            "url": parse_mr_url(args.url or "")["url"],
+            "expected_sha": validate_sha(args.expected_sha or ""),
+            **({"max_polls": max_polls} if max_polls is not None else {}),
+            **({"interval_seconds": interval} if interval is not None else {}),
+            "plan": bool(args.plan),
+        }
+
+    if command == "merge-mr":
+        if args.squash and args.no_squash:
+            raise TGitlabError("conflicting_flags", "Pass either --squash or --no-squash, not both", exit_code=EXIT_INVALID)
+        if args.remove_source_branch and args.keep_source_branch:
+            raise TGitlabError(
+                "conflicting_flags",
+                "Pass either --remove-source-branch or --keep-source-branch, not both",
+                exit_code=EXIT_INVALID,
+            )
+        out = {
+            "url": parse_mr_url(args.url or "")["url"],
+            "expected_sha": validate_sha(args.expected_sha or ""),
+            "squash": not bool(args.no_squash),
+            "remove_source_branch": bool(args.remove_source_branch),
+            "plan": bool(args.plan),
+        }
+        if args.profile_file:
+            try:
+                profile_path = Path(args.profile_file).resolve()
+                raw = profile_path.read_bytes()
+            except OSError as exc:
+                raise TGitlabError("profile_unreadable", "Cannot read required-check profile", exit_code=EXIT_INVALID) from exc
+            digest = hashlib.sha256(raw).hexdigest()
+            if args.profile_sha256 and args.profile_sha256.lower() != digest:
+                raise TGitlabError("profile_digest_mismatch", "Required-check profile bytes have changed", exit_code=EXIT_INVALID)
+            try:
+                parse_profile(raw, profile_path)
+            except GateInputError as exc:
+                raise TGitlabError("invalid_profile", str(exc)[:300], exit_code=EXIT_INVALID) from exc
+            out.update(profile_file=str(profile_path), profile_sha256=digest)
+        return out
+
     if command in ("job-log", "job-retry"):
         jid = validate_job_id(args.job_id)
         out: dict[str, Any] = {"job_id": jid, "plan": bool(args.plan)}
@@ -304,144 +388,3 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         return {"target_command": target, "validated_params": validated}
 
     return {"baseline": args.baseline, "metrics_out": args.metrics_out}
-
-
-def build_validate_result(
-    target: str,
-    vp: dict[str, Any],
-    args: argparse.Namespace,
-    state_dir: Path,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return bounded validated_params plus PowerShell-safe, replayable next_action from any cwd."""
-    out_vp = dict(vp)
-    if getattr(args, "op_id", None) and "op_id" not in out_vp:
-        out_vp["op_id"] = validate_op_id(args.op_id)
-    compact_args: dict[str, Any] = {}
-    parts = ["t-gitlab", target]
-
-    for key, flag in (
-        ("url", "--url"),
-        ("commit", "--commit"),
-        ("host", "--host"),
-        ("project", "--project"),
-        ("source_branch", "--source-branch"),
-        ("target_branch", "--target-branch"),
-        ("discussion_id", "--discussion-id"),
-        ("note_id", "--note-id"),
-        ("handle", "--handle"),
-        ("op_id", "--op-id"),
-        ("path", "--path"),
-        ("expected_sha", "--expected-sha"),
-        ("profile_file", "--profile-file"),
-        ("profile_sha256", "--profile-sha256"),
-        ("reconcile_b64", "--reconcile-b64"),
-    ):
-        val = out_vp.get(key)
-        if val is not None and val != "":
-            sval = str(val)
-            parts.extend([flag, ps_quote(sval)])
-            compact_args[key] = sval
-
-    for key, flag in (("job_id", "--job-id"), ("new_line", "--new-line"), ("chunk", "--chunk"), ("max_polls", "--max-polls"), ("interval_seconds", "--interval-seconds")):
-        if out_vp.get(key) is not None:
-            parts.extend([flag, str(out_vp[key])])
-            compact_args[key] = out_vp[key]
-
-    if out_vp.get("position") is not None:
-        compact_args["position"] = out_vp["position"]
-        pos_file = getattr(args, "position_file", None)
-        if pos_file:
-            abs_pos = str(Path(pos_file).resolve())
-            parts.extend(["--position-file", ps_quote(abs_pos)])
-            compact_args["position_file"] = abs_pos
-        else:
-            pos_json = json.dumps(out_vp["position"], ensure_ascii=True, separators=(",", ":"))
-            pos_b64 = base64.urlsafe_b64encode(pos_json.encode("utf-8")).decode("ascii")
-            parts.extend(["--position-b64", pos_b64])
-            compact_args["position_b64"] = pos_b64
-
-    if out_vp.get("image_file"):
-        abs_img = str(Path(str(out_vp["image_file"])).resolve())
-        out_vp["image_file"] = abs_img
-        parts.extend(["--image-file", ps_quote(abs_img)])
-        compact_args["image_file"] = abs_img
-
-    if out_vp.get("reconcile_file"):
-        abs_rec = str(Path(str(out_vp["reconcile_file"])).resolve())
-        out_vp["reconcile_file"] = abs_rec
-        parts.extend(["--reconcile-file", ps_quote(abs_rec)])
-        compact_args["reconcile_file"] = abs_rec
-
-    if target == "set-draft":
-        parts.append("--draft" if out_vp.get("draft") else "--ready")
-        compact_args["draft"] = bool(out_vp.get("draft"))
-        compact_args["ready"] = bool(out_vp.get("ready"))
-    elif target == "create-mr":
-        parts.append("--draft" if out_vp.get("draft") else "--ready")
-        compact_args["draft"] = bool(out_vp.get("draft"))
-        compact_args["ready"] = bool(out_vp.get("ready"))
-    elif target == "resolve":
-        parts.append("--unresolve" if out_vp.get("unresolve") else "--resolved")
-        compact_args["resolved"] = bool(out_vp.get("resolved"))
-        compact_args["unresolve"] = bool(out_vp.get("unresolve"))
-
-    for bkey, bflag in (
-        ("unresolved", "--unresolved"),
-        ("include_system", "--include-system"),
-        ("allow_resolved", "--allow-resolved"),
-        ("attempt_summary", "--attempt-summary"),
-    ):
-        if out_vp.get(bkey):
-            parts.append(bflag)
-            compact_args[bkey] = True
-
-    for k, file_attr in _TEXT_PAIRS:
-        src_file = getattr(args, file_attr, None)
-        if src_file is not None:
-            try:
-                raw_bytes = Path(src_file).read_bytes()
-            except OSError as exc:
-                raise TGitlabError("file_read_error", f"Cannot read --{k}-file {src_file}: {exc}", exit_code=EXIT_INVALID) from exc
-            abs_file = str(Path(src_file).resolve())
-            digest = hashlib.sha256(raw_bytes).hexdigest()
-            out_vp.pop(k, None)
-            out_vp[file_attr] = abs_file
-            out_vp[f"{k}_bytes"] = len(raw_bytes)
-            out_vp[f"{k}_sha256"] = digest
-            parts.extend([f"--{k}-file", ps_quote(abs_file)])
-            compact_args[file_attr] = abs_file
-            compact_args[f"{k}_bytes"] = len(raw_bytes)
-            compact_args[f"{k}_sha256"] = digest
-        elif k in out_vp and out_vp[k] is not None:
-            val = str(out_vp[k])
-            if k == "description" and val == "" and not out_vp.get("explicit_empty_description"):
-                continue
-            safe_inline = len(val) <= _INLINE_SAFE_MAX and val.isascii() and not val.endswith("\\") and not any(c in _INLINE_UNSAFE_CHARS for c in val)
-            if safe_inline:
-                parts.append(f"--{k}={ps_quote(val)}")
-                compact_args[k] = val
-            else:
-                raw_bytes = val.encode("utf-8")
-                digest = hashlib.sha256(raw_bytes).hexdigest()
-                try:
-                    abs_file = _materialize_validated_text(state_dir, k, raw_bytes, digest)
-                except OSError as exc:
-                    raise TGitlabError("file_write_error", f"Cannot save validated {k}: {exc}", exit_code=EXIT_INVALID) from exc
-                out_vp.pop(k, None)
-                out_vp[file_attr] = abs_file
-                out_vp[f"{k}_bytes"] = len(raw_bytes)
-                out_vp[f"{k}_sha256"] = digest
-                parts.extend([f"--{k}-file", ps_quote(abs_file)])
-                compact_args[file_attr] = abs_file
-                compact_args[f"{k}_bytes"] = len(raw_bytes)
-                compact_args[f"{k}_sha256"] = digest
-
-    if out_vp.get("plan"):
-        parts.append("--plan")
-
-    return out_vp, {
-        "kind": target,
-        "command": " ".join(parts),
-        "reason": "Validated inputs ready to execute",
-        "args": compact_args,
-    }

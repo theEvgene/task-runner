@@ -400,6 +400,11 @@ def reconcile_mutation_readback(
             }, EXIT_OK
         return _unknown_reconcile(op_id, cmd, canonical, "comment_line_reconcile_unproven", "No exact position match is visible; the original POST may still have landed")
 
+    if cmd == "merge-mr":
+        from .merge_reconcile import reconcile_merge
+
+        return reconcile_merge(client, op_record)
+
     if cmd == "job-retry":
         return reconcile_job_retry(client, op_record)
 

@@ -32,7 +32,8 @@ from .models import (
 )
 from .spec import COMMAND_SPECS, COMMON_OPTIONS, get_command_spec, render_human_help, render_json_help, render_workflows
 from .state import StateStore, completed_result, discussion_request_intact, generate_op_id
-from .validate import build_validate_result, extract_and_validate_params
+from .validate import extract_and_validate_params
+from .validate_result import build_validate_result
 
 _STATUS_FIELDS = (
     "op_id",
@@ -72,6 +73,8 @@ def _add_spec_options(parser: argparse.ArgumentParser, opt_list: list[dict[str, 
         elif otype == "float":
             kwargs["type"] = float
         else:
+            if opt.get("repeatable"):
+                kwargs["action"] = "append"
             if opt.get("choices"):
                 kwargs["choices"] = tuple(opt["choices"])
             if "default" in opt:
@@ -238,7 +241,10 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
         else:
             params = extract_and_validate_params(command, args)
             logged_args = dict(params)
-            target_logged = params.get("url") or params.get("project") or target_logged
+            logged_url = params.get("url")
+            if isinstance(logged_url, list):
+                logged_url = logged_url[0] if logged_url else None
+            target_logged = logged_url or params.get("project") or target_logged
 
             if command == "validate":
                 compact_vp, next_act = build_validate_result(
@@ -342,7 +348,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     else:
                         raise
             elif args.plan:
-                if command in ("overview", "diff", "discussions", "job-log", "source-identity"):
+                if command in ("overview", "diff", "discussions", "job-log", "source-identity", "mr-summary", "ci-wait"):
                     result_payload = {
                         "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,
                         "op_id": op_id, "mode": mode, "validated_params": params, "next_actions": [],
