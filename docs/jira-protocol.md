@@ -100,3 +100,26 @@ Use `t-jira --help --json`, per-command help, and `workflows` for the current
 arguments. See [selected fields](jira-protocol-read-fields.md), [single
 subtasks](jira-protocol-subtasks.md), [batch subtasks](jira-protocol-batch.md),
 and [verification evidence](jira-protocol-handoff.md) for command behavior.
+
+## Status transitions
+
+`transition-to-status` plans against the live issue: the current status, the
+form-free transitions currently offered by that issue, and (for a name) the
+unique entry in `/rest/api/2/status`. It does not require the target or an
+intermediate status to be on rapid view `298290`; board membership is not a
+workflow precondition. A numeric `--status` needs no catalog lookup:
+reachability comes only from the transitions the issue actually offers, and an
+ambiguous name still stops the plan.
+
+Status-based direct and `--via` steps dispatch `POST
+/rest/api/2/issue/{key}/transitions` with the observed transition id, then
+verify the new status by key-specific readback. The explicit single-step
+`transition --target-column` command keeps the board-column checks and
+`PUT /rest/greenhopper/1.0/xboard/transitionAndRank` behavior.
+
+An ordered route re-discovers each next status live. If a later transition is
+missing, the route stops after the already verified steps and records the
+verified step results; it never guesses a further edge or replays a write.
+Pending plans created before this contract keep their stored dispatch behavior
+for board-column transitions, and a plan that cannot be read safely under the
+current live state fails stale before any mutation.

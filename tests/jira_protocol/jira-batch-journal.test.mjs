@@ -450,7 +450,7 @@ test("route plan records actual observed discovery operations", async () => {
   const stages = plan.handoff.map((e) => e.stage);
   assert.ok(stages.includes("route_state"));
   assert.ok(stages.includes("route_transitions"));
-  assert.ok(stages.includes("route_board"));
+  assert.ok(!stages.includes("route_board"));
   for (const e of plan.handoff) assert.equal(e.httpStatus, 200);
   assert.equal(assertHandoffClean(plan.handoff), true);
 });

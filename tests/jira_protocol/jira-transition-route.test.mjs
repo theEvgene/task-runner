@@ -9,18 +9,12 @@ import {
   transitionToStatus,
 } from "../../scripts/jira_protocol/route.mjs";
 
-const BOARD = {
-  rapidViewId: 298290,
-  columnsData: {
-    columns: [
-      { id: 5934576, name: "To Do", statusIds: ["10206"] },
-      { id: 5934577, name: "Development", statusIds: ["10217", "10218"] },
-    ],
-  },
-  issuesData: { issues: [] },
+const STATUS_NAMES = {
+  10206: "To Do",
+  10204: "Testing",
+  10217: "In Progress",
+  10218: "Review",
 };
-
-const STATUS_NAMES = { 10206: "To Do", 10217: "In Progress", 10218: "Review" };
 
 const STATUS_CATALOG = Object.entries(STATUS_NAMES).map(([id, name]) => ({
   id: String(id),
@@ -33,6 +27,7 @@ class RouteFake {
     this.current = "10206";
     this.writes = 0;
     this.transitionReads = 0;
+    this.boardReads = 0;
     this.failReadsAfterWrites = Infinity;
     this.calls = [];
     this.statusCatalog =
@@ -62,8 +57,10 @@ class RouteFake {
         },
       };
     }
-    if (request.path.endsWith("/work/allData.json"))
-      return { payload: structuredClone(BOARD) };
+    if (request.path.endsWith("/work/allData.json")) {
+      this.boardReads += 1;
+      throw new Error("status routes must not read board data");
+    }
     if (request.path === "/rest/api/2/status")
       return { payload: structuredClone(this.statusCatalog) };
     if (request.path === "/rest/api/2/issue/LEL-42") {
@@ -85,19 +82,24 @@ class RouteFake {
         },
       };
     }
-    if (request.path.endsWith("/transitionAndRank")) {
+    if (
+      request.method === "POST" &&
+      request.path === "/rest/api/2/issue/LEL-42/transitions"
+    ) {
       this.writes += 1;
-      const picked = this.transitionById(request.json.selectedTransitionId);
+      const picked = this.transitionById(request.json.transition.id);
       if (!picked) throw new Error("unknown transition in fixture");
       this.current = String(picked.targetStatus);
-      return { payload: {} };
+      return { payload: null, response: { status: 204 } };
     }
     throw new Error(`unexpected request ${request.path}`);
   }
 
   mutations() {
-    return this.calls.filter((call) =>
-      String(call.path ?? "").endsWith("/transitionAndRank")
+    return this.calls.filter(
+      (call) =>
+        call.method === "POST" &&
+        String(call.path ?? "").endsWith("/transitions")
     );
   }
 }
@@ -106,7 +108,7 @@ function hop(id, name, targetStatus, form = false) {
   return { id, name, targetStatus, hasTransitionView: form };
 }
 
-test("direct route plans one step and completes with readback", async () => {
+test("direct route plans one status step and completes with POST readback", async () => {
   const transport = new RouteFake({
     10206: [hop(41, "In Progress", "10217")],
     10217: [],
@@ -118,9 +120,10 @@ test("direct route plans one step and completes with readback", async () => {
   assert.equal(preview.state, "AwaitingConfirmation");
   assert.equal(preview.operation.targetStatus, "10217");
   assert.equal(preview.firstStep.transitionId, 41);
-  assert.equal(preview.firstStep.targetColumn, 5934577);
+  assert.equal(preview.firstStep.targetColumn, null);
   assert.equal(preview.routeResolution, "direct");
   assert.equal(transport.mutations().length, 0);
+  assert.equal(transport.boardReads, 0);
   const done = await transitionToStatus(transport, {
     issueKey: "LEL-42",
     status: "10217",
@@ -131,7 +134,13 @@ test("direct route plans one step and completes with readback", async () => {
   assert.equal(done.steps.length, 1);
   assert.equal(done.steps[0].toStatus, "10217");
   assert.equal(assertHandoffClean(done.handoff), true);
+  const stepEvidence = done.handoff.find(
+    (entry) => entry.stage === "route_step"
+  );
+  assert.equal(stepEvidence.method, "POST");
+  assert.equal(stepEvidence.path, "/rest/api/2/issue/LEL-42/transitions");
   assert.doesNotMatch(JSON.stringify(redactSecrets(done)), /cookie/i);
+  assert.equal(transport.boardReads, 0);
 });
 
 test("multi-step route resolves each step live and verifies every hop", async () => {
@@ -162,6 +171,45 @@ test("multi-step route resolves each step live and verifies every hop", async ()
   );
   assert.ok(transport.transitionReads > readsBefore);
   assert.equal(assertHandoffClean(done.handoff), true);
+  assert.equal(transport.boardReads, 0);
+});
+
+test("off-board target and intermediate statuses route without board data", async () => {
+  // The incident shape: Code Review offers Testing 10204, which is absent
+  // from the board. Testing then offers no second transition.
+  const transport = new RouteFake({
+    10532: [hop(861, "Testing", "10204")],
+    10204: [],
+  });
+  transport.current = "10532";
+  const preview = await planTransitionRoute(transport, {
+    issueKey: "LEL-42",
+    status: "10204",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+  assert.equal(preview.routeResolution, "direct");
+  assert.equal(preview.firstStep.transitionId, 861);
+  assert.equal(preview.firstStep.targetColumn, null);
+  assert.equal(transport.boardReads, 0);
+
+  const done = await transitionToStatus(transport, {
+    issueKey: "LEL-42",
+    status: "10204",
+    confirm: preview.confirmation,
+  });
+  assert.equal(done.state, "Completed");
+  assert.equal(done.writes, 1);
+  assert.equal(done.steps[0].toStatus, "10204");
+
+  const blocked = await planTransitionRoute(transport, {
+    issueKey: "LEL-42",
+    status: "10218",
+  }).catch((error) => error);
+  assert.match(
+    blocked.message,
+    /no transition is currently available from status 10204/
+  );
+  assert.equal(transport.writes, 1);
 });
 
 test("already-reached status completes without any write", async () => {
@@ -262,12 +310,10 @@ test("unknown outcome stops the route after verified steps without retry", async
 });
 
 test("unreachable, ambiguous, and form-only routes fail with no write", async () => {
-  const unreachable = new RouteFake({
-    10206: [hop(41, "In Progress", "10217")],
-  });
+  const unreachable = new RouteFake({ 10206: [] });
   await assert.rejects(
     planTransitionRoute(unreachable, { issueKey: "LEL-42", status: "99999" }),
-    /not on board/
+    /no transition is currently available/
   );
   assert.equal(unreachable.mutations().length, 0);
 
@@ -299,7 +345,7 @@ test("unreachable, ambiguous, and form-only routes fail with no write", async ()
       }),
       { issueKey: "LEL-42", status: "10217" }
     ),
-    /several transitions reach status 10217/
+    /several transitions reach status 10217.*only when the status maps to a board column/
   );
 
   const looping = new RouteFake({
@@ -321,7 +367,7 @@ test("unreachable, ambiguous, and form-only routes fail with no write", async ()
   );
 });
 
-test("status must be a live board status id or unambiguous name", async () => {
+test("status must be a live status id or unambiguous name", async () => {
   const transport = new RouteFake({ 10206: [] });
   for (const bad of ["0", "", "10.5", "   "])
     await assert.rejects(
@@ -330,7 +376,7 @@ test("status must be a live board status id or unambiguous name", async () => {
     );
   await assert.rejects(
     planTransitionRoute(transport, { issueKey: "LEL-42", status: "Done" }),
-    /no board status named/
+    /no live status named/
   );
   assert.equal(transport.mutations().length, 0);
   assert.ok(ROUTE_MAX_STEPS >= 2);
@@ -380,6 +426,21 @@ test("named target resolves case-insensitively and completes direct", async () =
   assert.equal(done.writes, 1);
   assert.equal(done.steps[0].toStatus, "10217");
   assert.equal(assertHandoffClean(done.handoff), true);
+});
+
+test("named off-board target resolves without board membership", async () => {
+  const transport = new RouteFake({
+    10206: [hop(861, "Testing", "10204")],
+    10204: [],
+  });
+  const preview = await planTransitionRoute(transport, {
+    issueKey: "LEL-42",
+    status: " testing ",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+  assert.equal(preview.operation.targetStatus, "10204");
+  assert.equal(preview.routeResolution, "direct");
+  assert.equal(transport.boardReads, 0);
 });
 
 test("named multi-step route discovers the later step live", async () => {

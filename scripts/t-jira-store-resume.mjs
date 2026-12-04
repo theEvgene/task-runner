@@ -3,7 +3,11 @@ import {
   planSubtaskBatch,
   verifyBatchCandidate,
 } from "./jira_protocol/batch-plan.mjs";
-import { CONTRACT, getIssueState } from "./jira_protocol/operations-shared.mjs";
+import {
+  CONTRACT,
+  getIssueState,
+  validStatusId,
+} from "./jira_protocol/operations-shared.mjs";
 import { reconcileComment } from "./jira_protocol/operations-comment.mjs";
 import { verifyCreatedEpic } from "./jira_protocol/operations-epic.mjs";
 import { verifyCreatedSubtask } from "./jira_protocol/operations-subtask.mjs";
@@ -17,9 +21,11 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
       const issue = await getIssueState(makeTransport(), plan.args.issueKey, [
         "status",
       ]);
+      const statusId = issue.fields.status?.id;
+      if (!validStatusId(statusId)) return local;
       return {
         ...local,
-        observation: { statusId: String(issue.fields.status?.id ?? "") },
+        observation: { statusId: String(statusId) },
         message: "Readback does not establish attribution.",
       };
     } catch {
@@ -203,7 +209,7 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
       "status",
     ]);
     const statusId = issue.fields.status?.id;
-    if (statusId == null) return local;
+    if (!validStatusId(statusId)) return local;
     const latest = await this.status(id);
     if (latest.state !== "Unknown") return latest;
     return {

@@ -11,63 +11,111 @@ import {
   getIssueState,
   getIssueTransitions,
   integer,
+  validStatusId,
 } from "./operations-shared.mjs";
 
+export function isFormFreeTransition(transition) {
+  return (
+    transition?.hasTransitionView === false &&
+    validStatusId(transition.id) &&
+    validStatusId(transition.targetStatus)
+  );
+}
+
+export function ambiguousTarget(target, transitions) {
+  const options = transitions.map(
+    (item) => `${item.id} (${item.name ?? "unnamed"})`
+  );
+  return new JiraProtocolError(
+    `several transitions reach status ${target}: ${options.join(", ")}; use transition with an explicit transition id only when the status maps to a board column`
+  );
+}
+
+function transitionInteger(value, name) {
+  if (!validStatusId(value))
+    throw new JiraProtocolError(`${name} must be a positive integer`);
+  return integer(value, name);
+}
+
+// A status route dispatches the observed issue transition through the Jira
+// REST endpoint and never consults board data. An explicit board column keeps
+// the legacy GreenHopper transitionAndRank path and its board checks.
 export async function planTransition(
   transport,
-  { issueKey, transitionId, targetColumn }
+  {
+    issueKey,
+    transitionId,
+    targetColumn,
+    statusRoute = false,
+    requireUniqueTarget = false,
+    expectedTargetStatus,
+  }
 ) {
   const key = assertIssueKey(issueKey);
-  const selectedTransitionId = integer(transitionId, "transition-id");
-  const allowOffBoardTrashed = targetColumn === null;
-  const selectedTargetColumn = allowOffBoardTrashed
-    ? null
-    : integer(targetColumn, "target-column");
-  const [{ issue, transitions }, board] = await Promise.all([
+  const selectedTransitionId = transitionInteger(transitionId, "transition-id");
+  const hasColumn = targetColumn !== null;
+  if (statusRoute && hasColumn)
+    throw new JiraProtocolError(
+      "status route must not carry a board target column"
+    );
+  const selectedTargetColumn = hasColumn
+    ? transitionInteger(targetColumn, "target-column")
+    : null;
+  const [discovered, board] = await Promise.all([
     getIssueTransitions(transport, key),
-    boardData(transport),
+    hasColumn ? boardData(transport) : null,
   ]);
+  const { issue, transitions } = discovered;
   const transition = transitions.find(
-    (item) => Number(item?.id) === selectedTransitionId
+    (item) =>
+      validStatusId(item?.id) && Number(item.id) === selectedTransitionId
   );
+  const choiceTarget = expectedTargetStatus ?? transition?.targetStatus;
+  if ((statusRoute || requireUniqueTarget) && validStatusId(choiceTarget)) {
+    const target = String(choiceTarget);
+    const candidates = transitions.filter(
+      (item) =>
+        isFormFreeTransition(item) && String(item.targetStatus) === target
+    );
+    if (candidates.length > 1) throw ambiguousTarget(target, candidates);
+  }
   if (!transition)
     throw new JiraProtocolError("transition is not currently available");
   if (transition.hasTransitionView !== false)
     throw new JiraProtocolError(
       "transition requires a workflow form and is unsupported by this CLI"
     );
+  if (!validStatusId(transition.targetStatus))
+    throw new JiraProtocolError(
+      "transition is not currently available: Jira returned no valid target status id"
+    );
+  const targetStatus = String(transition.targetStatus);
   let column = null;
-  if (allowOffBoardTrashed) {
-    if (String(transition.targetStatus) !== TRASHED_STATUS_ID)
-      throw new JiraProtocolError(
-        `target column is required unless transitioning directly to off-board Trashed status ${TRASHED_STATUS_ID}`
-      );
-    if (
-      board.columnsData.columns.some((item) =>
-        (Array.isArray(item?.statusIds) ? item.statusIds : [])
-          .map(String)
-          .includes(TRASHED_STATUS_ID)
-      )
-    )
-      throw new JiraProtocolError(
-        `target column is required because status ${TRASHED_STATUS_ID} is on board ${CONTRACT.rapidViewId}`
-      );
-  } else {
+  if (hasColumn) {
     column = board.columnsData.columns.find(
-      (item) => Number(item?.id) === selectedTargetColumn
+      (item) =>
+        validStatusId(item?.id) && Number(item.id) === selectedTargetColumn
     );
     if (!column)
       throw new JiraProtocolError(
         `target column is not on board ${CONTRACT.rapidViewId}`
       );
     if (
-      !(Array.isArray(column.statusIds) ? column.statusIds : [])
-        .map(String)
-        .includes(String(transition.targetStatus))
+      !Array.isArray(column.statusIds) ||
+      !column.statusIds.some(
+        (id) => validStatusId(id) && String(id) === targetStatus
+      )
     )
       throw new JiraProtocolError(
         "target column does not contain the transition target status"
       );
+  } else if (!statusRoute && targetStatus !== TRASHED_STATUS_ID) {
+    // Legacy stored plans may omit a column only for the off-board Trashed
+    // transition. Every other column-free transition must opt into the
+    // status route explicitly.
+    throw new JiraProtocolError(
+      `target column is required unless transitioning directly to off-board Trashed status ${TRASHED_STATUS_ID}`
+    );
   }
   const operation = {
     kind: "transition",
@@ -76,7 +124,7 @@ export async function planTransition(
     transitionName: String(transition.name ?? ""),
     targetColumn: selectedTargetColumn,
     targetColumnName: column ? String(column.name ?? "") : null,
-    targetStatus: String(transition.targetStatus),
+    targetStatus,
   };
   return {
     operation,
@@ -130,13 +178,17 @@ export async function transitionIssue(transport, input) {
       cause: error,
     });
   }
-  if (String(readback.fields.status?.id) !== plan.transition.targetStatus)
+  const readbackStatus = readback.fields.status?.id;
+  if (
+    !validStatusId(readbackStatus) ||
+    String(readbackStatus) !== plan.transition.targetStatus
+  )
     throw new JiraAmbiguousOutcome(
       "transition response could not be confirmed by issue readback"
     );
   return {
     state: "Completed",
     ...plan,
-    readback: { statusId: String(readback.fields.status.id) },
+    readback: { statusId: String(readbackStatus) },
   };
 }
