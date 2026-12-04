@@ -203,7 +203,7 @@ def execute_base(config: dict[str, Any], runner: Runner, token: str) -> dict[str
                 "--key-format", str(config.get("key_format") or "raw"),
                 "--job-id", job_id, "--shared", str(config["shared"]),
                 "--repo", str(prep["repo"]), "--repo-out", str(prep["repo_out"]),
-                "--branch", branch,
+                "--branch", branch, "--expected-ref", prep["ref_full"],
                 "--provenance", str(config.get("provenance") or "fixture"),
                 "--receipt", str(import_receipt)]
         if config.get("fetch_timeout"):

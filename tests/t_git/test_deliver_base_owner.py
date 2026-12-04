@@ -23,6 +23,7 @@ sys.path[:0] = [str(ROOT / "tests" / "dell_lan"), str(ROOT / "scripts")]
 
 from dell_fixture import SCRIPTS, ROOT as REPO_ROOT, Workspace  # noqa: E402
 from t_git import deliver  # noqa: E402
+from t_git.errors import TGitError  # noqa: E402
 from t_git.proc import default_runner  # noqa: E402
 
 
@@ -139,6 +140,33 @@ class BaseOwnerTests(unittest.TestCase):
         self.assertEqual(len(list((self.ws.queue / "jobs").glob("*.json"))), 1)
         self.assertNotIn("worktree", payload)
         self.assertFalse(repo_out.exists())
+
+    def test_base_resume_refuses_a_different_signed_source_ref(self) -> None:
+        repo_out, task_wt = self.root / "source-copy", self.root / "task"
+        cfg = self.config(repo_out=repo_out, task_wt=task_wt, fetch_timeout=1)
+        result, code = deliver.deliver(cfg, runner=OwnerRunner(self.ws, execute=False))
+        self.assertEqual(code, 3, result)
+        job_id = result["jobId"]
+        _, worker = self.ws.run_job(job_id)
+        self.assertEqual(worker.returncode, 0, worker.stderr)
+
+        inputs = json.loads(cfg.read_text(encoding="utf-8"))
+        inputs.update(job_id=job_id, token=result["token"])
+        inputs["base_prepare"]["ref_full"] = "refs/heads/team/release"
+        cfg.write_text(json.dumps(inputs), encoding="utf-8")
+        with self.assertRaises(TGitError) as refusal:
+            deliver.deliver(cfg, runner=default_runner)
+        self.assertEqual(refusal.exception.details["result"]["reason"], "source-ref-mismatch")
+        self.assertFalse(repo_out.exists())
+        self.assertFalse(task_wt.exists())
+
+        inputs["base_prepare"]["ref_full"] = "refs/heads/main"
+        cfg.write_text(json.dumps(inputs), encoding="utf-8")
+        imported, code = deliver.deliver(cfg, runner=default_runner)
+        self.assertEqual(code, 0, imported)
+        self.assertEqual(imported["jobId"], job_id)
+        self.assertEqual(imported["baseSha"], self.ws.base)
+        self.assertEqual(len(list((self.ws.queue / "jobs").glob("*.json"))), 1)
 
 
 if __name__ == "__main__":
