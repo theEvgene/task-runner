@@ -4,13 +4,16 @@ import {
   confirmationDigest,
 } from "./protocol.mjs";
 import {
-  CONTRACT,
   assertIssueKey,
   getIssueState,
   getIssueTransitions,
+  validStatusId,
+} from "./operations-shared.mjs";
+import {
+  ambiguousTarget,
+  isFormFreeTransition,
   transitionIssue,
-} from "./operations.mjs";
-import { TRASHED_STATUS_ID } from "./operations-shared.mjs";
+} from "./operations-transition.mjs";
 import { toHandoffEvidence } from "./handoff.mjs";
 
 export const ROUTE_MAX_STEPS = 10;
@@ -39,37 +42,6 @@ function statusFor(statuses, method, path) {
   return statuses.get(`${method} ${path}`) ?? "unknown";
 }
 
-async function boardColumns(transport) {
-  const { payload } = await transport.request({
-    path: "/rest/greenhopper/1.0/xboard/work/allData.json",
-    query: {
-      rapidViewId: CONTRACT.rapidViewId,
-      selectedProjectKey: CONTRACT.projectKey,
-    },
-  });
-  if (
-    payload?.rapidViewId !== CONTRACT.rapidViewId ||
-    !Array.isArray(payload?.columnsData?.columns)
-  )
-    throw new JiraProtocolError("board data returned an unsupported body");
-  return payload.columnsData.columns;
-}
-
-function columnFor(columns, targetStatus) {
-  const matches = columns.filter((column) =>
-    (Array.isArray(column?.statusIds) ? column.statusIds : [])
-      .map(String)
-      .includes(String(targetStatus))
-  );
-  return matches;
-}
-
-function usableTransitions(transitions) {
-  return (Array.isArray(transitions) ? transitions : []).filter(
-    (item) => item && item.hasTransitionView === false
-  );
-}
-
 function compactTransitions(transitions) {
   return (Array.isArray(transitions) ? transitions : []).map((item) => ({
     id: String(item?.id ?? ""),
@@ -79,16 +51,6 @@ function compactTransitions(transitions) {
   }));
 }
 
-// Read-only route plan from the current live state to a target status id or
-// unambiguous live status name.
-// No static workflow map is consulted: every edge comes from the
-// issue-specific transitions actually returned for the current state, and
-// every column check comes from the live board. A non-numeric target is
-// resolved against the live status catalog filtered to the live board; the
-// match must be unique after trimming, collapsing whitespace, and
-// case-folding. Returns a Completed receipt
-// when already in the target status, a plannable first step otherwise, and
-// throws fail-closed when the route is unavailable or ambiguous.
 function normalizeStatusName(value) {
   return String(value ?? "")
     .replace(/[\t\n\f\r ]+/g, " ")
@@ -96,27 +58,17 @@ function normalizeStatusName(value) {
     .toLowerCase();
 }
 
-async function resolveTargetStatus(
-  watched,
-  columns,
-  rawStatus,
-  { allowOffBoardTrashed = false } = {}
-) {
+// A numeric status id needs no catalog lookup: the live issue transitions
+// prove whether it is reachable. A name resolves against the full live status
+// catalog, never against board membership, and must be unique after trimming,
+// collapsing whitespace, and case-folding.
+async function resolveTargetStatus(watched, rawStatus) {
   const input = String(rawStatus ?? "").trim();
   if (!input)
     throw new JiraProtocolError(
       "status must be a Jira status id or unambiguous status name"
     );
-  if (/^[1-9]\d*$/.test(input)) {
-    const onBoard = columns.some(
-      (column) => columnFor([column], input).length > 0
-    );
-    if (!onBoard && !(allowOffBoardTrashed && input === TRASHED_STATUS_ID))
-      throw new JiraProtocolError(
-        `status ${input} is not on board ${CONTRACT.rapidViewId}`
-      );
-    return { id: input, name: null, query: null };
-  }
+  if (/^[1-9]\d*$/.test(input)) return { id: input, name: null, query: null };
   if (/^[0-9.\s]+$/.test(input))
     throw new JiraProtocolError(
       "status must be a Jira status id or unambiguous status name"
@@ -131,30 +83,15 @@ async function resolveTargetStatus(
   });
   if (!Array.isArray(payload))
     throw new JiraProtocolError("status catalog returned an unsupported body");
-  const boardIds = new Set(
-    columns.flatMap((column) =>
-      (Array.isArray(column?.statusIds) ? column.statusIds : []).map(String)
-    )
-  );
-  const nameMatches = payload.filter(
+  const matched = payload.filter(
     (entry) =>
       entry &&
       typeof entry === "object" &&
       typeof entry.name === "string" &&
       normalizeStatusName(entry.name) === wanted
   );
-  let matched = nameMatches.filter((entry) => boardIds.has(String(entry.id)));
-  if (
-    matched.length === 0 &&
-    allowOffBoardTrashed &&
-    wanted === "trashed" &&
-    nameMatches.some((entry) => String(entry.id) === TRASHED_STATUS_ID)
-  )
-    matched = nameMatches;
   if (matched.length === 0)
-    throw new JiraProtocolError(
-      `no board status named "${input}" is on board ${CONTRACT.rapidViewId}`
-    );
+    throw new JiraProtocolError(`no live status named "${input}"`);
   if (matched.length > 1) {
     const options = matched.map(
       (entry) => `${String(entry.id)} (${String(entry.name)})`
@@ -163,6 +100,10 @@ async function resolveTargetStatus(
       `ambiguous status name "${input}": ${options.join(", ")}`
     );
   }
+  if (!validStatusId(matched[0].id))
+    throw new JiraProtocolError(
+      `status catalog entry for "${input}" did not report a positive status id`
+    );
   return {
     id: String(matched[0].id),
     name: String(matched[0].name),
@@ -170,10 +111,14 @@ async function resolveTargetStatus(
   };
 }
 
-export async function planTransitionRoute(
-  transport,
-  { issueKey, status, allowOffBoardTrashed = false }
-) {
+// Read-only route plan from the current live state to a target status id or
+// unambiguous live status name. No static workflow map and no board data are
+// consulted: every edge comes from the issue-specific transitions actually
+// returned for the current state. Board columns are only used by the explicit
+// single-step `transition --target-column` path. Returns a Completed receipt
+// when already in the target status, a plannable first step otherwise, and
+// throws fail-closed when the route is unavailable or ambiguous.
+export async function planTransitionRoute(transport, { issueKey, status }) {
   const key = assertIssueKey(issueKey);
   const rawTarget = String(status ?? "").trim();
   if (!rawTarget)
@@ -182,18 +127,16 @@ export async function planTransitionRoute(
     );
   const observed = new Map();
   const watched = observingTransport(transport, observed);
-  const [state, discovered, columns] = await Promise.all([
+  const [state, discovered] = await Promise.all([
     getIssueState(watched, key),
     getIssueTransitions(watched, key),
-    boardColumns(watched),
   ]);
-  const currentStatus = String(state.fields.status?.id ?? "");
+  const rawCurrentStatus = state.fields.status?.id;
   const currentName = String(state.fields.status?.name ?? "");
-  if (!/^[1-9]\d*$/.test(currentStatus))
+  if (!validStatusId(rawCurrentStatus))
     throw new JiraProtocolError("issue state did not report a status id");
-  const resolved = await resolveTargetStatus(watched, columns, rawTarget, {
-    allowOffBoardTrashed,
-  });
+  const currentStatus = String(rawCurrentStatus);
+  const resolved = await resolveTargetStatus(watched, rawTarget);
   const target = resolved.id;
   const operation = {
     kind: "transition-to-status",
@@ -224,28 +167,13 @@ export async function planTransitionRoute(
       handoff: [],
     };
   }
-  const usable = usableTransitions(discovered.transitions);
+  const usable = discovered.transitions.filter(isFormFreeTransition);
   const direct = usable.filter((item) => String(item.targetStatus) === target);
-  const offBoardTrashed =
-    allowOffBoardTrashed &&
-    target === TRASHED_STATUS_ID &&
-    columnFor(columns, target).length === 0;
   let firstStep = null;
   let resolution = "live-stepwise";
   if (direct.length > 0) {
-    if (direct.length > 1) {
-      // Several distinct transitions reach the target directly; choosing
-      // among them needs an explicit single-step transition call instead.
-      const options = direct.map(
-        (item) => `${item.id} (${item.name ?? "unnamed"})`
-      );
-      throw new JiraProtocolError(
-        `several transitions reach status ${target}: ${options.join(", ")}; use the single-step transition command with an explicit transition id`
-      );
-    }
-    firstStep = describeStep(columns, direct[0], {
-      allowOffBoardTrashed: offBoardTrashed,
-    });
+    if (direct.length > 1) throw ambiguousTarget(target, direct);
+    firstStep = describeStep(direct[0]);
     resolution = "direct";
   } else if (usable.length === 0) {
     const formed = (
@@ -258,12 +186,8 @@ export async function planTransitionRoute(
     throw new JiraProtocolError(
       `no transition is currently available from status ${currentStatus}`
     );
-  } else if (offBoardTrashed) {
-    throw new JiraProtocolError(
-      `no direct transition to status ${target} is currently available from status ${currentStatus}`
-    );
   } else if (usable.length === 1) {
-    firstStep = describeStep(columns, usable[0]);
+    firstStep = describeStep(usable[0]);
   } else {
     const options = usable.map(
       (item) =>
@@ -312,17 +236,6 @@ export async function planTransitionRoute(
           "/rest/greenhopper/1.0/xboard/issue/transitions.json"
         ),
       }),
-      toHandoffEvidence({
-        stage: "route_board",
-        method: "GET",
-        path: "/rest/greenhopper/1.0/xboard/work/allData.json",
-        httpStatus: statusFor(
-          observed,
-          "GET",
-          "/rest/greenhopper/1.0/xboard/work/allData.json"
-        ),
-        note: "read-only discovery; no write performed",
-      }),
       ...(resolved.query !== null
         ? [
             toHandoffEvidence({
@@ -343,38 +256,15 @@ export async function planTransitionRoute(
   };
 }
 
-function describeStep(
-  columns,
-  transition,
-  { allowOffBoardTrashed = false } = {}
-) {
-  const targetStatus = String(transition.targetStatus);
-  const candidates = columnFor(columns, targetStatus);
-  if (candidates.length === 0) {
-    if (allowOffBoardTrashed && targetStatus === TRASHED_STATUS_ID) {
-      return {
-        transitionId: Number(transition.id),
-        transitionName: String(transition.name ?? ""),
-        targetStatus,
-        targetColumn: null,
-        targetColumnName: null,
-      };
-    }
-    throw new JiraProtocolError(
-      `transition target status ${targetStatus} is not on board ${CONTRACT.rapidViewId}`
-    );
-  }
-  if (candidates.length > 1)
-    throw new JiraProtocolError(
-      `transition target status ${targetStatus} sits in several columns; pick an explicit single-step transition instead`
-    );
-  const column = candidates[0];
+// Status routes always dispatch through the Jira REST transition endpoint, so
+// a step carries no board column even when the target status sits on a board.
+function describeStep(transition) {
   return {
     transitionId: Number(transition.id),
     transitionName: String(transition.name ?? ""),
-    targetStatus,
-    targetColumn: Number(column.id),
-    targetColumnName: String(column.name ?? ""),
+    targetStatus: String(transition.targetStatus),
+    targetColumn: null,
+    targetColumnName: null,
   };
 }
 
@@ -401,7 +291,10 @@ export async function transitionToStatus(
   const watched = observingTransport(transport, stepObserved);
   for (let index = 0; index < limit; index += 1) {
     const live = await getIssueState(watched, planned.operation.issueKey);
-    const current = String(live.fields.status?.id ?? "");
+    const liveStatus = live.fields.status?.id;
+    if (!validStatusId(liveStatus))
+      throw new JiraProtocolError("issue state did not report a status id");
+    const current = String(liveStatus);
     if (index === 0 && current !== planned.current.statusId)
       throw new JiraProtocolError(
         "route state changed after confirmation; re-plan before writing"
@@ -426,16 +319,14 @@ export async function transitionToStatus(
       watched,
       planned.operation.issueKey
     );
-    const usable = usableTransitions(discovered.transitions);
+    const usable = discovered.transitions.filter(isFormFreeTransition);
     const direct = usable.filter(
       (item) => String(item.targetStatus) === planned.target.statusId
     );
     let next;
     if (direct.length === 1) next = direct[0];
     else if (direct.length > 1)
-      throw new JiraProtocolError(
-        "route reached an ambiguous direct choice; use the single-step transition command instead"
-      );
+      throw ambiguousTarget(planned.target.statusId, direct);
     else if (usable.length === 1) next = usable[0];
     else if (usable.length === 0)
       throw new JiraProtocolError(
@@ -445,8 +336,7 @@ export async function transitionToStatus(
       throw new JiraProtocolError(
         `route stalled: ambiguous next step from status ${current}`
       );
-    const columns = await boardColumns(watched);
-    const step = describeStep(columns, next);
+    const step = describeStep(next);
     if (
       index === 0 &&
       confirmationDigest(step) !== confirmationDigest(planned.firstStep)
@@ -461,6 +351,8 @@ export async function transitionToStatus(
         issueKey: planned.operation.issueKey,
         transitionId: step.transitionId,
         targetColumn: step.targetColumn,
+        statusRoute: true,
+        expectedTargetStatus: step.targetStatus,
       });
       if (preview.state !== "AwaitingConfirmation")
         throw new JiraProtocolError("single-step transition refused to plan");
@@ -476,6 +368,8 @@ export async function transitionToStatus(
         issueKey: planned.operation.issueKey,
         transitionId: step.transitionId,
         targetColumn: step.targetColumn,
+        statusRoute: true,
+        expectedTargetStatus: step.targetStatus,
         confirm: preview.confirmation,
       });
     } catch (error) {
@@ -496,12 +390,12 @@ export async function transitionToStatus(
       handoff: [
         toHandoffEvidence({
           stage: "route_step",
-          method: "PUT",
-          path: "/rest/greenhopper/1.0/xboard/transitionAndRank",
+          method: "POST",
+          path: `/rest/api/2/issue/${planned.operation.issueKey}/transitions`,
           httpStatus: statusFor(
             stepObserved,
-            "PUT",
-            "/rest/greenhopper/1.0/xboard/transitionAndRank"
+            "POST",
+            `/rest/api/2/issue/${planned.operation.issueKey}/transitions`
           ),
         }),
         toHandoffEvidence({
@@ -518,7 +412,11 @@ export async function transitionToStatus(
     });
   }
   const live = await getIssueState(watched, planned.operation.issueKey);
-  if (String(live.fields.status?.id ?? "") === planned.target.statusId) {
+  const liveStatus = live.fields.status?.id;
+  if (
+    validStatusId(liveStatus) &&
+    String(liveStatus) === planned.target.statusId
+  ) {
     return {
       state: "Completed",
       operation: planned.operation,

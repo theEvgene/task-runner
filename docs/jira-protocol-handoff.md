@@ -52,7 +52,7 @@ Rules:
 - `stage` is a fixed token (`subtask_meta`, `subtask_parent`,
   `subtask_submission`, `subtask_readback`, `batch_existing`,
   `batch_item_submission`, `batch_item_readback`, `route_state`,
-  `route_detail`, `route_transitions`, `route_board`, `route_step`,
+  `route_detail`, `route_transitions`, `route_statuses`, `route_step`,
   `route_step_readback`). The stage of a refusal names the step that
   refused, never a guessed cause.
 - `method` is `GET`, `POST`, or `PUT`. The `path` never carries a query
@@ -64,7 +64,10 @@ Rules:
   steps. Single-subtask `Completed` receipts carry four entries
   (meta, parent, submission, separate readback); route plans carry the
   observed discovery reads; batch steps carry per-item submission plus
-  separate readback.
+  separate readback. Status-route steps dispatch `POST
+/rest/api/2/issue/{key}/transitions`; only the explicit board-column
+  `transition` command dispatches `PUT
+/rest/greenhopper/1.0/xboard/transitionAndRank`.
 - `assertHandoffClean` rejects secret-bearing keys unless redacted and
   rejects any extra key on evidence objects, so request/response bodies
   cannot ride along. Secret matching is substring-based, so prefixed names

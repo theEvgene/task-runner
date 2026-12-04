@@ -5,7 +5,10 @@ import { createSubtaskBatch } from "./jira_protocol/batch-execute.mjs";
 import { randomUUID, createHash } from "node:crypto";
 import { link, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { getIssueState } from "./jira_protocol/operations-shared.mjs";
+import {
+  getIssueState,
+  validStatusId,
+} from "./jira_protocol/operations-shared.mjs";
 import {
   planTransition,
   transitionIssue,
@@ -27,7 +30,7 @@ export function validateOpId(id) {
 }
 
 const STALE_PRE_DISPATCH =
-  /(?:status changed|changed before step|changed during planning|requires a direct transition|not currently available|workflow form|target column|transition was not verified|already has requested flag state|comment marker already exists|no longer matches live metadata|ambiguous subtask matches|parent issue is a subtask|absent from the live|not a live LEL subtask|multiple subtask issue types|parent issue is not in the LEL project)/i;
+  /(?:status changed|changed before step|changed during planning|issue state did not report a status id|requires a direct transition|no direct transition to status|no transition is currently available|several transitions reach status|no live status named|not currently available|workflow form|target column|transition was not verified|already has requested flag state|comment marker already exists|no longer matches live metadata|ambiguous subtask matches|parent issue is a subtask|absent from the live|not a live LEL subtask|multiple subtask issue types|parent issue is not in the LEL project)/i;
 
 export function operationStore(root) {
   const path = (id, suffix) => join(root, `${validateOpId(id)}.${suffix}.json`);
@@ -168,11 +171,13 @@ export function operationStore(root) {
         )
           throw new Error("First ordered target requires a direct transition");
         const step = route.firstStep;
-        const single = await planTransition(transport, {
+        const stepArgs = {
           issueKey: args.issueKey,
           transitionId: step.transitionId,
           targetColumn: step.targetColumn,
-        });
+          statusRoute: true,
+        };
+        const single = await planTransition(transport, stepArgs);
         if (
           single.operation.targetStatus !== targets[0] ||
           single.operation.transitionName !== step.transitionName ||
@@ -201,18 +206,18 @@ export function operationStore(root) {
       const route = await planTransitionRoute(transport, {
         issueKey: args.issueKey,
         status: args.status,
-        allowOffBoardTrashed: true,
       });
       if (route.state === "Completed") return await publishNoop(id, route);
       if (route.routeResolution !== "direct")
         throw new Error(
-          "No direct transition to target; explicit intermediate statuses are not yet supported"
+          "No direct transition to target; to supply intermediates, use --via with numeric status IDs and a numeric --status"
         );
       const step = route.firstStep;
       const stepArgs = {
         issueKey: args.issueKey,
         transitionId: step.transitionId,
         targetColumn: step.targetColumn,
+        statusRoute: true,
       };
       const single = await planTransition(transport, stepArgs);
       if (
@@ -416,7 +421,11 @@ export function operationStore(root) {
           const live = await getIssueState(tracked, plan.args.issueKey, [
             "status",
           ]);
-          if (String(live.fields.status?.id) !== plan.currentStatus) {
+          const currentStatus = live.fields.status?.id;
+          if (
+            !validStatusId(currentStatus) ||
+            String(currentStatus) !== plan.currentStatus
+          ) {
             return await publishResult(id, {
               op_id: id,
               state: "Stale",
@@ -427,7 +436,12 @@ export function operationStore(root) {
           }
         }
         return await finish(
-          await transitionIssue(tracked, { ...plan.args, confirm: digest }),
+          await transitionIssue(tracked, {
+            ...plan.args,
+            requireUniqueTarget: plan.kind === "target-status",
+            expectedTargetStatus: plan.targetStatus,
+            confirm: digest,
+          }),
           "Transition plan changed; create a new operation."
         );
       } catch (error) {
