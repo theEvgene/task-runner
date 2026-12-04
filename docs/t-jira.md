@@ -1,14 +1,100 @@
 # t-jira
 
-Run `scripts/t-jira.mjs` on Lenovo, where credentials, operation state, input files and result chunks are local. This CLI does not transport commands or files between hosts. Use absolute paths for local file arguments. Discover commands with `--help --json` and each command's help; validate selected fields before reading.
+`scripts/t-jira.mjs` is the Jira CLI. It runs directly on Lenovo (credentials,
+operation state, input files and chunks local) and is the Dell entry to that
+same CLI through the existing signed LAN queue. Dell never receives a Jira
+session: it sends one rendered command and reads the authenticated receipt.
 
-Set `NODE_USE_SYSTEM_CA=1` in the Node environment so the corporate CA resolves from the host system store; TLS verification stays enabled (never disable certificate verification or add TLS bypass shims). See `docs/jira-protocol.md` for cookie/session loading rules.
+Use `--help --json`, per-command help, and `workflows` to discover the current
+surface. To validate selected fields before reading an issue, use `validate`; help, `workflows`, and
+`validate` are offline and never need auth or bridge settings.
 
-Writes first create an operation plan with an `--op-id`; inspect the plan and confirm its digest. After interruption inspect `status` and use `resume` to reconcile uncertain outcomes rather than repeating a write. Large results can be retrieved through `read-chunk` using the returned identifier and offset. Respect completeness indicators.
+## Modes
 
-`transition-to-status` uses live issue transitions. For an ordered route,
-pass comma-separated numeric status IDs to `--via` and a numeric ID to
-`--status`. A missing later transition stops the route after its verified
-steps. Use `transition --target-column` for a board-column transition.
+| Mode | Where | Behavior |
+| --- | --- | --- |
+| `lenovo-local` | Lenovo | Default for a direct `node scripts/t-jira.mjs` call. Runs the CLI on this host. |
+| `bridge` | Dell | Publishes one signed job that runs `resolve.ps1 ... --mode lenovo-local` on Lenovo, then waits for the verified result. |
+| `auto` | either | `lenovo-local` when `JIRA_SESSION_COOKIE`, `JIRA_PROTOCOL_TEST_MODE=1`, or `T_JIRA_LOCAL=1` is present; otherwise `bridge` when the shared settings file exists, else `lenovo-local`. |
 
-Run `scripts/t-jira-eval.mjs` explicitly for offline evaluation; its optional output and baseline paths are local. Calls append metadata to `~/.config/task-runner/logs/t-jira.jsonl` by default; `T_JIRA_LOG_FILE` overrides this path. Operation and chunk locations can be overridden with `T_JIRA_STATE_DIR` and `T_JIRA_CHUNK_DIR`.
+The installed launcher (`skills/t-jira/scripts/resolve.ps1`) is the Dell entry:
+without `--mode`, `JIRA_SESSION_COOKIE`, or `T_JIRA_MODE=lenovo-local` it selects
+`--mode bridge`. Set `T_JIRA_MODE` to override. A Lenovo worker invocation
+always carries `--mode lenovo-local` from the signed request, so Lenovo-direct
+behavior is unchanged.
+
+## Signed bridge settings
+
+Read `%USERPROFILE%\.config\task-runner\lan-bridge.json` (override path with
+`T_JIRA_BRIDGE_CONFIG`; see [shared LAN bridge settings](lan-bridge-config.md)).
+Bridge mode requires, with absolute paths:
+
+- `queue_dir`, `key_file`, `key_format` (`raw` or `base64`) — the existing
+  signed queue. The key is loaded by the transport helper and is never printed.
+- `dell_python` — the absolute Dell interpreter that runs the transport helper.
+- `lenovo_jira_working_dir` — the installed t-jira skill directory on Lenovo.
+- `jira_instance` — bare host, for example `jira3.tcsbank.ru`, used only to
+  build canonical `https://<host>/browse/<KEY>` links.
+
+Optional: `shared_dell_dir` / `shared_lenovo_dir` (file staging and shared
+result chunks), `wait_seconds` (600), `poll_seconds` (30),
+`status_probe_seconds` (15), `job_timeout_seconds` (300, 1..600), and
+`max_output_bytes` (262144). Owner-provided values are never invented: a missing
+field is a `bridge_config_missing` blocker naming it.
+
+Every bridge receipt keeps the Lenovo result contract and adds `mode: "bridge"`,
+`job_id`, the original `op_id`, and `links` (`issue`/`parent` canonical URLs).
+`request_mismatch` refuses an `--op-id` reused with a different request.
+
+## Workflows
+
+1. **Read**: `read-fields --issue LEL-1 --fields summary,status` (also
+   `extract`, `siblings`, `search`). Results that exceed the envelope are stored
+   as chunks; with both shared folders configured, `read-chunk` reads the same
+   chunk on Dell. Without them the receipt reports the chunk handle and the
+   chunk stays Lenovo-local.
+2. **Plan then confirm**: writes plan with `--op-id` and return
+   `AwaitingConfirmation` plus a `confirmation` digest. Inspect the plan, then
+   run `confirm --op-id <id> --digest <digest>` exactly once. The original
+   `--op-id` travels unchanged through Dell, Lenovo, and recovery.
+3. **Unknown or interrupted**: never resubmit. `status --op-id <id>` reads the
+   current state; `resume --op-id <id>` reuses the original signed job when one
+   is still pending, otherwise asks Lenovo to reconcile the original operation.
+   A repeated plan/confirm with the same `--op-id` and identical request replays
+   the cached receipt; only `--job-id <32hex>` re-reads a read-only job directly.
+4. **Planning auth failure**: a 401 during planning is a planning failure, not
+   a write attempt. The receipt keeps `error.phase: "planning"` and
+   `error.mutation: "not_attempted"`, exits `1`, and is cached as `no_mutation`.
+
+## Transport safety
+
+Dell renders the Lenovo argv once for the `powershell` dialect. Values that
+cannot travel inside the double-quoted launcher (double quotes, CR/LF, NUL) are
+carried as base64 env assignments inside the same script; a rendered command
+above the safe size refuses with `bridge_command_too_large`. File inputs
+(`comment --fragments`, `create-subtask --file`) are staged onto the shared LAN
+folder and rewritten to their Lenovo path; without both shared folders the call
+refuses with `input_staging_required` before publishing. Never place a token,
+cookie, or secret in argv, a staged file, a receipt, or the queue.
+
+Exit codes are unchanged: `0` success, `1` operational failure/unknown, `2`
+invalid request or bridge configuration, `6` incomplete result. A bridge wait
+expiry is `state: "Unknown"` with exit `1` and same-id `status`/`resume`
+actions; it is never completion.
+
+Set `NODE_USE_SYSTEM_CA=1` in the Node environment that executes the CLI
+(the launcher does this) so the corporate CA resolves from the host store; TLS verification stays enabled.
+See `docs/jira-protocol.md` for cookie/session loading rules.
+
+## Local evaluation
+
+Run `scripts/t-jira-eval.mjs` explicitly for offline evaluation; its optional
+output and baseline paths are local. Calls append metadata to
+`~/.config/task-runner/logs/t-jira.jsonl` by default (`T_JIRA_LOG_FILE`
+overrides; records include `mode` and `job_id`). Operation and chunk locations
+can be overridden with `T_JIRA_STATE_DIR` and `T_JIRA_CHUNK_DIR`; Dell transport
+recovery state uses `T_JIRA_BRIDGE_STATE_DIR` (default `~/.t-jira/bridge`).
+
+Offline coverage: `node --test tests/t_jira/` and
+`python -m unittest discover -s tests/lan_bridge -p "test_t_jira_bridge_transport.py" -v`.
+No test reaches Jira or a second host.

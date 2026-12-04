@@ -1,6 +1,6 @@
 ﻿---
 name: t-jira
-description: Read and change corporate Jira issues locally on Lenovo through the task-runner Jira CLI, including planning, confirmation and recovery.
+description: Read and change corporate Jira issues locally on Lenovo or from Dell through the signed LAN bridge, including planning, confirmation and recovery.
 ---
 
 # t-jira
@@ -12,4 +12,16 @@ $link = Get-Item (Join-Path $env:USERPROFILE '.agents\skills\t-jira') -Force -Er
 & (Join-Path $link.FullName 'scripts\resolve.ps1') --help --json
 ```
 
-Invoke `resolve.ps1 <command> ...`. Use `--help --json`, command help, and `workflows` to discover current arguments and sequences. Read operations run directly. For writes, create a plan, inspect it, and confirm using the returned plan details. If a write is interrupted or its outcome is unknown, use `status` and `resume` with the original operation rather than submitting a new write.
+Invoke `resolve.ps1 <command> ...`. Use `--help --json`, command help, and `workflows` to discover current arguments and sequences.
+
+## Hosts and modes
+
+- The installed launcher is the Dell entry: without a local Jira session it adds `--mode bridge` and runs the same CLI on Lenovo through `%USERPROFILE%\.config\task-runner\lan-bridge.json`. Set `T_JIRA_MODE` to override.
+- On Lenovo, the worker call carries `--mode lenovo-local`; a local `JIRA_SESSION_COOKIE` selects direct execution too. Direct `node scripts/t-jira.mjs` defaults to `lenovo-local`.
+- Help, `workflows`, and `validate` are offline in every mode. Bridge mode needs owner-provided `lenovo_jira_working_dir` and `jira_instance`; a missing field is a `bridge_config_missing` blocker, never an invented value.
+
+## Working safely
+
+Read operations run directly. For writes, create a plan with `--op-id`, inspect it, and confirm once using the returned digest. Keep the original `--op-id` for every follow-up call; it travels unchanged through Dell, Lenovo, and recovery. If a write is interrupted or its outcome is unknown, use `status --op-id <id>` and `resume --op-id <id>` with the original operation rather than submitting a new write. A bridge wait expiry carries the original `job_id`; `--job-id <32hex>` re-reads that read-only job, and `resume` reuses the original signed job or asks Lenovo to reconcile. A planning 401 reports `phase: planning`, `mutation: not_attempted`, and writes nothing.
+
+Bridge receipts keep the Lenovo result and add `mode`, `job_id`, the original `op_id`, and canonical `links.issue`/`links.parent` URLs. File inputs are staged to the shared LAN folder; if the shared folders are not configured the call refuses with `input_staging_required`. Never put a cookie, token, or secret in arguments, staged files, or logs.
