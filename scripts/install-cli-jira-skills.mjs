@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -89,6 +90,34 @@ for (const name of await readdir(join(runtime, "scripts/jira_protocol"))) {
 }
 if (!sources["scripts/t-jira.mjs"])
   throw new Error("missing scripts/t-jira.mjs");
+
+// The Dell entry runs the signed transport from inside the installed skill:
+// the bridge modules resolve relative to scripts/t-jira.mjs, and
+// bridge_runner.py loads the signed queue from scripts/lan_bridge. Package
+// exactly that closure so an installed launcher works from any cwd. A runtime
+// that carries the signed queue but is missing part of the closure fails
+// closed; a fixture runtime without the queue keeps the non-bridge package.
+const BRIDGE_RUNTIME = [
+  "scripts/t_jira/bridge-argv.mjs",
+  "scripts/t_jira/bridge-client.mjs",
+  "scripts/t_jira/bridge-config.mjs",
+  "scripts/t_jira/bridge-route.mjs",
+  "scripts/t_jira/bridge-state.mjs",
+  "scripts/t_jira/bridge_runner.py",
+  "scripts/lan_bridge/bridge_errors.py",
+  "scripts/lan_bridge/file_queue.py",
+  "scripts/lan_bridge/job_payload.py",
+  "scripts/lan_bridge/lan_bridge.py",
+  "scripts/lan_bridge/syntax.py",
+  "scripts/dell_lan/shell_command.py",
+];
+if (existsSync(join(runtime, "scripts/lan_bridge/lan_bridge.py"))) {
+  for (const relative of BRIDGE_RUNTIME) {
+    if (!existsSync(join(runtime, relative)))
+      throw new Error(`missing ${relative}`);
+    sources[relative] = join(runtime, relative);
+  }
+}
 
 const hash = async (path) =>
   createHash("sha256")

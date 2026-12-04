@@ -1,16 +1,102 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 
 import { BridgeRouteError } from "./bridge-config.mjs";
 
 export const RECORD_SCHEMA = "t-jira-bridge-op/1";
+export const JOB_SCHEMA = "t-jira-bridge-job/1";
+
+const JOB_ID_RE = /^[0-9a-f]{32}$/;
 
 export function bridgeStateDir(env = process.env) {
   return (
     String(env.T_JIRA_BRIDGE_STATE_DIR ?? "").trim() ||
     join(homedir(), ".t-jira", "bridge")
   );
+}
+
+function jobPath(jobId, env) {
+  if (!JOB_ID_RE.test(String(jobId))) {
+    throw new BridgeRouteError(
+      "invalid_job_id",
+      "--job-id must be a 32-hex signed job id"
+    );
+  }
+  return join(bridgeStateDir(env), "jobs", `${jobId}.json`);
+}
+
+function readJson(path, code, hint) {
+  let text;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw new BridgeRouteError(
+      code,
+      `Cannot read bridge state: ${error.message}`,
+      { details: { path } }
+    );
+  }
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new BridgeRouteError(
+      code,
+      `Bridge state is not valid JSON: ${error.message}`,
+      { details: { path }, ...(hint ? { hint } : {}) }
+    );
+  }
+}
+
+function writeJsonAtomic(path, body) {
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(temp, body, "utf8");
+  renameSync(temp, path);
+}
+
+// The binding is the Dell-side identity of one signed job: which command and
+// request digest it was published for, under which route. A later --job-id
+// fetch must match it before the stored receipt is exposed.
+export function readJobBinding(jobId, env = process.env) {
+  const path = jobPath(jobId, env);
+  const record = readJson(
+    path,
+    "bridge_state_unreadable",
+    "The job binding holds the original request identity for recovery"
+  );
+  if (record === null) return null;
+  if (
+    !record ||
+    record.schema !== JOB_SCHEMA ||
+    record.job_id !== jobId ||
+    typeof record.command !== "string" ||
+    typeof record.digest !== "string"
+  ) {
+    throw new BridgeRouteError(
+      "bridge_state_corrupt",
+      `Bridge job binding is not ${JOB_SCHEMA}`,
+      {
+        details: { path },
+        hint: "Inspect the binding before deleting it; it binds a signed result to its request",
+      }
+    );
+  }
+  return record;
+}
+
+export function writeJobBinding(binding, env = process.env) {
+  const path = jobPath(binding.job_id, env);
+  writeJsonAtomic(
+    path,
+    JSON.stringify({
+      ...binding,
+      schema: JOB_SCHEMA,
+      recorded_at: new Date().toISOString(),
+    })
+  );
+  return path;
 }
 
 function recordPath(opId, env) {

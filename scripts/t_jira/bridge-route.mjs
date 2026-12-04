@@ -4,6 +4,9 @@ import {
   BridgeRouteError,
   issueLink,
   loadBridgeConfig,
+  routeConfig,
+  routeIdentity,
+  sameRoute,
 } from "./bridge-config.mjs";
 import {
   buildBridgeRequest,
@@ -16,8 +19,10 @@ import { fetchBridgeJob, runBridgeJob } from "./bridge-client.mjs";
 import {
   commandEntry,
   pendingJobId,
+  readJobBinding,
   readRecord,
   withCommand,
+  writeJobBinding,
   writeRecord,
 } from "./bridge-state.mjs";
 
@@ -221,6 +226,70 @@ function timeoutResult({ opId, jobId, args }) {
   };
 }
 
+function receiptMismatch(message, details, hint) {
+  return new BridgeRouteError("bridge_receipt_mismatch", message, {
+    exitCode: 1,
+    details,
+    hint,
+  });
+}
+
+// A signed result only satisfies the request it was published for. The stored
+// job binding supplies the command and request digest; the receipt itself must
+// also report the same operation, issue and op-id before anything is exposed.
+function assertReceiptBinding({ command, options, opId, binding, receipt }) {
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) return;
+  const jobId = binding?.job_id ?? null;
+  const expectedCommand =
+    command === "status" || command === "resume"
+      ? (binding?.command ?? null)
+      : command;
+
+  if (receipt.op_id !== undefined) {
+    if (!opId || receipt.op_id !== opId)
+      throw new BridgeRouteError(
+        "bridge_op_id_mismatch",
+        "Signed result reports a different operation id than the one requested",
+        {
+          exitCode: 1,
+          details: { requested: opId, observed: receipt.op_id, job_id: jobId },
+          hint: "Do not confirm or resume a foreign operation; start a new --op-id",
+        }
+      );
+  } else if (opId && receipt.state !== undefined && receipt.ok !== false) {
+    throw receiptMismatch(
+      "Signed result carries an operation state without the original op-id",
+      { requested: opId, observed: null, job_id: jobId },
+      "Re-read the original job; do not treat this receipt as the requested operation"
+    );
+  }
+
+  if (
+    expectedCommand &&
+    typeof receipt.operation === "string" &&
+    receipt.operation !== expectedCommand
+  )
+    throw receiptMismatch(
+      "Signed result is for a different Jira command than the one requested",
+      { requested: expectedCommand, observed: receipt.operation, job_id: jobId }
+    );
+
+  if (
+    typeof options?.issue === "string" &&
+    typeof receipt.key === "string" &&
+    receipt.key !== options.issue
+  )
+    throw receiptMismatch(
+      "Signed result is for a different issue than the one requested",
+      {
+        requested: options.issue,
+        observed: receipt.key,
+        job_id: jobId,
+      },
+      "Re-read the original job for this issue; a result for another issue is never reused"
+    );
+}
+
 function shapeResult({
   command,
   options,
@@ -230,18 +299,10 @@ function shapeResult({
   opId,
   cfg,
   recovered,
+  binding = null,
 }) {
+  assertReceiptBinding({ command, options, opId, binding, receipt });
   const outcome = classify(command, receipt, payload);
-  if (opId && receipt.op_id !== undefined && receipt.op_id !== opId)
-    throw new BridgeRouteError(
-      "bridge_op_id_mismatch",
-      "Lenovo receipt reports a different operation id than the one requested",
-      {
-        exitCode: 1,
-        details: { requested: opId, observed: receipt.op_id },
-        hint: "Do not confirm or resume a foreign operation; start a new --op-id",
-      }
-    );
   const links = linksFor(options, receipt, cfg);
   const body = {
     ...receipt,
@@ -260,8 +321,12 @@ function shapeResult({
   };
 }
 
-function markEntry(record, command, entry, env) {
-  return writeRecord(withCommand(record, command, entry), env);
+function markEntry(record, command, entry, env, route) {
+  const base = record ? { ...record, route: record.route ?? route } : null;
+  const next = withCommand(base, command, entry);
+  next.route = next.route ?? route;
+  writeRecord(next, env);
+  return next;
 }
 
 function shouldCache(result) {
@@ -306,46 +371,10 @@ async function execute({
   spawn,
   cfg: providedCfg,
 }) {
-  const cfg = providedCfg ?? loadBridgeConfig({ env });
-  const chunkDir = dellChunkDir(cfg);
-  if (chunkDir && !env.T_JIRA_CHUNK_DIR)
-    process.env.T_JIRA_CHUNK_DIR = chunkDir;
-
-  if (jobId) {
-    const { status, body } = fetchBridgeJob({ cfg, jobId, spawn });
-    if (body?.ok !== true)
-      throw new BridgeRouteError(
-        body?.error?.code === "bridge_wait_timeout"
-          ? "BRIDGE_WAIT_TIMEOUT"
-          : "bridge_fetch_failed",
-        body?.error?.message ?? "Cannot read the original signed job",
-        {
-          exitCode: status === 3 ? 1 : 2,
-          details: { job_id: jobId },
-          nextActions: [
-            {
-              kind: "fetch",
-              job_id: jobId,
-              argv: [...args, "--mode", "bridge", "--job-id", jobId],
-            },
-          ],
-        }
-      );
-    const receipt = receiptFromPayload(body.payload, jobId);
-    return shapeResult({
-      command,
-      options,
-      receipt,
-      payload: body.payload,
-      jobId,
-      opId: options["op-id"] ?? null,
-      cfg,
-      recovered: true,
-    });
-  }
-
+  let cfg = providedCfg ?? loadBridgeConfig({ env });
   const opId = options["op-id"] ?? null;
   const digest = requestDigest(command, options);
+  const route = routeIdentity(cfg);
   let record = opId ? readRecord(opId, env) : null;
   const previous = opId ? commandEntry(record, command) : null;
 
@@ -374,7 +403,173 @@ async function execute({
     };
   }
 
-  if (command === "status" || command === "resume") {
+  // The operation record keeps the route that first carried it. Recovery uses
+  // that authorized route; a new submission under a different route refuses
+  // instead of publishing the same operation to another queue.
+  const recoveryCommand = command === "status" || command === "resume";
+  const legacyJob = record && !record.route
+    ? Object.values(record.commands ?? {}).find((entry) => entry?.job_id)
+    : null;
+  if (legacyJob && !recoveryCommand)
+    throw new BridgeRouteError(
+      "bridge_route_unverified",
+      `--op-id ${opId} was recorded before its bridge route was stored`,
+      {
+        exitCode: 2,
+        hint: "Restore the original bridge settings and use status/resume for this operation, or start a fresh --op-id",
+        details: {
+          op_id: opId,
+          job_id: legacyJob.job_id,
+          recorded_command: legacyJob.command,
+        },
+        nextActions: [
+          { kind: "status", argv: ["status", "--op-id", opId] },
+          { kind: "resume", argv: ["resume", "--op-id", opId] },
+        ],
+      }
+    );
+  if (record?.route && !sameRoute(record.route, route)) {
+    const pending = pendingJobId(record, ["confirm"]);
+    const originalJob = pending?.entry.job_id ?? null;
+    if (!recoveryCommand)
+      throw new BridgeRouteError(
+        "bridge_route_changed",
+        `--op-id ${opId} belongs to a different signed bridge route; refusing a second submission`,
+        {
+          exitCode: 2,
+          hint: "Restore the original bridge settings, or recover the original job id on the queue that already holds it",
+          details: {
+            op_id: opId,
+            job_id: originalJob,
+            original_route: record.route,
+            current_route: route,
+          },
+          nextActions: [
+            { kind: "status", argv: ["status", "--op-id", opId] },
+            { kind: "resume", argv: ["resume", "--op-id", opId] },
+            ...(originalJob
+              ? [
+                  {
+                    kind: "fetch",
+                    job_id: originalJob,
+                    argv: [
+                      "status",
+                      "--op-id",
+                      opId,
+                      "--mode",
+                      "bridge",
+                      "--job-id",
+                      originalJob,
+                    ],
+                  },
+                ]
+              : []),
+          ],
+        }
+      );
+    cfg = routeConfig(cfg, record.route);
+  }
+
+  const effectiveRoute = record?.route ?? routeIdentity(cfg);
+  const chunkDir = dellChunkDir(cfg);
+  if (chunkDir && !env.T_JIRA_CHUNK_DIR)
+    process.env.T_JIRA_CHUNK_DIR = chunkDir;
+
+  if (jobId) {
+    const binding = readJobBinding(jobId, env);
+    if (!binding)
+      throw new BridgeRouteError(
+        "bridge_job_unbound",
+        "This bridge state has no request identity for that signed job id",
+        {
+          exitCode: 2,
+          hint: "Re-run the original command; only a job published from this state may be recovered by id",
+          details: { job_id: jobId, op_id: opId },
+          nextActions: opId
+            ? [
+                { kind: "status", argv: ["status", "--op-id", opId] },
+                { kind: "resume", argv: ["resume", "--op-id", opId] },
+              ]
+            : [],
+        }
+      );
+    const sameOp = (binding.op_id ?? null) === opId;
+    const sameRequest = binding.command === command && binding.digest === digest;
+    const recordedEntry = record?.commands
+      ? Object.values(record.commands).find(
+          (entry) => entry?.job_id === binding.job_id
+        )
+      : null;
+    const allowedRecovery =
+      recoveryCommand && sameOp && (sameRequest || Boolean(recordedEntry));
+    if (!sameOp || (!sameRequest && !allowedRecovery))
+      throw new BridgeRouteError(
+        "bridge_job_mismatch",
+        `Signed job ${jobId} was published for a different ${binding.command} request`,
+        {
+          exitCode: 2,
+          hint: "Recover only the original signed job of this exact request; a stored result for another request is never reused",
+          details: {
+            job_id: jobId,
+            requested_command: command,
+            requested_op_id: opId,
+            bound_command: binding.command,
+            bound_op_id: binding.op_id ?? null,
+            requested_digest: digest,
+            bound_digest: binding.digest,
+          },
+          nextActions: binding.op_id
+            ? [
+                {
+                  kind: "status",
+                  argv: ["status", "--op-id", binding.op_id],
+                },
+                {
+                  kind: "resume",
+                  argv: ["resume", "--op-id", binding.op_id],
+                },
+              ]
+            : [],
+        }
+      );
+    if (binding.route) cfg = routeConfig(cfg, binding.route);
+    const effectiveChunkDir = dellChunkDir(cfg);
+    if (effectiveChunkDir && !env.T_JIRA_CHUNK_DIR)
+      process.env.T_JIRA_CHUNK_DIR = effectiveChunkDir;
+    const { status, body } = fetchBridgeJob({ cfg, jobId, spawn });
+    if (body?.ok !== true)
+      throw new BridgeRouteError(
+        body?.error?.code === "bridge_wait_timeout"
+          ? "BRIDGE_WAIT_TIMEOUT"
+          : "bridge_fetch_failed",
+        body?.error?.message ?? "Cannot read the original signed job",
+        {
+          exitCode: status === 3 ? 1 : 2,
+          details: { job_id: jobId },
+          nextActions: [
+            {
+              kind: "fetch",
+              job_id: jobId,
+              argv: [...args, "--mode", "bridge", "--job-id", jobId],
+            },
+          ],
+        }
+      );
+    const receipt = receiptFromPayload(body.payload, jobId);
+    return shapeResult({
+      command,
+      options,
+      receipt,
+      payload: body.payload,
+      jobId,
+      opId,
+      cfg,
+      recovered: true,
+      binding,
+    });
+  }
+
+  if (recoveryCommand) {
     const pending = pendingJobId(record, ["confirm"]);
     if (pending) {
       const { status, body } = fetchBridgeJob({
@@ -396,13 +591,14 @@ async function execute({
           opId,
           cfg,
           recovered: true,
+          binding: { ...pending.entry, job_id: pending.entry.job_id },
         });
         if (
           command === "status" ||
           ["Completed", "AwaitingConfirmation"].includes(shaped.state)
         ) {
           if (shaped.exitCode === 0) {
-            markEntry(
+            record = markEntry(
               record,
               pending.command,
               {
@@ -410,7 +606,8 @@ async function execute({
                 status: "completed",
                 result: shaped,
               },
-              env
+              env,
+              effectiveRoute
             );
           }
           return shaped;
@@ -440,7 +637,37 @@ async function execute({
     status: "submitting",
     issue_key: firstIssueKey(options, null),
   };
-  if (opId) markEntry(record, command, entry, env);
+  const binding = {
+    job_id: newJobId,
+    op_id: opId,
+    command,
+    digest,
+    issue_key: entry.issue_key,
+    route: effectiveRoute,
+  };
+  const existingBinding = readJobBinding(newJobId, env);
+  if (existingBinding) {
+    if (
+      existingBinding.command !== command ||
+      existingBinding.digest !== digest ||
+      (existingBinding.op_id ?? null) !== opId
+    )
+      throw new BridgeRouteError(
+        "bridge_job_mismatch",
+        `Signed job ${newJobId} is already bound to a different ${existingBinding.command} request`,
+        {
+          exitCode: 2,
+          details: {
+            job_id: newJobId,
+            bound_command: existingBinding.command,
+            bound_op_id: existingBinding.op_id ?? null,
+          },
+        }
+      );
+  } else {
+    writeJobBinding(binding, env);
+  }
+  if (opId) record = markEntry(record, command, entry, env, effectiveRoute);
 
   let response = runBridgeJob({
     cfg,
@@ -455,7 +682,14 @@ async function execute({
   }
 
   if (response.status === 3 || response.body?.outcome === "timeout") {
-    if (opId) markEntry(record, command, { ...entry, status: "unknown" }, env);
+    if (opId)
+      record = markEntry(
+        record,
+        command,
+        { ...entry, status: "unknown" },
+        env,
+        effectiveRoute
+      );
     return timeoutResult({ opId, jobId: newJobId, args });
   }
   if (response.status !== 0 || response.body?.ok !== true)
@@ -473,9 +707,10 @@ async function execute({
     jobId: newJobId,
     opId,
     cfg,
+    binding,
   });
   if (opId && shouldCache(shaped)) {
-    markEntry(
+    record = markEntry(
       record,
       command,
       {
@@ -488,11 +723,18 @@ async function execute({
               : "failed",
         result: shaped,
       },
-      env
+      env,
+      effectiveRoute
     );
     cleanStaged(staged);
   }
   if (opId && shaped.exitCode === 1 && shaped.state === "Unknown")
-    markEntry(record, command, { ...entry, status: "unknown" }, env);
+    markEntry(
+      record,
+      command,
+      { ...entry, status: "unknown" },
+      env,
+      effectiveRoute
+    );
   return shaped;
 }

@@ -4,6 +4,15 @@ import { isAbsolute, join } from "node:path";
 
 export const CONFIG_SCHEMA = "task-runner/lan-bridge-config/1";
 
+// Named Jira instances the Lenovo CLI accepts (`--instance jira3`). The
+// canonical host stays the one operation contract pinned in
+// docs/jira-protocol.md and scripts/jira_protocol/protocol.mjs; a short alias
+// is never turned into a link host on its own.
+export const NAMED_INSTANCES = Object.freeze({
+  jira3: "jira3.tcsbank.ru",
+});
+const LOOPBACK_HOSTS = Object.freeze(["localhost", "127.0.0.1", "::1"]);
+
 export class BridgeRouteError extends Error {
   constructor(
     code,
@@ -79,6 +88,19 @@ function bareInstance(value, env) {
       "jira_instance must be a bare host name, for example jira3.tcsbank.ru",
       { details: { field: "jira_instance" } }
     );
+  }
+  // A single-label value is a named instance, not a host. Only the names the
+  // Lenovo CLI resolves to a canonical origin are accepted.
+  if (!host.includes(".") && !LOOPBACK_HOSTS.includes(host.toLowerCase())) {
+    if (!Object.hasOwn(NAMED_INSTANCES, host.toLowerCase())) {
+      throw new BridgeRouteError(
+        "bridge_config_invalid",
+        `jira_instance ${host} is not a known Jira instance; use ${Object.keys(
+          NAMED_INSTANCES
+        ).join("|")} or a full host name`,
+        { details: { field: "jira_instance" } }
+      );
+    }
   }
   return host;
 }
@@ -206,10 +228,62 @@ export function loadBridgeConfig({ env = process.env } = {}) {
   return cfg;
 }
 
-export function issueLink(instance, key) {
-  if (!instance || !key) return null;
-  const host = String(instance)
+export function canonicalHost(instance) {
+  const host = String(instance ?? "")
+    .trim()
     .replace(/^https?:\/\//i, "")
-    .replace(/\/+$/, "");
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  if (!host) return null;
+  if (Object.hasOwn(NAMED_INSTANCES, host)) return NAMED_INSTANCES[host];
+  if (host.includes(".") || LOOPBACK_HOSTS.includes(host)) return host;
+  return null;
+}
+
+export function issueLink(instance, key) {
+  const host = canonicalHost(instance);
+  if (!host || !key) return null;
   return `https://${host}/browse/${encodeURIComponent(key)}`;
+}
+
+// The transport route that gives a signed job its identity. It is stored with
+// the operating record and the job binding so a later call cannot silently
+// publish the same operation to a different queue.
+export function routeIdentity(cfg) {
+  return {
+    queue_dir: cfg.queue_dir,
+    key_file: cfg.key_file,
+    key_format: cfg.key_format,
+    lenovo_jira_working_dir: cfg.lenovo_jira_working_dir,
+  };
+}
+
+function samePath(a, b) {
+  const fold = (value) => {
+    const text = String(value ?? "").replace(/[\\/]+$/, "");
+    return process.platform === "win32" ? text.toLowerCase() : text;
+  };
+  return fold(a) === fold(b);
+}
+
+export function sameRoute(a, b) {
+  if (!a || !b) return false;
+  return (
+    samePath(a.queue_dir, b.queue_dir) &&
+    samePath(a.key_file, b.key_file) &&
+    String(a.key_format ?? "raw") === String(b.key_format ?? "raw") &&
+    samePath(a.lenovo_jira_working_dir, b.lenovo_jira_working_dir)
+  );
+}
+
+export function routeConfig(cfg, route) {
+  if (!route) return cfg;
+  return {
+    ...cfg,
+    queue_dir: route.queue_dir,
+    key_file: route.key_file,
+    key_format: route.key_format ?? cfg.key_format,
+    lenovo_jira_working_dir:
+      route.lenovo_jira_working_dir ?? cfg.lenovo_jira_working_dir,
+  };
 }

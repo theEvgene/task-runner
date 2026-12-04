@@ -18,6 +18,7 @@ if (process.env.STUB_LOG) {
     JSON.stringify({
       action: request.action,
       job_id: request.job_id ?? null,
+      queue_dir: request.queue_dir ?? null,
       cwd: request.cwd ?? null,
       logical,
       env: request.env ?? {},

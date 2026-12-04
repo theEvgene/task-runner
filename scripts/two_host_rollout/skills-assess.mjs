@@ -85,16 +85,26 @@ export function tJiraPackageBytes(bytes) {
   return Buffer.from(bytes.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
 }
 
+// One predicate for the packaged runtime paths, shared by source collection
+// and installed-manifest validation. The Dell bridge package includes the
+// transport modules and the signed-queue helper its launcher runs from any cwd.
+export function isTJiraRuntimePath(path) {
+  return (
+    /^scripts\/t-jira[^/]*\.mjs$/.test(path) ||
+    /^scripts\/jira_protocol\/[^/]+\.mjs$/.test(path) ||
+    /^scripts\/t_jira\/[^/]+\.(?:mjs|py)$/.test(path) ||
+    /^scripts\/lan_bridge\/[^/]+\.py$/.test(path) ||
+    /^scripts\/dell_lan\/shell_command\.py$/.test(path)
+  );
+}
+
 export function collectTJiraSources(paths, { requireEntry = true } = {}) {
   const sources = {
     "SKILL.md": "skills/t-jira/SKILL.md",
     "scripts/resolve.ps1": "skills/t-jira/scripts/resolve.ps1",
   };
   for (const path of paths ?? []) {
-    if (
-      /^scripts\/t-jira[^/]*\.mjs$/.test(path) ||
-      /^scripts\/jira_protocol\/[^/]+\.mjs$/.test(path)
-    ) {
+    if (isTJiraRuntimePath(path)) {
       sources[path] = path;
     }
   }
@@ -324,8 +334,10 @@ export function assessSkillEntry({ skillsDir, name, checkout, fresh }) {
         !keys.includes("scripts/t-jira.mjs") ||
         keys.some(
           (key) =>
-            !/^(?:SKILL\.md|scripts\/(?:resolve\.ps1|t-jira[^/]*\.mjs|jira_protocol\/[^/]+\.mjs))$/.test(
-              key
+            !(
+              key === "SKILL.md" ||
+              key === "scripts/resolve.ps1" ||
+              isTJiraRuntimePath(key)
             ) || !/^[a-f0-9]{64}$/.test(manifest.files[key])
         ) ||
         JSON.stringify(copyFiles(dir)) !==

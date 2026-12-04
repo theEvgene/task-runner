@@ -83,6 +83,32 @@ test("canonical issue links use the configured bare Jira host", () => {
   assert.equal(issueLink("", "LEL-1"), null);
 });
 
+test("a named Jira instance resolves to its canonical host, never a bare alias", (t) => {
+  assert.equal(
+    issueLink("jira3", "LEL-9"),
+    "https://jira3.tcsbank.ru/browse/LEL-9"
+  );
+  assert.equal(issueLink("jira-unknown", "LEL-9"), null);
+
+  const dir = tempDir(t);
+  const named = writeConfig(dir, { jira_instance: "jira3" });
+  const cfg = loadBridgeConfig({ env: { T_JIRA_BRIDGE_CONFIG: named } });
+  assert.equal(cfg.jira_instance, "jira3");
+  assert.equal(
+    issueLink(cfg.jira_instance, "LEL-9"),
+    "https://jira3.tcsbank.ru/browse/LEL-9"
+  );
+
+  const unknown = writeConfig(dir, { jira_instance: "jira-unknown" });
+  assert.throws(
+    () => loadBridgeConfig({ env: { T_JIRA_BRIDGE_CONFIG: unknown } }),
+    (error) =>
+      error instanceof BridgeRouteError &&
+      error.code === "bridge_config_invalid" &&
+      error.details.field === "jira_instance"
+  );
+});
+
 test("digest and job id are stable for the same original operation", () => {
   const first = requestDigest("confirm", { "op-id": "op1", digest: "d1" });
   const second = requestDigest("confirm", { digest: "d1", "op-id": "op1" });

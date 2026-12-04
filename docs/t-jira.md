@@ -33,8 +33,10 @@ Bridge mode requires, with absolute paths:
   signed queue. The key is loaded by the transport helper and is never printed.
 - `dell_python` — the absolute Dell interpreter that runs the transport helper.
 - `lenovo_jira_working_dir` — the installed t-jira skill directory on Lenovo.
-- `jira_instance` — bare host, for example `jira3.tcsbank.ru`, used only to
-  build canonical `https://<host>/browse/<KEY>` links.
+- `jira_instance` — named instance `jira3` or a full bare host such as
+  `jira3.tcsbank.ru`, used only to build canonical `https://<host>/browse/<KEY>`
+  links. A named instance resolves to its canonical host; an unknown short
+  alias is refused rather than turned into a URL.
 
 Optional: `shared_dell_dir` / `shared_lenovo_dir` (file staging and shared
 result chunks), `wait_seconds` (600), `poll_seconds` (30),
@@ -44,7 +46,18 @@ field is a `bridge_config_missing` blocker naming it.
 
 Every bridge receipt keeps the Lenovo result contract and adds `mode: "bridge"`,
 `job_id`, the original `op_id`, and `links` (`issue`/`parent` canonical URLs).
-`request_mismatch` refuses an `--op-id` reused with a different request.
+`bridge_request_conflict` refuses an `--op-id` reused with a different request.
+
+The Dell state directory (`T_JIRA_BRIDGE_STATE_DIR`) also stores the route that
+first carried each `--op-id` and a per-job binding of command, request digest,
+op-id and route. After a settings change, repeating an unknown write refuses
+with `bridge_route_changed` instead of publishing the same operation to the new
+queue; `status`/`resume` keep recovering the original job on its original
+route. `--job-id <32hex>` accepts only a job this state published for the same
+command, digest and op-id (and the same issue for a read): another job, another
+issue, or a read under `confirm` refuses with `bridge_job_mismatch` /
+`bridge_job_unbound` before any result is exposed and before any new
+submission.
 
 ## Workflows
 
@@ -61,7 +74,8 @@ Every bridge receipt keeps the Lenovo result contract and adds `mode: "bridge"`,
    current state; `resume --op-id <id>` reuses the original signed job when one
    is still pending, otherwise asks Lenovo to reconcile the original operation.
    A repeated plan/confirm with the same `--op-id` and identical request replays
-   the cached receipt; only `--job-id <32hex>` re-reads a read-only job directly.
+   the cached receipt; only `--job-id <32hex>` re-reads a job this Dell state
+   published for that same request.
 4. **Planning auth failure**: a 401 during planning is a planning failure, not
    a write attempt. The receipt keeps `error.phase: "planning"` and
    `error.mutation: "not_attempted"`, exits `1`, and is cached as `no_mutation`.

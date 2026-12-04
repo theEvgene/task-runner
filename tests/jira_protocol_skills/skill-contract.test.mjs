@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import {
   lstat,
@@ -345,4 +346,188 @@ test("installer preserves foreign destinations and tampered installs without sta
   assert.notEqual(refuseBadRuntime.status, 0);
   assert.match(refuseBadRuntime.stderr, /missing scripts\/t-jira\.mjs/);
   await assert.rejects(lstat(join(missingRuntimeTarget, "t-jira")), /ENOENT/);
+});
+
+const PYTHON =
+  process.env.T_JIRA_TEST_PYTHON ??
+  "C:\\Users\\rb199787\\AppData\\Local\\Programs\\Python\\Python313\\python.exe";
+
+const BRIDGE_RUNTIME_FILES = [
+  "scripts/t_jira/bridge-argv.mjs",
+  "scripts/t_jira/bridge-client.mjs",
+  "scripts/t_jira/bridge-config.mjs",
+  "scripts/t_jira/bridge-route.mjs",
+  "scripts/t_jira/bridge-state.mjs",
+  "scripts/t_jira/bridge_runner.py",
+  "scripts/lan_bridge/bridge_errors.py",
+  "scripts/lan_bridge/file_queue.py",
+  "scripts/lan_bridge/job_payload.py",
+  "scripts/lan_bridge/lan_bridge.py",
+  "scripts/lan_bridge/syntax.py",
+  "scripts/dell_lan/shell_command.py",
+];
+
+test("installer packages the Dell bridge runtime the installed launcher runs", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "t-jira-bridge-install-"));
+  const target = join(temporary, "skills");
+  const unrelated = join(temporary, "unrelated-cwd");
+  await mkdir(unrelated, { recursive: true });
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+
+  const install = spawnSync(
+    process.execPath,
+    [installer, "--target-root", target, "--no-retire-legacy"],
+    { cwd: rootPath, encoding: "utf8" }
+  );
+  assert.equal(install.status, 0, install.stderr || install.stdout);
+  const installed = join(target, "t-jira");
+  const manifest = JSON.parse(
+    await readFile(join(installed, "runtime-manifest.json"), "utf8")
+  );
+  for (const relative of BRIDGE_RUNTIME_FILES) {
+    assert.ok(
+      manifest.files[relative],
+      `installed manifest must cover ${relative}`
+    );
+    const actual = createHash("sha256")
+      .update(await readFile(join(installed, relative)))
+      .digest("hex");
+    assert.equal(actual, manifest.files[relative], `t-jira/${relative}`);
+  }
+
+  if (!existsSync(PYTHON)) {
+    t.diagnostic(`python interpreter not found: ${PYTHON}`);
+    return;
+  }
+  assert.equal(process.platform, "win32", "the Dell launcher is PowerShell");
+  const importCheck = spawnSync(
+    PYTHON,
+    [
+      "-B",
+      "-c",
+      "import sys; sys.path.insert(0, sys.argv[1]); import bridge_runner",
+      join(installed, "scripts", "t_jira"),
+    ],
+    { cwd: unrelated, encoding: "utf8" }
+  );
+  assert.equal(
+    importCheck.status,
+    0,
+    `packaged bridge_runner must import its own queue modules: ${importCheck.stderr}`
+  );
+
+  const queue = join(temporary, "queue");
+  const keyFile = join(temporary, "key.bin");
+  await writeFile(keyFile, Buffer.from([...Array(32).keys()]));
+  const config = join(temporary, "lan-bridge.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      schema: "task-runner/lan-bridge-config/1",
+      queue_dir: queue,
+      key_file: keyFile,
+      key_format: "raw",
+      dell_python: PYTHON,
+      lenovo_jira_working_dir: join(temporary, "lenovo-skills", "t-jira"),
+      jira_instance: "jira3",
+      wait_seconds: 0.2,
+      poll_seconds: 0.02,
+    })
+  );
+  const env = {
+    ...process.env,
+    JIRA_SESSION_COOKIE: "",
+    JIRA_PROTOCOL_TEST_MODE: "",
+    T_JIRA_MODE: "bridge",
+    T_JIRA_NODE: process.execPath,
+    T_JIRA_BRIDGE_CONFIG: config,
+    T_JIRA_BRIDGE_STATE_DIR: join(temporary, "bridge-state"),
+    T_JIRA_LOG_FILE: join(temporary, "t-jira.jsonl"),
+  };
+
+  const launched = spawnSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-File",
+      join(installed, "scripts", "resolve.ps1"),
+      "read-fields",
+      "--issue",
+      "LEL-9",
+      "--fields",
+      "summary",
+    ],
+    { cwd: unrelated, encoding: "utf8", env, timeout: 120000 }
+  );
+  assert.equal(
+    launched.status,
+    1,
+    launched.stderr || launched.stdout,
+    "installed launcher publishes one signed job and times out waiting locally"
+  );
+  const pending = JSON.parse(launched.stdout);
+  assert.equal(pending.mode, "bridge");
+  assert.equal(pending.error.code, "BRIDGE_WAIT_TIMEOUT");
+  assert.notEqual(pending.error.code, "bridge_runtime_missing");
+  assert.doesNotMatch(`${launched.stdout}${launched.stderr}`, /ERR_MODULE_NOT_FOUND/);
+  const jobId = pending.job_id;
+  assert.match(jobId, /^[0-9a-f]{32}$/);
+  const jobEnvelope = JSON.parse(
+    await readFile(join(queue, "jobs", `${jobId}.json`), "utf8")
+  );
+  assert.equal(jobEnvelope.kind, "job");
+
+  const receipt = {
+    key: "LEL-9",
+    fields: { summary: { state: "value", value: "fixture" } },
+    completeness: { comprehensive: true, truncated: false },
+  };
+  const publish = spawnSync(
+    PYTHON,
+    [
+      "-B",
+      "-c",
+      [
+        "import sys, json",
+        "sys.path.insert(0, sys.argv[1])",
+        "import lan_bridge as bridge",
+        "from pathlib import Path",
+        "queue, key_file, job, stdout = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5]",
+        "result = bridge.build_result_payload(job, 'completed', exit_code=0, stdout=stdout, stderr='', started_at='t0', finished_at='t1')",
+        "bridge.publish(str(queue / 'results'), job, bridge.seal(result, key_file.read_bytes()))",
+      ].join("\n"),
+      join(installed, "scripts", "lan_bridge"),
+      queue,
+      keyFile,
+      jobId,
+      JSON.stringify(receipt),
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(publish.status, 0, publish.stderr);
+
+  const recovered = spawnSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-File",
+      join(installed, "scripts", "resolve.ps1"),
+      "read-fields",
+      "--issue",
+      "LEL-9",
+      "--fields",
+      "summary",
+      "--job-id",
+      jobId,
+    ],
+    { cwd: unrelated, encoding: "utf8", env, timeout: 120000 }
+  );
+  assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
+  const readback = JSON.parse(recovered.stdout);
+  assert.equal(readback.recovered, true);
+  assert.equal(readback.job_id, jobId);
+  assert.equal(
+    readback.links.issue.url,
+    "https://jira3.tcsbank.ru/browse/LEL-9"
+  );
 });

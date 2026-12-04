@@ -14,6 +14,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { readRecord } from "../../scripts/t_jira/bridge-state.mjs";
+import { requestDigest } from "../../scripts/t_jira/bridge-argv.mjs";
 
 const cli = "scripts/t-jira.mjs";
 const stub = join(
@@ -65,15 +66,15 @@ const TIMEOUT = {
   },
 };
 
-function setup(t, { shared = false } = {}) {
+function setup(t, { shared = false, config = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "t-jira-bridge-route-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sharedDell = join(dir, "shared-dell");
   const sharedLenovo = "\\\\lenovo\\share";
   if (shared) mkdirSync(sharedDell, { recursive: true });
-  const config = join(dir, "lan-bridge.json");
+  const configPath = join(dir, "lan-bridge.json");
   writeFileSync(
-    config,
+    configPath,
     JSON.stringify({
       schema: "task-runner/lan-bridge-config/1",
       queue_dir: join(dir, "queue"),
@@ -87,17 +88,22 @@ function setup(t, { shared = false } = {}) {
       ...(shared
         ? { shared_dell_dir: sharedDell, shared_lenovo_dir: sharedLenovo }
         : {}),
+      ...config,
     })
   );
   return {
     dir,
-    config,
+    config: configPath,
     sharedDell,
+    writeConfig(patch) {
+      const current = JSON.parse(readFileSync(configPath, "utf8"));
+      writeFileSync(configPath, JSON.stringify({ ...current, ...patch }));
+    },
     env(response, extra = {}) {
       return {
         ...process.env,
         JIRA_SESSION_COOKIE: "",
-        T_JIRA_BRIDGE_CONFIG: config,
+        T_JIRA_BRIDGE_CONFIG: configPath,
         T_JIRA_BRIDGE_HELPER: stub,
         T_JIRA_BRIDGE_STATE_DIR: join(dir, "bridge-state"),
         T_JIRA_STATE_DIR: join(dir, "jira-state"),
@@ -399,7 +405,7 @@ test("repeating an unknown confirm after interruption recovers the original job 
   assert.equal(requests[2].job_id, jobId);
 });
 
-test("status without a pending write relays to Lenovo; job-id re-reads the original job", (t) => {
+test("status without a pending write relays to Lenovo; job-id recovery is bound to its request", (t) => {
   const ctx = setup(t);
   const status = run(
     ["--mode", "bridge", "status", "--op-id", "op4"],
@@ -414,7 +420,35 @@ test("status without a pending write relays to Lenovo; job-id re-reads the origi
   assert.equal(status.status, 0, status.stdout);
   assert.equal(ctx.requests()[0].logical[1], "status");
 
-  const jobId = "b".repeat(32);
+  const unbound = run(
+    [
+      "--mode",
+      "bridge",
+      "read-fields",
+      "--issue",
+      "LEL-9",
+      "--fields",
+      "summary",
+      "--job-id",
+      "b".repeat(32),
+    ],
+    ctx.env(found(READ_RECEIPT))
+  );
+  assert.equal(unbound.status, 2, unbound.stdout);
+  assert.equal(unbound.json.error.code, "bridge_job_unbound");
+  assert.equal(
+    ctx.requests().filter((request) => request.action === "fetch").length,
+    0,
+    "an unbound job id is refused before any signed fetch"
+  );
+
+  const read = run(
+    ["--mode", "bridge", "read-fields", "--issue", "LEL-9", "--fields", "summary"],
+    ctx.env(found(READ_RECEIPT))
+  );
+  assert.equal(read.status, 0, read.stdout);
+  const jobId = read.json.job_id;
+
   const fetched = run(
     [
       "--mode",
@@ -434,6 +468,187 @@ test("status without a pending write relays to Lenovo; job-id re-reads the origi
   const last = ctx.requests().at(-1);
   assert.equal(last.action, "fetch");
   assert.equal(last.job_id, jobId);
+  assert.equal(last.queue_dir, join(ctx.dir, "queue"));
+});
+
+test("a stored result is never reused for a different issue, command, or op-id", (t) => {
+  const ctx = setup(t);
+  const read = run(
+    ["--mode", "bridge", "read-fields", "--issue", "LEL-9", "--fields", "summary"],
+    ctx.env(found(READ_RECEIPT))
+  );
+  assert.equal(read.status, 0, read.stdout);
+  const jobId = read.json.job_id;
+  const before = ctx.requests().length;
+
+  const otherIssue = run(
+    [
+      "--mode",
+      "bridge",
+      "read-fields",
+      "--issue",
+      "LEL-22",
+      "--fields",
+      "summary",
+      "--job-id",
+      jobId,
+    ],
+    ctx.env(found(READ_RECEIPT))
+  );
+  assert.equal(otherIssue.status, 2, otherIssue.stdout);
+  assert.equal(otherIssue.json.error.code, "bridge_job_mismatch");
+  assert.equal(otherIssue.json.ok, false);
+  assert.equal(otherIssue.json.fields, undefined, "no receipt fields leak");
+
+  const asConfirm = run(
+    [
+      "--mode",
+      "bridge",
+      "confirm",
+      "--op-id",
+      "never-planned",
+      "--digest",
+      "unrelated",
+      "--job-id",
+      jobId,
+    ],
+    ctx.env(found({ op_id: "never-planned", state: "Completed" }))
+  );
+  assert.equal(asConfirm.status, 2, asConfirm.stdout);
+  assert.equal(asConfirm.json.error.code, "bridge_job_mismatch");
+  assert.equal(asConfirm.json.state, undefined);
+
+  const requests = ctx.requests().slice(before);
+  assert.ok(
+    requests.every((request) => request.action === "fetch"),
+    "a refused recovery performs no new submission"
+  );
+});
+
+test("an unknown confirm is never resubmitted after the route changes", (t) => {
+  const ctx = setup(t);
+  const args = [
+    "--mode",
+    "bridge",
+    "confirm",
+    "--op-id",
+    "route-case",
+    "--digest",
+    "digest-1",
+  ];
+  const first = run(args, ctx.env(TIMEOUT));
+  assert.equal(first.status, 1, first.stdout);
+  assert.equal(first.json.state, "Unknown");
+  const originalJob = first.json.job_id;
+  assert.match(originalJob, /^[0-9a-f]{32}$/);
+
+  ctx.writeConfig({ queue_dir: join(ctx.dir, "queue-b") });
+  const second = run(args, ctx.env(TIMEOUT));
+  assert.equal(second.status, 2, second.stdout);
+  assert.equal(second.json.error.code, "bridge_route_changed");
+  assert.equal(second.json.error.details.job_id, originalJob);
+  const runs = ctx.requests().filter((request) => request.action === "run");
+  assert.equal(runs.length, 1, "no second signed job on the new queue");
+  assert.equal(runs[0].queue_dir, join(ctx.dir, "queue"));
+
+  const resumed = run(
+    ["--mode", "bridge", "resume", "--op-id", "route-case"],
+    ctx.env(found({ op_id: "route-case", state: "Completed", next_actions: [] }))
+  );
+  assert.equal(resumed.status, 0, resumed.stdout);
+  assert.equal(resumed.json.recovered, true);
+  assert.equal(resumed.json.job_id, originalJob);
+  const recovered = ctx.requests().at(-1);
+  assert.equal(recovered.action, "fetch");
+  assert.equal(recovered.queue_dir, join(ctx.dir, "queue"));
+  assert.equal(
+    ctx.requests().filter((request) => request.action === "run").length,
+    1,
+    "recovery reuses the original job instead of publishing"
+  );
+});
+
+test("a named Jira instance yields the canonical host link in a signed readback", (t) => {
+  const ctx = setup(t, { config: { jira_instance: "jira3" } });
+  const res = run(
+    ["--mode", "bridge", "read-fields", "--issue", "LEL-9", "--fields", "summary"],
+    ctx.env(found(READ_RECEIPT))
+  );
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  assert.equal(
+    res.json.links.issue.url,
+    "https://jira3.tcsbank.ru/browse/LEL-9"
+  );
+  assert.equal(
+    ctx.requests()[0].logical[0],
+    "C:\\lenovo\\skills\\t-jira\\scripts\\resolve.ps1"
+  );
+});
+
+test("a record written before route binding replays its receipt but never resubmits", (t) => {
+  const ctx = setup(t);
+  const opsDir = join(ctx.dir, "bridge-state", "ops");
+  mkdirSync(opsDir, { recursive: true });
+  const digest = requestDigest("confirm", {
+    "op-id": "legacy",
+    digest: "d1",
+  });
+  const writeLegacy = (confirm) =>
+    writeFileSync(
+      join(opsDir, "legacy.json"),
+      JSON.stringify({
+        schema: "t-jira-bridge-op/1",
+        op_id: "legacy",
+        commands: { confirm },
+      })
+    );
+
+  writeLegacy({
+    op_id: "legacy",
+    command: "confirm",
+    digest,
+    job_id: "a".repeat(32),
+    status: "unknown",
+    issue_key: null,
+  });
+  const refused = run(
+    ["--mode", "bridge", "confirm", "--op-id", "legacy", "--digest", "d1"],
+    ctx.env(TIMEOUT)
+  );
+  assert.equal(refused.status, 2, refused.stdout);
+  assert.equal(refused.json.error.code, "bridge_route_unverified");
+  assert.equal(ctx.requests().length, 0, "no new submission on an unverified route");
+
+  const status = run(
+    ["--mode", "bridge", "status", "--op-id", "legacy"],
+    ctx.env(found({ op_id: "legacy", state: "Completed", next_actions: [] }))
+  );
+  assert.equal(status.status, 0, status.stdout);
+  assert.equal(ctx.requests().at(-1).action, "fetch");
+  assert.equal(ctx.requests().at(-1).job_id, "a".repeat(32));
+
+  writeLegacy({
+    op_id: "legacy",
+    command: "confirm",
+    digest,
+    job_id: "a".repeat(32),
+    status: "completed",
+    issue_key: null,
+    result: {
+      body: { ok: true, state: "Completed", op_id: "legacy" },
+      exitCode: 0,
+      state: "Completed",
+      errorCode: null,
+      errorReason: null,
+    },
+  });
+  const replayed = run(
+    ["--mode", "bridge", "confirm", "--op-id", "legacy", "--digest", "d1"],
+    ctx.env(TIMEOUT)
+  );
+  assert.equal(replayed.status, 0, replayed.stdout);
+  assert.equal(replayed.json.resumed, true);
+  assert.equal(ctx.requests().length, 1, "a cached receipt replays without a job");
 });
 
 test("unsafe values are carried, file inputs are staged, and staging needs both shared dirs", (t) => {
