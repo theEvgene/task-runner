@@ -69,7 +69,7 @@ Thin pointer for corporate GitLab MR & CI workflows (`scripts/t-gitlab.py`, port
 
 ### LAN operations
 
-Agent-first CLI discovery and workflows live in `skills/t-lan/SKILL.md` and `docs/t-lan.md`.
+Run `scripts/t-lan.py` for generic signed jobs, pipelines, recovery, and queue diagnostics. See `skills/t-lan/SKILL.md` and `docs/t-lan.md`.
 Repository-owned pointers for the canonical Dell development and signed bridge
 flows live in `skills/dell-lan-local-dev/SKILL.md` and
 `skills/lan-task-bridge/SKILL.md`.
