@@ -33,6 +33,22 @@ import { dirname, join, resolve } from "node:path";
 
 export const MANIFEST_SCHEMA = "cli-jira-skill-runtime/1";
 export const T_JIRA_MANIFEST_SCHEMA = "t-jira-install/1";
+export const T_JIRA_BRIDGE_ENTRY = "scripts/lan_bridge/lan_bridge.py";
+
+export const T_JIRA_BRIDGE_RUNTIME = [
+  "scripts/t_jira/bridge-argv.mjs",
+  "scripts/t_jira/bridge-client.mjs",
+  "scripts/t_jira/bridge-config.mjs",
+  "scripts/t_jira/bridge-route.mjs",
+  "scripts/t_jira/bridge-state.mjs",
+  "scripts/t_jira/bridge_runner.py",
+  "scripts/lan_bridge/bridge_errors.py",
+  "scripts/lan_bridge/file_queue.py",
+  "scripts/lan_bridge/job_payload.py",
+  T_JIRA_BRIDGE_ENTRY,
+  "scripts/lan_bridge/syntax.py",
+  "scripts/dell_lan/shell_command.py",
+];
 
 export const LEGACY_RUNTIME_FILES = [
   "scripts/jira-protocol.mjs",
@@ -92,9 +108,7 @@ export function isTJiraRuntimePath(path) {
   return (
     /^scripts\/t-jira[^/]*\.mjs$/.test(path) ||
     /^scripts\/jira_protocol\/[^/]+\.mjs$/.test(path) ||
-    /^scripts\/t_jira\/[^/]+\.(?:mjs|py)$/.test(path) ||
-    /^scripts\/lan_bridge\/[^/]+\.py$/.test(path) ||
-    /^scripts\/dell_lan\/shell_command\.py$/.test(path)
+    T_JIRA_BRIDGE_RUNTIME.includes(path)
   );
 }
 
@@ -103,8 +117,13 @@ export function collectTJiraSources(paths, { requireEntry = true } = {}) {
     "SKILL.md": "skills/t-jira/SKILL.md",
     "scripts/resolve.ps1": "skills/t-jira/scripts/resolve.ps1",
   };
-  for (const path of paths ?? []) {
-    if (isTJiraRuntimePath(path)) {
+  const runtimePaths = paths ?? [];
+  const hasBridge = runtimePaths.includes(T_JIRA_BRIDGE_ENTRY);
+  for (const path of runtimePaths) {
+    if (
+      isTJiraRuntimePath(path) &&
+      (hasBridge || !T_JIRA_BRIDGE_RUNTIME.includes(path))
+    ) {
       sources[path] = path;
     }
   }
