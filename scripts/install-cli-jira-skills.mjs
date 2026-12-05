@@ -12,7 +12,10 @@ import {
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tJiraPackageBytes } from "./two_host_rollout/skills-assess.mjs";
+import {
+  T_JIRA_BRIDGE_RUNTIME,
+  tJiraPackageBytes,
+} from "./two_host_rollout/skills-assess.mjs";
 import {
   assessLegacyProfile,
   formatLegacyPreview,
@@ -97,22 +100,8 @@ if (!sources["scripts/t-jira.mjs"])
 // exactly that closure so an installed launcher works from any cwd. A runtime
 // that carries the signed queue but is missing part of the closure fails
 // closed; a fixture runtime without the queue keeps the non-bridge package.
-const BRIDGE_RUNTIME = [
-  "scripts/t_jira/bridge-argv.mjs",
-  "scripts/t_jira/bridge-client.mjs",
-  "scripts/t_jira/bridge-config.mjs",
-  "scripts/t_jira/bridge-route.mjs",
-  "scripts/t_jira/bridge-state.mjs",
-  "scripts/t_jira/bridge_runner.py",
-  "scripts/lan_bridge/bridge_errors.py",
-  "scripts/lan_bridge/file_queue.py",
-  "scripts/lan_bridge/job_payload.py",
-  "scripts/lan_bridge/lan_bridge.py",
-  "scripts/lan_bridge/syntax.py",
-  "scripts/dell_lan/shell_command.py",
-];
 if (existsSync(join(runtime, "scripts/lan_bridge/lan_bridge.py"))) {
-  for (const relative of BRIDGE_RUNTIME) {
+  for (const relative of T_JIRA_BRIDGE_RUNTIME) {
     if (!existsSync(join(runtime, relative)))
       throw new Error(`missing ${relative}`);
     sources[relative] = join(runtime, relative);
