@@ -6,7 +6,15 @@ Never runs npm install on top of an existing shared junction.
 param(
     [string]$WorktreePath = (Get-Location).Path,
     [string]$CacheRoot = (Join-Path $env:USERPROFILE '.cache\l-loans-ui-deps'),
+    [string]$NpmCacheDir = '',
+    # The npm lockfile this run must prove: the same file npm selects in the
+    # worktree. npm-shrinkwrap.json is supported because npm ci reads it.
+    [ValidateSet('package-lock.json', 'npm-shrinkwrap.json')]
+    [string]$LockfileName = 'package-lock.json',
     [switch]$NoOnlineInstall,
+    [switch]$OfflineOnly,
+    [switch]$VerifyOnly,
+    [string]$Receipt = '',
     [int]$RegistryTimeoutSec = 3
 )
 
@@ -94,24 +102,162 @@ function Write-Utf8NoBom {
     [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
 }
 
+function Write-Receipt {
+    param([Parameter(Mandatory)][hashtable]$Data)
+    if (-not $Receipt) { return }
+    $parent = Split-Path -Parent $Receipt
+    if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    $json = ($Data | ConvertTo-Json -Depth 6 -Compress)
+    Write-Utf8NoBom -Path $Receipt -Content ($json + "`n")
+    Write-Output $json
+}
+
+function Invoke-OfflineNpmCi {
+    param([Parameter(Mandatory)][string]$StageDir)
+    # No .npmrc is copied into the staging directory and the offline command
+    # cannot fetch, so credentials never travel with the restored cache.
+    $npm = Get-Command npm -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    Push-Location $StageDir
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        # --userconfig points at a non-existent staging file so the operator's
+        # own .npmrc (registry auth) is never read for an offline install.
+        # npm writes its diagnostics to stderr; under Stop those lines would
+        # terminate the script before the verdict and receipt are written, so
+        # the failure stays data: LASTEXITCODE decides the verdict.
+        & $npm.Source ci --offline --no-audit --no-fund --ignore-scripts=false `
+            --userconfig (Join-Path $StageDir 'npmrc-disabled') --cache $NpmCacheDir 2>&1 | Out-Null
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+        Pop-Location
+    }
+}
+
+function Copy-LockInputs {
+    param([Parameter(Mandatory)][string]$StageDir)
+    # The selected lock travels under its own name, so npm's lockfile
+    # precedence in the disposable copy selects exactly the content whose
+    # hash this run proves.
+    Copy-Item -LiteralPath (Join-Path $resolvedWorktree 'package.json') -Destination (Join-Path $StageDir 'package.json') -Force
+    Copy-Item -LiteralPath $lockfilePath -Destination (Join-Path $StageDir $LockfileName) -Force
+}
+
 $resolvedWorktree = [System.IO.Path]::GetFullPath($WorktreePath).TrimEnd('\', '/')
 if (-not (Test-Path -LiteralPath $resolvedWorktree -PathType Container)) {
     Write-Error "Worktree directory not found: $resolvedWorktree"
     exit 1
 }
 
-$lockfilePath = Join-Path $resolvedWorktree 'package-lock.json'
+$lockfilePath = Join-Path $resolvedWorktree $LockfileName
 if (-not (Test-Path -LiteralPath $lockfilePath -PathType Leaf)) {
-    Write-Error "package-lock.json not found in worktree: $resolvedWorktree"
+    Write-Error "$LockfileName not found in worktree: $resolvedWorktree"
+    exit 1
+}
+
+# npm lockfile precedence: when both files exist, npm ci selects
+# npm-shrinkwrap.json. A package-lock.json hash would then not be the lock
+# npm actually applies, so this run refuses before reporting any success.
+$shrinkwrapPath = Join-Path $resolvedWorktree 'npm-shrinkwrap.json'
+if ($LockfileName -eq 'package-lock.json' -and (Test-Path -LiteralPath $shrinkwrapPath -PathType Leaf)) {
+    $refusal = @{
+        selectedLockfile = 'npm-shrinkwrap.json'
+        reason = 'npm-selects-shrinkwrap'
+        offline = $true
+        worktreeTouched = $false
+    }
+    if ($VerifyOnly) {
+        $refusal += @{ schema = 'worktree-deps-verify/1'; verdict = 'refused' }
+    } elseif ($OfflineOnly) {
+        $refusal += @{ schema = 'worktree-deps-attach/1'; verdict = 'refused'; source = 'worktree' }
+    } else {
+        $refusal += @{ schema = 'worktree-deps-refusal/1'; verdict = 'refused' }
+    }
+    Write-Receipt -Data $refusal
+    Write-Error "Refusing to prove package-lock.json in '$resolvedWorktree': npm-shrinkwrap.json also exists and npm ci would select it. Set -LockfileName npm-shrinkwrap.json to prove the lock npm actually applies, or remove the shrinkwrap."
     exit 1
 }
 
 $sha256 = Get-LockfileSha256 -Path $lockfilePath
 $nmPath = Join-Path $resolvedWorktree 'node_modules'
+$resolvedCacheRoot = [System.IO.Path]::GetFullPath($CacheRoot).TrimEnd('\', '/')
+$byLockDir = Join-Path $resolvedCacheRoot "by-lock\$sha256"
+$byLockNm = Join-Path $byLockDir 'node_modules'
+
+if ($VerifyOnly) {
+    if (-not $NpmCacheDir -or -not [System.IO.Path]::IsPathRooted($NpmCacheDir)) {
+        Write-Error '-VerifyOnly requires an absolute -NpmCacheDir'
+        exit 1
+    }
+    if (-not (Test-Path -LiteralPath $NpmCacheDir -PathType Container)) {
+        Write-Error "Offline npm cache not found: $NpmCacheDir"
+        exit 1
+    }
+    $verifyDir = Join-Path ([System.IO.Path]::GetTempPath()) ("t-git-deps-verify-{0}-{1}" -f $PID, [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $verifyDir -Force | Out-Null
+    try {
+        Copy-LockInputs -StageDir $verifyDir
+        $verifyCode = Invoke-OfflineNpmCi -StageDir $verifyDir
+        if ($null -eq $verifyCode) { $verifyCode = 1 }
+        $verifyVerdict = if ($verifyCode -eq 0) { 'verified' } else { 'failed' }
+        Write-Receipt @{
+            schema = 'worktree-deps-verify/1'
+            verdict = $verifyVerdict
+            offline = $true
+            lockfileSha256 = $sha256
+            exitCode = $verifyCode
+            worktreeTouched = $false
+        }
+        if ($verifyCode -eq 0) { exit 0 } else { exit 1 }
+    } finally {
+        Remove-Item -LiteralPath $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
 $existingNm = Get-Item -LiteralPath $nmPath -Force -ErrorAction SilentlyContinue
 if ($null -ne $existingNm) {
     $isReparse = [bool]($existingNm.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+    $provenExisting = $false
+    $proofKind = $null
+    if ($isReparse) {
+        $targetText = ($existingNm.Target -join ', ')
+        if ($targetText) {
+            $targetFull = [System.IO.Path]::GetFullPath($targetText).TrimEnd('\', '/')
+            $byLockFull = [System.IO.Path]::GetFullPath($byLockNm).TrimEnd('\', '/')
+            if ($targetFull -ieq $byLockFull) {
+                $provenExisting = $true
+                $proofKind = 'junction->by-lock'
+            } else {
+                $targetManifest = Join-Path (Split-Path -Parent $targetFull) 'manifest.json'
+                if (Test-Path -LiteralPath $targetManifest -PathType Leaf) {
+                    try {
+                        $m = Get-Content -LiteralPath $targetManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+                        if (([string]$m.lockfileSha256).ToUpperInvariant() -eq $sha256) {
+                            $provenExisting = $true
+                            $proofKind = 'target-manifest-lock-match'
+                        }
+                    } catch { }
+                }
+            }
+        }
+    }
+    if ($OfflineOnly) {
+        if (-not $provenExisting) {
+            Write-Receipt @{ schema = 'worktree-deps-attach/1'; verdict = 'mismatch'
+                source = 'existing'; lockfileSha256 = $sha256; offline = $true
+                reason = 'existing node_modules does not prove the exact lock'
+                preserved = $true }
+            Write-Error "Refusing to certify existing node_modules at '$nmPath': it does not prove lock SHA256 $sha256. Existing contents were left intact."
+            exit 1
+        }
+        Write-Receipt @{ schema = 'worktree-deps-attach/1'; verdict = 'attached'
+            source = 'existing'; proof = $proofKind; lockfileSha256 = $sha256; offline = $true }
+        Write-Output "OK: node_modules already proves the exact lock at '$nmPath' ($proofKind)"
+        exit 0
+    }
     if ($isReparse) {
         $target = ($existingNm.Target -join ', ')
         Write-Output "OK: node_modules already exists at '$nmPath' as junction -> $target"
@@ -121,13 +267,60 @@ if ($null -ne $existingNm) {
     exit 0
 }
 
-$resolvedCacheRoot = [System.IO.Path]::GetFullPath($CacheRoot).TrimEnd('\', '/')
-$byLockDir = Join-Path $resolvedCacheRoot "by-lock\$sha256"
-$byLockNm = Join-Path $byLockDir 'node_modules'
-
 if (Test-Path -LiteralPath $byLockNm -PathType Container) {
     New-DirectoryJunction -LinkPath $nmPath -TargetPath $byLockNm
     Write-Output "OK: attached node_modules junction -> $byLockNm (exact by-lock SHA256 $sha256)"
+    if ($OfflineOnly) {
+        Write-Receipt @{ schema = 'worktree-deps-attach/1'; verdict = 'attached'
+            source = 'by-lock'; lockfileSha256 = $sha256; offline = $true }
+    }
+    exit 0
+}
+
+if ($OfflineOnly) {
+    # Exact-lock offline attach from an owned npm cache. No fallback profile
+    # and no online install: a weaker verification is never accepted here.
+    if (-not $NpmCacheDir -or -not [System.IO.Path]::IsPathRooted($NpmCacheDir)) {
+        Write-Error '-OfflineOnly requires an absolute -NpmCacheDir'
+        exit 1
+    }
+    if (-not (Test-Path -LiteralPath $NpmCacheDir -PathType Container)) {
+        Write-Error "Offline npm cache not found: $NpmCacheDir"
+        exit 1
+    }
+    $byLockParent = Join-Path $resolvedCacheRoot 'by-lock'
+    New-Item -ItemType Directory -Path $byLockParent -Force | Out-Null
+    $stageDir = Join-Path $byLockParent ".staging-$sha256-$PID"
+    if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
+    New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+    try {
+        Copy-LockInputs -StageDir $stageDir
+        $offlineCode = Invoke-OfflineNpmCi -StageDir $stageDir
+        if ($null -eq $offlineCode -or $offlineCode -ne 0) {
+            throw "offline npm ci failed with exit code $offlineCode"
+        }
+        $manifest = [ordered]@{
+            schemaVersion = 1
+            createdAt = (Get-Date).ToUniversalTime().ToString('o')
+            lockfileSha256 = $sha256
+            snapshotKind = 'offline-owned-cache'
+            offline = $true
+        } | ConvertTo-Json -Depth 4
+        Write-Utf8NoBom -Path (Join-Path $stageDir 'manifest.json') -Content ($manifest + "`n")
+        if (-not (Test-Path -LiteralPath $byLockDir)) {
+            Move-Item -LiteralPath $stageDir -Destination $byLockDir -Force
+        } else {
+            Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Error $_.Exception.Message
+        exit 1
+    }
+    New-DirectoryJunction -LinkPath $nmPath -TargetPath $byLockNm
+    Write-Output "OK: installed exact offline cache and attached junction -> $byLockNm (SHA256 $sha256)"
+    Write-Receipt @{ schema = 'worktree-deps-attach/1'; verdict = 'attached'
+        source = 'offline-owned-cache'; lockfileSha256 = $sha256; offline = $true }
     exit 0
 }
 
@@ -150,7 +343,7 @@ if (-not $NoOnlineInstall) {
                     throw "package.json is required for online npm ci in $resolvedWorktree"
                 }
                 Copy-Item -LiteralPath $pkgJsonPath -Destination (Join-Path $stagingDir 'package.json') -Force
-                Copy-Item -LiteralPath $lockfilePath -Destination (Join-Path $stagingDir 'package-lock.json') -Force
+                Copy-Item -LiteralPath $lockfilePath -Destination (Join-Path $stagingDir $LockfileName) -Force
                 if (Test-Path -LiteralPath $npmrcPath -PathType Leaf) {
                     Copy-Item -LiteralPath $npmrcPath -Destination (Join-Path $stagingDir '.npmrc') -Force
                 }

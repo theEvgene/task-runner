@@ -7,7 +7,7 @@ from typing import Any
 from . import SCHEMA_VERSION
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 23
+MAX_COMMANDS_THRESHOLD = 26
 
 COMMON_OPTIONS: list[dict[str, Any]] = [
     {"name": "--mode", "type": "string", "choices": ["auto", "bridge", "lenovo-local"], "default": "auto", "help": "Host mode"},
@@ -245,6 +245,56 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         ],
     },
     {
+        "name": "mr-summary",
+        "kind": "read",
+        "supports_plan": True,
+        "summary": "Summarize a caller-supplied MR list with independent per-MR outcomes and optional strict profile gate",
+        "constraints": [
+            "repeat --url once per MR (1..50); an unavailable MR never erases the other results",
+            "--profile-file applies the pipeline-observer-checks/1 gate at each MR's observed head",
+        ],
+        "options": [
+            {"name": "--url", "type": "string", "required": True, "repeatable": True, "help": "Full GitLab MR URL (repeat for each MR)"},
+            {"name": "--max-mrs", "type": "integer", "help": "Maximum selectors to summarize (1-50; default 20)"},
+            {"name": "--profile-file", "type": "string", "help": "Optional required-check profile JSON (pipeline-observer-checks/1)"},
+            {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
+        ],
+    },
+    {
+        "name": "ci-wait",
+        "kind": "read",
+        "supports_plan": True,
+        "summary": "Bounded wait for the pipeline of one exact supplied head SHA (absence, pending, failed, unknown, drift)",
+        "constraints": ["max-polls is 1-60 and interval-seconds is 0-60; terminal verdict or head drift stops polling"],
+        "options": [
+            {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+            {"name": "--expected-sha", "type": "string", "required": True, "help": "Exact pushed 40-hex head SHA"},
+            {"name": "--max-polls", "type": "integer", "help": "Maximum observations (1-60; default 1)"},
+            {"name": "--interval-seconds", "type": "integer", "help": "Seconds between observations (0-60; default 10)"},
+        ],
+    },
+    {
+        "name": "merge-mr",
+        "kind": "write",
+        "supports_plan": True,
+        "summary": "Guarded merge pinned to the reviewed head SHA with approvals, required CI, discussions, and native mergeability",
+        "constraints": [
+            "mutually_exclusive: --squash | --no-squash (default: --squash)",
+            "mutually_exclusive: --remove-source-branch | --keep-source-branch (default: keep)",
+            "never approves, resolves, retries, or bypasses a failing gate",
+        ],
+        "options": [
+            {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+            {"name": "--expected-sha", "type": "string", "required": True, "help": "Reviewed 40-hex MR head SHA"},
+            {"name": "--squash", "type": "boolean", "help": "Squash commits on merge (default)"},
+            {"name": "--no-squash", "type": "boolean", "help": "Preserve commits on merge"},
+            {"name": "--remove-source-branch", "type": "boolean", "help": "Delete the source branch after merge"},
+            {"name": "--keep-source-branch", "type": "boolean", "help": "Keep the source branch (default)"},
+            {"name": "--profile-file", "type": "string", "help": "Optional required-check profile JSON (pipeline-observer-checks/1)"},
+            {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
+        ],
+    },
+    {
         "name": "read-chunk",
         "kind": "local",
         "supports_plan": False,
@@ -312,90 +362,4 @@ def get_command_spec(name: str) -> dict[str, Any] | None:
             return item
     return None
 
-
-def _common_for_command(spec: dict[str, Any]) -> list[dict[str, Any]]:
-    if spec.get("supports_plan"):
-        return list(COMMON_OPTIONS)
-    return [o for o in COMMON_OPTIONS if o["name"] not in ("--plan", "--dry-run")]
-
-
-def render_json_help(command: str | None = None) -> dict[str, Any]:
-    if command:
-        spec = get_command_spec(command)
-        if spec is None:
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": False,
-                "error": {"code": "unknown_command", "message": f"Unknown command: {command}"},
-            }
-        return {
-            "schema": SCHEMA_VERSION,
-            "ok": True,
-            "program": "t-gitlab",
-            "invocation": INVOCATION_SPEC,
-            "command": spec,
-            "common_options": _common_for_command(spec),
-            "exit_codes": _exit_code_table(),
-        }
-    return {
-        "schema": SCHEMA_VERSION, "ok": True, "program": "t-gitlab", "invocation": INVOCATION_SPEC,
-        "description": "Agent-first GitLab MR & CI CLI executing GitLab calls on Lenovo via dp glab over the signed LAN bridge.",
-        "push_branch_without_mr": {"command": BRANCH_PUSH_COMMAND, "guide": "docs/dell-lan-branch.md"},
-        "command_count": len(COMMAND_SPECS), "commands": COMMAND_SPECS, "common_options": COMMON_OPTIONS, "exit_codes": _exit_code_table(),
-    }
-
-
-def _exit_code_table() -> dict[str, str]:
-    return {
-        "0": "Success (read complete or mutation verified via readback)",
-        "1": "Blocked / verification mismatch (SHA drift, invalid line, auth 401/403)",
-        "2": "Invalid CLI input, URL, or offline configuration refusal",
-        "3": "Bridge wait timeout or unknown worker outcome (resume --op-id; never resubmit)",
-        "4": "GitLab state conflict (409/422)",
-        "5": "Mutation outcome uncertain after write attempt (reconcile via readback)",
-        "6": "Incomplete pagination or GitLab diff/server truncation",
-    }
-
-
-def render_human_help(command: str | None = None) -> str:
-    if command:
-        spec = get_command_spec(command)
-        if spec is None:
-            return f"Unknown command: {command}\nRun `{INVOCATION_SPEC['powershell_prefix']} --help` to see all commands."
-        lines = [
-            f"t-gitlab {spec['name']} - {spec['summary']}", "",
-            f"Kind: {spec['kind']} | Supports --plan/--dry-run: {bool(spec.get('supports_plan'))}",
-            f"Invoke: {INVOCATION_SPEC['powershell_prefix']} {spec['name']} ...",
-            f"Windows cmd: {INVOCATION_SPEC['windows_cmd_prefix']} {spec['name']} ...",
-        ]
-        if spec.get("constraints"):
-            lines.extend(["", "Constraints:", *[f"  - {c}" for c in spec["constraints"]]])
-        lines.extend(["", "Options:", *[f"  {o['name']:<20} {o['type']}{' (required)' if o.get('required') else ''} - {o['help']}" for o in spec["options"]]])
-        lines.extend(["", "Common options:", *[f"  {o['name']:<20} {o['type']} - {o['help']}" for o in _common_for_command(spec)]])
-        lines.extend(["", f"Run `{INVOCATION_SPEC['powershell_prefix']} {spec['name']} --help --json` for machine schema."])
-        return "\n".join(lines)
-
-    lines = [
-        "t-gitlab - Agent-First GitLab CLI (Dell <-> Signed LAN Bridge <-> Lenovo dp glab)",
-        f"Invoke from any cwd via `skills/t-gitlab/scripts/resolve.ps1` (`{INVOCATION_SPEC['powershell_prefix']} <command> ...`).",
-        "",
-        f"Windows cmd: {INVOCATION_SPEC['windows_cmd_prefix']} <command> ...",
-        "AGENT WORKFLOW GUIDE:",
-        "  1. Auth runs ONLY on Lenovo (`dp glab api`); never pass tokens on Dell.",
-        "  2. Validate offline (`validate --target-command <cmd> ...`) or preview (`--plan`/`--dry-run` on reads/writes).",
-        "  3. Commands and `workflows` emit compact JSON (help emits text unless `--help --json`); next_actions <= 1 per kind.",
-        "  4. Writes verify actual GitLab state via readback before returning ok=true.",
-        "  5. On exit 3 or 5 (timeout/unknown), NEVER resubmit; inspect `status --op-id <id>` and run `resume --op-id <id>`.",
-        "  6. Inline comments reuse `inline_positions` (--position/--position-file UTF-8) or added/context path/line.",
-        "  7. Large outputs (`diff`, `discussions`, `job-log`, `overview` failed-job overflow) return chunk handles (`read-chunk`).",
-        f"  Push a branch without an MR: {BRANCH_PUSH_COMMAND} (docs/dell-lan-branch.md).",
-        "",
-        "COMMANDS:",
-        *[f"  {s['name']:<16} [{s['kind']:<9}] {s['summary']}" for s in COMMAND_SPECS],
-        "",
-        "EXIT CODES:",
-        *[f"  {k}  {v}" for k, v in _exit_code_table().items()],
-        "",
-        "Use `<command> --help` or `--help --json` for exact options and constraints.",
-    ]
-    return "\n".join(lines)
+from .render_help import render_human_help, render_json_help  # noqa: E402,F401

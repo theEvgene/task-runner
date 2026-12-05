@@ -10,71 +10,18 @@ import { searchIssues } from "./jira_protocol/search.mjs";
 import { findSiblingIssues } from "./jira_protocol/siblings.mjs";
 import { readChunk, saveLargeResult } from "./t-jira-chunks.mjs";
 import {
-  EXIT_CODES,
   REGISTRY,
   WORKFLOWS,
   validateCommandRequest,
 } from "./t-jira-registry.mjs";
 import { operationStore, validateOpId } from "./t-jira-store.mjs";
-
-function buildHelp(command) {
-  if (command) {
-    const spec = REGISTRY[command];
-    const args = Object.entries(spec.options)
-      .map(([k, s]) => (s.required ? `--${k} <value>` : `[--${k} <value>]`))
-      .join(" ");
-    return {
-      usage: `t-jira ${command}${args ? ` ${args}` : ""} [--json]`,
-      instructions:
-        "Validate offline via `validate --target-command <cmd> ...`. Plan writes with --op-id, then confirm once via `confirm`. On Unknown/Stale, run `status` then `resume`.",
-      exit_codes: EXIT_CODES,
-      commands: { [command]: spec },
-      workflows: WORKFLOWS.filter((w) => spec.workflows.includes(w.name)),
-    };
-  }
-  return {
-    usage: "t-jira <command> [options] [--json]",
-    instructions: [
-      "Lenovo-local Jira CLI. Credentials stay local; help, workflows, and validate run offline without auth.",
-      "1. Discover: `--help --json`, `<command> --help --json`, and `workflows`.",
-      "2. Validate offline: `validate --target-command <cmd> ...` (or `validate --issue LEL-1 --fields summary`).",
-      "3. Two-phase writes: plan with `--op-id`, inspect `AwaitingConfirmation`, confirm once via `confirm`.",
-      "4. Recovery: never replay blindly; on interruption/Unknown/Stale run `status --op-id <id>` then `resume`.",
-    ].join("\n"),
-    exit_codes: EXIT_CODES,
-    workflows: WORKFLOWS,
-    commands: REGISTRY,
-  };
-}
-
-function formatHumanHelp(h) {
-  const lines = [h.usage, "", h.instructions, "", "Commands:"];
-  for (const [name, spec] of Object.entries(h.commands)) {
-    lines.push(`  ${name} [${spec.kind}]: ${spec.description}`);
-    if (spec.constraints.length)
-      lines.push(`    Constraints: ${spec.constraints.join("; ")}`);
-    for (const [key, optSpec] of Object.entries(spec.options)) {
-      const tags = [optSpec.type];
-      if (optSpec.required) tags.push("required");
-      if (optSpec.repeatable) tags.push("repeatable");
-      if (optSpec.enum) tags.push(`enum:${optSpec.enum.join("|")}`);
-      if (optSpec.default !== undefined)
-        tags.push(`default:${JSON.stringify(optSpec.default)}`);
-      lines.push(`    --${key} (${tags.join(", ")})  ${optSpec.description}`);
-    }
-  }
-  if (h.workflows?.length) {
-    lines.push("", "Workflows (run `t-jira workflows` for structured JSON):");
-    for (const wf of h.workflows) {
-      lines.push(`  ${wf.name}: ${wf.summary}`);
-      for (const step of wf.steps) lines.push(`    - ${step}`);
-    }
-  }
-  lines.push("", "Exit codes:");
-  for (const [code, desc] of Object.entries(h.exit_codes))
-    lines.push(`  ${code}  ${desc}`);
-  return lines.join("\n");
-}
+import {
+  effectiveMode,
+  loadBridgeRuntime,
+  parseTransportFlags,
+  transportError,
+} from "./t-jira-bridge.mjs";
+import { buildHelp, formatHumanHelp } from "./t-jira-help.mjs";
 
 function sanitizeLogReason(value) {
   let text = String(redactSecrets(String(value ?? "")))
@@ -305,12 +252,23 @@ let requestValidated = false;
 const parseState = { command: undefined, helpCommand: undefined };
 const started = Date.now();
 const rawArgs = process.argv.slice(2);
+let activeMode = "lenovo-local";
+let loggedCommand = null;
+let loggedJobId = null;
 let errorCode = null;
 let errorReason = null;
 let loggedState = null;
 
 try {
-  const { command, options } = parse([...rawArgs], parseState);
+  const transport = parseTransportFlags(rawArgs);
+  activeMode = effectiveMode(transport.mode);
+  if (transport.jobId && activeMode !== "bridge")
+    throw transportError(
+      "invalid_transport_flag",
+      "--job-id requires --mode bridge"
+    );
+  const { command, options } = parse([...transport.args], parseState);
+  loggedCommand = command ?? null;
   if (options.help || !command) {
     if (!command && !options.help) throw new Error("Command required");
     const h = buildHelp(command);
@@ -318,7 +276,35 @@ try {
     else console.log(formatHumanHelp(h));
   } else {
     const validated = await validateCommandRequest(command, options);
-    if (command === "read-chunk") {
+    const relay =
+      activeMode === "bridge" && !["workflows", "validate"].includes(command);
+    let bridgeCfg = null;
+    let bridge = null;
+    if (relay) {
+      bridge = await loadBridgeRuntime();
+      bridgeCfg = bridge.loadBridgeConfig();
+      const chunkDir = bridge.dellChunkDir(bridgeCfg);
+      if (chunkDir && !process.env.T_JIRA_CHUNK_DIR)
+        process.env.T_JIRA_CHUNK_DIR = chunkDir;
+    }
+    if (relay && bridgeCfg && command !== "read-chunk") {
+      requestValidated = true;
+      const routed = await bridge.routeBridgeCommand({
+        command,
+        options,
+        args: transport.args,
+        jobId: transport.jobId,
+        cfg: bridgeCfg,
+      });
+      emit(routed.body);
+      loggedState = routed.state;
+      loggedJobId = routed.body?.job_id ?? null;
+      if (routed.exitCode) {
+        process.exitCode = routed.exitCode;
+        errorCode = routed.errorCode;
+        errorReason = routed.errorReason;
+      }
+    } else if (command === "read-chunk") {
       requestValidated = true;
       const chunkDir =
         process.env.T_JIRA_CHUNK_DIR ?? join(homedir(), ".t-jira", "chunks");
@@ -512,8 +498,17 @@ try {
   let exitCode;
   let next_actions = [];
   let message = redactSecrets(error.message ?? "Unexpected error");
+  let bridgeDetails = null;
+  let bridgeHint = null;
 
-  if (missingOperation) {
+  if (error?.bridge === true) {
+    code = error.code;
+    exitCode = error.exitCode;
+    message = redactSecrets(error.message);
+    next_actions = error.nextActions ?? [];
+    bridgeDetails = error.details ?? null;
+    bridgeHint = error.hint ?? null;
+  } else if (missingOperation) {
     code = "OPERATION_NOT_FOUND";
     exitCode = 1;
     message = "Operation plan was not found";
@@ -540,14 +535,18 @@ try {
   errorReason = sanitizeLogReason(message) ?? code;
   emit({
     ok: false,
+    ...(error?.bridge === true ? { mode: "bridge" } : {}),
     error: {
       code,
       message,
       ...(Number.isInteger(error.status) ? { httpStatus: error.status } : {}),
-      ...(["transition", "transition-to-status"].includes(cmd) && requestValidated
+      ...(bridgeDetails ? { details: bridgeDetails } : {}),
+      ...(["transition", "transition-to-status"].includes(cmd) &&
+      requestValidated
         ? { phase: "planning", mutation: "not_attempted" }
         : {}),
     },
+    ...(bridgeHint ? { hint: bridgeHint } : {}),
     next_actions,
   });
   process.exitCode = exitCode;
@@ -582,9 +581,11 @@ try {
       JSON.stringify({
         schema: "t-jira-log/1",
         ts: new Date().toISOString(),
-        command: Object.hasOwn(REGISTRY, rawArgs[0]) ? rawArgs[0] : null,
+        command: loggedCommand,
+        mode: activeMode,
         args: names,
         op_id: opId,
+        job_id: loggedJobId,
         status: exitCode ? "error" : "success",
         exit_code: exitCode,
         state: loggedState,

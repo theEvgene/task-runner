@@ -1,0 +1,224 @@
+"""Single source of truth for t-git commands, help, and workflows."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from . import SCHEMA_VERSION
+
+INVOCATION_SPEC: dict[str, Any] = {
+    "logical_command": "t-git",
+    "powershell_resolver": "skills/t-git/scripts/resolve.ps1",
+    "powershell_prefix": "& $py -X utf8 $cli",
+    "mapping_rule": ("Replace leading `t-git` in command/workflow/next_actions strings "
+                     "with `& $py -X utf8 $cli` (or call resolve.ps1 <args>) from any cwd."),
+}
+
+COMMON_OPTIONS: list[dict[str, Any]] = [
+    {"name": "--log-file", "type": "string", "help": "JSONL call log path override"},
+]
+
+PASSTHROUGH_OPTIONS: list[dict[str, Any]] = [
+    {"name": "--queue", "type": "string", "help": "Signed LAN bridge queue dir (GitLab reads)"},
+    {"name": "--key-file", "type": "string", "help": "32-byte HMAC key path (GitLab reads)"},
+    {"name": "--key-format", "type": "string", "choices": ["raw", "base64"]},
+    {"name": "--mode", "type": "string", "choices": ["auto", "bridge", "lenovo-local"]},
+    {"name": "--lenovo-python", "type": "string", "help": "Lenovo Python path"},
+    {"name": "--lenovo-checkout", "type": "string", "help": "Lenovo checkout path"},
+    {"name": "--config", "type": "string", "help": "lan-bridge.json path"},
+    {"name": "--chunk-dir", "type": "string", "help": "Chunk dir override"},
+]
+
+COMMAND_SPECS: list[dict[str, Any]] = [
+    {
+        "name": "compare",
+        "kind": "read",
+        "supports_plan": False,
+        "summary": "Reconcile one linked private GitHub PR and one corporate GitLab MR read-only",
+        "constraints": [
+            "pairing comes from the existing private mirror mapping, never from titles",
+            "GitHub is read with gh on Dell; GitLab is read with t-gitlab through Lenovo",
+        ],
+        "options": [
+            {"name": "--github-pr", "type": "string", "required": True,
+             "help": "Full private GitHub PR URL"},
+            {"name": "--gitlab-mr", "type": "string", "required": True,
+             "help": "Full corporate GitLab MR URL"},
+            {"name": "--mapping-file", "type": "string", "required": True,
+             "help": "mirror-mapping/1 JSON that pairs the repositories"},
+            {"name": "--repo", "type": "string",
+             "help": "Optional local mirror holding both heads for commit order"},
+            *PASSTHROUGH_OPTIONS,
+        ],
+    },
+    {
+        "name": "deliver",
+        "kind": "write",
+        "supports_plan": True,
+        "summary": "Prepare the corporate base, transfer only, or import and push a branch",
+        "constraints": [
+            "intent is explicit: base | transfer | branch",
+            "branch intent requires 'push' in authorize; transfer requires 'import' and refuses push",
+            "transfer needs a separate anchor_repo at the base SHA",
+            "never creates or edits a merge request",
+        ],
+        "options": [
+            {"name": "--config", "type": "string", "required": True,
+             "help": "t-git-deliver-config/1 JSON with explicit intent and target"},
+        ],
+    },
+    {
+        "name": "deps-restore",
+        "kind": "write",
+        "supports_plan": True,
+        "summary": "Restore exact npm lockfile dependencies from Lenovo and prove them offline",
+        "constraints": [
+            "exactly one Lenovo source: npm_cache or source_dir",
+            "offline proof uses npm ci --offline in a disposable copy",
+        ],
+        "options": [
+            {"name": "--config", "type": "string", "required": True,
+             "help": "t-git-deps-config/1 JSON with the owned cache and signed route"},
+            {"name": "--verify-only", "type": "boolean",
+             "help": "Only prove the worktree lockfile offline in a disposable copy"},
+        ],
+    },
+    {
+        "name": "eval",
+        "kind": "local",
+        "supports_plan": False,
+        "summary": "Run offline agent-eval scenarios and save comparable metrics (not CI)",
+        "options": [
+            {"name": "--baseline", "type": "string",
+             "help": "Prior metrics JSON/JSONL to compare against"},
+            {"name": "--metrics-out", "type": "string",
+             "help": "JSONL path to append comparable metrics"},
+        ],
+    },
+    {
+        "name": "workflows",
+        "kind": "local",
+        "supports_plan": False,
+        "summary": "Show structured end-to-end examples for reconcile, delivery, and dependencies",
+        "options": [],
+    },
+]
+
+EXIT_CODES = {
+    "0": "Success (read reconciled or mutation verified)",
+    "1": "Blocked, divergent, or verification mismatch",
+    "2": "Invalid input or configuration refusal",
+    "3": "Unknown/unavailable evidence; reconcile before retrying",
+    "4": "Remote state conflict",
+    "6": "Incomplete provider evidence",
+}
+
+
+def get_command_spec(name: str) -> dict[str, Any] | None:
+    return next((item for item in COMMAND_SPECS if item["name"] == name), None)
+
+
+def render_json_help(command: str | None = None) -> dict[str, Any]:
+    if command:
+        spec = get_command_spec(command)
+        if spec is None:
+            return {"schema": SCHEMA_VERSION, "ok": False,
+                    "error": {"code": "unknown_command", "message": f"Unknown command: {command}"}}
+        return {"schema": SCHEMA_VERSION, "ok": True, "program": "t-git",
+                "invocation": INVOCATION_SPEC, "command": spec,
+                "common_options": COMMON_OPTIONS, "exit_codes": EXIT_CODES}
+    return {
+        "schema": SCHEMA_VERSION, "ok": True, "program": "t-git",
+        "description": ("Agent-first unified Git delivery over private GitHub (gh on Dell) "
+                        "and corporate GitLab (t-gitlab on Lenovo) plus the signed Dell-Lenovo routes."),
+        "invocation": INVOCATION_SPEC, "command_count": len(COMMAND_SPECS),
+        "commands": COMMAND_SPECS, "common_options": COMMON_OPTIONS,
+        "exit_codes": EXIT_CODES,
+    }
+
+
+def render_workflows() -> dict[str, Any]:
+    return {
+        "schema": SCHEMA_VERSION, "ok": True, "command": "workflows",
+        "invocation": INVOCATION_SPEC,
+        "workflows": [
+            {"name": "Reconcile a mirrored MR/PR pair before review", "steps": [
+                "t-git compare --github-pr <PR_URL> --gitlab-mr <MR_URL> --mapping-file <MAPPING>",
+                "t-git compare ... --repo <local-mirror>  # add commit order and patch proof",
+                "Read equivalence.verdict: exact | patch-equivalent | divergent | unavailable",
+            ]},
+            {"name": "Prepare the corporate base through Lenovo", "steps": [
+                "t-git deliver --config <BASE_CONFIG> --plan",
+                "t-git deliver --config <BASE_CONFIG>",
+                "The base request is submitted through the standard signed "
+                "bridge client; baseSha comes from the verified import, and a "
+                "published job whose result is not ready returns exit 3 with "
+                "the same job id to resume",
+            ]},
+            {"name": "Transfer a task branch without publishing", "steps": [
+                "t-git deliver --config <TRANSFER_CONFIG> --plan",
+                "t-git deliver --config <TRANSFER_CONFIG>  # authorize import only",
+                "Read the transfer readback; no push and no MR happen on this intent",
+            ]},
+            {"name": "Import and push a selected branch, then open the MR separately", "steps": [
+                "t-git deliver --config <BRANCH_CONFIG> --plan",
+                "t-git deliver --config <BRANCH_CONFIG>  # authorize import and push",
+                "Read outcome=published and the exact SHA; then t-gitlab create-mr",
+            ]},
+            {"name": "Restore exact npm dependencies offline", "steps": [
+                "t-git deps-restore --config <DEPS_CONFIG> --plan",
+                "t-git deps-restore --config <DEPS_CONFIG>",
+                "t-git deps-restore --config <DEPS_CONFIG> --verify-only  # re-prove offline",
+            ]},
+            {"name": "Measure agent ergonomics without network", "steps": [
+                "t-git eval --metrics-out <METRICS_JSONL>",
+                "t-git eval --baseline <PRIOR_JSON> --metrics-out <METRICS_JSONL>",
+            ]},
+        ],
+    }
+
+
+def render_human_help(command: str | None = None) -> str:
+    if command:
+        spec = get_command_spec(command)
+        if spec is None:
+            return f"Unknown command: {command}\nRun `{INVOCATION_SPEC['powershell_prefix']} --help`."
+        lines = [f"t-git {spec['name']} - {spec['summary']}", "",
+                 f"Kind: {spec['kind']} | Supports --plan: {bool(spec.get('supports_plan'))}"]
+        if spec.get("constraints"):
+            lines += ["", "Constraints:", *[f"  - {item}" for item in spec["constraints"]]]
+        lines += ["", "Options:",
+                  *[f"  {opt['name']:<20} {opt['type']}"
+                    f"{' (required)' if opt.get('required') else ''} - {opt['help']}"
+                    for opt in spec["options"]],
+                  "", "Common options:",
+                  *[f"  {opt['name']:<20} {opt['type']} - {opt['help']}" for opt in COMMON_OPTIONS],
+                  "", f"Run `{INVOCATION_SPEC['powershell_prefix']} {spec['name']} --help --json`."]
+        return "\n".join(lines)
+    lines = [
+        "t-git - Agent-First unified Git delivery (GitHub PR <-> GitLab MR <-> Lenovo routes)",
+        f"Invoke from any cwd via `skills/t-git/scripts/resolve.ps1` "
+        f"(`{INVOCATION_SPEC['powershell_prefix']} <command> ...`).",
+        "",
+        "AGENT RULES:",
+        "  1. `compare` is read-only. Pairing is proven by the private mirror mapping; "
+        "titles are never matched.",
+        "  2. `deliver` names its intent: base | transfer | branch. Branch pushes need "
+        "explicit `push` authorization; MRs are never created here.",
+        "  3. `deps-restore` requires exactly one Lenovo source and proves offline "
+        "`npm ci` in a disposable copy.",
+        "  4. Every result is compact JSON with stable fields and `next_actions`. "
+        "Errors carry code, hint, and exit code.",
+        "  5. Unknown evidence is never success: reconcile the same job/op before retrying.",
+        "",
+        "COMMANDS:",
+        *[f"  {item['name']:<14} [{item['kind']:<6}] {item['summary']}"
+          for item in COMMAND_SPECS],
+        "",
+        "EXIT CODES:",
+        *[f"  {code}  {text}" for code, text in EXIT_CODES.items()],
+        "",
+        "Use `<command> --help` or `--help --json` for exact options; "
+        "`workflows` shows multi-step examples.",
+    ]
+    return "\n".join(lines)

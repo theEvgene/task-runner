@@ -1,12 +1,37 @@
 # Lenovo-hosted scripts over the signed LAN bridge
 
-Dell-started agents run the existing Lenovo-hosted CLIs through the generic
-signed queue. No Jira- or DCO-specific wrapper exists; every run below uses
-`scripts/lan_bridge/lan_bridge.py` (`submit`/`fetch`) and `scripts/lan_bridge/get.py`
-exactly as `docs/lan-bridge.md` states. Local execution stays intact: use a
-skill's local command when its credentials already live on the calling host.
+Dell-started agents use the installed `t-jira` launcher for Jira; it relays
+`read-fields`, writes, `status`, and `resume` through the existing signed
+Lenovo worker route while Jira settings stay Lenovo-local. DCO has no dedicated
+wrapper: run `scripts/dco-feature-flags.mjs` with the generic transport below.
+Both reuse `scripts/lan_bridge/lan_bridge.py` (`submit`/`fetch`) and
+`scripts/lan_bridge/get.py` exactly as `docs/lan-bridge.md` states. Local
+execution stays intact: use a skill's local command when its credentials
+already live on the calling host.
 
-Use `t-jira` for Jira and `scripts/dco-feature-flags.mjs` for DCO. Run both on Lenovo.
+Use `t-jira` for Jira and `scripts/dco-feature-flags.mjs` for DCO. DCO runs on
+Lenovo; the t-jira launcher relays Jira there from Dell. The Dell entry reads
+the shared signed bridge settings and runs the installed launcher on Lenovo; see
+[t-jira](t-jira.md). The commands below stay the lower-level transport for DCO
+and for explicit manual Jira runs.
+
+## Jira through the installed launcher (Dell)
+
+The installed launcher is the Dell entry; without a local Jira session it
+selects the signed bridge and keeps the original `--op-id` across
+plan/confirm/status/resume. Use it directly, for example:
+
+```powershell
+$link = Get-Item (Join-Path $env:USERPROFILE '.agents\skills\t-jira') -Force -ErrorAction Stop
+& (Join-Path $link.FullName 'scripts\resolve.ps1') read-fields --issue LEL-1234 --fields summary,status
+& (Join-Path $link.FullName 'scripts\resolve.ps1') create-subtask --op-id <OP_ID> --parent LEL-1234 --file <dell-path>\subtasks.json
+& (Join-Path $link.FullName 'scripts\resolve.ps1') confirm --op-id <OP_ID> --digest <DIGEST>
+```
+
+A bridge wait expiry is `Unknown` (exit `1`) with the original job id: re-read
+the same-id job with `--job-id <32hex>`, or use `status` then `resume` with the
+original operation ID. Never submit a second write while the outcome is unknown.
+
 
 ## Lenovo-side identities (owner-provided, never invented)
 

@@ -42,6 +42,7 @@ NEXT_ACTION = {
     "repo-exists": "choose a new empty path; one source copy is imported once, never replaced",
     "outcome-unknown": "keep the slot occupied, re-fetch the same job id, do not start a second import",
     "key-refused": "fix the key location or content outside the checkout, the queue, and the shared folder",
+    "source-ref-mismatch": "use this job for its signed source ref or request the intended base",
     "request-malformed": "re-read the sealed result; a non-base-export payload proves nothing",
     "git-failed": "repair Git access and retry the import into a new empty path",
 }
@@ -59,6 +60,7 @@ def parse(argv=None):
                         help="absolute Dell checkout that must not hold the key")
     parser.add_argument("--repo-out", required=True, help="new empty path for the one source copy")
     parser.add_argument("--branch", default="main")
+    parser.add_argument("--expected-ref", help="expected full source ref in the signed export")
     parser.add_argument("--expected-project", help="expected GitLab project path of the Lenovo origin")
     parser.add_argument("--manifest-out", type=Path, help="keep the verified manifest outside the copy")
     parser.add_argument("--fetch-timeout", type=float, default=660.0)
@@ -117,8 +119,11 @@ def verify_payload(payload: dict, args, receipt: dict) -> dict:
             raise Stop("request-malformed", detail=f"{name} must be one contained file name")
     if not str(exported.get("refFull") or "").startswith("refs/heads/"):
         raise Stop("request-malformed", detail="refFull must be refs/heads/<branch>")
-    receipt["baseSha"] = tip
     receipt["refFull"] = exported["refFull"]
+    if args.expected_ref is not None and exported["refFull"] != args.expected_ref:
+        raise Stop("source-ref-mismatch",
+                   detail=f"Wanted {args.expected_ref}; signed export identifies {exported['refFull']}"[:DETAIL_MAX])
+    receipt["baseSha"] = tip
     receipt["bundle"] = {"name": exported["bundleName"], "sha256": digest,
                          "bytes": size, "verified": False}
     remotes = exported.get("remotes") if isinstance(exported.get("remotes"), dict) else {}

@@ -1,0 +1,138 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { BridgeRouteError } from "./bridge-config.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const DEFAULT_HELPER = join(HERE, "bridge_runner.py");
+
+export function helperPath(env = process.env) {
+  const override = String(env.T_JIRA_BRIDGE_HELPER ?? "").trim();
+  const path = override ? resolve(override) : DEFAULT_HELPER;
+  if (!existsSync(path)) {
+    throw new BridgeRouteError(
+      "bridge_helper_missing",
+      `Signed bridge helper not found: ${path}`,
+      { details: { helper: path } }
+    );
+  }
+  return path;
+}
+
+function parseHelperOutput(result) {
+  const stdout = String(result.stdout ?? "").trim();
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    const stderr = String(result.stderr ?? "")
+      .trim()
+      .slice(0, 300);
+    throw new BridgeRouteError(
+      "bridge_helper_failed",
+      `Signed bridge helper returned unreadable output${stderr ? `: ${stderr}` : ""}`,
+      {
+        details: {
+          exit_code: result.status,
+          ...(result.signal ? { signal: result.signal } : {}),
+        },
+      }
+    );
+  }
+}
+
+export function callBridgeHelper({
+  cfg,
+  request,
+  env = process.env,
+  spawn = spawnSync,
+}) {
+  const helper = helperPath(env);
+  const budgetMs = Math.ceil((Number(cfg.wait_seconds) + 120) * 1000);
+  const result = spawn(String(cfg.dell_python), [helper], {
+    input: JSON.stringify(request),
+    encoding: "utf8",
+    timeout: budgetMs,
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (result.error?.code === "ENOENT") {
+    throw new BridgeRouteError(
+      "bridge_python_missing",
+      `Cannot start dell_python: ${cfg.dell_python}`,
+      { details: { dell_python: cfg.dell_python } }
+    );
+  }
+  if (result.error) {
+    throw new BridgeRouteError(
+      "bridge_helper_failed",
+      `Signed bridge helper did not start: ${result.error.message}`
+    );
+  }
+  if (result.signal) {
+    return {
+      status: 3,
+      body: {
+        ok: false,
+        outcome: "timeout",
+        error: {
+          code: "bridge_wait_timeout",
+          message: "Signed bridge wait expired; the job outcome stays unknown",
+        },
+      },
+    };
+  }
+  return { status: result.status, body: parseHelperOutput(result) };
+}
+
+export function runBridgeJob({
+  cfg,
+  jobId,
+  parts,
+  env,
+  waitSeconds,
+  pollSeconds,
+  spawn,
+}) {
+  return callBridgeHelper({
+    cfg,
+    spawn,
+    request: {
+      action: "run",
+      queue_dir: cfg.queue_dir,
+      key_file: cfg.key_file,
+      key_format: cfg.key_format,
+      cwd: cfg.lenovo_jira_working_dir,
+      job_id: jobId,
+      timeout_seconds: cfg.job_timeout_seconds,
+      max_output_bytes: cfg.max_output_bytes,
+      wait_seconds: waitSeconds ?? cfg.wait_seconds,
+      poll_seconds: pollSeconds ?? cfg.poll_seconds,
+      parts,
+      env,
+    },
+  });
+}
+
+export function fetchBridgeJob({
+  cfg,
+  jobId,
+  waitSeconds,
+  pollSeconds,
+  spawn,
+}) {
+  return callBridgeHelper({
+    cfg,
+    spawn,
+    request: {
+      action: "fetch",
+      queue_dir: cfg.queue_dir,
+      key_file: cfg.key_file,
+      key_format: cfg.key_format,
+      job_id: jobId,
+      wait_seconds: waitSeconds ?? cfg.wait_seconds,
+      poll_seconds: pollSeconds ?? cfg.poll_seconds,
+    },
+  });
+}

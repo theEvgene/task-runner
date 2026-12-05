@@ -45,6 +45,7 @@ MUTATING_COMMANDS = frozenset(
         "approve",
         "job-retry",
         "rebase",
+        "merge-mr",
     }
 )
 
@@ -227,7 +228,11 @@ def build_lenovo_argv(
 
     def _add_opt(flag: str, key: str) -> None:
         val = params.get(key)
-        if val is not None and val != "":
+        if isinstance(val, list):
+            for item in val:
+                if item is not None and item != "":
+                    argv.extend([flag, str(item)])
+        elif val is not None and val != "":
             argv.extend([flag, str(val)])
 
     def _add_flag(flag: str, key: str) -> None:
@@ -246,6 +251,7 @@ def build_lenovo_argv(
         ("--path", "path"),
         ("--new-line", "new_line"),
         ("--job-id", "job_id"),
+        ("--max-mrs", "max_mrs"),
         ("--handle", "handle"),
         ("--chunk", "chunk"),
         ("--op-id", "op_id"),
@@ -262,10 +268,18 @@ def build_lenovo_argv(
         ("--unresolve", "unresolve"),
         ("--draft", "draft"),
         ("--ready", "ready"),
+        ("--remove-source-branch", "remove_source_branch"),
+        ("--keep-source-branch", "keep_source_branch"),
         ("--plan", "plan"),
         ("--attempt-summary", "attempt_summary"),
     ):
         _add_flag(flag, key)
+
+    if command == "merge-mr":
+        # Render the canonical boolean: validated params carry squash=False for
+        # --no-squash, so the worker must receive --no-squash (not the default).
+        no_squash = params.get("squash") is False or params.get("no_squash") is True
+        argv.append("--no-squash" if no_squash else "--squash")
 
     alt_val = params.get("alt")
     if alt_val is not None and alt_val != "":
@@ -296,7 +310,7 @@ def build_lenovo_argv(
             staged_out.append(dell_pos)
         argv.extend(["--position-file", lenovo_pos])
 
-    if command == "pipeline-verify":
+    if command in ("pipeline-verify", "mr-summary", "merge-mr") and (command == "pipeline-verify" or params.get("profile_file")):
         source = Path(params["profile_file"])
         staged, remote = stage_binary_file(local_file=source, cfg=cfg, op_id=op_id)
         try:
@@ -309,6 +323,11 @@ def build_lenovo_argv(
         if staged_out is not None:
             staged_out.append(staged)
         argv.extend(["--profile-file", remote, "--profile-sha256", digest])
+        for key in ("max_polls", "interval_seconds"):
+            if params.get(key) is not None:
+                argv.extend(["--" + key.replace("_", "-"), str(params[key])])
+
+    if command == "ci-wait":
         for key in ("max_polls", "interval_seconds"):
             if params.get(key) is not None:
                 argv.extend(["--" + key.replace("_", "-"), str(params[key])])

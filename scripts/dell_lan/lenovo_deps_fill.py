@@ -10,8 +10,8 @@ before publishing. The export manifest is the small return file; the tarballs
 stay on the share and are re-hashed there, exactly like the bundle flow.
 
 Nothing here publishes, pushes, edits GitLab, writes into the checkout, or
-contacts any registry: the source directory is prepared by the Lenovo owner
-from the corporate source out of band. Dell re-verifies every tarball against
+contacts any registry. It reads staged tarballs or content from an existing
+npm cache. Dell re-verifies every tarball against
 its lockfile, so this step is transport, never trust.
 """
 
@@ -49,13 +49,18 @@ def parse_integrity(value: str) -> tuple[str, bytes]:
         raise Stop("needs-malformed", detail=f"integrity is not base64: {error}")
 
 
-def check_integrity(path: Path, integrity: str) -> None:
-    digest = hashlib.new(parse_integrity(integrity)[0])
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    if digest.digest() != parse_integrity(integrity)[1]:
-        raise Stop("integrity-mismatch", detail=f"{path.name} does not match {integrity}")
+def cache_candidate(cache_dir: Path, integrity: str) -> Path:
+    """Find a package by the integrity digest in npm's cacache content store."""
+    algorithm, digest = parse_integrity(integrity)
+    if len(digest) != hashlib.new(algorithm).digest_size:
+        raise Stop("needs-malformed", detail="incorrect npm integrity digest length")
+    key = digest.hex()
+    root = cache_dir.resolve()
+    candidate = (root / "_cacache" / "content-v2" / algorithm
+                 / key[:2] / key[2:4] / key[4:]).resolve()
+    if root not in candidate.parents or not candidate.is_file():
+        raise Stop("missing-package", detail="locked package is absent from the Lenovo npm cache")
+    return candidate
 
 
 def validated(request_path: Path, expected_digest: str) -> dict:
@@ -121,7 +126,8 @@ def source_candidate(source_dir: Path, name: str, version: str) -> Path:
     return resolved
 
 
-def pack(request: dict, request_path: Path, source_dir: Path, out_name: str) -> dict:
+def pack(request: dict, request_path: Path, source_dir: Path, out_name: str,
+         *, from_cache: bool = False) -> dict:
     shared = request_path.parent
     if not source_dir.is_dir():
         raise Stop("source-unavailable", detail=str(source_dir)[:DETAIL_MAX])
@@ -135,15 +141,19 @@ def pack(request: dict, request_path: Path, source_dir: Path, out_name: str) -> 
         # Containment, not just a name check: the staged source entry must be
         # one contained file reached without traversal or link escape
         # (scoped names stage with their slash as a dash).
-        candidate = source_candidate(source_dir, name, version)
-        check_integrity(candidate, str(entry["integrity"]))
+        integrity = entry["integrity"]
+        candidate = (cache_candidate(source_dir, integrity) if from_cache
+                     else source_candidate(source_dir, name, version))
+        data = candidate.read_bytes()
+        algorithm, digest = parse_integrity(integrity)
+        if hashlib.new(algorithm, data).digest() != digest:
+            raise Stop("integrity-mismatch", detail=f"{name}@{version} differs from the lockfile")
         tarball = f"deps-{token}-{index}.tgz"
         if not safe_name(tarball):
             raise Stop("request-malformed", detail="derived tarball name is unsafe")
         target = shared / tarball
         if target.exists():
             raise Stop("artifact-exists", detail=f"refusing to replace {tarball}")
-        data = candidate.read_bytes()
         target.write_bytes(data)
         files.append({"name": name, "version": version, "tarball": tarball,
                       "sha256": sha256_bytes(data), "integrity": str(entry["integrity"]),
@@ -164,7 +174,9 @@ def main(argv: list[str] | None = None) -> int:
                                      description=__doc__.splitlines()[0])
     parser.add_argument("--request", required=True)
     parser.add_argument("--request-sha256", required=True)
-    parser.add_argument("--source-dir", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--source-dir")
+    source.add_argument("--npm-cache", help="Lenovo npm cache root containing _cacache")
     parser.add_argument("--out-name", required=True)
     args = parser.parse_args(argv)
     if not safe_name(args.out_name):
@@ -175,7 +187,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         request = validated(Path(args.request), args.request_sha256)
-        manifest = pack(request, Path(args.request), Path(args.source_dir), args.out_name)
+        manifest = pack(request, Path(args.request), Path(args.npm_cache or args.source_dir),
+                        args.out_name, from_cache=args.npm_cache is not None)
     except Stop as stop:
         print(json.dumps({"schema": SCHEMA_EXPORT, "outcome": "refused",
                           "reason": stop.reason, "detail": stop.detail},

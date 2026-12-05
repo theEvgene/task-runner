@@ -16,13 +16,16 @@ from .bridge_runner import (
 from .bridge_stage import _cleanup_staged_files, bridge_cfg_from_args, resolve_shared_dell_dir
 from .apply_commit import resume_commit
 from .core_ci import prewrite_snapshot_job_retry, read_job_log, read_overview, retry_job
+from .core_ci_wait import wait_for_pipeline
 from .status_monitor import monitor_gate
 from .core_gate import pipeline_verify
 from .core_source_identity import source_identity
 from .core_mr import append_image, close_mr, create_mr, prewrite_snapshot_append_image, requested_description, set_draft
+from .core_merge import MERGE_ATTEMPT_PHASE, merge_mr, prewrite_snapshot_merge
 from .core_read import read_diff, read_discussions
 from .core_rebase import prewrite_snapshot_rebase, rebase_mr
 from .core_reconcile import reconcile_mutation_readback
+from .core_summary import summarize_mrs
 from .core_write import (
     approve_mr,
     comment_line,
@@ -87,6 +90,24 @@ def _run_read_command(
         return source_identity(client, params["url"])
     if command == "overview":
         return read_overview(client, mr_url=params["url"], chunk_dir=chunk_dir, handle_prefix=op_id)
+    if command == "mr-summary":
+        return summarize_mrs(
+            client,
+            mr_urls=params["url"],
+            chunk_dir=chunk_dir,
+            handle_prefix=op_id,
+            profile_file=params.get("profile_file"),
+            profile_sha256=params.get("profile_sha256"),
+            max_mrs=params.get("max_mrs", 20),
+        )
+    if command == "ci-wait":
+        return wait_for_pipeline(
+            client,
+            mr_url=params["url"],
+            expected_sha=params["expected_sha"],
+            max_polls=params.get("max_polls", 1),
+            interval_seconds=params.get("interval_seconds", 10),
+        )
     if command == "pipeline-verify":
         return monitor_gate(
             lambda: pipeline_verify(
@@ -133,7 +154,7 @@ def execute_local(
     chunk_dir = args.chunk_dir
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))
-    if command in ("overview", "diff", "discussions", "job-log", "pipeline-verify", "source-identity"):
+    if command in ("overview", "diff", "discussions", "job-log", "pipeline-verify", "source-identity", "mr-summary", "ci-wait"):
         exact = command == "discussions" and (params.get("discussion_id") or params.get("note_id"))
         with store.operation_lock(op_id) if exact else nullcontext():
             if explicit_op or exact:
@@ -189,7 +210,11 @@ def execute_local(
                     exit_code=EXIT_UNKNOWN_MUTATION,
                     details={"op_id": op_id, "terminal_outcome": term},
                 )
-            if existing.get("status") in ("unknown", "in_progress"):
+            if existing.get("status") in ("unknown", "in_progress") or (
+                command == "merge-mr"
+                and existing.get("status") == "blocked"
+                and (existing.get("pre_write") or {}).get("mutation_phase") == MERGE_ATTEMPT_PHASE
+            ):
                 rec_res, rec_code = reconcile_mutation_readback(client, existing)
                 if rec_code == EXIT_OK:
                     store.upsert_operation(op_id, {"status": "completed", "original_could_run": False, "result": rec_res})
@@ -205,6 +230,8 @@ def execute_local(
             pre = prewrite_snapshot_append_image(client, mr_url=params["url"])
         elif command == "rebase":
             pre = prewrite_snapshot_rebase(client, mr_url=params["url"])
+        elif command == "merge-mr":
+            pre = prewrite_snapshot_merge(client, mr_url=params["url"])
         elif command == "job-retry":
             pre = prewrite_snapshot_job_retry(
                 client,
@@ -315,6 +342,18 @@ def _mutate(
         return rebase_mr(
             client, mr_url=params["url"], expected_sha=params.get("expected_sha"),
             plan_only=plan_only, pre_write=pre if not plan_only else None, op_id=op_id,
+        )
+    if command == "merge-mr":
+        return merge_mr(
+            client,
+            mr_url=params["url"],
+            expected_sha=params["expected_sha"],
+            squash=params.get("squash", True),
+            remove_source_branch=params.get("remove_source_branch", False),
+            profile_file=params.get("profile_file"),
+            profile_sha256=params.get("profile_sha256"),
+            plan_only=plan_only,
+            on_attempt=on_before,
         )
     raise TGitlabError("unknown_command", f"Unsupported command: {command}", exit_code=EXIT_INVALID)
 from .cli_resume import execute_resume

@@ -42,6 +42,20 @@ def render_workflows() -> dict[str, Any]:
                 "Use the generated comment_line action for its position; for another line, save its inline_positions entry as UTF-8 JSON and run t-gitlab comment-line --url <MR_URL> --position-file <FILE> --body <TEXT> --op-id <OP_ID>",
                 "t-gitlab approve --url <MR_URL> --expected-sha <SHA> --op-id <OP_ID>",
             ]},
+            {"name": "Summarize several MRs independently", "steps": [
+                "t-gitlab mr-summary --url <MR_URL_1> --url <MR_URL_2> --max-mrs 20",
+                "t-gitlab mr-summary --url <MR_URL_1> --url <MR_URL_2> --profile-file <PROFILE_JSON>  # optional strict gate per MR",
+            ]},
+            {"name": "Wait for the exact pushed SHA pipeline", "steps": [
+                "t-gitlab ci-wait --url <MR_URL> --expected-sha <PUSHED_SHA> --max-polls 10 --interval-seconds 15",
+                "t-gitlab job-log --url <MR_URL> --job-id <FAILED_JOB_ID> --expected-sha <PUSHED_SHA>",
+                "t-gitlab job-log --url <MR_URL> --job-id <FAILED_JOB_ID> --attempt-summary --expected-sha <PUSHED_SHA>",
+            ]},
+            {"name": "Plan and run a guarded merge at the reviewed SHA", "steps": [
+                "t-gitlab merge-mr --url <MR_URL> --expected-sha <SHA> --plan",
+                "t-gitlab merge-mr --url <MR_URL> --expected-sha <SHA> --squash --keep-source-branch --op-id <OP_ID>",
+                "t-gitlab resume --op-id <OP_ID>  # only if merge exited 3/5 or the result is unknown",
+            ]},
             {"name": "Inspect CI failure separately, retry failed job, and verify new attempt", "steps": [
                 "t-gitlab overview --url <MR_URL>",
                 "t-gitlab pipeline-verify --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON>",
