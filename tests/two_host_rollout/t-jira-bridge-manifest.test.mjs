@@ -1,38 +1,71 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { collectTJiraSources } from "../../scripts/two_host_rollout/skills-assess.mjs";
 
-test("the installed Jira runtime matches the rollout manifest", (t) => {
-  const checkout = fileURLToPath(new URL("../../", import.meta.url));
-  const target = mkdtempSync(join(tmpdir(), "t-jira-rollout-"));
-  t.after(() => rmSync(target, { recursive: true, force: true }));
+const checkout = fileURLToPath(new URL("../../", import.meta.url));
 
+function installedPaths(runtime, target) {
   execFileSync(
     process.execPath,
     [
       join(checkout, "scripts/install-cli-jira-skills.mjs"),
       "--target-root",
       target,
+      "--runtime-root",
+      runtime,
       "--no-retire-legacy",
     ],
     { cwd: checkout }
   );
+  const manifest = JSON.parse(
+    readFileSync(join(target, "t-jira/runtime-manifest.json"), "utf8")
+  );
+  return Object.keys(manifest.files).sort();
+}
+
+test("the installed Jira runtime matches the rollout manifest", (t) => {
+  const target = mkdtempSync(join(tmpdir(), "t-jira-rollout-"));
+  t.after(() => rmSync(target, { recursive: true, force: true }));
   const paths = execFileSync("git", ["ls-files", "-z"], {
     cwd: checkout,
     encoding: "utf8",
   }).split("\0");
-  const manifest = JSON.parse(
-    readFileSync(join(target, "t-jira/runtime-manifest.json"), "utf8")
-  );
 
-  assert.ok(manifest.files["scripts/t_jira/bridge_runner.py"]);
-  assert.deepEqual(
-    Object.keys(manifest.files).sort(),
-    Object.keys(collectTJiraSources(paths)).sort()
-  );
+  const installed = installedPaths(checkout, target);
+  assert.ok(installed.includes("scripts/t_jira/bridge_runner.py"));
+  assert.deepEqual(installed, Object.keys(collectTJiraSources(paths)).sort());
+});
+
+test("a runtime without the signed queue leaves out optional helpers", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "t-jira-local-rollout-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runtime = join(root, "runtime");
+  const target = join(root, "installed");
+  const paths = [
+    "skills/t-jira/SKILL.md",
+    "skills/t-jira/scripts/resolve.ps1",
+    "scripts/t-jira.mjs",
+    "scripts/jira_protocol/protocol.mjs",
+    "scripts/dell_lan/shell_command.py",
+  ];
+  for (const path of paths) {
+    const file = join(runtime, path);
+    mkdirSync(dirname(file), { recursive: true });
+    copyFileSync(join(checkout, path), file);
+  }
+
+  const installed = installedPaths(runtime, target);
+  assert.ok(!installed.includes("scripts/dell_lan/shell_command.py"));
+  assert.deepEqual(installed, Object.keys(collectTJiraSources(paths)).sort());
 });
