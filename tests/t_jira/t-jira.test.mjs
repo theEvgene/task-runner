@@ -47,6 +47,39 @@ test("comment confirms dispatch only once", async () => {
 function run(...args) {
   return spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
 }
+test("local session failure returns a safe CLI error and recovery hint", () => {
+  const cookie = "JSESSIONID=synthetic-local-session-error";
+  const result = spawnSync(
+    process.execPath,
+    [
+      cli,
+      "read-fields",
+      "--mode",
+      "lenovo-local",
+      "--issue",
+      "LEL-1",
+      "--fields",
+      "parent",
+    ],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        JIRA_PROTOCOL_TEST_MODE: "1",
+        JIRA_BASE_URL: "https://jira.invalid",
+        JIRA_SESSION_COOKIE: cookie,
+      },
+    }
+  );
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.ok, false);
+  assert.equal(receipt.error.code, "JIRA_SESSION_TEST_ORIGIN");
+  assert.match(receipt.hint, /loopback/);
+  assert.ok(!result.stdout.includes(cookie));
+  assert.ok(!result.stderr.includes(cookie));
+});
 test("ordered target keeps verified step after lost second response", async () => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
