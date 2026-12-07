@@ -178,6 +178,7 @@ test("installer copies sole t-jira runtime, verifies hashes, leaves runnable ent
   assert.ok(manifest.files["SKILL.md"]);
   assert.ok(manifest.files["scripts/resolve.ps1"]);
   assert.ok(manifest.files["scripts/t-jira.mjs"]);
+  assert.ok(manifest.files["scripts/t-jira-session.mjs"]);
   for (const [relative, expected] of Object.entries(manifest.files)) {
     const actual = createHash("sha256")
       .update(await readFile(join(installed, relative)))
@@ -353,6 +354,7 @@ const PYTHON =
   "C:\\Users\\rb199787\\AppData\\Local\\Programs\\Python\\Python313\\python.exe";
 
 const BRIDGE_RUNTIME_FILES = [
+  "scripts/t-jira-session.mjs",
   "scripts/t_jira/bridge-argv.mjs",
   "scripts/t_jira/bridge-client.mjs",
   "scripts/t_jira/bridge-config.mjs",
@@ -436,9 +438,11 @@ test("installer packages the Dell bridge runtime the installed launcher runs", a
   );
   const env = {
     ...process.env,
-    JIRA_SESSION_COOKIE: "",
+    JIRA_SESSION_COOKIE: "JSESSIONID=synthetic-stale",
     JIRA_PROTOCOL_TEST_MODE: "",
-    T_JIRA_MODE: "bridge",
+    JIRA_BASE_URL: "http://127.0.0.1:1",
+    T_JIRA_LOCAL: "",
+    T_JIRA_MODE: "",
     T_JIRA_NODE: process.execPath,
     T_JIRA_BRIDGE_CONFIG: config,
     T_JIRA_BRIDGE_STATE_DIR: join(temporary, "bridge-state"),
@@ -476,6 +480,8 @@ test("installer packages the Dell bridge runtime the installed launcher runs", a
     await readFile(join(queue, "jobs", `${jobId}.json`), "utf8")
   );
   assert.equal(jobEnvelope.kind, "job");
+  assert.ok(!JSON.stringify(jobEnvelope).includes("synthetic-stale"));
+  assert.ok(!JSON.stringify(jobEnvelope).includes("JIRA_SESSION_COOKIE"));
 
   const receipt = {
     key: "LEL-9",

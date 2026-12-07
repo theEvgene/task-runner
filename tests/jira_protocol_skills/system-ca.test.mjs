@@ -51,6 +51,7 @@ test("skills and runtime add no TLS bypass or error-handling shim", async () => 
     doc("jira-protocol-subtasks.md"),
     doc("jira-protocol-read-fields.md"),
     script("t-jira.mjs"),
+    script("t-jira-session.mjs"),
     script("t-jira-store.mjs"),
     script("t-jira-chunks.mjs"),
     script("t-jira-eval.mjs"),

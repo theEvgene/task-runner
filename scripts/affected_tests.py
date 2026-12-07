@@ -55,6 +55,12 @@ HEAVY_CHECKS: list[dict[str, str]] = [
 # The isolated child imports these files dynamically; static AST traversal cannot
 # see imports inside its program string or the exporter paths passed as argv.
 RUNTIME_INPUTS = {
+    # The signed fixture proves the launcher/transport mode boundary. It
+    # does not need the session loader or any Jira credential.
+    "tests/lan_bridge/test_t_jira_bridge_transport.py": {
+        "skills/t-jira/scripts/resolve.ps1",
+        "scripts/t-jira-bridge.mjs",
+    },
     "tests/mirror_mr/test_production_transport_import.py": {
         "scripts/mirror_mr/lenovo_mr_export.py",
         "scripts/mirror_mr/lenovo_mr_history_export.py",
@@ -95,6 +101,33 @@ TEXT_INPUTS = {
     },
 }
 
+# The installed-package tests enumerate real runtime files at execution time.
+# Mirror the existing t-jira*.mjs and jira_protocol/*.mjs package membership
+# predicates here, not a broad tests/jira* or rollout-suite wildcard. Virtual
+# (deleted) paths count too: package membership can change on deletion.
+_T_JIRA_ROOT_MODULE = re.compile(r"scripts/t-jira[^/]*\.mjs\Z")
+_T_JIRA_PROTOCOL_MODULE = re.compile(r"scripts/jira_protocol/[^/]+\.mjs\Z")
+_T_JIRA_PACKAGE_TESTS = frozenset({
+    "tests/jira_protocol_skills/skill-contract.test.mjs",
+    "tests/jira_protocol_skills/legacy-migration.test.mjs",
+    "tests/two_host_rollout/t-jira-bridge-manifest.test.mjs",
+})
+_T_JIRA_PACKAGE_FIXED = frozenset({
+    "skills/t-jira/SKILL.md",
+    "skills/t-jira/scripts/resolve.ps1",
+})
+# These tests build fixture checkouts from explicit files or stub contents.
+# For root t-jira modules, their inputs are the copied bytes, not the import
+# closure of the copied CLI. Real changes to fixture drivers still propagate.
+_T_JIRA_COPY_FIXTURES = frozenset({
+    "tests/two_host_rollout/apply-host.test.mjs",
+    "tests/two_host_rollout/apply-host-skills.test.mjs",
+    "tests/two_host_rollout/diagnose-checkouts.test.mjs",
+    "tests/two_host_rollout/diagnose-host-role.test.mjs",
+    "tests/two_host_rollout/dual-scenario.test.mjs",
+})
+_T_JIRA_TLS_TEXT_TEST = "tests/jira_protocol_skills/system-ca.test.mjs"
+
 RUNBOOK_TEST = "tests/runbook/test_runbook.py"
 
 
@@ -118,7 +151,11 @@ def _consumed_path(test: str, chain: list[str], forward: dict[str, set[str]], di
     start = chain[0]
     if start == test:
         return chain
-    if test == RUNBOOK_TEST:
+    if test in {RUNBOOK_TEST, _T_JIRA_TLS_TEXT_TEST}:
+        return [start, test] if start in forward[test] else []
+    if test in _T_JIRA_COPY_FIXTURES and _T_JIRA_ROOT_MODULE.fullmatch(start):
+        if start in FIXTURE_INPUTS.get(test, set()):
+            return []
         return [start, test] if start in forward[test] else []
     if test in TEXT_INPUTS:
         if start in TEXT_INPUTS[test] or (start in forward[test] and start not in disk):
@@ -149,6 +186,12 @@ def build_dependency_graph(
     """Build forward (file -> deps) and reverse (dep -> dependents) dependency graphs."""
     mod_map, leaf_map, files, disk_files = _index_repo_files(root, virtual_files=virtual_files)
     all_set = set(files)
+    jira_package_inputs = {
+        path for path in all_set
+        if _T_JIRA_ROOT_MODULE.fullmatch(path)
+        or _T_JIRA_PROTOCOL_MODULE.fullmatch(path)
+        or path in _T_JIRA_PACKAGE_FIXED
+    }
     forward: dict[str, set[str]] = {f: set() for f in files}
     reverse: dict[str, set[str]] = defaultdict(set)
 
@@ -164,6 +207,8 @@ def build_dependency_graph(
         else:
             deps = set()
         deps.update(RUNTIME_INPUTS.get(rel, set()) & all_set)
+        if rel in _T_JIRA_PACKAGE_TESTS:
+            deps.update(jira_package_inputs)
         deps.update(TEXT_INPUTS.get(rel, set()) & all_set)
         deps.discard(rel)
         forward[rel] = deps
@@ -242,7 +287,7 @@ def select_affected(
                 cur, chain = queue.popleft()
                 suite = _suite_for_test_file(cur)
                 reason_path = _consumed_path(cur, chain, forward, disk_files) if suite else []
-                if reason_path and suite and suite["id"] in suites_catalog:
+                if reason_path and cur in disk_files and suite and suite["id"] in suites_catalog:
                     base = suites_catalog[suite["id"]]
                     entry = selected_suites.setdefault(
                         suite["id"],

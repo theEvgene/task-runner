@@ -44,6 +44,7 @@ test("the installed Jira runtime matches the rollout manifest", (t) => {
 
   const installed = installedPaths(checkout, target);
   assert.ok(installed.includes("scripts/t_jira/bridge_runner.py"));
+  assert.ok(installed.includes("scripts/t-jira-session.mjs"));
   assert.deepEqual(installed, Object.keys(collectTJiraSources(paths)).sort());
 });
 
@@ -56,6 +57,7 @@ test("a runtime without the signed queue leaves out optional helpers", (t) => {
     "skills/t-jira/SKILL.md",
     "skills/t-jira/scripts/resolve.ps1",
     "scripts/t-jira.mjs",
+    "scripts/t-jira-session.mjs",
     "scripts/jira_protocol/protocol.mjs",
     "scripts/dell_lan/shell_command.py",
   ];

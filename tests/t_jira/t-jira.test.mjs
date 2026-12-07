@@ -143,7 +143,15 @@ test("runtime configuration errors are not invalid requests", () => {
   const result = spawnSync(
     process.execPath,
     [cli, "read-fields", "--issue", "LEL-1", "--fields", "summary"],
-    { encoding: "utf8", env: { ...process.env, JIRA_SESSION_COOKIE: "" } }
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        JIRA_SESSION_COOKIE: "",
+        JIRA_PROTOCOL_TEST_MODE: "1",
+        JIRA_BASE_URL: "http://127.0.0.1:1",
+      },
+    }
   );
   assert.equal(result.status, 1);
   assert.equal(JSON.parse(result.stdout).error.code, "RUNTIME_ERROR");
@@ -342,4 +350,33 @@ test("resume reads loopback Jira after a lost mutation response without another 
     await new Promise((resolve) => server.close(resolve));
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("resume exposes session blocker without changing an unknown operation", async () => {
+  const { resumeOperation } = await import("../../scripts/t-jira-store-resume.mjs");
+  const { JiraSessionError } = await import("../../scripts/t-jira-session.mjs");
+  const unknown = { state: "Unknown", op_id: "one" };
+  const error = new JiraSessionError("JIRA_SESSION_MISSING", "Synthetic missing file");
+  let transportCalls = 0;
+  let publishes = 0;
+  for (const kind of ["ordered-target-status", "batch", "subtask", "backlog-epic", "assign", "flag", "comment", "other"]) {
+    const plan = { kind, targetStatus: "1", args: { issueKey: "LEL-1" } };
+    const store = { async status() { return unknown; } };
+    await assert.rejects(resumeOperation.call(
+      store, "one",
+      () => { transportCalls++; throw error; },
+      async (_, name) => name === "plan" ? plan : {},
+      async () => { publishes++; }
+    ), (actual) => actual === error);
+    assert.deepEqual(await store.status(), unknown);
+  }
+  assert.equal(transportCalls, 8);
+  assert.equal(publishes, 0);
+  const completed = { state: "Completed", op_id: "one" };
+  assert.deepEqual(await resumeOperation.call(
+    { async status() { return completed; } }, "one",
+    () => assert.fail("offline resume must not construct transport"),
+    () => assert.fail("offline resume must not read plan"),
+    () => assert.fail("offline resume must not publish")
+  ), completed);
 });

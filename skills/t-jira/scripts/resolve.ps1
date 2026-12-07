@@ -18,8 +18,8 @@ $effectiveArgs = @($CliArgs)
 if (-not ($effectiveArgs -contains '--mode')) {
     $mode = $env:T_JIRA_MODE
     if (-not $mode) {
-        # This launcher is the Dell entry. Lenovo-local Jira credentials select direct execution.
-        $mode = if ($env:JIRA_SESSION_COOKIE -or $env:JIRA_PROTOCOL_TEST_MODE -eq '1') { 'lenovo-local' } else { 'bridge' }
+        # This launcher is the Dell entry. Route selection is not credential discovery.
+        $mode = if ($env:T_JIRA_LOCAL -eq '1' -or $env:JIRA_PROTOCOL_TEST_MODE -eq '1') { 'lenovo-local' } else { 'bridge' }
     }
     $effectiveArgs += @('--mode', $mode)
 }
