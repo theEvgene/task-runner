@@ -86,6 +86,10 @@ def _run_read_command(
     chunk_dir: str | None,
     op_id: str,
 ) -> tuple[dict[str, Any], int]:
+    if command == "remediation-overview":
+        from .remediation_read import remediation_overview
+        return remediation_overview(client, mr_url=params["url"], expected_sha=params["expected_sha"],
+                                    profile_file=params["profile_file"], profile_sha256=params["profile_sha256"])
     if command == "source-identity":
         return source_identity(client, params["url"])
     if command == "overview":
@@ -154,7 +158,7 @@ def execute_local(
     chunk_dir = args.chunk_dir
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))
-    if command in ("overview", "diff", "discussions", "job-log", "pipeline-verify", "source-identity", "mr-summary", "ci-wait"):
+    if command in ("overview", "diff", "discussions", "job-log", "pipeline-verify", "source-identity", "mr-summary", "ci-wait", "remediation-overview"):
         exact = command == "discussions" and (params.get("discussion_id") or params.get("note_id"))
         with store.operation_lock(op_id) if exact else nullcontext():
             if explicit_op or exact:
@@ -263,17 +267,25 @@ def execute_local(
                 snapshot["existing_note_ids"] = sorted(set(pre.get("existing_note_ids", [])) | set(snapshot["existing_note_ids"]))
             pre.update(snapshot)
             store.upsert_operation(op_id, {"pre_write": pre})
-        res, code = _mutate(
-            command,
-            params,
-            client,
-            op_id,
-            pre,
-            plan_only=False,
-            on_uploaded=_uploaded,
-            on_sent=_sent,
-            on_before=_before,
-        )
+        try:
+            res, code = _mutate(
+                command,
+                params,
+                client,
+                op_id,
+                pre,
+                plan_only=False,
+                on_uploaded=_uploaded,
+                on_sent=_sent,
+                on_before=_before,
+            )
+        except TGitlabError as error:
+            if params.get("require_approval") and command in ("resolve", "job-retry"):
+                attempted = pre.get("mutation_phase") == "put_attempted" or pre.get("post_attempted") is True
+                error.details["mutation_attempted"] = attempted
+                if attempted:
+                    error.exit_code = EXIT_UNKNOWN_MUTATION
+            raise
         if pre and command in ("rebase", "append-image", "job-retry"):
             store.upsert_operation(op_id, {"pre_write": pre})
         next_status = (
@@ -302,7 +314,9 @@ def _mutate(
         )
     if command == "resolve":
         return resolve_discussion(
-            client, mr_url=params["url"], discussion_id=params["discussion_id"], resolved=params["resolved"], plan_only=plan_only
+            client, mr_url=params["url"], discussion_id=params["discussion_id"], resolved=params["resolved"], plan_only=plan_only,
+            expected_sha=params.get("expected_sha"), discussion_sha256=params.get("discussion_sha256"),
+            require_approval=params.get("require_approval", False), on_before=on_before
         )
     if command == "comment-line":
         return comment_line(
@@ -336,7 +350,8 @@ def _mutate(
         return retry_job(
             client, job_id=params["job_id"], mr_url=params.get("url"),
             host=params.get("host"), project=params.get("project"), plan_only=plan_only, on_submitted=on_sent,
-            on_before_post=on_before,
+            on_before_post=on_before, expected_head=params.get("expected_sha"),
+            expected_pipeline_id=params.get("expected_pipeline_id"), require_approval=params.get("require_approval", False),
         )
     if command == "rebase":
         return rebase_mr(

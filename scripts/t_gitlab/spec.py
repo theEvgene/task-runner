@@ -7,7 +7,7 @@ from typing import Any
 from . import SCHEMA_VERSION
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 26
+MAX_COMMANDS_THRESHOLD = 28
 
 COMMON_OPTIONS: list[dict[str, Any]] = [
     {"name": "--mode", "type": "string", "choices": ["auto", "bridge", "lenovo-local"], "default": "auto", "help": "Host mode"},
@@ -30,7 +30,10 @@ COMMON_OPTIONS: list[dict[str, Any]] = [
     {"name": "--job-timeout", "type": "integer", "help": "Worker timeout (1..600s)"},
 ]
 
+from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
+
 COMMAND_SPECS: list[dict[str, Any]] = [
+    *REMEDIATION_SPECS,
     {
         "name": "apply-commit", "kind": "write", "supports_plan": True,
         "summary": "Apply one local commit to an open MR source branch and verify its new head",
@@ -96,6 +99,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "summary": "Resolve or unresolve a discussion thread with readback confirmation",
         "constraints": ["mutually_exclusive: --resolved | --unresolve (default: --resolved)"],
         "options": [
+            *RESOLVE_GUARDS,
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
             {"name": "--discussion-id", "type": "string", "required": True, "help": "Target discussion ID"},
             {"name": "--resolved", "type": "boolean", "help": "Mark discussion resolved"},
@@ -223,6 +227,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "summary": "Retry a failed CI job (MR/SHA-pinned when --url passed) and confirm new attempt",
         "constraints": ["scope: --url (pins exact MR, current SHA, and pipeline) OR (--host + --project)"],
         "options": [
+            *RETRY_GUARDS,
             {"name": "--job-id", "type": "integer", "required": True, "help": "Numeric CI job ID to retry"},
             {"name": "--url", "type": "string", "help": "MR URL pinning exact MR, current SHA, and pipeline"},
             {"name": "--host", "type": "string", "help": "GitLab host (project-only mode when --url is omitted)"},

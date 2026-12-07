@@ -21,6 +21,20 @@ Run only the checks that exist:
   affected-test selector; walks static Python AST and JS/MJS import/path
   dependencies and defaults to `fast-unit` checks only).
 
+Inspect the file-level plan with `--files <paths...> --dry-run --json`; execution
+uses exactly its `test_files`, without expanding an empty or deleted selection
+to the surrounding suite. A selected file that disappears requires a new plan.
+Git range mode requires both `--base` and `--head`; NUL-delimited Git output
+preserves Unicode names and both source and destination of renames.
+
+Literal help/hint/description/guide text and prose links are presentation, not
+content dependencies. Tests that actually read a document still run for that
+document. Exact paths, executable child-command literals, Python imports and
+JS side-effect imports retain their dependencies. For runtime inputs that the
+static graph cannot see (such as computed child programs), declare a narrow
+`RUNTIME_INPUTS` entry with its consuming test and add a selection regression.
+Do not exclude real consumers merely to reduce the selected count.
+
 ### Check tiers and uncovered-risk justifications
 
 The selector runs the affected unit suites. Use `--include-heavy` to list additional checks and their reasons. Run a listed command separately when the change carries that risk.

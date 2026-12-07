@@ -117,6 +117,10 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
     if get_command_spec(command) is None:
         raise TGitlabError("unknown_command", f"Unknown command: {command}", exit_code=EXIT_INVALID)
 
+    if command in ("remediate-mr", "remediation-overview"):
+        from .remediation_schema import remediation_params
+        return remediation_params(command, args)
+
     if command == "apply-commit":
         url = parse_mr_url(args.url or "")["url"]
         commit = (args.commit or "").strip()
@@ -147,7 +151,8 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             raise TGitlabError("missing_discussion_id", "--discussion-id is required for resolve", exit_code=EXIT_INVALID)
         if args.resolved and args.unresolve:
             raise TGitlabError("conflicting_flags", "Pass either --resolved or --unresolve, not both", exit_code=EXIT_INVALID)
-        return {"url": url, "discussion_id": disc, "resolved": not bool(args.unresolve), "unresolve": bool(args.unresolve), "plan": bool(args.plan)}
+        from .remediation_schema import guarded_params
+        return {"url": url, "discussion_id": disc, "resolved": not bool(args.unresolve), "unresolve": bool(args.unresolve), "plan": bool(args.plan), **guarded_params(command, args)}
 
     if command == "comment-line":
         url = parse_mr_url(args.url or "")["url"]
@@ -352,6 +357,9 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             out["project"] = validate_project_path(args.project)
         else:
             raise TGitlabError("missing_project_scope", f"Pass --url or both --host and --project for {command}", exit_code=EXIT_INVALID)
+        if command == "job-retry":
+            from .remediation_schema import guarded_params
+            out.update(guarded_params(command, args))
         if command == "job-log" and args.expected_sha:
             out["expected_sha"] = validate_sha(args.expected_sha)
         if command == "job-log" and args.attempt_summary:

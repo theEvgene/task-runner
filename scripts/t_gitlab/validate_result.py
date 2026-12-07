@@ -43,6 +43,10 @@ def build_validate_result(
         ("op_id", "--op-id"),
         ("path", "--path"),
         ("expected_sha", "--expected-sha"),
+        ("discussion_sha256", "--discussion-sha256"),
+        ("decisions_file", "--decisions-file"),
+        ("decisions_sha256", "--decisions-sha256"),
+        ("expected_pipeline_id", "--expected-pipeline-id"),
         ("profile_file", "--profile-file"),
         ("profile_sha256", "--profile-sha256"),
         ("reconcile_b64", "--reconcile-b64"),
@@ -107,6 +111,8 @@ def build_validate_result(
         compact_args["keep_source_branch"] = bool(out_vp.get("keep_source_branch"))
 
     for bkey, bflag in (
+        ("require_approval", "--require-approval"),
+        ("safe_to_retry", "--safe-to-retry"),
         ("unresolved", "--unresolved"),
         ("include_system", "--include-system"),
         ("allow_resolved", "--allow-resolved"),

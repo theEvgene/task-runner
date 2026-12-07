@@ -1,0 +1,145 @@
+# Source retention and local stack preparation
+
+These commands extend the existing `t-git` entry point. Resolve `$py` and `$cli`
+as shown in [t-git](t-git.md); commands work from another current directory.
+Paths in configs are absolute. Help and JSON help come from the same command
+specification as the parser.
+
+## Retain the original GitHub source (`retain-source`)
+
+Use this intent after canonical `t-gitlab merge-mr` has reported a missing
+required approval for the linked MR. It preserves the original GitHub PR head
+while the caller obtains that approval. It does not merge either provider or
+claim to have evaluated GitLab approval itself.
+
+```json
+{
+  "schema": "t-git-retain-source/1",
+  "github_pr": "https://github.example/owner/app/pull/11",
+  "gitlab_mr": "https://gitlab.example/group/app/-/merge_requests/22",
+  "mapping_file": "C:/private/mirror-mapping.json",
+  "expected_head_sha": "2222222222222222222222222222222222222222",
+  "source_branch": "feature/a",
+  "authorize": ["restore-source"]
+}
+```
+
+```powershell
+& $py -X utf8 $cli retain-source --config C:/private/retain.json --op-id retain-001 --plan
+& $py -X utf8 $cli retain-source --config C:/private/retain.json --op-id retain-001
+```
+
+The configured repository pair is checked locally. On apply, the existing
+`gh` context must prove the private mirror; the exact merged PR must identify
+the supplied source branch and original head. A fork needs a separate route
+and is refused. The original `head.sha` is used even after squash; the merge
+commit SHA is never substituted for it.
+
+An existing ref at that SHA is preserved without writing. An explicit HTTP 404
+allows one create-ref request. An occupied name at another SHA returns exit 4,
+both SHAs and an `input` action; it is never overwritten. Other HTTP failures
+do not prove absence. A fresh exact-ref readback proves the result. The success
+receipt says `source_preserved` and `merge_completed=false`; it includes an
+input action to obtain the GitLab approval and recheck canonical merge gates.
+
+The existing portable `StateStore` provides the operation lock and atomic
+journal. An attempted-create marker is stored before POST. Reuse the same
+`--op-id`, config and state directory after a timeout or crash: an attempted
+operation only reads the remote ref and never repeats POST. A changed request
+under the same ID is refused. A lost acknowledgement followed by an exact
+readback proves the postcondition but leaves `creation_acknowledged=false`.
+Completed replay is explicitly cached and retains the original observation
+time; it is not proof of the branch's present state. Use a fresh explicit
+operation for a later independent retention request.
+
+The journal defaults to `~/.config/task-runner/t-git`; `--state-dir` can select
+the same durable directory on all invocations. `--plan` performs local config
+and mapping validation only; it performs no provider calls or journal writes.
+
+## Prepare selected stack history (`stack-inspect`, `stack-prepare`)
+
+The local source must already contain the pinned objects. The manifest names
+every relevant parent relationship; branches are never discovered by titles
+or rewritten implicitly. For example, `feature/a` was based on an older main
+SHA and `feature/b` depends on it:
+
+```json
+{
+  "schema": "t-git-stack-config/1",
+  "repo": "C:/work/mirror",
+  "base": {
+    "ref": "refs/heads/main",
+    "sha": "1111111111111111111111111111111111111111"
+  },
+  "branches": [
+    {
+      "ref": "refs/heads/feature/a",
+      "head_sha": "2222222222222222222222222222222222222222",
+      "parent_ref": "refs/heads/main",
+      "parent_sha": "3333333333333333333333333333333333333333"
+    },
+    {
+      "ref": "refs/heads/feature/b",
+      "head_sha": "4444444444444444444444444444444444444444",
+      "parent_ref": "refs/heads/feature/a",
+      "parent_sha": "2222222222222222222222222222222222222222"
+    }
+  ],
+  "rewrite": {"kind": "rebase", "refs": ["refs/heads/feature/a", "refs/heads/feature/b"]}
+}
+```
+
+```powershell
+& $py -X utf8 $cli stack-inspect --config C:/private/stack.json
+& $py -X utf8 $cli stack-prepare --config C:/private/stack.json --plan
+& $py -X utf8 $cli stack-prepare --config C:/private/stack.json --artifact-dir C:/private/stack-artifact-001
+```
+
+Replace every example SHA with an observed full commit SHA. `stack-inspect`
+reports stale children. Preparation validates the graph and exact local refs,
+then writes an independent disposable Git repository outside the source and
+all of its Git directories. It never rewrites the source refs, index or files.
+Unselected descendants are reported and stay unchanged. Unsupported history,
+conflicting replay or drift causes a refusal, with no partial published result.
+
+For an explicit squash, replace `rewrite` with this shape:
+
+```json
+{
+  "kind": "squash",
+  "ref": "refs/heads/feature/a",
+  "commits": ["<first full SHA>", "<next consecutive full SHA>"],
+  "parent_sha": "<exact parent SHA of the first selected commit>",
+  "message": "Consolidate the selected change",
+  "descendants": ["refs/heads/feature/b"]
+}
+```
+
+Only a contiguous selected linear segment is supported. The squash verifies
+the selected parent and exact final tree, including later commits on that
+branch. Selected dependent branches are replayed in graph order, with delta
+checks preserving paths, modes, binary changes, whitespace and line endings.
+Merge commits and unsupported filters/submodules are refused, not flattened
+or silently ignored. A failed operation does not leave a complete artifact.
+
+The complete manifest has a SHA-256 digest and exact old/new local ref values.
+`t_git.stack.verify_artifact(path, expected_digest=...)` verifies the manifest,
+its request binding and prepared objects before a consumer uses it. The
+expected digest must come from the preparation receipt, not from an untrusted
+replacement manifest. The same check is exposed as a read-only CLI command:
+
+```powershell
+& $py -X utf8 $cli stack-verify --artifact-dir C:/private/stack-artifact-001 --artifact-sha256 <saved-artifact-sha256>
+```
+
+Use this to recover a completed preparation. Re-running `stack-prepare` with
+an existing directory is refused; the directory is never overwritten.
+
+**Publication is a separate unfinished integration.** These old ref values
+prove a local snapshot, not remote leases. Before any publisher writes GitHub
+or GitLab, it must read both remote heads, validate the prepared parent/tree,
+obtain exact leases and support partial progress/recovery. The existing
+`isolated_push` owner permits one commit whose parent is `expectedRemoteSha`;
+do not remove that guard or feed a rewritten stack into that route. These
+commands do not mark a PR/MR synced or merged, update provider fields, retire
+legacy skills, or claim to complete every requirement of issue #185.
