@@ -16,9 +16,7 @@ class RemediationGitLab(FakeGitLab):
         super().__init__()
         self.add_mr(KEY1, SHA1)
         self.approve()
-        self.discussions[KEY1] = [{"id": "thread1", "notes": [
-            {"id": 71, "body": "Handle empty input", "author": {"username": "reviewer"},
-             "system": False, "resolvable": True, "resolved": False}]}]
+        self.discussions[KEY1] = []
         self.pipelines[KEY1] = [{"id": 8, "sha": SHA1, "status": "failed"}]
         self.details[8] = {"id": 8, "sha": SHA1, "status": "failed"}
         self.jobs[8] = [{"id": 80, "name": "unit", "stage": "test", "status": "failed", "retried": False,
@@ -29,6 +27,7 @@ class RemediationGitLab(FakeGitLab):
         self.lose_retry_ack = False
         self.fail_new_job_read = False
         self.after_resolve = None
+        self.after_retry = None
 
     def approve(self, present=True):
         self.approvals[KEY1] = {"approved_by": [{"user": {"username": "reviewer"}}] if present else [],
@@ -73,6 +72,8 @@ class RemediationGitLab(FakeGitLab):
             self.details[8]["status"] = self.pipelines[KEY1][0]["status"] = self.retry_status
             if self.lose_retry_ack:
                 raise TGitlabError("network_lost", "Offline acknowledgement interruption", exit_code=1)
+            if self.after_retry:
+                self.after_retry()
             return copy.deepcopy(new)
         raise AssertionError(f"Unexpected write: {path}")
 
@@ -80,9 +81,11 @@ class RemediationGitLab(FakeGitLab):
 def inputs(root: Path, fake: RemediationGitLab):
     profile = root / "checks.json"
     profile.write_text(json.dumps({"schema": "pipeline-observer-checks/1", "required_jobs": ["unit"]}), encoding="utf-8")
+    discussions = [{"id": thread["id"], "sha256": discussion_digest(thread), "addressed": True}
+                   for thread in fake.discussions.get(KEY1, [])]
     decisions = root / "decisions.json"
     decisions.write_text(json.dumps({"schema": "t-gitlab-remediation/1", "mr_url": URL1, "expected_sha": SHA1,
-        "discussions": [{"id": "thread1", "sha256": discussion_digest(fake.discussions[KEY1][0]), "addressed": True}],
+        "discussions": discussions,
         "jobs": [{"id": 80, "pipeline_id": 8, "safe_to_retry": True}]}), encoding="utf-8")
     common = ["--state-dir", str(root / "state"), "--log-file", str(root / "calls.jsonl")]
     command = ["remediate-mr", "--url", URL1, "--expected-sha", SHA1,

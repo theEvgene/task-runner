@@ -74,12 +74,12 @@ class RemediationBridgeTests(unittest.TestCase):
                     GitLabClient, "get", side_effect=AssertionError("Dell must not call GitLab")):
                 code, ready = run_cli([*argv, "--config", str(config)])
                 self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
-                self.assertEqual(commands, ["remediation-overview", "resolve", "remediation-overview", "job-retry", "remediation-overview"])
+                self.assertEqual(commands, ["remediation-overview", "job-retry", "remediation-overview"])
                 self.assertEqual(len(set(op_ids)), len(op_ids))
                 code, replay = run_cli(["resume", "--op-id", "remediation-test", *common])
                 self.assertEqual(code, 0, replay)
-            self.assertEqual(fake.writes, [("resolve", "thread1"), ("retry", 80)])
-            self.assertEqual(len(list((queue / "jobs").glob("*.json"))), 5)
+            self.assertEqual(fake.writes, [("retry", 80)])
+            self.assertEqual(len(list((queue / "jobs").glob("*.json"))), 3)
             self.assertEqual(list((shared / "t-gitlab-staging").iterdir()), [])
             for step in ready["steps"]:
                 record = StateStore(root / "state").get_operation(step["op_id"])

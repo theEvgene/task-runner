@@ -23,7 +23,7 @@ class RemediationRecoveryTests(unittest.TestCase):
                 execute = cli_exec.execute_local
 
                 def interrupted(command, *args, **kwargs):
-                    if command != "resolve":
+                    if command != "job-retry":
                         return execute(command, *args, **kwargs)
                     if after:
                         execute(command, *args, **kwargs)
@@ -38,7 +38,7 @@ class RemediationRecoveryTests(unittest.TestCase):
                 code, result = run_cli(["resume", "--op-id", "remediation-test", *common], fake)
                 self.assertEqual(code, 0, result)
                 self.assertEqual(result["steps"][0]["op_id"], child_id)
-                self.assertEqual(fake.writes, [("resolve", "thread1"), ("retry", 80)])
+                self.assertEqual(fake.writes, [("retry", 80)])
 
     def test_fresh_lenovo_guard_refusal_allows_only_a_known_no_write_attempt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -48,7 +48,7 @@ class RemediationRecoveryTests(unittest.TestCase):
             execute = cli_exec.execute_local
 
             def withdraw(command, *args, **kwargs):
-                if command == "resolve":
+                if command == "job-retry":
                     fake.approve(False)
                 return execute(command, *args, **kwargs)
 
@@ -62,33 +62,38 @@ class RemediationRecoveryTests(unittest.TestCase):
             self.assertEqual(code, 0, ready)
             self.assertEqual(ready["steps"][0]["attempt"], 2)
             self.assertNotEqual(ready["steps"][0]["op_id"], refused["steps"][0]["op_id"])
-            self.assertEqual(len(fake.writes), 2)
+            self.assertEqual(len(fake.writes), 1)
 
-    def test_unknown_resolution_with_changed_contents_stays_unknown_on_resume(self):
+    def test_discussion_selection_is_refused_without_provider_calls(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake = RemediationGitLab()
+            fake.discussions[KEY1] = [{"id": "thread1", "notes": [
+                {"id": 71, "body": "Handle empty input", "author": {"username": "reviewer"},
+                 "system": False, "resolvable": True, "resolved": False}]}]
             argv, common, _, _ = inputs(root, fake)
-            fake.after_resolve = lambda: fake.discussions[KEY1][0]["notes"].append({
-                "id": 72, "body": "New unresolved concern", "resolvable": True, "resolved": False})
-            code, unknown = run_cli(argv, fake)
-            self.assertEqual(code, 5, unknown)
-            for _ in range(2):
-                code, result = run_cli(["resume", "--op-id", "remediation-test", *common], fake)
-                self.assertEqual(code, 5, result)
-                self.assertEqual(result["steps"][0]["op_id"], unknown["steps"][0]["op_id"])
-            self.assertEqual(fake.writes, [("resolve", "thread1")])
+            for _ in range(3):
+                code, refused = run_cli(argv, fake)
+                self.assertEqual(code, 1, refused)
+                self.assertEqual(refused["reason"], "discussion_resolution_not_atomic")
+                self.assertEqual(refused["steps"], [])
+                self.assertFalse(refused["mutation_attempted"])
+            code, resumed = run_cli(["resume", "--op-id", "remediation-test", *common], fake)
+            self.assertEqual(code, 1, resumed)
+            self.assertEqual(resumed["reason"], "discussion_resolution_not_atomic")
+            self.assertEqual(fake.writes, [])
+            self.assertEqual(fake.reads, 0)
 
     def test_no_write_attempts_are_bounded(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake = RemediationGitLab()
-            argv, common, decisions, _ = inputs(root, fake)
-            fake.discussions[KEY1][0]["notes"][0]["body"] += " edited"
+            argv, common, _, _ = inputs(root, fake)
+            fake.jobs[8][0]["environment"] = {"name": "production"}
             for _ in range(3):
                 code, refused = run_cli(argv, fake)
                 self.assertEqual(code, 1, refused)
-                self.assertEqual(refused["reason"], "discussion_changed")
+                self.assertEqual(refused["reason"], "remediation_retry_unsafe")
             code, exhausted = run_cli(["resume", "--op-id", "remediation-test", *common], fake)
             self.assertEqual(code, 1, exhausted)
             self.assertEqual(exhausted["reason"], "remediation_attempt_budget_exhausted")
@@ -105,7 +110,7 @@ class RemediationRecoveryTests(unittest.TestCase):
             code, result = run_cli(["resume", "--op-id", "remediation-test", *common], fake)
             self.assertNotEqual(code, 0, result)
             self.assertTrue(result["input"]["blockers"])
-            self.assertEqual(len(fake.writes), 2)
+            self.assertEqual(len(fake.writes), 1)
 
 
 if __name__ == "__main__":

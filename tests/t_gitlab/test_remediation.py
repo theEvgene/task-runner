@@ -28,8 +28,8 @@ class RemediationTests(unittest.TestCase):
     def test_exact_approved_actions_then_strict_ready_cached_without_writes(self):
         code, result = self.run_intent()
         self.assertEqual((code, result["verdict"]), (0, "ready"), result)
-        self.assertEqual(self.fake.writes, [("resolve", "thread1"), ("retry", 80)])
-        self.assertEqual([step["status"] for step in result["steps"]], ["completed", "completed"])
+        self.assertEqual(self.fake.writes, [("retry", 80)])
+        self.assertEqual([step["status"] for step in result["steps"]], ["completed"])
         self.assertEqual(result["evidence"]["head_sha"]["observed"], SHA1)
         self.assertFalse(result["cached"])
         self.assertIsNotNone(result["observed_at"])
@@ -41,13 +41,14 @@ class RemediationTests(unittest.TestCase):
             self.assertTrue(replay["cached"])
             self.assertEqual(replay["observed_at"], result["observed_at"])
         self.assertEqual(self.fake.reads, reads)
-        self.assertEqual(len(self.fake.writes), 2)
+        self.assertEqual(len(self.fake.writes), 1)
         self.assertEqual(self.fake.merge_calls, [])
 
     def test_offline_plan_and_validate_touch_neither_api_nor_operation(self):
         code, planned = self.run_intent("--plan")
         self.assertEqual(code, 0, planned)
-        self.assertEqual([item["command"] for item in planned["actions"]], ["resolve", "job-retry"])
+        self.assertEqual([item["command"] for item in planned["actions"]], ["job-retry"])
+        self.assertEqual(planned["refused_actions"], [])
         self.assertEqual(self.fake.reads, 0)
         self.assertIsNone(StateStore(self.root / "state").get_operation("remediation-test"))
         code, valid = run_cli(["validate", "--target-command", *self.argv], self.fake)
@@ -64,16 +65,40 @@ class RemediationTests(unittest.TestCase):
         self.fake.approve()
         code, result = self.resume()
         self.assertEqual(code, 0, result)
-        self.assertEqual(len(self.fake.writes), 2)
+        self.assertEqual(len(self.fake.writes), 1)
 
-    def test_new_note_never_auto_resolves_based_on_old_review(self):
-        self.fake.discussions[KEY1][0]["notes"].append({
-            "id": 72, "body": "This fix still misses a case", "author": {"username": "reviewer"},
-            "resolvable": True, "resolved": False})
+    def test_discussion_selection_is_refused_before_any_provider_call(self):
+        self.fake.discussions[KEY1] = [{"id": "thread1", "notes": [
+            {"id": 71, "body": "Handle empty input", "author": {"username": "reviewer"},
+             "system": False, "resolvable": True, "resolved": False}]}]
+        self.argv, self.common, self.decisions, self.profile = inputs(self.root, self.fake)
         code, result = self.run_intent()
         self.assertEqual(code, 1, result)
-        self.assertEqual(result["reason"], "discussion_changed")
+        self.assertEqual(result["reason"], "discussion_resolution_not_atomic")
+        self.assertEqual(result["input"]["reason_code"], "discussion_resolution_not_atomic")
+        self.assertEqual(result["input"]["required_action"],
+                         "resolve_selected_threads_manually_then_start_new_operation")
+        self.assertFalse(result["mutation_attempted"])
+        self.assertEqual(result["steps"], [])
         self.assertEqual(self.fake.writes, [])
+        self.assertEqual(self.fake.reads, 0)
+        code, replay = self.resume()
+        self.assertEqual(code, 1, replay)
+        self.assertEqual(replay["reason"], "discussion_resolution_not_atomic")
+        self.assertEqual(self.fake.writes, [])
+        self.assertEqual(self.fake.reads, 0)
+
+    def test_plan_marks_discussion_selection_refused(self):
+        self.fake.discussions[KEY1] = [{"id": "thread1", "notes": [
+            {"id": 71, "body": "Handle empty input", "author": {"username": "reviewer"},
+             "system": False, "resolvable": True, "resolved": False}]}]
+        self.argv, self.common, self.decisions, self.profile = inputs(self.root, self.fake)
+        code, planned = self.run_intent("--plan")
+        self.assertEqual(code, 0, planned)
+        self.assertEqual([item["command"] for item in planned["actions"]], ["job-retry"])
+        self.assertEqual(planned["refused_actions"][0]["discussion_id"], "thread1")
+        self.assertEqual(planned["refused_actions"][0]["reason_code"], "discussion_resolution_not_atomic")
+        self.assertEqual(self.fake.reads, 0)
 
     def test_head_drift_refuses_all_mutations(self):
         self.fake.mrs[KEY1]["sha"] = SHA2
@@ -102,16 +127,16 @@ class RemediationTests(unittest.TestCase):
         self.assertEqual(result["reason"], "remediation_approval_required")
         self.assertEqual(self.fake.writes, [])
 
-    def test_withdrawn_approval_between_actions_prevents_retry(self):
-        self.fake.after_resolve = lambda: self.fake.approve(False)
+    def test_withdrawn_approval_after_retry_blocks_final_readiness(self):
+        self.fake.after_retry = lambda: self.fake.approve(False)
         code, result = self.run_intent()
         self.assertEqual(code, 1, result)
-        self.assertEqual(result["reason"], "remediation_approval_required")
-        self.assertEqual(self.fake.writes, [("resolve", "thread1")])
+        self.assertEqual(result["reason"], "merge_blockers_remaining")
+        self.assertEqual(self.fake.writes, [("retry", 80)])
         self.fake.approve()
         code, ready = self.resume()
         self.assertEqual(code, 0, ready)
-        self.assertEqual(self.fake.writes, [("resolve", "thread1"), ("retry", 80)])
+        self.assertEqual(self.fake.writes, [("retry", 80)])
 
     def test_pending_ci_returns_input_then_rechecks_without_another_retry(self):
         self.fake.retry_status = "running"
@@ -122,35 +147,35 @@ class RemediationTests(unittest.TestCase):
         self.fake.jobs[8][1]["status"] = "success"
         code, ready = self.resume()
         self.assertEqual(code, 0, ready)
-        self.assertEqual(len(self.fake.writes), 2)
+        self.assertEqual(len(self.fake.writes), 1)
 
     def test_known_deployment_job_is_never_retried(self):
         self.fake.jobs[8][0]["environment"] = {"name": "production"}
         code, result = self.run_intent()
         self.assertEqual(code, 1, result)
         self.assertEqual(result["reason"], "remediation_retry_unsafe")
-        self.assertEqual(self.fake.writes, [("resolve", "thread1")])
+        self.assertEqual(self.fake.writes, [])
 
     def test_acknowledged_retry_readback_failure_recovers_original_new_job(self):
         self.fake.fail_new_job_read = True
         code, pending = self.run_intent()
         self.assertEqual(code, 5, pending)
-        child_id = pending["steps"][1]["op_id"]
+        child_id = pending["steps"][0]["op_id"]
         code, ready = self.resume()
         self.assertEqual(code, 0, ready)
-        self.assertEqual(ready["steps"][1]["op_id"], child_id)
-        self.assertEqual(len(self.fake.writes), 2)
+        self.assertEqual(ready["steps"][0]["op_id"], child_id)
+        self.assertEqual(len(self.fake.writes), 1)
 
     def test_unacknowledged_retry_stays_unknown_with_same_child_no_second_post(self):
         self.fake.lose_retry_ack = True
         code, pending = self.run_intent()
         self.assertEqual(code, 5, pending)
-        child_id = pending["steps"][1]["op_id"]
+        child_id = pending["steps"][0]["op_id"]
         for _ in range(2):
             code, pending = self.resume()
             self.assertEqual(code, 5, pending)
-            self.assertEqual(pending["steps"][1]["op_id"], child_id)
-        self.assertEqual(self.fake.writes, [("resolve", "thread1"), ("retry", 80)])
+            self.assertEqual(pending["steps"][0]["op_id"], child_id)
+        self.assertEqual(self.fake.writes, [("retry", 80)])
 
     def test_changed_decisions_cannot_rebind_original_intent(self):
         self.fake.retry_status = "running"
@@ -161,7 +186,7 @@ class RemediationTests(unittest.TestCase):
         code, result = self.run_intent()
         self.assertEqual(code, 2, result)
         self.assertEqual(result["error"]["code"], "op_id_request_mismatch")
-        self.assertEqual(len(self.fake.writes), 2)
+        self.assertEqual(len(self.fake.writes), 1)
 
 
 if __name__ == "__main__":

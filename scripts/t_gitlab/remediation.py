@@ -11,6 +11,7 @@ from .state import StateStore, compute_op_request_digest
 
 Call = Callable[[str, dict[str, Any], str, bool], tuple[dict[str, Any], int]]
 MAX_SAFE_ATTEMPTS = 3
+DISCUSSION_NOT_ATOMIC = "discussion_resolution_not_atomic"
 
 
 def _binding(params: dict[str, Any]) -> dict[str, Any]:
@@ -33,6 +34,8 @@ def _child_id(op_id: str, step: int, attempt: int) -> str:
 
 def _input_action(reason: str, code: int, blockers: list[dict[str, Any]]) -> str:
     codes = {reason, *(item.get("code", "") for item in blockers)}
+    if reason == DISCUSSION_NOT_ATOMIC:
+        return "resolve_selected_threads_manually_then_start_new_operation"
     if code in (3, 5):
         return "reconcile_original_operation"
     if codes & {"head_drift", "remediation_head_changed", "discussion_changed"}:
@@ -45,12 +48,19 @@ def _input_action(reason: str, code: int, blockers: list[dict[str, Any]]) -> str
 
 
 def run_remediation(store: StateStore, op_id: str, params: dict[str, Any], call: Call) -> tuple[dict[str, Any], int]:
+    discussions = params["decisions"]["discussions"]
     actions = _actions(params)
     if params.get("plan"):
+        executable = [(command, args) for command, args in actions if command != "resolve"]
+        refused = [{"command": "resolve", "discussion_id": item["id"],
+                    "reason_code": DISCUSSION_NOT_ATOMIC,
+                    "required_action": "resolve_selected_threads_manually_then_start_new_operation"}
+                   for item in discussions]
         return {"schema": SCHEMA_VERSION, "command": "remediate-mr", "op_id": op_id, "ok": True,
                 "planned": True, "mr_url": params["url"], "expected_sha": params["expected_sha"],
-                "actions": [{"command": command, "args": args} for command, args in actions],
-                "limits": {"retries_per_selected_job": 1, "pre_action_checks": len(actions), "final_readiness_checks": 1},
+                "actions": [{"command": command, "args": args} for command, args in executable],
+                "refused_actions": refused,
+                "limits": {"retries_per_selected_job": 1, "pre_action_checks": len(executable), "final_readiness_checks": 1},
                 "next_actions": []}, 0
     binding = _binding(params)
     digest = compute_op_request_digest("remediate-mr", binding)
@@ -68,7 +78,8 @@ def run_remediation(store: StateStore, op_id: str, params: dict[str, Any], call:
         steps = list(record.get("steps") or [])
         read_number = int(record.get("read_number") or 0)
 
-        def finish(reason: str, code: int, snapshot: dict[str, Any] | None = None) -> tuple[dict[str, Any], int]:
+        def finish(reason: str, code: int, snapshot: dict[str, Any] | None = None,
+                   *, mutation_attempted: bool | None = None) -> tuple[dict[str, Any], int]:
             state = "completed" if code == 0 else "unknown" if code in (3, 5) else "blocked"
             blockers = (snapshot or {}).get("blockers", [])
             if not blockers and (snapshot or {}).get("error"):
@@ -84,6 +95,8 @@ def run_remediation(store: StateStore, op_id: str, params: dict[str, Any], call:
                    "blockers": blockers,
                    "next_actions": [] if code == 0 else [{"kind": "resume", "args": {"op_id": op_id},
                                       "command": f"t-gitlab resume --op-id {op_id}", "reason": reason}]}
+            if mutation_attempted is not None:
+                out["mutation_attempted"] = mutation_attempted
             if code:
                 out["input"] = {"reason_code": reason, "mr_url": params["url"], "expected_sha": params["expected_sha"],
                                 "blockers": out["blockers"], "resume": {"op_id": op_id},
@@ -93,6 +106,22 @@ def run_remediation(store: StateStore, op_id: str, params: dict[str, Any], call:
             store.upsert_operation(op_id, {"status": state, "steps": steps, "result": out,
                                           "result_summary": {"exit_code": code, "reason": reason}})
             return out, code
+
+        if discussions:
+            # GitLab exposes no conditional discussion write, so adjacent
+            # reads cannot prove the reviewed thread is unchanged at the PUT.
+            # Refuse before any provider read or write instead of resolving a
+            # concurrently modified thread and reporting unknown afterwards.
+            return finish(DISCUSSION_NOT_ATOMIC, EXIT_BLOCKED, {
+                "observed_at": None,
+                "blockers": [{
+                    "code": DISCUSSION_NOT_ATOMIC,
+                    "message": "Guarded remediation cannot prove an atomic discussion write.",
+                    "detail": {"discussion_ids": [item["id"] for item in discussions],
+                               "mutation_attempted": False,
+                               "required_action": "resolve_selected_threads_manually_then_start_new_operation"},
+                }],
+            }, mutation_attempted=False)
 
         def observe() -> tuple[dict[str, Any], int]:
             nonlocal read_number
