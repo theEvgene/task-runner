@@ -32,6 +32,7 @@ from .models import (
     validate_op_id,
 )
 from .spec import COMMAND_SPECS, COMMON_OPTIONS, get_command_spec, render_human_help, render_json_help, render_workflows
+from .bridge_route import ROUTE_ERRORS, prepare_cli_route, public_cli_result, replay_route
 from .state import StateStore, completed_result, discussion_request_intact, generate_op_id
 from .validate import extract_and_validate_params
 from .validate_result import build_validate_result
@@ -43,6 +44,7 @@ _STATUS_FIELDS = (
     "status",
     "exit_code",
     "target",
+    "bridge_target",
     "job_id",
     "reconcile_job_id",
     "error_code",
@@ -226,6 +228,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
     job_id_logged: str | None = None
     target_logged: str | None = getattr(args, "url", None) or getattr(args, "project", None)
     logged_args: dict[str, Any] = {}
+    named_cfg: dict[str, Any] | None = None
 
     try:
         if cmd_spec is None:
@@ -241,6 +244,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
             exit_code = EXIT_OK
         else:
             params = extract_and_validate_params(command, args)
+            named_cfg = prepare_cli_route(args, store, op_id, command, params, mode=mode, client_override=client)
             logged_args = dict(params)
             logged_url = params.get("url")
             if isinstance(logged_url, list):
@@ -251,6 +255,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                 compact_vp, next_act = build_validate_result(
                     params["target_command"], params["validated_params"], args, store.dir
                 )
+                replay_route(next_act, args, named_cfg)
                 params = {"target_command": params["target_command"], "validated_params": compact_vp}
                 logged_args = dict(params)
                 result_payload = {
@@ -273,7 +278,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     raise TGitlabError("dell_required", "Run apply-commit in the Dell project checkout", exit_code=EXIT_INVALID)
                 def read_source():
                     if mode == "bridge" and client is None:
-                        return signed_source(bridge_cfg_from_args(args), store, params["url"])
+                        return signed_source((named_cfg or bridge_cfg_from_args(args)), store, params["url"])
                     else:
                         payload, code = source_identity(active_client, params["url"])
                     if code != EXIT_OK or not payload.get("ok"):
@@ -281,13 +286,13 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     return payload
                 def acquire_head(binding, identity, directory):
                     try:
-                        return acquire_source(bridge_cfg_from_args(args), binding, identity, directory)
+                        return acquire_source((named_cfg or bridge_cfg_from_args(args)), binding, identity, directory)
                     except (OSError, ValueError, RuntimeError) as error:
                         raise TGitlabError("source_import_unverified", "Could not verify the signed source import",
                                            exit_code=EXIT_UNKNOWN, hint="Retry this operation with the same --op-id") from error
                 result_payload = prepare_once(store, op_id, Path.cwd(), params["url"], params["commit"],
-                                              read_source, acquire_head)
-                result_payload, exit_code = publish_prepared(store, op_id, bridge_cfg_from_args(args), read_source)
+                                              read_source, acquire_head, cfg=named_cfg)
+                result_payload, exit_code = publish_prepared(store, op_id, (named_cfg or bridge_cfg_from_args(args)), read_source)
             elif command == "eval":
                 result_payload, exit_code = run_evals(baseline_path=params.get("baseline"), metrics_out=params.get("metrics_out"))
             elif command == "status":
@@ -344,14 +349,14 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     mode=mode,
                 )
             elif command == "read-chunk":
-                shared_dell = resolve_shared_dell_dir(args)
+                shared_dell = named_cfg.get("shared_dell_dir") if named_cfg else resolve_shared_dell_dir(args)
                 chunk_dir = args.chunk_dir or (str(Path(shared_dell) / "t-gitlab-chunks") if shared_dell else None)
                 try:
                     result_payload, exit_code = read_chunk_cmd(handle=params["handle"], chunk=params["chunk"], chunk_dir=chunk_dir)
                 except TGitlabError as chunk_err:
                     if mode == "bridge" and chunk_err.code == "chunk_handle_not_found":
                         result_payload, exit_code = execute_via_bridge(
-                            command="read-chunk", params=params, cfg=bridge_cfg_from_args(args), store=store, op_id=op_id
+                            command="read-chunk", params=params, cfg=(named_cfg or bridge_cfg_from_args(args)), store=store, op_id=op_id
                         )
                     else:
                         raise
@@ -367,7 +372,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     result_payload["op_id"] = op_id
             elif mode == "bridge" and client is None:
                 result_payload, exit_code = execute_via_bridge(
-                    command=command, params=params, cfg=bridge_cfg_from_args(args), store=store, op_id=op_id
+                    command=command, params=params, cfg=(named_cfg or bridge_cfg_from_args(args)), store=store, op_id=op_id
                 )
                 job_id_logged = result_payload.get("job_id")
             else:
@@ -387,7 +392,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
             "op_id_terminal_failure",
             "op_id_unknown_in_flight",
         }
-        if exc.code not in skip_codes and command not in ("status", "resume", "validate", "eval", "read-chunk", "workflows"):
+        if exc.code not in skip_codes | ROUTE_ERRORS and command not in ("status", "resume", "validate", "eval", "read-chunk", "workflows"):
             try:
                 def _on_error(cur: dict[str, Any] | None) -> dict[str, Any] | None:
                     if cur and cur.get("status") in ("completed", "failed", "blocked"):
@@ -416,6 +421,10 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
             except TGitlabError:
                 pass
 
+    result_payload, route_target = public_cli_result(result_payload, args, store, op_id, named_cfg)
+    if route_target:
+        logged_args["bridge_target"] = target_logged = route_target
+        job_id_logged = result_payload.get("job_id") or job_id_logged
     elapsed_ms = int((time.monotonic() - started) * 1000)
     log_event(
         op_id=op_id,

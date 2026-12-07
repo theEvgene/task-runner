@@ -25,6 +25,16 @@ All existing standalone scripts and tests remain unchanged and supported.
 
 ### 3. Unknown-First Recovery, Host-Bound Settlement & Lock Preservation (AC4)
 
+Corporate GitLab operations can select these same named profiles through
+`t-gitlab <command> --target secondary [--config <targets.json>]`. GitLab's
+adapter requires a declared name and rejects conflicting route overrides;
+it does not change `t-lan`'s existing override behavior. The GitLab operation
+journal saves the selected route, so `t-gitlab status/resume --op-id <ID>` can
+recover its original queue without repeating target/key flags. GitLab request
+state stays in the existing GitLab journal, separate from `t-lan` target state.
+See [t-gitlab named targets](t-gitlab.md#select-one-named-signed-bridge-target)
+for the exact selection and recovery contract.
+
 - On bridge wait timeout, interrupted `submitting` state with missing queue envelopes (`op_id_unknown_in_flight`, exit `3`), or unknown outcome, **never blindly replay** (`bridge.publish` is never called again). Repeating `--op-id` checks persisted state and live queue envelopes only.
 - Live tampered/unverifiable envelopes (`REFUSED`) always override cached `completed` state and exit `5` across `status --job-id`, `status --op-id`, and `run --op-id`.
 - `t-lan recover --target <T> --op-id <OP>` (or `--job-id <ID>`):

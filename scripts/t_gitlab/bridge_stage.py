@@ -55,6 +55,16 @@ def default_config_path() -> Path:
 
 
 def _load_key_checked(cfg: dict[str, Any]) -> bytes:
+    if cfg.get("bridge_route") is not None:
+        from t_lan.config import load_target_key
+        from t_lan.models import TLanError
+        from .bridge_target import check_route
+        check_route(cfg, cfg["bridge_route"])
+        try:
+            return load_target_key({**cfg, "target": cfg["bridge_target"]})
+        except TLanError as exc:
+            raise TGitlabError("bridge_key_error", "Cannot load the named route's signed bridge key.",
+                              exit_code=EXIT_INVALID) from exc
     try:
         return bridge.load_key(str(cfg["key_file"]), str(cfg["key_format"]), str(cfg["queue_dir"]))
     except (bridge.BridgeError, bridge.FileQueueError, bridge.ProtocolError, OSError, ValueError) as exc:
@@ -406,7 +416,13 @@ def _parse_receipt_from_payload(payload: dict[str, Any], job_id: str, op_id: str
     return receipt, exit_code, classification
 
 
-def bridge_cfg_from_args(args: argparse.Namespace) -> dict[str, Any]:
+def bridge_cfg_from_args(
+    args: argparse.Namespace, *, operation: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    stored = (operation or {}).get("bridge_route")
+    if stored is not None or getattr(args, "target", None) is not None:
+        from .bridge_target import resolve_named_bridge_config
+        return resolve_named_bridge_config(args, stored_route=stored)
     return load_bridge_config(
         config_path=args.config,
         overrides={
@@ -426,6 +442,8 @@ def bridge_cfg_from_args(args: argparse.Namespace) -> dict[str, Any]:
         },
     )
 def resolve_shared_dell_dir(args: argparse.Namespace) -> str | None:
+    if getattr(args, "target", None) is not None:
+        return bridge_cfg_from_args(args).get("shared_dell_dir")
     if getattr(args, "shared_dell_dir", None):
         return str(args.shared_dell_dir)
     if os.environ.get("T_GITLAB_SHARED_DELL_DIR"):

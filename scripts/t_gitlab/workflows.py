@@ -79,5 +79,13 @@ def render_workflows() -> dict[str, Any]:
                 "t-gitlab status --op-id <OP_ID>",
                 "t-gitlab resume --op-id <OP_ID>",
             ]},
+            {"name": "Select one named bridge target and recover its original job", "steps": [
+                "t-gitlab overview --url <MR_URL> --target secondary --config <LAN_TARGETS_JSON> --plan",
+                "t-gitlab overview --url <MR_URL> --target secondary --config <LAN_TARGETS_JSON> --op-id <OP_ID>",
+                "Read target, op_id and job_id; on timeout keep the original operation",
+                "t-gitlab status --op-id <OP_ID>",
+                "t-gitlab resume --op-id <OP_ID>  # saved target/route; no repeated queue or key flags",
+                "Keep the same --state-dir if it was explicitly selected on the original call",
+            ]},
         ],
     }

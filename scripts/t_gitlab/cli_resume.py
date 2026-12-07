@@ -12,6 +12,7 @@ from .bridge_runner import (
     mask_in_flight_unknown,
     reconcile_via_bridge,
 )
+from .bridge_route import named_config, public_result
 from .bridge_stage import _cleanup_staged_files, bridge_cfg_from_args, resolve_shared_dell_dir
 from .apply_commit import resume_commit
 from .core_ci import prewrite_snapshot_job_retry, read_job_log, read_overview, retry_job
@@ -45,7 +46,7 @@ from .state import (
     operation_matches_request,
 )
 from .cli_exec import load_remote_reconcile_record
-def execute_resume(
+def _execute_resume(
     *,
     op_id: str,
     args: argparse.Namespace,
@@ -55,10 +56,11 @@ def execute_resume(
     mode: str = "lenovo-local",
 ) -> tuple[dict[str, Any], int, str | None]:
     """Execute `t-gitlab resume` locally or over the signed bridge without duplicate writes."""
+    named_cfg = named_config(args, store.get_operation(op_id), mode=mode, client_override=client_override)
     remote_snap = load_remote_reconcile_record(args)
     if remote_snap is not None:
         if mode == "bridge" and client_override is None:
-            bridge_cfg_from_args(args)
+            (named_cfg or bridge_cfg_from_args(args))
             raise TGitlabError(
                 "local_execution_disallowed",
                 "Refusing local GitLab readback in bridge mode without --mode lenovo-local",
@@ -106,12 +108,12 @@ def execute_resume(
                 raise
             rec = {**rec, "status": "unknown"}
             if rec.get("mode") == "bridge":
-                result_payload, exit_code = reconcile_via_bridge(op_record=rec, cfg=bridge_cfg_from_args(args), store=store, original_could_run=False)
+                result_payload, exit_code = reconcile_via_bridge(op_record=rec, cfg=(named_cfg or bridge_cfg_from_args(args)), store=store, original_could_run=False)
                 return result_payload, exit_code, rec.get("job_id")
     if rec.get("command") == "apply-commit":
-        return resume_commit(rec, bridge_cfg_from_args(args), store, op_id, mode)
+        return resume_commit(rec, (named_cfg or bridge_cfg_from_args(args)), store, op_id, mode)
     if rec.get("mode") == "bridge" and client_override is None:
-        cfg = bridge_cfg_from_args(args)
+        cfg = (named_cfg or bridge_cfg_from_args(args))
         queue_dir = Path(str(cfg["queue_dir"]))
         job_id_logged: str | None = str(rec["job_id"]) if rec.get("job_id") else None
         def _reconcile_after_bridge(*, original_could_run: bool = False) -> tuple[dict[str, Any], int]:
@@ -189,7 +191,7 @@ def execute_resume(
             )
         return result_payload, exit_code, job_id_logged
     if mode == "bridge" and client_override is None:
-        bridge_cfg_from_args(args)
+        (named_cfg or bridge_cfg_from_args(args))
         raise TGitlabError(
             "local_execution_disallowed",
             "Refusing local GitLab readback in bridge mode without --mode lenovo-local",
@@ -209,3 +211,12 @@ def execute_resume(
             result_payload = mask_in_flight_unknown(op_id, str(rec.get("command") or ""), result_payload)
             store.upsert_operation(op_id, {"status": "unknown", "original_could_run": True, "error_code": "mutation_outcome_unknown"})
     return result_payload, exit_code, rec.get("job_id")
+
+
+def execute_resume(*, op_id, args, store, active_client, client_override, mode="lenovo-local"):
+    # Serialize fetch/reconcile selection so concurrent resumes retain one job.
+    with store.operation_lock(op_id):
+        result, code, job_id = _execute_resume(op_id=op_id, args=args, store=store,
+            active_client=active_client, client_override=client_override, mode=mode)
+        route = (store.get_operation(op_id) or {}).get("bridge_route") or {}
+        return public_result(result, {"bridge_target": route.get("target")}), code, job_id
