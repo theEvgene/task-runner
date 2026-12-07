@@ -128,9 +128,7 @@ def reply_discussion(
 
 
 def resolve_discussion(client: GitLabClient, *, mr_url: str, discussion_id: str, resolved: bool,
-                       plan_only: bool = False, expected_sha: str | None = None,
-                       discussion_sha256: str | None = None, require_approval: bool = False,
-                       on_before: Any | None = None) -> tuple[dict[str, Any], int]:
+                       plan_only: bool = False, require_approval: bool = False) -> tuple[dict[str, Any], int]:
     """Resolve or unresolve a discussion thread and confirm via readback."""
     ident = parse_mr_url(mr_url)
     clean_disc = (discussion_id or "").strip()
@@ -139,24 +137,19 @@ def resolve_discussion(client: GitLabClient, *, mr_url: str, discussion_id: str,
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
     disc_path = f"/projects/{proj}/merge_requests/{iid}/discussions/{clean_disc}"
 
+    if require_approval:
+        raise TGitlabError(
+            "discussion_resolution_not_atomic",
+            "GitLab cannot condition this write on the reviewed discussion digest; review and resolve the thread manually",
+            exit_code=EXIT_BLOCKED,
+            details={"mutation_attempted": False, "discussion_id": clean_disc},
+        )
+
     if plan_only:
         return {"schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": "resolve", "mr_url": canonical, "discussion_id": clean_disc, "resolved": bool(resolved), "endpoint": f"PUT {disc_path}", "next_actions": []}, EXIT_OK
 
-    if require_approval:
-        from .remediation_guard import guard_resolve, verify_resolve_readback, uncertain_write
-        guard_resolve(client, canonical, expected_sha, clean_disc, discussion_sha256)
-        if on_before is not None:
-            on_before({"mutation_phase": "put_attempted", "expected_sha": expected_sha,
-                       "discussion_sha256": discussion_sha256})
-    try:
-        client.put(host, disc_path, {"resolved": bool(resolved)})
-        disc = client.get(host, disc_path)
-        if require_approval:
-            verify_resolve_readback(client, canonical, expected_sha, disc, discussion_sha256)
-    except TGitlabError as error:
-        if require_approval:
-            raise uncertain_write(error, "resolve") from error
-        raise
+    client.put(host, disc_path, {"resolved": bool(resolved)})
+    disc = client.get(host, disc_path)
     notes = [n for n in ((disc or {}).get("notes") or []) if isinstance(n, dict) and bool(n.get("resolvable"))]
     if not notes:
         raise TGitlabError("discussion_not_resolvable", f"Discussion {clean_disc} has no resolvable notes", exit_code=EXIT_BLOCKED)

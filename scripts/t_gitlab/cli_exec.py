@@ -315,8 +315,7 @@ def _mutate(
     if command == "resolve":
         return resolve_discussion(
             client, mr_url=params["url"], discussion_id=params["discussion_id"], resolved=params["resolved"], plan_only=plan_only,
-            expected_sha=params.get("expected_sha"), discussion_sha256=params.get("discussion_sha256"),
-            require_approval=params.get("require_approval", False), on_before=on_before
+            require_approval=params.get("require_approval", False),
         )
     if command == "comment-line":
         return comment_line(

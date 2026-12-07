@@ -24,8 +24,10 @@ APPROVAL = [
     {"name": "--require-approval", "type": "boolean", "help": "Require current approval and exact remediation guards"},
     {"name": "--expected-sha", "type": "string", "help": "Approved MR SHA; required with --require-approval"},
 ]
-RESOLVE_GUARDS = [*APPROVAL,
-    {"name": "--discussion-sha256", "type": "string", "help": "Reviewed discussion digest from remediation-overview"},
+RESOLVE_GUARDS = [
+    {**APPROVAL[0], "help": "Request guarded resolution; refuses because GitLab cannot condition the write on the discussion digest"},
+    APPROVAL[1],
+    {"name": "--discussion-sha256", "type": "string", "help": "Reviewed discussion digest; GitLab does not offer a conditional write using it"},
 ]
 RETRY_GUARDS = [*APPROVAL,
     {"name": "--expected-pipeline-id", "type": "integer", "help": "Pipeline of the reviewed retry decision"},

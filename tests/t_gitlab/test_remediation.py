@@ -25,6 +25,18 @@ class RemediationTests(unittest.TestCase):
     def resume(self):
         return run_cli(["resume", "--op-id", "remediation-test", *self.common], self.fake)
 
+    def test_standalone_guarded_resolve_refuses_without_provider_calls(self):
+        argv = [
+            "resolve", "--url", URL1, "--discussion-id", "disc1",
+            "--require-approval", "--expected-sha", SHA1,
+            "--discussion-sha256", "a" * 64, *self.common,
+        ]
+        code, result = run_cli(argv, self.fake)
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result["error"]["code"], "discussion_resolution_not_atomic")
+        self.assertEqual(self.fake.reads, 0)
+        self.assertEqual(self.fake.writes, [])
+
     def test_exact_approved_actions_then_strict_ready_cached_without_writes(self):
         code, result = self.run_intent()
         self.assertEqual((code, result["verdict"]), (0, "ready"), result)
