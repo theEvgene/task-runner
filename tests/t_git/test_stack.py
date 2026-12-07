@@ -62,7 +62,7 @@ class StackTests(unittest.TestCase):
 
     def commit(self, path, content, message):
         target = self.repo / path
-        target.write_text(content, encoding="utf-8")
+        target.write_bytes(content.encode("utf-8"))
         self.run_git("add", "--", path)
         self.run_git("commit", "--quiet", "-m", message)
         return self.run_git("rev-parse", "HEAD")
@@ -223,6 +223,7 @@ class StackTests(unittest.TestCase):
         self.config["base"]["sha"] = fresh
         before = self.source_state()
         self.error("stack-delta-mismatch", prepare, self.rebase(), self.root / "artifact")
+        self.assertFalse((self.root / "artifact").exists())
         self.assertEqual(before, self.source_state())
 
     def test_dirty_source_is_visible_to_inspect_and_blocks_preparation(self):

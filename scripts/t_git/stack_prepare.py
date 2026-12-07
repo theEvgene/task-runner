@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import shutil
+import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,23 @@ def _write(path: Path, payload: dict[str, Any]) -> None:
         stream.write(canonical(payload))
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def _remove_owned(path: Path) -> None:
+    """Remove only the directory this invocation created.
+
+    Git writes read-only object files, so a plain rmtree fails on Windows.
+    Clear that bit and retry each entry; a still-failing removal propagates.
+    """
+
+    def retry(function: Any, name: str, _error: Any) -> None:
+        os.chmod(name, stat.S_IWRITE)
+        function(name)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry)
+    else:
+        shutil.rmtree(path, onerror=retry)
 
 
 def _replay(git: Git, commits: list[str], old_base: str,
@@ -162,9 +181,16 @@ def prepare(config: dict[str, Any], artifact_dir: str | Path) -> dict[str, Any]:
     finally:
         if not completed:
             # output was created exclusively by this invocation, outside source.
+            propagating = sys.exc_info()[1]
             try:
-                shutil.rmtree(output)
+                _remove_owned(output)
             except OSError as error:
+                if propagating is not None:
+                    details = getattr(propagating, "details", None)
+                    if isinstance(details, dict):
+                        details.setdefault("artifact_dir", str(output))
+                        details.setdefault("cleanup_error", type(error).__name__)
+                    raise propagating
                 fail("stack-artifact-cleanup-failed", "Incomplete preparation storage needs inspection.",
                      exit_code=EXIT_BLOCKED, artifact_dir=str(output), cause=type(error).__name__)
 
