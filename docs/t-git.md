@@ -30,7 +30,12 @@ never mixed into it. Calls are logged as JSONL to
 
 Exit codes: `0` success, `1` blocked/divergent/mismatch, `2` invalid input or
 configuration, `3` unknown or unavailable evidence (reconcile before retry),
-`4` remote state conflict, `6` incomplete provider evidence.
+`4` local or remote state conflict, `6` incomplete provider evidence.
+
+For `retain-source`, `stack-inspect`, `stack-prepare`, and `stack-verify`, see
+[source retention and local stack preparation](t-git-lifecycle.md).
+These are explicit intents with narrower completion contracts than a full
+two-provider merge or stack publication.
 
 ## 1. Reconcile a private GitHub PR and a corporate GitLab MR (`compare`)
 

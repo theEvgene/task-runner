@@ -9,7 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 JS_IMPORT_RE = re.compile(
-    r"""(?:import|export)\s+[^'"]*?from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|import\(\s*['"]([^'"]+)['"]\s*\)"""
+    r"""(?:import|export)\s+[^'"]*?from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|import\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s*['"]([^'"]+)['"]"""
 )
 JS_JOIN_RE = re.compile(r"""\b(?:join|resolve)\s*\(((?:[^()]|\([^)]*\)){1,500})\)""", re.S)
 JS_URL_RE = re.compile(r"""new\s+URL\(\s*['"]([^'"]+)['"]""", re.S)
@@ -26,6 +26,38 @@ REPO_ANCHOR_NAMES = {
     "SKILLS_DIR": "skills",
     "TESTS_DIR": "tests",
 }
+
+# These CLI fields contain presentation text, not file contents. Only literal
+# values are excluded: help=Path(...).read_text() remains a real input.
+DISPLAY_FIELDS = frozenset({"guide", "help", "hint", "summary", "description", "message"})
+COMMAND_LITERAL_RE = re.compile(
+    r"^(?:&\s|(?:python[\d.]*|node|powershell(?:\.exe)?|pwsh|cmd(?:\.exe)?|"
+    r"bash|sh|cat|type|Get-Content)\s|(?:scripts|skills)/[\w./-]+\.(?:py|mjs|js|ps1|sh)(?:\s|$))"
+)
+
+
+def _display_strings(tree: ast.AST) -> set[int]:
+    literals: set[int] = set()
+
+    def collect(value: ast.AST) -> None:
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            literals.add(id(value))
+        elif isinstance(value, (ast.List, ast.Tuple)):
+            for item in value.elts:
+                collect(item)
+        elif isinstance(value, ast.JoinedStr):
+            for item in value.values:
+                if isinstance(item, ast.Constant):
+                    collect(item)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.keyword) and node.arg in DISPLAY_FIELDS:
+            collect(node.value)
+        elif isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and key.value in DISPLAY_FIELDS:
+                    collect(value)
+    return literals
 
 
 def _posix(path: Path, root: Path) -> str:
@@ -282,7 +314,7 @@ def _resolve_py_imports(
                 and isinstance(body[0].value, ast.Constant)
                 and isinstance(body[0].value.value, str)
             }
-            non_runtime_strings = docstrings | _advisory_string_ids(rel, tree)
+            non_runtime_strings = docstrings | _display_strings(tree) | _advisory_string_ids(rel, tree)
             for node in ast.walk(tree):
                 if isinstance(node, (ast.BinOp, ast.Call)):
                     cand = _eval_repo_path(node, anchors, pkg_parts)
@@ -290,7 +322,13 @@ def _resolve_py_imports(
                         deps.add(cand)
                 elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in non_runtime_strings:
                     value = node.value.replace("\\/", "/")
-                    candidates = [value, *PATH_MENTION_RE.findall(value), *PLAIN_REPO_PATH_RE.findall(value)]
+                    # Preserve exact paths, quoted paths in child programs,
+                    # and executable shell literals. Prose such as "Use
+                    # scripts/t-gitlab.py" only prints a route: changing the
+                    # mentioned file cannot change that string's contents.
+                    candidates = [value, *PATH_MENTION_RE.findall(value)]
+                    if COMMAND_LITERAL_RE.match(value.lstrip()):
+                        candidates.extend(PLAIN_REPO_PATH_RE.findall(value))
                     for raw in candidates:
                         token = _normalize_rel(raw)
                         if "/" not in token:
@@ -328,7 +366,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                 deps.add(target)
 
     for m in JS_IMPORT_RE.finditer(src):
-        spec = m.group(1) or m.group(2) or m.group(3) or ""
+        spec = next((value for value in m.groups() if value is not None), "")
         if not spec.startswith("."):
             continue
         joined = spec if parent_posix in ("", ".") else f"{parent_posix}/{spec}"

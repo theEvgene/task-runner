@@ -260,6 +260,9 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     **params,
                     "next_actions": build_next_actions([next_act]),
                 }
+            elif command == "remediate-mr":
+                from .remediation_dispatch import dispatch_remediation
+                result_payload, exit_code = dispatch_remediation(params, args, store, op_id, mode, active_client, client)
             elif command == "apply-commit" and args.plan:
                 binding = local_input(Path.cwd(), params["url"], params["commit"])
                 result_payload = {"schema": SCHEMA_VERSION, "ok": True, "command": command,
@@ -327,6 +330,10 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     exit_code = int(rec.get("exit_code") or (rec.get("result_summary") or {}).get("exit_code") or EXIT_BLOCKED)
                 else:
                     exit_code = EXIT_UNKNOWN
+            elif command == "resume" and (store.get_operation(params["op_id"]) or {}).get("command") == "remediate-mr":
+                from .remediation_dispatch import dispatch_remediation
+                saved = store.get_operation(params["op_id"])
+                result_payload, exit_code = dispatch_remediation(saved["params"], args, store, params["op_id"], mode, active_client, client)
             elif command == "resume":
                 result_payload, exit_code, job_id_logged = execute_resume(
                     op_id=params["op_id"],
@@ -349,7 +356,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     else:
                         raise
             elif args.plan:
-                if command in ("overview", "diff", "discussions", "job-log", "source-identity", "mr-summary", "ci-wait"):
+                if command in ("overview", "diff", "discussions", "job-log", "source-identity", "mr-summary", "ci-wait", "remediation-overview"):
                     result_payload = {
                         "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,
                         "op_id": op_id, "mode": mode, "validated_params": params, "next_actions": [],

@@ -124,9 +124,8 @@ def reconcile_mutation_readback(
         host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
         disc_id = str(params.get("discussion_id") or "")
         want = bool(params.get("resolved", True))
-        disc = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{disc_id}")
-        notes = [n for n in ((disc or {}).get("notes") or []) if isinstance(n, dict) and bool(n.get("resolvable"))]
-        if notes and all(n.get("resolved") is want for n in notes):
+        from .remediation_guard import resolution_matches
+        if resolution_matches(client, params):
             return {
                 "schema": SCHEMA_VERSION,
                 "ok": True,

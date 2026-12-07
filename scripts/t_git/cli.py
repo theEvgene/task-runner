@@ -15,6 +15,7 @@ from . import SCHEMA_VERSION
 from . import compare as compare_cmd
 from . import deps as deps_cmd
 from . import deliver as deliver_cmd
+from . import retain_source
 from .evals import run_evals
 from .errors import EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, TGitError
 from .logging_jsonl import default_log_path, log_event
@@ -119,7 +120,7 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:
     if args.plan and not spec.get("supports_plan") and command != "deps-restore":
         return _refusal(command, started, log_path, "plan_unsupported",
                         "--plan/--dry-run is not supported for this command")
-    op_id = _op_id(command)
+    op_id = getattr(args, "op_id", None) or _op_id(command)
     active_runner = runner or default_runner
     try:
         if command == "compare":
@@ -136,6 +137,33 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:
             payload, code = deps_cmd.restore(
                 args.config, runner=active_runner, plan=bool(args.plan),
                 verify_only=bool(getattr(args, "verify_only", False)))
+        elif command == "retain-source":
+            if not getattr(args, "op_id", None):
+                raise TGitError("missing_op_id", "retain-source requires a stable --op-id")
+            payload, code = retain_source.retain(
+                retain_source.load_config(args.config), op_id=op_id, runner=active_runner,
+                state_dir=getattr(args, "state_dir", None), plan=bool(args.plan))
+        elif command == "stack-verify":
+            from . import stack
+            if not getattr(args, "artifact_dir", None) or not Path(args.artifact_dir).is_absolute():
+                raise TGitError("invalid_artifact_dir", "stack-verify requires an absolute --artifact-dir")
+            manifest = stack.verify_artifact(args.artifact_dir, getattr(args, "artifact_sha256", None))
+            payload = {"schema": "t-git-stack/1", "ok": True, "command": command,
+                       "artifact": manifest, "artifact_sha256": args.artifact_sha256,
+                       "published": False, "preparation_only": True, "next_actions": []}
+            code = EXIT_OK
+        elif command in {"stack-inspect", "stack-prepare"}:
+            from . import stack
+            config = retain_source.load_config(args.config)
+            if command == "stack-inspect":
+                payload = stack.inspect(config)
+            elif args.plan:
+                payload = stack.plan(config)
+            else:
+                if not getattr(args, "artifact_dir", None):
+                    raise TGitError("missing_artifact_dir", "stack-prepare requires --artifact-dir")
+                payload = stack.prepare(config, args.artifact_dir)
+            code = EXIT_OK if payload.get("ok") else EXIT_BLOCKED
         elif command == "eval":
             payload, code = run_evals(
                 baseline_path=getattr(args, "baseline", None),
@@ -155,6 +183,9 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:
                              "message": type(error).__name__, "hint": None,
                              "details": {}},
                    "next_actions": []}
+    if command == "retain-source":
+        payload = retain_source.cli_resume_actions(
+            payload, config=args.config, op_id=op_id, state_dir=getattr(args, "state_dir", None))
     log_event(op_id=op_id, command=command, intent=str(getattr(args, "intent", "") or
                                                       getattr(args, "mode", "") or command),
               status="ok" if code == EXIT_OK else "error", exit_code=code,

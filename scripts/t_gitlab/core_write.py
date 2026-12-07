@@ -127,7 +127,8 @@ def reply_discussion(
     }, EXIT_OK
 
 
-def resolve_discussion(client: GitLabClient, *, mr_url: str, discussion_id: str, resolved: bool, plan_only: bool = False) -> tuple[dict[str, Any], int]:
+def resolve_discussion(client: GitLabClient, *, mr_url: str, discussion_id: str, resolved: bool,
+                       plan_only: bool = False, require_approval: bool = False) -> tuple[dict[str, Any], int]:
     """Resolve or unresolve a discussion thread and confirm via readback."""
     ident = parse_mr_url(mr_url)
     clean_disc = (discussion_id or "").strip()
@@ -135,6 +136,14 @@ def resolve_discussion(client: GitLabClient, *, mr_url: str, discussion_id: str,
         raise TGitlabError("invalid_discussion_id", f"Invalid --discussion-id: {discussion_id!r}", exit_code=EXIT_INVALID)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
     disc_path = f"/projects/{proj}/merge_requests/{iid}/discussions/{clean_disc}"
+
+    if require_approval:
+        raise TGitlabError(
+            "discussion_resolution_not_atomic",
+            "GitLab cannot condition this write on the reviewed discussion digest; review and resolve the thread manually",
+            exit_code=EXIT_BLOCKED,
+            details={"mutation_attempted": False, "discussion_id": clean_disc},
+        )
 
     if plan_only:
         return {"schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": "resolve", "mr_url": canonical, "discussion_id": clean_disc, "resolved": bool(resolved), "endpoint": f"PUT {disc_path}", "next_actions": []}, EXIT_OK

@@ -272,6 +272,9 @@ def retry_job(
     plan_only: bool = False,
     on_submitted: Any | None = None,
     on_before_post: Any | None = None,
+    expected_head: str | None = None,
+    expected_pipeline_id: int | None = None,
+    require_approval: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Retry failed CI job after proving MR/SHA/pipeline/attempt currency, then verify new attempt."""
     old_jid = validate_job_id(job_id)
@@ -310,6 +313,13 @@ def retry_job(
     if newer:
         raise TGitlabError("job_stale_attempt", f"Job {old_jid} ({job_name}) superseded by {newer}", exit_code=EXIT_BLOCKED, details={"job_id": old_jid, "newer_job_ids": newer, "pipeline_id": pipeline_id})
 
+    if require_approval:
+        from .remediation_guard import guard_retry
+        guard_retry(client, canonical_mr, expected_head, old_job, expected_pipeline_id)
+        # Recheck provenance before POST.
+        _verify_mr_pipeline_provenance(client, resolved_host=resolved_host, proj_enc=proj_enc,
+            mr_iid=mr_iid, canonical_mr=canonical_mr, old_jid=old_jid,
+            old_job_sha=old_job_sha, pipeline_id=pipeline_id)
     if on_before_post is not None:
         on_before_post({
             "old_job_id": old_jid, "scope": "mr" if canonical_mr else "project", "job_name": job_name,
@@ -318,7 +328,8 @@ def retry_job(
             "baseline_complete": True, "eligible_for_post": True, "post_attempted": True,
         })
 
-    retried = client.post(resolved_host, f"/projects/{proj_enc}/jobs/{old_jid}/retry", {})
+    from .remediation_guard import submit_retry
+    retried = submit_retry(client, resolved_host, f"/projects/{proj_enc}/jobs/{old_jid}/retry", require_approval)
     new_jid = retried.get("id") if isinstance(retried, dict) else None
     if isinstance(new_jid, bool) or type(new_jid) is not int or new_jid <= old_jid:
         raise TGitlabError("retry_unconfirmed", f"Retry of job {old_jid} returned invalid ID ({new_jid!r})", exit_code=EXIT_UNKNOWN_MUTATION)

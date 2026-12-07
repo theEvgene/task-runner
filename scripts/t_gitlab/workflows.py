@@ -22,6 +22,13 @@ def render_workflows() -> dict[str, Any]:
         "schema": SCHEMA_VERSION, "ok": True, "command": "workflows", "invocation": INVOCATION_SPEC,
         "chunk_split_protocol": "Oversized discussion notes split into parts retaining note.id/author plus body_part/body_total_parts and chunked_part/chunked_total_parts; join body parts in order.",
         "workflows": [
+            {"name": "Remediate reviewed blockers with approval on one exact SHA", "steps": [
+                "t-gitlab remediation-overview --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON>",
+                "Read selected discussions and failed job evidence. Keep only reviewed addressed threads and safe retry jobs in decisions_template; set their addressed/safe_to_retry assertions to true and save as UTF-8 JSON.",
+                "t-gitlab remediate-mr --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON> --decisions-file <DECISIONS_JSON> --op-id <OP_ID> --plan",
+                "t-gitlab remediate-mr --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON> --decisions-file <DECISIONS_JSON> --op-id <OP_ID>",
+                "Follow returned input for remaining blockers. Recover unknown writes or recheck pending CI with t-gitlab resume --op-id <OP_ID>; completed returns the saved readiness observation.",
+            ]},
             {"name": "Apply one local commit to an open MR from its Dell project", "steps": [
                 "t-gitlab apply-commit --url <MR_URL> --commit <LOCAL_COMMIT>",
             ]},

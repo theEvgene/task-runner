@@ -81,6 +81,47 @@ Acceptance: root human and JSON help must show the actual effective path, and su
    - Every chunk stored via `write_chunks` bounds serialized `ensure_ascii=True` output (including `read-chunk` envelope overhead) to `<= 16,384` bytes. Oversized discussion notes split into parts retaining `note.id` + `author` plus `body_part`/`body_total_parts` inside `chunked_part`/`chunked_total_parts` slices so callers reconstruct full threads by joining ordered parts.
    - On exit `3` or `5` (timeout/interruption), **never resubmit** — run `& $py -X utf8 $cli resume --op-id <OP_ID>` to poll an in-flight queue/reconcile job (retaining staged inputs until terminal) or dispatch read-only GitLab readback reconciliation without duplicate writes. (`status --op-id <OP_ID>` returns compact status/identity fields without echoing request bodies.)
 
+## Remediate approved blockers as one intent
+
+`remediate-mr` composes the existing `job-retry` owner on Dell. Each retry uses the signed Lenovo bridge and its own durable operation/job IDs. All GitLab reads and writes remain on Lenovo. The command returns a verified readiness observation or structured `input` containing the remaining blockers, exact SHA and original operation ID. Discussion resolution is refused: GitLab exposes no conditional write that can prove a reviewed thread is unchanged at the PUT, so a selected discussion produces a typed `discussion_resolution_not_atomic` blocker with zero provider calls instead of closing a concurrently modified thread.
+
+Read a pinned decision template first:
+
+```powershell
+& $py -X utf8 $cli remediation-overview --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON>
+```
+
+The required profile uses `pipeline-observer-checks/1`. `decisions_template` contains unresolved discussion IDs with content digests and latest failed job IDs with pipeline IDs. Discussions are evidence only and must remain unselected; any selected discussion is refused. Read the same-SHA job evidence and keep only jobs whose failure is suitable for a safe retry. Set `safe_to_retry` to true for those entries and save the complete template as UTF-8 JSON. A reply alone is never evidence that a thread is addressed. `candidate_counts.omitted` reports candidates outside the bounded template; rerun the overview after resolving a batch manually.
+
+The decision file has exactly this shape (copy actual identifiers and digests from the overview):
+
+```json
+{
+  "schema": "t-gitlab-remediation/1",
+  "mr_url": "https://gitlab.example/team/app/-/merge_requests/11",
+  "expected_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "discussions": [],
+  "jobs": [{"id": 80, "pipeline_id": 8, "safe_to_retry": true}]
+}
+```
+
+```powershell
+& $py -X utf8 $cli remediate-mr --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON> --decisions-file <DECISIONS_JSON> --op-id <OP_ID> --plan
+& $py -X utf8 $cli remediate-mr --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON> --decisions-file <DECISIONS_JSON> --op-id <OP_ID>
+```
+
+`--plan` and `validate --target-command remediate-mr` are offline. The operation binds canonical URL, exact SHA, profile digest and reviewed decisions. Optional `--decisions-sha256` and `--profile-sha256` also pin the file bytes during validation. An existing operation cannot be rebound to different decisions. `resume` uses its saved decisions, so it does not depend on retaining the decisions file.
+
+Before each mutation, the existing owner rechecks an open MR at the supplied SHA, current required approval rules and at least one current approver. A guarded retry requires an explicit safe-to-retry decision, rejects known manual/deployment jobs, and retains the existing failed/latest-attempt/current-pipeline/SHA checks. The safety assertion comes from the caller's investigation; the API does not prove arbitrary job side effects. Discussion resolution is not attempted: GitLab's discussion endpoint has no conditional write, so `remediate-mr` refuses a non-empty discussion selection before any provider read or write with `reason_code: "discussion_resolution_not_atomic"` and `required_action: "resolve_selected_threads_manually_then_start_new_operation"`. `--plan` lists those selections under `refused_actions`.
+
+An invocation accepts at most 20 actions, performs at most one retry POST per selected job, and makes one final strict readiness check. Pre-action observations are bounded by the action count. A pending pipeline or another remaining blocker returns exit `1` plus `input`; after the blocker changes, `resume --op-id <OP_ID>` checks again without repeating completed writes. A child proven to have stopped before its write can be attempted under a new child ID at most three times. Any uncertain child reuses its original ID and performs readback only; an unacknowledged retry cannot be attributed from a coincidentally newer job ID. Partial success remains in `steps`.
+
+Standalone `resolve --require-approval` also returns `discussion_resolution_not_atomic` before contacting GitLab. An operator can review and resolve the thread manually, then start a new remediation operation.
+
+`verdict: "ready"` means the exact-SHA approval, discussion, required-CI and native mergeability checks passed at `observed_at`. Completed replay returns `cached: true` and preserves that timestamp. Use a fresh `remediation-overview` for a new observation. The intent never creates approvals or merges the MR; an explicitly requested `merge-mr` still runs its own fresh guards. Discussion synchronization with GitHub is outside this workflow.
+
+Portable fixtures cover CLI execution, durable crash recovery, signed queue envelopes and worker CLI argument round trips. The queue fixture substitutes the syntax-validator adapter and GitLab service; native PowerShell, Windows locks, SMB and live GitLab acceptance remain host checks.
+
 ## Exit Codes & Standalone Evals
 
 | Exit | Meaning                                                              |

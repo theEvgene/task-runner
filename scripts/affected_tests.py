@@ -24,6 +24,7 @@ from affected_tests_graph import (  # noqa: E402
     _resolve_js_imports,
     _resolve_py_imports,
 )
+from affected_tests_git import changed_files as _git_changed_files  # noqa: E402
 
 HEAVY_CHECKS: list[dict[str, str]] = [
     {
@@ -287,7 +288,7 @@ def select_affected(
                 cur, chain = queue.popleft()
                 suite = _suite_for_test_file(cur)
                 reason_path = _consumed_path(cur, chain, forward, disk_files) if suite else []
-                if reason_path and cur in disk_files and suite and suite["id"] in suites_catalog:
+                if reason_path and suite and cur in disk_files and suite["id"] in suites_catalog:
                     base = suites_catalog[suite["id"]]
                     entry = selected_suites.setdefault(
                         suite["id"],
@@ -325,24 +326,6 @@ def select_affected(
     }
 
 
-def _git_changed_files(root: Path, base: str | None = None, head: str | None = None) -> list[str]:
-    if base and head:
-        out = subprocess.check_output(["git", "-C", str(root), "diff", "--name-only", base, head], text=True, encoding="utf-8")
-        return [line.strip() for line in out.splitlines() if line.strip()]
-    out = subprocess.check_output(["git", "-C", str(root), "status", "--porcelain", "-uall"], text=True, encoding="utf-8")
-    paths: list[str] = []
-    for line in out.splitlines():
-        if len(line) >= 4:
-            entry = line[3:].strip()
-            if " -> " in entry:
-                old_p, new_p = entry.split(" -> ", 1)
-                paths.append(old_p.strip())
-                paths.append(new_p.strip())
-            else:
-                paths.append(entry)
-    return paths
-
-
 def _default_node_exe() -> str:
     which = shutil.which("node")
     if which:
@@ -361,31 +344,28 @@ def _default_node_exe() -> str:
 
 def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str) -> dict[str, Any]:
     test_files = [str(f) for f in (suite.get("test_files") or [])]
+    if not test_files:
+        return {"id": suite["id"], "runner": suite["runner"], "test_files": [],
+                "exit_code": 2, "passed": False,
+                "output_tail": "Refused empty test selection; no suite was expanded or executed."}
+    missing = [path for path in test_files if not (root / path).is_file()]
+    if missing:
+        return {"id": suite["id"], "runner": suite["runner"], "test_files": test_files,
+                "exit_code": 2, "passed": False,
+                "output_tail": "Selected tests disappeared; recompute selection: " + repr(missing)}
     if suite["runner"] == "python":
-        target_path = root / suite["target"]
-        all_area_files = sorted(
-            p.relative_to(root).as_posix() for p in target_path.rglob("test_*.py")
-        ) if target_path.is_dir() else []
-        if test_files and all_area_files and len(test_files) < len(all_area_files):
-            if len(test_files) == 1 and Path(test_files[0]).parent.as_posix() == suite["target"]:
-                argv = [python_exe, "-m", "unittest", "discover", "-s", suite["target"], "-p", Path(test_files[0]).name, "-v"]
-            else:
-                runner_code = (
-                    "import json, sys, unittest; from pathlib import Path; "
-                    "root, top = Path(sys.argv[1]), Path(sys.argv[1]) / sys.argv[2]; "
-                    "s = unittest.TestSuite([unittest.defaultTestLoader.discover(str((root / f).parent), pattern=Path(f).name, top_level_dir=str(top)) for f in json.loads(sys.argv[3])]); "
-                    "r = unittest.TextTestRunner(verbosity=2).run(s); sys.exit(0 if r.wasSuccessful() else 1)"
-                )
-                argv = [python_exe, "-c", runner_code, str(root), suite["target"], json.dumps(test_files)]
+        if len(test_files) == 1 and Path(test_files[0]).parent.as_posix() == suite["target"]:
+            argv = [python_exe, "-m", "unittest", "discover", "-s", suite["target"], "-p", Path(test_files[0]).name, "-v"]
         else:
-            argv = [python_exe, "-m", "unittest", "discover", "-s", suite["target"], "-v"]
+            runner_code = (
+                "import json, sys, unittest; from pathlib import Path; "
+                "root, top = Path(sys.argv[1]), Path(sys.argv[1]) / sys.argv[2]; "
+                "s = unittest.TestSuite([unittest.defaultTestLoader.discover(str((root / f).parent), pattern=Path(f).name, top_level_dir=str(top)) for f in json.loads(sys.argv[3])]); "
+                "r = unittest.TextTestRunner(verbosity=2).run(s); sys.exit(0 if r.wasSuccessful() else 1)"
+            )
+            argv = [python_exe, "-c", runner_code, str(root), suite["target"], json.dumps(test_files)]
     else:
-        target_path = root / suite["target"]
-        if target_path.is_dir():
-            files_to_run = test_files or sorted(p.relative_to(root).as_posix() for p in target_path.rglob("*.test.mjs"))
-            argv = [node_exe, "--test", *files_to_run]
-        else:
-            argv = [node_exe, "--test", suite["target"]]
+        argv = [node_exe, "--test", *test_files]
     proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     return {
         "id": suite["id"],
@@ -410,6 +390,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--node", default=_default_node_exe())
     args = parser.parse_args(argv)
+    if bool(args.base) != bool(args.head):
+        parser.error("--base and --head must be supplied together")
 
     root = args.root.resolve()
     changed = list(args.files) if args.files is not None else _git_changed_files(root, args.base, args.head)

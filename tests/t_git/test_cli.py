@@ -35,7 +35,7 @@ class CliTests(unittest.TestCase):
         code, payload = call(["--help", "--json"])
         self.assertEqual(code, 0)
         self.assertEqual(payload["schema"], "t-git/1")
-        self.assertEqual(payload["command_count"], 5)
+        self.assertEqual(payload["command_count"], 9)
         self.assertIn("log_file", payload)
 
     def test_command_help_reports_options(self) -> None:

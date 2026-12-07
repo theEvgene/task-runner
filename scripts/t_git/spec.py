@@ -31,6 +31,54 @@ PASSTHROUGH_OPTIONS: list[dict[str, Any]] = [
 
 COMMAND_SPECS: list[dict[str, Any]] = [
     {
+        "name": "stack-verify", "kind": "read", "supports_plan": False,
+        "summary": "Verify a complete prepared artifact against its saved receipt digest",
+        "options": [
+            {"name": "--artifact-dir", "type": "string", "required": True,
+             "help": "Absolute prepared artifact directory"},
+            {"name": "--artifact-sha256", "type": "string", "required": True,
+             "help": "Expected digest saved from the preparation receipt"},
+        ],
+    },
+    {
+        "name": "retain-source", "kind": "write", "supports_plan": True,
+        "summary": "Preserve the exact original GitHub PR source while obtaining GitLab approval",
+        "constraints": [
+            "caller must separately check GitLab approval with canonical merge-mr",
+            "creates only an absent source ref; never overwrites an occupied name",
+            "same operation ID recovers an attempted create by readback only",
+            "completed replay is a cached receipt, not a fresh remote observation",
+        ],
+        "options": [
+            {"name": "--config", "type": "string", "required": True,
+             "help": "Absolute t-git-retain-source/1 JSON file"},
+            {"name": "--op-id", "type": "string", "required": True,
+             "help": "Stable operation ID; reuse for recovery"},
+            {"name": "--state-dir", "type": "string", "help": "Durable local operation journal"},
+        ],
+    },
+    {
+        "name": "stack-inspect", "kind": "read", "supports_plan": False,
+        "summary": "Inspect explicit local stack pins and report stale descendants",
+        "options": [{"name": "--config", "type": "string", "required": True,
+                     "help": "Absolute t-git-stack-config/1 JSON file"}],
+    },
+    {
+        "name": "stack-prepare", "kind": "local", "supports_plan": True,
+        "summary": "Prepare a selected rebase or squash in an independent local Git artifact",
+        "constraints": [
+            "exact parent/head pins and explicit selected branches/commits are required",
+            "source refs, index and worktree are never rewritten",
+            "artifact does not publish PRs/MRs; a separate owner route must verify remote leases",
+        ],
+        "options": [
+            {"name": "--config", "type": "string", "required": True,
+             "help": "Absolute t-git-stack-config/1 JSON file"},
+            {"name": "--artifact-dir", "type": "string",
+             "help": "New independent artifact directory; required without --plan"},
+        ],
+    },
+    {
         "name": "compare",
         "kind": "read",
         "supports_plan": False,
@@ -109,7 +157,7 @@ EXIT_CODES = {
     "1": "Blocked, divergent, or verification mismatch",
     "2": "Invalid input or configuration refusal",
     "3": "Unknown/unavailable evidence; reconcile before retrying",
-    "4": "Remote state conflict",
+    "4": "Local or remote state conflict",
     "6": "Incomplete provider evidence",
 }
 
@@ -142,6 +190,21 @@ def render_workflows() -> dict[str, Any]:
         "schema": SCHEMA_VERSION, "ok": True, "command": "workflows",
         "invocation": INVOCATION_SPEC,
         "workflows": [
+            {"name": "Preserve the original GitHub source while obtaining a GitLab approval", "steps": [
+                "Use this helper after canonical GitLab merge guards report a missing required approval",
+                "t-git retain-source --config <ABS_CONFIG> --op-id <STABLE_ID> --plan",
+                "t-git retain-source --config <ABS_CONFIG> --op-id <STABLE_ID>",
+                "Read source_preserved or the typed input; merge_completed remains false",
+                "On unknown, repeat the same config/op-id/state-dir for read-only recovery",
+            ]},
+            {"name": "Inspect, prepare and verify an explicit local stack rewrite", "steps": [
+                "t-git stack-inspect --config <ABS_CONFIG>",
+                "t-git stack-prepare --config <ABS_CONFIG> --plan",
+                "t-git stack-prepare --config <ABS_CONFIG> --artifact-dir <NEW_ABS_DIR>",
+                "Save artifact_sha256 from the preparation receipt",
+                "t-git stack-verify --artifact-dir <ABS_DIR> --artifact-sha256 <SAVED_DIGEST>",
+                "Result is local preparation only; paired publication requires a separate owner route",
+            ]},
             {"name": "Reconcile a mirrored MR/PR pair before review", "steps": [
                 "t-git compare --github-pr <PR_URL> --gitlab-mr <MR_URL> --mapping-file <MAPPING>",
                 "t-git compare ... --repo <local-mirror>  # add commit order and patch proof",

@@ -246,6 +246,8 @@ def build_lenovo_argv(
         ("--source-branch", "source_branch"),
         ("--target-branch", "target_branch"),
         ("--expected-sha", "expected_sha"),
+        ("--discussion-sha256", "discussion_sha256"),
+        ("--expected-pipeline-id", "expected_pipeline_id"),
         ("--discussion-id", "discussion_id"),
         ("--note-id", "note_id"),
         ("--path", "path"),
@@ -261,6 +263,8 @@ def build_lenovo_argv(
         _add_opt(flag, key)
 
     for flag, key in (
+        ("--require-approval", "require_approval"),
+        ("--safe-to-retry", "safe_to_retry"),
         ("--unresolved", "unresolved"),
         ("--include-system", "include_system"),
         ("--allow-resolved", "allow_resolved"),
@@ -310,7 +314,7 @@ def build_lenovo_argv(
             staged_out.append(dell_pos)
         argv.extend(["--position-file", lenovo_pos])
 
-    if command in ("pipeline-verify", "mr-summary", "merge-mr") and (command == "pipeline-verify" or params.get("profile_file")):
+    if command in ("pipeline-verify", "mr-summary", "merge-mr", "remediation-overview") and (command == "pipeline-verify" or params.get("profile_file")):
         source = Path(params["profile_file"])
         staged, remote = stage_binary_file(local_file=source, cfg=cfg, op_id=op_id)
         try:
