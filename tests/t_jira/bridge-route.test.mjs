@@ -187,7 +187,7 @@ test("bridge read returns the Lenovo receipt, canonical link, and signed job id"
   );
 });
 
-test("auto mode selects the bridge when settings exist and no local session is present", (t) => {
+test("auto mode ignores an inherited stale cookie", (t) => {
   const ctx = setup(t);
   const res = run(
     [
@@ -199,11 +199,35 @@ test("auto mode selects the bridge when settings exist and no local session is p
       "--fields",
       "summary",
     ],
-    ctx.env(found(READ_RECEIPT), { JIRA_PROTOCOL_TEST_MODE: "" })
+    ctx.env(found(READ_RECEIPT), {
+      JIRA_PROTOCOL_TEST_MODE: "",
+      T_JIRA_LOCAL: "",
+      JIRA_SESSION_COOKIE: "JSESSIONID=synthetic-stale",
+    })
   );
   assert.equal(res.status, 0, res.stdout);
   assert.equal(res.json.mode, "bridge");
   assert.equal(ctx.requests().length, 1);
+  assert.deepEqual(ctx.requests()[0].logical.slice(-2), ["--mode", "lenovo-local"]);
+  assert.ok(!JSON.stringify({ requests: ctx.requests(), stdout: res.stdout }).includes("synthetic-stale"));
+});
+
+test("session blocker survives signed receipt", (t) => {
+  const ctx = setup(t);
+  const receipt = {
+    ok: false,
+    error: { code: "JIRA_SESSION_MISSING", message: "missing" },
+    hint: "restore",
+    next_actions: [],
+  };
+  const res = run(
+    ["--mode", "bridge", "read-fields", "--issue", "LEL-9", "--fields", "summary"],
+    ctx.env(found(receipt, 1))
+  );
+  assert.equal(res.status, 1, res.stdout);
+  assert.equal(res.json.mode, "bridge");
+  assert.equal(res.json.error.code, receipt.error.code);
+  assert.equal(res.json.hint, receipt.hint);
 });
 
 test("plan and confirm keep the original Jira op-id and cache the terminal receipt", (t) => {

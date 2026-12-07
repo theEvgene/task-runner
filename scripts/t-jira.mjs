@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractIssue } from "./jira_protocol/extract.mjs";
-import { CONTRACT } from "./jira_protocol/operations.mjs";
+import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
 import { readCompactFields } from "./jira_protocol/read-fields.mjs";
 import { searchIssues } from "./jira_protocol/search.mjs";
@@ -130,12 +130,7 @@ function classifyStateOutcome(command, result) {
 }
 
 function makeTransport() {
-  return new JiraTransport({
-    origin: process.env.JIRA_BASE_URL ?? CONTRACT.origin,
-    cookie: process.env.JIRA_SESSION_COOKIE,
-    atlToken: process.env.JIRA_ATL_TOKEN,
-    allowTestOrigin: process.env.JIRA_PROTOCOL_TEST_MODE === "1",
-  });
+  return new JiraTransport(jiraSessionOptions());
 }
 
 function preScanTargetCommand(tokens) {
@@ -508,6 +503,10 @@ try {
     next_actions = error.nextActions ?? [];
     bridgeDetails = error.details ?? null;
     bridgeHint = error.hint ?? null;
+  } else if (error instanceof JiraSessionError) {
+    code = error.code;
+    exitCode = 1;
+    bridgeHint = error.hint;
   } else if (missingOperation) {
     code = "OPERATION_NOT_FOUND";
     exitCode = 1;

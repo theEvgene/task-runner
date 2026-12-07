@@ -28,14 +28,10 @@ bodies outside the claimed scope.
 
 ## Session inputs
 
-The CLI accepts no credential flags and writes no credential files. Supply an
-already authorized Jira browser-compatible session through the environment:
-
-```powershell
-$env:JIRA_SESSION_COOKIE = '<Cookie header value>'
-$env:JIRA_ATL_TOKEN = '<atl_token from the same session>' # assignment only
-$env:NODE_USE_SYSTEM_CA = '1'
-```
+The CLI accepts no credential flags and writes no credential files. For
+production, the only Jira Cookie header source is the verified owner-provided
+Lenovo file below. No environment cookie fallback is allowed. Supply
+`JIRA_ATL_TOKEN` from the same session separately only for assignment.
 
 Launch every Node invocation with `NODE_USE_SYSTEM_CA=1` in the environment
 (POSIX shells: prefix `NODE_USE_SYSTEM_CA=1 node ...`) so the corporate chain
@@ -68,25 +64,28 @@ and proceed only when the resolved target equals `$expected` and that file
 exists. With several matches prefer the one targeting `$expected`; with no
 match there, stop and report cookie discovery as unverified.
 
-Load the file into the current process only, keeping a configured session
-intact:
+The local CLI performs this discovery automatically immediately before
+constructing its Jira transport. It opens only the verified regular local file,
+reads a bounded UTF-8 Cookie header, and never modifies the file or
+`JIRA_SESSION_COOKIE`. Each new network invocation, including a signed worker
+invocation, reads the current file; an inherited environment value is ignored.
+No worker restart or manual export is required.
 
-```powershell
-if ([string]::IsNullOrEmpty($env:JIRA_SESSION_COOKIE)) {
-  $env:JIRA_SESSION_COOKIE =
-    (Get-Content -Raw -Encoding utf8 $expected).Trim()
-}
-$env:NODE_USE_SYSTEM_CA = '1'
-node scripts/t-jira.mjs extract --issue LEL-4122
-```
+Missing, empty, unreadable, invalid or unverifiable files fail before HTTP with
+exit 1 and a typed `JIRA_SESSION_MISSING`, `JIRA_SESSION_EMPTY`,
+`JIRA_SESSION_UNREADABLE`, `JIRA_SESSION_INVALID` or
+`JIRA_SESSION_UNVERIFIED` receipt and Lenovo-local recovery hint. Restore the
+owner-provided file and shortcut; do not copy credentials to Dell. For an
+existing write, recover the original operation using status/resume, never
+resubmit blindly. Offline help, validation and local stored results need no
+session. Synthetic fixture credentials in `JIRA_SESSION_COOKIE` are accepted
+only with `JIRA_PROTOCOL_TEST_MODE=1` and an explicit HTTP(S) loopback
+`JIRA_BASE_URL`. `JIRA_ATL_TOKEN` is not loaded from the cookie file.
+TLS verification stays enabled as above.
 
-A non-empty `JIRA_SESSION_COOKIE` wins; the file is a fallback, never an
-override. `JIRA_ATL_TOKEN` still comes from the same-session environment, not
-from this file. TLS verification stays enabled as above.
-
-Production is pinned to `https://jira3.tcsbank.ru`. `JIRA_BASE_URL` is accepted
-only when `JIRA_PROTOCOL_TEST_MODE=1`, and even then only an HTTP(S) loopback
-origin (`localhost`, `127.0.0.1`, or `::1`) is permitted. This keeps a real
+Production is pinned to `https://jira3.tcsbank.ru`. Fixture mode
+(`JIRA_PROTOCOL_TEST_MODE=1`) requires an explicit HTTP(S) loopback
+`JIRA_BASE_URL` (`localhost`, `127.0.0.1`, or `::1`). This keeps a real
 session cookie from being routed to an arbitrary or cleartext remote origin.
 HTTP 401 and 403 are final policy denials; the client does not switch protocols
 or retry them.

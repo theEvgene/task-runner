@@ -204,6 +204,40 @@ def _eval_repo_path(node: ast.AST, anchors: dict[str, str], dir_parts: list[str]
     return None
 
 
+def _advisory_string_ids(rel: str, tree: ast.Module) -> set[int]:
+    """Literal routing guidance is output metadata, not a runtime file input.
+
+    Limit exclusions to verified metadata sites. An import, file read or
+    subprocess argument elsewhere in the same source remains a dependency.
+    """
+    ignored: set[int] = set()
+    if rel == "scripts/t_lan/workflows.py":
+        # BOUNDARY_RULES is serialized into help/workflows; its literal values
+        # name other tools precisely because t-lan does not execute them.
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Assign):
+                targets, value = stmt.targets, stmt.value
+            elif isinstance(stmt, ast.AnnAssign):
+                targets, value = [stmt.target], stmt.value
+            else:
+                continue
+            if (
+                any(isinstance(target, ast.Name) and target.id == "BOUNDARY_RULES"
+                    for target in targets)
+                and isinstance(value, ast.Dict)
+            ):
+                ignored.update(id(item) for item in value.values
+                               if _const_str(item) is not None)
+    elif rel == "scripts/t_lan/packing.py":
+        # TLanError.hint is redacted and serialized, not dispatched.
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "TLanError"):
+                ignored.update(id(keyword.value) for keyword in node.keywords
+                               if keyword.arg == "hint" and _const_str(keyword.value) is not None)
+    return ignored
+
+
 def _resolve_py_imports(
     rel: str,
     root: Path,
@@ -280,13 +314,13 @@ def _resolve_py_imports(
                 and isinstance(body[0].value, ast.Constant)
                 and isinstance(body[0].value.value, str)
             }
-            display_strings = _display_strings(tree)
+            non_runtime_strings = docstrings | _display_strings(tree) | _advisory_string_ids(rel, tree)
             for node in ast.walk(tree):
                 if isinstance(node, (ast.BinOp, ast.Call)):
                     cand = _eval_repo_path(node, anchors, pkg_parts)
                     if cand and cand in all_set and cand != rel:
                         deps.add(cand)
-                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings | display_strings:
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in non_runtime_strings:
                     value = node.value.replace("\\/", "/")
                     # Preserve exact paths, quoted paths in child programs,
                     # and executable shell literals. Prose such as "Use

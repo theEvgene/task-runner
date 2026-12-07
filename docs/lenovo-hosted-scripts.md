@@ -17,8 +17,8 @@ and for explicit manual Jira runs.
 
 ## Jira through the installed launcher (Dell)
 
-The installed launcher is the Dell entry; without a local Jira session it
-selects the signed bridge and keeps the original `--op-id` across
+The installed launcher is the Dell entry; by default it selects the signed
+bridge regardless of inherited Jira credentials and keeps the original `--op-id` across
 plan/confirm/status/resume. Use it directly, for example:
 
 ```powershell
@@ -48,8 +48,10 @@ original operation ID. Never submit a second write while the outcome is unknown.
   (or the installed skill directory that holds the same runtime); DCO
   `--plan`/`--state` paths are separate Lenovo-local file arguments, not the
   cwd.
-- Credentials live only in the Lenovo host environment: `JIRA_SESSION_COOKIE`
-  (plus same-session `JIRA_ATL_TOKEN` for `assign`) and `DCO_TEST_ACCESS_TOKEN` /
+- Jira production session cookies are loaded automatically from the verified
+  Lenovo owner-provided local file on every network invocation; inherited
+  `JIRA_SESSION_COOKIE` is ignored. Lenovo-only environment credentials are
+  same-session `JIRA_ATL_TOKEN` for `assign` and `DCO_TEST_ACCESS_TOKEN` /
   `DCO_PRODUCTION_ACCESS_TOKEN` (or shared `DCO_ACCESS_TOKEN` fallback). The
   CLIs accept no credential flags and write no credential files. Never place a
   token in argv, a command file, a plan, a receipt, or the queue. The
