@@ -1,15 +1,11 @@
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-
 export const MODES = Object.freeze({
   default: "lenovo-local",
   values: {
     "lenovo-local":
-      "Run the Jira CLI on this host. Requires local Jira credentials; preserves direct Lenovo behavior.",
+      "Run locally on Lenovo. Network commands require the verified owner-provided cookie file.",
     bridge:
       "Run the installed Jira CLI on Lenovo through the signed LAN queue. Requires lan-bridge.json with lenovo_jira_working_dir and jira_instance.",
-    auto: "Use lenovo-local when a Jira session or test mode is present, otherwise bridge when lan-bridge.json exists.",
+    auto: "Use lenovo-local with explicit T_JIRA_LOCAL=1 or loopback fixture mode; otherwise require the signed bridge.",
   },
   recovery_flags: {
     "--job-id":
@@ -85,18 +81,13 @@ export function parseTransportFlags(rawArgs) {
   return { mode, jobId, args };
 }
 
-export function effectiveMode(mode) {
+export function effectiveMode(mode, env = process.env) {
   if (mode && mode !== "auto") return mode;
-  if (
-    process.env.T_JIRA_LOCAL === "1" ||
-    process.env.JIRA_PROTOCOL_TEST_MODE === "1" ||
-    String(process.env.JIRA_SESSION_COOKIE ?? "").length > 0
-  )
+  if (env.T_JIRA_LOCAL === "1" || env.JIRA_PROTOCOL_TEST_MODE === "1")
     return "lenovo-local";
-  const configPath =
-    String(process.env.T_JIRA_BRIDGE_CONFIG ?? "").trim() ||
-    join(homedir(), ".config", "task-runner", "lan-bridge.json");
-  return existsSync(configPath) ? "bridge" : "lenovo-local";
+  // Credential presence is not a host identity. Missing bridge settings must
+  // produce the existing configuration error, not fall back to local Jira.
+  return "bridge";
 }
 
 export async function loadBridgeRuntime() {

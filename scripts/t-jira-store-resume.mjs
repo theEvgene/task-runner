@@ -11,6 +11,7 @@ import {
 import { reconcileComment } from "./jira_protocol/operations-comment.mjs";
 import { verifyCreatedEpic } from "./jira_protocol/operations-epic.mjs";
 import { verifyCreatedSubtask } from "./jira_protocol/operations-subtask.mjs";
+import { JiraSessionError } from "./t-jira-session.mjs";
 
 export async function resumeOperation(id, makeTransport, read, publishResult) {
   const local = await this.status(id);
@@ -28,7 +29,8 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
         observation: { statusId: String(statusId) },
         message: "Readback does not establish attribution.",
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof JiraSessionError) throw error;
       return local;
     }
   }
@@ -114,7 +116,8 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
           state: verified.length ? "partial" : "unknown",
         },
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof JiraSessionError) throw error;
       return this.status(id);
     }
   }
@@ -133,7 +136,8 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
         ...result,
         next_actions: [],
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof JiraSessionError) throw error;
       return this.status(id);
     }
   }
@@ -151,7 +155,8 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
         ...result,
         next_actions: [],
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof JiraSessionError) throw error;
       return this.status(id);
     }
   }
@@ -178,7 +183,8 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
         message:
           "Observed state does not establish attribution or confirm a new comment.",
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof JiraSessionError) throw error;
       return this.status(id);
     }
   }
@@ -198,7 +204,8 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
           state: "Completed",
           next_actions: [],
         });
-    } catch {
+    } catch (error) {
+      if (error instanceof JiraSessionError) throw error;
       /* Insufficient evidence remains unknown. */
     }
     return this.status(id);
@@ -221,7 +228,8 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
       },
       message: "Readback does not establish attribution.",
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof JiraSessionError) throw error;
     return this.status(id);
   }
 }

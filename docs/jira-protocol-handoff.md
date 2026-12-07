@@ -81,9 +81,11 @@ Rules:
   commands resolve relative to the installed skill directory, never to the
   caller's checkout.
 - Carry only plans, digests, and file paths across the boundary (signed
-  queue or LAN share). Session material (`JIRA_SESSION_COOKIE`,
-  `JIRA_ATL_TOKEN`) lives only in the host environment that already holds
-  it and is never printed, queued, or committed.
+  queue or LAN share). Lenovo reads the session cookie from the verified
+  [owner-provided file](jira-protocol.md#lenovo-owner-provided-cookie-file-local-process-only)
+  for each request-making invocation. Assignment takes `JIRA_ATL_TOKEN`
+  from the same-session Lenovo environment. Keep both out of output, queue
+  payloads, and Git.
 - Multiline or non-ASCII free text travels as UTF-8 files
   (`--summary-file`, `--description-file`, `--comment-file`, batch
   `--file`); inline and file forms of one field stay mutually exclusive.
