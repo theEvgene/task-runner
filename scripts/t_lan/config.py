@@ -200,7 +200,9 @@ def _normalize_target_block(
     }
 
 
-def _select_target_block(raw: dict[str, Any], target_arg: str | None) -> tuple[str, dict[str, Any]]:
+def _select_target_block(
+    raw: dict[str, Any], target_arg: str | None, *, require_declared_target: bool = False,
+) -> tuple[str, dict[str, Any]]:
     targets = raw.get("targets")
     if isinstance(targets, dict):
         chosen = validate_target_name(target_arg) if target_arg else (
@@ -213,7 +215,12 @@ def _select_target_block(raw: dict[str, Any], target_arg: str | None) -> tuple[s
                 exit_code=EXIT_INVALID,
                 hint="Pass `--target <name>` matching one of the configured targets",
             )
-        return chosen, targets[chosen]
+        return validate_target_name(chosen) if require_declared_target else chosen, targets[chosen]
+    if require_declared_target and not raw.get("target"):
+        raise TLanError(
+            "target_not_found", "A named target must be declared in the configuration",
+            exit_code=EXIT_INVALID,
+        )
     chosen = validate_target_name(target_arg) if target_arg else validate_target_name(str(raw.get("target") or "default"))
     if target_arg and raw.get("target") and str(raw["target"]) != chosen:
         raise TLanError(
@@ -230,14 +237,15 @@ def resolve_target_config(
     target: str | None = None,
     overrides: dict[str, Any] | None = None,
     require_worker_checkout: bool = False,
+    require_declared_target: bool = False,
 ) -> dict[str, Any]:
     ov = {k: v for k, v in (overrides or {}).items() if v is not None}
     has_direct = bool(str(ov.get("queue") or "").strip() and str(ov.get("key_file") or "").strip())
     cfg_path = Path(config_path) if config_path else default_config_path()
 
-    if config_path or (not has_direct and cfg_path.is_file()):
+    if require_declared_target or config_path or (not has_direct and cfg_path.is_file()):
         raw = _read_config_file(cfg_path)
-        chosen, block = _select_target_block(raw, target)
+        chosen, block = _select_target_block(raw, target, require_declared_target=require_declared_target)
         return _normalize_target_block(chosen, block, ov, raw_root=raw, require_worker_checkout=require_worker_checkout)
 
     chosen = validate_target_name(target or "default")

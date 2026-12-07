@@ -17,7 +17,7 @@ def _common_for_command(spec: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def render_json_help(command: str | None = None) -> dict[str, Any]:
-    from .spec import COMMAND_SPECS, COMMON_OPTIONS, get_command_spec
+    from .spec import BRIDGE_TARGET_CONTRACT, COMMAND_SPECS, COMMON_OPTIONS, get_command_spec
 
     if command:
         spec = get_command_spec(command)
@@ -34,12 +34,14 @@ def render_json_help(command: str | None = None) -> dict[str, Any]:
             "invocation": INVOCATION_SPEC,
             "command": spec,
             "common_options": _common_for_command(spec),
+            "bridge_targets": BRIDGE_TARGET_CONTRACT,
             "exit_codes": _exit_code_table(),
         }
     return {
         "schema": SCHEMA_VERSION, "ok": True, "program": "t-gitlab", "invocation": INVOCATION_SPEC,
         "description": "Agent-first GitLab MR & CI CLI executing GitLab calls on Lenovo via dp glab over the signed LAN bridge.",
         "push_branch_without_mr": {"command": BRANCH_PUSH_COMMAND, "guide": "docs/dell-lan-branch.md"},
+        "bridge_targets": BRIDGE_TARGET_CONTRACT,
         "command_count": len(COMMAND_SPECS), "commands": COMMAND_SPECS, "common_options": COMMON_OPTIONS, "exit_codes": _exit_code_table(),
     }
 
@@ -57,7 +59,7 @@ def _exit_code_table() -> dict[str, str]:
 
 
 def render_human_help(command: str | None = None) -> str:
-    from .spec import COMMAND_SPECS, get_command_spec
+    from .spec import BRIDGE_TARGET_CONTRACT, COMMAND_SPECS, get_command_spec
 
     if command:
         spec = get_command_spec(command)
@@ -89,6 +91,9 @@ def render_human_help(command: str | None = None) -> str:
         "  5. On exit 3 or 5 (timeout/unknown), NEVER resubmit; inspect `status --op-id <id>` and run `resume --op-id <id>`.",
         "  6. Inline comments reuse `inline_positions` (--position/--position-file UTF-8) or added/context path/line.",
         "  7. Large outputs (`diff`, `discussions`, `job-log`, `overview` failed-job overflow) return chunk handles (`read-chunk`).",
+        "  8. " + BRIDGE_TARGET_CONTRACT["selection"] + ".",
+        "     " + BRIDGE_TARGET_CONTRACT["overrides"] + ".",
+        "     " + BRIDGE_TARGET_CONTRACT["recovery"] + ".",
         f"  Push a branch without an MR: {BRANCH_PUSH_COMMAND} (docs/dell-lan-branch.md).",
         "",
         "COMMANDS:",

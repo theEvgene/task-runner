@@ -151,6 +151,9 @@ def execute_local(
     op_id: str,
     mode: str,
 ) -> tuple[dict[str, Any], int]:
+    from .bridge_route import has_named_route
+    if not params.get("plan") and has_named_route(store.get_operation(op_id)):
+        raise TGitlabError("target_requires_bridge", "Named operation cannot use local GitLab execution", exit_code=EXIT_INVALID)
     chunk_dir = args.chunk_dir
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))

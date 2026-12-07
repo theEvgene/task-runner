@@ -9,9 +9,10 @@ from pathlib import Path
 
 from dell_lan.mr_commit_prepare import prepare, PreparationError
 from . import SCHEMA_VERSION
+from .bridge_route import check_operation_route, route_fields
 from .bridge_runner import execute_via_bridge
 from .models import EXIT_INVALID, EXIT_UNKNOWN, TGitlabError
-from .state import generate_op_id
+from .state import generate_op_id, operation_matches_request
 
 
 def signed_source(cfg, store, url):
@@ -46,16 +47,22 @@ def local_input(repo, url, commit):
     return {'repo': root, 'url': url, 'inputCommit': sha}
 
 
-def prepare_once(store, op_id, repo, url, commit, read_source, acquire_head=None):
+def prepare_once(store, op_id, repo, url, commit, read_source, acquire_head=None, *, cfg=None):
     binding = local_input(repo, url, commit)
     with store.operation_lock(op_id):
         record = store.get_operation(op_id)
+        check_operation_route(record, cfg or {})
+        if record and record.get('status') == 'routing' and record.get('command') == 'apply-commit' and record.get('bridge_route') and 'binding' not in record:
+            requested = {**(record.get('params') or {}), 'url': url, 'commit': commit}
+            if not operation_matches_request(record, 'apply-commit', requested):
+                raise TGitlabError('op_id_request_mismatch', 'Initial apply-commit request changed', exit_code=EXIT_INVALID)
+            record = store.upsert_operation(op_id, {'binding': binding})
         if record is not None:
             if record.get('command') != 'apply-commit' or record.get('binding') != binding:
                 raise TGitlabError('op_id_request_mismatch', 'Operation input differs from saved request', exit_code=EXIT_INVALID)
         else:
             record = store.upsert_operation(op_id, {'command': 'apply-commit', 'status': 'preparing',
-                                                   'binding': binding})
+                                                   'binding': binding, **route_fields(cfg or {})})
         if not record.get('preparedCommit'):
             identity = record.get('source') or read_source()
             store.upsert_operation(op_id, {'source': identity})
@@ -83,6 +90,7 @@ def publish_prepared(store, op_id, cfg, read_source):
     """Dispatch or observe the stable branch operation, then prove MR readback."""
     with store.operation_lock(op_id):
         record = store.get_operation(op_id)
+        check_operation_route(record, cfg)
         if record.get('status') == 'completed' and record.get('result'):
             return record['result'], 0
         source = record['source']
@@ -137,7 +145,7 @@ def publish_prepared(store, op_id, cfg, read_source):
                 reason = error.code
             if all(actual.get(k) == source.get(k) for k in ('host', 'project', 'source_branch')) and actual.get('head') == prepared:
                 receipt = {'schema': SCHEMA_VERSION, 'ok': True, 'command': 'apply-commit', 'op_id': op_id,
-                           'status': 'published', 'sha': prepared, 'job_id': job, 'next_actions': []}
+                           'mr_url': record['binding']['url'], 'status': 'published', 'sha': prepared, 'job_id': job, 'next_actions': []}
                 store.upsert_operation(op_id, {'status': 'completed', 'job_id': job, 'result': receipt})
                 return receipt, 0
         status = 'refused' if outcome == 'refused' else 'unknown'

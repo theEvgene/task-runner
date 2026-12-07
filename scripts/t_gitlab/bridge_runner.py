@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .bridge_route import check_operation_route, route_fields, public_result
 from .bridge_readback import mask_in_flight_unknown, normalize_fetched_reply, terminal_failure
 from .bridge_stage import (
     CONFIG_SCHEMA,
@@ -68,7 +69,6 @@ def execute_via_bridge(
     """Submit or resume one signed LAN bridge operation without duplicate writes."""
     clean_op_id = op_id or generate_op_id(command)
     digest = compute_op_request_digest(command, params)
-    key = _load_key_checked(cfg)
     queue_dir = Path(str(cfg["queue_dir"]))
     jobs_dir = queue_dir / "jobs"
     results_dir = queue_dir / "results"
@@ -76,6 +76,7 @@ def execute_via_bridge(
 
     with store.operation_lock(clean_op_id):
         existing = store.get_operation(clean_op_id)
+        check_operation_route(existing, cfg)
         reserved_job_id: str | None = None
 
         if existing:
@@ -88,10 +89,10 @@ def execute_via_bridge(
                 )
             cached = cached_discussion_read(existing)
             if cached is not None:
-                return cached
+                return public_result(cached[0], cfg), cached[1]
             if existing.get("status") == "completed" and (command == "reply" or isinstance(existing.get("result"), dict)):
                 try:
-                    return {**completed_result(existing), "resumed": True}, EXIT_OK
+                    return public_result({**completed_result(existing), "resumed": True}, cfg), EXIT_OK
                 except TGitlabError as exc:
                     if exc.code != "reply_identity_unconfirmed":
                         raise
@@ -131,6 +132,7 @@ def execute_via_bridge(
                     details={"op_id": clean_op_id, "status": "submitting"},
                 )
 
+        key = _load_key_checked(cfg)
         if fetch_job_id is None:
             if command in ("pipeline-verify", "ci-wait") and not params.get("plan"):
                 default_interval = 5 if command == "pipeline-verify" else 10
@@ -174,6 +176,7 @@ def execute_via_bridge(
                 {
                     "command": command,
                     "mode": "bridge",
+                    **route_fields(cfg),
                     "params": params,
                     "request_digest": digest,
                     "job_id": reserved_job_id,
@@ -212,8 +215,10 @@ def fetch_and_reconcile_job(
     key: bytes | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Re-read result for job_id without ever submitting a duplicate job."""
+    existing = store.get_operation(op_id)
+    check_operation_route(existing, cfg)
+    existing = existing or {}
     loaded_key = key or _load_key_checked(cfg)
-    existing = store.get_operation(op_id) or {}
     staged_files = list(existing.get("staged_files") or [])
 
     try:
@@ -292,6 +297,7 @@ def fetch_and_reconcile_job(
 
     receipt, exit_code = normalize_fetched_reply(existing, receipt, exit_code)
     receipt.setdefault("op_id", op_id)
+    receipt = public_result(receipt, cfg)
     _cleanup_staged_files(staged_files)
     store.upsert_operation(
         op_id,
@@ -327,6 +333,8 @@ def _finalize_reconcile_result(
     if cmd == "reply":
         receipt, exit_code = normalize_fetched_reply(store.get_operation(op_id) or {"command": cmd, "op_id": op_id}, receipt, exit_code)
         receipt.setdefault("op_id", op_id)
+    route = (store.get_operation(op_id) or {}).get("bridge_route") or {}
+    receipt = public_result(receipt, {"bridge_target": route.get("target")})
     receipt["resumed"] = True
     receipt["reconcile_job_id"] = rec_job_id
     if exit_code == EXIT_OK:
@@ -350,6 +358,7 @@ def fetch_pending_reconcile_job(
     original_could_run: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Poll/fetch an already submitted read-only reconcile job without creating a duplicate job."""
+    check_operation_route(store.get_operation(op_record["op_id"]) or op_record, cfg)
     loaded_key = key or _load_key_checked(cfg)
     op_id, cmd = str(op_record.get("op_id") or ""), str(op_record.get("command") or "")
     staged = list(op_record.get("reconcile_staged_files") or [])
@@ -386,6 +395,7 @@ def reconcile_via_bridge(
     if cmd not in MUTATING_COMMANDS:
         raise TGitlabError("reconcile_unsupported", f"Command {cmd!r} is not a reconcilable mutation", exit_code=EXIT_UNKNOWN_MUTATION)
     could_run = bool(original_could_run or op_record.get("original_could_run") or (op_record.get("mode") == "bridge" and op_record.get("status") in ("submitting", "submitted", "unknown") and not op_record.get("job_id")))
+    check_operation_route(store.get_operation(op_id) or op_record, cfg)
     key = _load_key_checked(cfg)
     snapshot = {"op_id": op_id, "command": cmd, "params": op_record.get("params") or {}, "pre_write": op_record.get("pre_write") or {}}
     snap_json = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
