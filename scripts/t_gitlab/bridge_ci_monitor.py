@@ -51,11 +51,11 @@ def monitor_bridge_ci(*, params, cfg, store, op_id, run_once,
     with store.operation_lock(op_id):
         record = store.get_operation(op_id)
         check_operation_route(record, cfg)
-        if record and not operation_matches_request(record, "ci-wait", params):
+        if record and (record.get("mode") != "bridge" or not operation_matches_request(record, "ci-wait", params)):
             raise TGitlabError("op_id_request_mismatch", "CI operation has different input", exit_code=EXIT_INVALID)
         monitor = dict((record or {}).get("ci_monitor") or {})
         if monitor.get("finished"):
-            return public_result({**record["result"], "resumed": True}, cfg), record["exit_code"]
+            return public_result({**record["result"], "resumed": True, "historical_receipt": True}, cfg), record["exit_code"]
         if not monitor:
             monitor = {"used": 0, "pending_child": None, "job_ids": [], "next_at": None}
         store.upsert_operation(op_id, {
@@ -92,14 +92,15 @@ def monitor_bridge_ci(*, params, cfg, store, op_id, run_once,
                 monitor["job_ids"].append(job_id)
             return job_id
 
-        def interrupted(reason, detail, job_id):
+        def interrupted(reason, detail, job_id, status="unknown"):
             base = {"schema": SCHEMA_VERSION, "command": "ci-wait", "mr_url": params["url"],
                     "expected_sha": params["expected_sha"], "outcome": (last or {}).get("outcome", "unknown"),
                     "observed_head_sha": (last or {}).get("observed_head_sha"),
                     "pipeline": (last or {}).get("pipeline"), "ok": False,
                     "reason": reason, "failed_jobs": [], "next_actions": []}
-            return save(base, EXIT_UNKNOWN, finished=False,
-                        transport={"status": "unknown", "reason": reason, "job_id": job_id, "details": detail})
+            return save(base, EXIT_UNKNOWN, finished=monitor["used"] >= maximum,
+                        transport={"status": status, "reason": reason, "job_id": job_id, "details": detail,
+                                   "signed_jobs": len(monitor["job_ids"])})
 
         while monitor["used"] < maximum:
             if not monitor["pending_child"]:
@@ -126,9 +127,22 @@ def monitor_bridge_ci(*, params, cfg, store, op_id, run_once,
             except TGitlabError as exc:
                 child = store.get_operation(child_id)
                 job_id = note_job(child)
+                # A verified terminal worker failure consumes this attempt, but is not a CI failure.
+                if (child and child.get("status") == "failed" and child.get("terminal_outcome") in
+                        {"worker_timeout", "worker_failure", "truncated"}):
+                    monitor["used"] += 1
+                    monitor["pending_child"] = None
+                    monitor["next_at"] = clock() + interval
+                    return interrupted(exc.code, exc.details or {}, job_id, status="worker_error")
                 return interrupted(exc.code, exc.details or {}, job_id)
             job_id = note_job(store.get_operation(child_id))
             if not _identity(receipt, params) or (receipt.get("outcome") == "passed" and code != EXIT_OK):
+                if (receipt.get("command") == "ci-wait" and receipt.get("ok") is False
+                        and receipt.get("error")):
+                    monitor["used"] += 1
+                    monitor["pending_child"] = None
+                    monitor["next_at"] = clock() + interval
+                    return interrupted("ci_observation_failed", receipt["error"], job_id, status="confirmed")
                 return interrupted("ci_observation_unverified", {}, job_id)
             monitor["used"] += 1
             monitor["pending_child"] = None

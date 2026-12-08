@@ -1,10 +1,13 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.t_gitlab.bridge_ci_monitor import monitor_bridge_ci
-from scripts.t_gitlab.models import EXIT_BLOCKED, EXIT_OK, EXIT_UNKNOWN, TGitlabError
-from scripts.t_gitlab.state import StateStore, compute_op_request_digest
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+from t_gitlab.bridge_ci_monitor import monitor_bridge_ci
+from t_gitlab.models import EXIT_BLOCKED, EXIT_OK, EXIT_UNKNOWN, TGitlabError
+from t_gitlab.state import StateStore, compute_op_request_digest
 
 
 SHA = "a" * 40

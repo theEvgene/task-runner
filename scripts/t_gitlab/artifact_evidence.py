@@ -9,10 +9,10 @@ from .artifact_archive import MAX_REPORT, archive_match
 from .attempt_summary import DETAIL_RETRY, HEADING, IDENTITY, UNNAMED
 
 VISUAL = re.compile(r"toHaveScreenshot|toMatchSnapshot", re.I)
-DIFFERENCE = re.compile(r"pixels? (?:are|is) different|pixel difference|different pixels|image(?:s)? (?:are|is) different|snapshot mismatch", re.I)
+DIFFERENCE = re.compile(r"pixels?(?: \([^\n]*?\))? (?:are|is) different|pixel difference|different pixels|image(?:s)? (?:are|is) different|snapshot mismatch", re.I)
 TIMEOUT = re.compile(r"TimeoutError|timed out|timeout[^\n]*exceeded|exceeded[^\n]*timeout", re.I)
 PATH_LINE = re.compile(r"^\s*(Expected|Received|Actual|Diff|Snapshot|Expected snapshot):\s*(.+?\.png)\s*$", re.I | re.M)
-ROLE_SUFFIX = re.compile(r"-(actual|expected|diff)\.png$", re.I)
+ROLE_SUFFIX = re.compile(r"-(actual|expected|diff)(?:\.png)?$", re.I)
 
 
 def is_visual_mismatch(message):
@@ -76,6 +76,10 @@ def trace_rows(trace):
                "snapshot_hint": snapshot_hint(message), "source": "trace"}
 
 
+def _items(value):
+    return value if isinstance(value, list) else []
+
+
 def reporter_rows(archive):
     """Read only JSON reports with the Playwright suites/specs/tests/results shape."""
     for info in archive.infolist():
@@ -92,30 +96,30 @@ def reporter_rows(archive):
             suite = stack.pop()
             if not isinstance(suite, dict):
                 continue
-            stack.extend(suite.get("suites") or [])
-            for spec in suite.get("specs") or []:
+            stack.extend(_items(suite.get("suites")))
+            for spec in _items(suite.get("specs")):
                 if not isinstance(spec, dict) or not isinstance(spec.get("id"), str):
                     continue
-                for test in spec.get("tests") or []:
+                for test in _items(spec.get("tests")):
                     if not isinstance(test, dict):
                         continue
                     project = test.get("projectId") or test.get("projectName")
                     if not isinstance(project, str):
                         continue
                     identity = f"{spec['id']}:{project}"
-                    for result in test.get("results") or []:
+                    for result in _items(test.get("results")):
                         if not isinstance(result, dict) or type(result.get("retry")) is not int or result["retry"] < 0:
                             continue
                         if result.get("status") != "failed":
                             continue
                         errors = result.get("errors") or ([result["error"]] if result.get("error") else [])
-                        if len(errors) != 1 or not isinstance(errors[0], dict):
+                        if not isinstance(errors, list) or len(errors) != 1 or not isinstance(errors[0], dict):
                             continue
                         message = errors[0].get("message") or ""
                         if not isinstance(message, str) or not is_visual_mismatch(message):
                             continue
                         roles = defaultdict(list)
-                        for attachment in result.get("attachments") or []:
+                        for attachment in _items(result.get("attachments")):
                             if not isinstance(attachment, dict):
                                 continue
                             name = attachment.get("name") or ""
