@@ -1,9 +1,4 @@
-"""Explicit MR merge pinned to a head SHA, with GitLab as policy authority.
-
-The separate read-only readiness assessment is used by remediation. An
-explicit merge does not require that diagnostic evidence: the only mutation
-is GitLab's native merge endpoint carrying the expected SHA.
-"""
+"""SHA-pinned native GitLab merge and separate read-only remediation assessment."""
 
 from __future__ import annotations
 

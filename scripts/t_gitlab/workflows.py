@@ -59,7 +59,6 @@ def render_workflows() -> dict[str, Any]:
                 "t-gitlab job-log --url <MR_URL> --job-id <FAILED_JOB_ID> --attempt-summary --expected-sha <PUSHED_SHA>",
             ]},
             {"name": "Submit an explicitly requested merge at the reviewed SHA (GitLab decides policy)", "steps": [
-                "t-gitlab merge-mr --url <MR_URL> --expected-sha <SHA> --plan",
                 "t-gitlab merge-mr --url <MR_URL> --expected-sha <SHA> --squash --keep-source-branch --op-id <OP_ID>",
                 "t-gitlab resume --op-id <OP_ID>  # only if merge exited 3/5 or the result is unknown",
             ]},
