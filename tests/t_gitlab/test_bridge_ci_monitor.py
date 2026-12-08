@@ -42,6 +42,9 @@ class BridgeMonitorTest(unittest.TestCase):
             store.upsert_operation(op_id, {"command": command, "params": params,
                 "request_digest": compute_op_request_digest(command, params), "job_id": job_id, "mode": "bridge"})
             outcome = self.responses.pop(0)
+            if outcome == "worker_timeout":
+                store.upsert_operation(op_id, {"status": "failed", "terminal_outcome": "worker_timeout"})
+                raise TGitlabError("bridge_job_timed_out", "fixture worker timeout", exit_code=5)
             if outcome == "timeout":
                 raise TGitlabError("bridge_fetch_timeout", "fixture timeout", exit_code=EXIT_UNKNOWN,
                                    details={"job_id": job_id})
@@ -86,6 +89,17 @@ class BridgeMonitorTest(unittest.TestCase):
         self.assertEqual(len(set(self.calls)), 2)
         self.assertEqual(result["polls"]["max"], 3)
         self.assertEqual(result["polls"]["used"], 2)
+
+    def test_terminal_worker_timeout_preserves_budget(self):
+        self.responses = ["pending", "worker_timeout", "passed"]
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_UNKNOWN)
+        self.assertEqual(result["outcome"], "pending")
+        self.assertEqual(result["transport"]["status"], "worker_error")
+        self.assertEqual(result["polls"]["used"], 2)
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_OK)
+        self.assertEqual(len(set(self.calls)), 3)
 
     def test_head_drift_stops(self):
         self.responses = ["pending", "head_drift", "passed"]

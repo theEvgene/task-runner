@@ -194,6 +194,12 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(manifest_path.parent.parent, share)
         self.assertEqual((manifest_path.parent / "0001-actual.png").read_bytes(), ACTUAL)
         self.assertEqual(len(fx.job_files("secondary")), 1)
+        # Replaying a completed operation must not return success for changed bytes.
+        (manifest_path.parent / "0001-actual.png").write_bytes(OTHER)
+        code, result = fx.cli("resume", "--op-id", op, *fx.named_args())
+        self.assertEqual(code, EXIT_BLOCKED)
+        self.assertEqual(result["error"]["code"], "artifact_transfer_unverified")
+        self.assertEqual(len(fx.job_files("secondary")), 1)
 
     def test_ci_wait_reports_verified_failed_child_job(self):
         from gitlab_fakes import run_cli

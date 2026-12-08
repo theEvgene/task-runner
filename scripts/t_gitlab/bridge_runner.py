@@ -110,7 +110,12 @@ def _execute_via_bridge_once(
                 return public_result(cached[0], cfg), cached[1]
             if existing.get("status") == "completed" and (command == "reply" or isinstance(existing.get("result"), dict)):
                 try:
-                    return public_result({**completed_result(existing), "resumed": True}, cfg), EXIT_OK
+                    result = completed_result(existing)
+                    if command == "job-artifacts":
+                        from .job_artifacts import verify_shared_manifest
+                        result = verify_shared_manifest(result, params, Path(cfg["shared_dell_dir"]) / "t-gitlab-chunks")
+                        result["historical_receipt"] = True
+                    return public_result({**result, "resumed": True}, cfg), EXIT_OK
                 except TGitlabError as exc:
                     if exc.code != "reply_identity_unconfirmed":
                         raise

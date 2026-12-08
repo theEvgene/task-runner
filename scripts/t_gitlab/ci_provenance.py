@@ -82,7 +82,7 @@ def prove_job(client, host, project, parent_id, sha, job_id):
         raise TGitlabError("job_provenance_unverified", "Job is not proven on the current MR pipeline tree",
                            exit_code=EXIT_BLOCKED)
     jobs = complete_page(client, host, f"/projects/{project}/pipelines/{pid}/jobs?include_retried=true")
-    matching = [j for j in jobs if j.get("id") == job_id]
+    matching = [j for j in jobs if isinstance(j, dict) and type(j.get("id")) is int and j["id"] == job_id]
     if (len(matching) != 1 or not isinstance(matching[0].get("commit"), dict)
             or str(matching[0]["commit"].get("id") or "").lower() != sha):
         raise TGitlabError("job_provenance_unverified", "Job membership or commit not verified",

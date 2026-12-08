@@ -104,6 +104,13 @@ def _execute_resume(
         result, code = execute_via_bridge(command="ci-wait", params=rec["params"],
                                           cfg=named_cfg or bridge_cfg_from_args(args), store=store, op_id=op_id)
         return {**result, "resumed": True}, code, result.get("job_id")
+    if rec.get("command") == "job-artifacts" and rec.get("mode") == "bridge" and rec.get("status") == "completed":
+        if client_override is not None or mode != "bridge":
+            raise TGitlabError("local_execution_disallowed", "Resume the original signed artifact export in bridge mode", exit_code=EXIT_INVALID)
+        from .bridge_runner import execute_via_bridge
+        result, code = execute_via_bridge(command="job-artifacts", params=rec["params"],
+                                          cfg=named_cfg or bridge_cfg_from_args(args), store=store, op_id=op_id)
+        return result, code, rec.get("job_id")
     cached = cached_discussion_read(rec)
     if cached is not None:
         return *cached, rec.get("job_id")
