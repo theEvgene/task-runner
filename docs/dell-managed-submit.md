@@ -31,9 +31,11 @@ not infer or translate the dialect after the command is built.
 
 ## Command binding: one driver invocation
 
-The command file must parse (shlex, then the transport's explicit
-`powershell -Command` launcher for the PowerShell dialect) to exactly one
-invocation:
+The command file must parse to exactly one invocation in the declared
+dialect. For `cmd`, the shared Windows argv parser preserves UNC paths
+(including spaces and leading backslashes) without POSIX shell splitting.
+For PowerShell, the transport's explicit `powershell -Command` launcher
+and its literal argv parser are unchanged:
 
 ```text
 <python> <driver> --request <requestPath> --request-sha256 <requestSha256>
