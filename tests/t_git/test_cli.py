@@ -35,7 +35,7 @@ class CliTests(unittest.TestCase):
         code, payload = call(["--help", "--json"])
         self.assertEqual(code, 0)
         self.assertEqual(payload["schema"], "t-git/1")
-        self.assertEqual(payload["command_count"], 9)
+        self.assertEqual(payload["command_count"], 11)
         self.assertIn("log_file", payload)
 
     def test_command_help_reports_options(self) -> None:
@@ -45,6 +45,21 @@ class CliTests(unittest.TestCase):
         self.assertIn("--github-pr", names)
         self.assertIn("--gitlab-mr", names)
         self.assertIn("--mapping-file", names)
+
+    def test_pair_help_and_apply_contract(self) -> None:
+        for command in ("sync-pair", "merge-pair"):
+            with self.subTest(command=command):
+                code, payload = call([command, "--help", "--json"])
+                self.assertEqual(code, 0)
+                names = {opt["name"] for opt in payload["command"]["options"]}
+                self.assertTrue({"--config", "--op-id", "--state-dir", "--plan-sha256"} <= names)
+                code, payload = call([command, "--config", str(self.root / "missing.json")])
+                self.assertEqual(code, 2)
+                self.assertFalse(payload["ok"])
+                code, payload = call([command, "--config", str(self.root / "missing.json"),
+                                      "--op-id", "pair-test", "--plan"])
+                self.assertEqual(code, 2)
+                self.assertEqual(payload["error"]["code"], "pair_file_unreadable")
 
     def test_unknown_command_is_structured(self) -> None:
         code, payload = call(["no-such-command"])

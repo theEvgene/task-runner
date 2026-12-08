@@ -91,6 +91,9 @@ def _run_read_command(
         return remediation_overview(client, mr_url=params["url"], expected_sha=params["expected_sha"],
                                     profile_file=params["profile_file"], profile_sha256=params["profile_sha256"])
     if command == "source-identity":
+        if params.get("pair_state"):
+            from .pair_state import pair_state
+            return pair_state(client, params["url"])
         return source_identity(client, params["url"])
     if command == "overview":
         return read_overview(client, mr_url=params["url"], chunk_dir=chunk_dir, handle_prefix=op_id)

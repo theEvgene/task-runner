@@ -129,7 +129,10 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         return {"url": url, "commit": commit}
 
     if command in ("overview", "diff", "close-mr", "source-identity"):
-        return {"url": parse_mr_url(args.url or "")["url"], "plan": bool(args.plan)}
+        result = {"url": parse_mr_url(args.url or "")["url"], "plan": bool(args.plan)}
+        if command == "source-identity" and getattr(args, "pair_state", False):
+            result["pair_state"] = True
+        return result
 
     if command == "discussions":
         return discussion_params(args)

@@ -273,6 +273,7 @@ def build_lenovo_argv(
         _add_opt(flag, key)
 
     for flag, key in (
+        ("--pair-state", "pair_state"),
         ("--require-approval", "require_approval"),
         ("--safe-to-retry", "safe_to_retry"),
         ("--unresolved", "unresolved"),

@@ -29,7 +29,30 @@ PASSTHROUGH_OPTIONS: list[dict[str, Any]] = [
     {"name": "--chunk-dir", "type": "string", "help": "Chunk dir override"},
 ]
 
+PAIR_OPTIONS: list[dict[str, Any]] = [
+    {"name": "--config", "type": "string", "required": True, "help": "Absolute t-git-pair/1 JSON"},
+    {"name": "--op-id", "type": "string", "required": True, "help": "Stable ID for plan/apply/readback"},
+    {"name": "--plan-sha256", "type": "string", "help": "Exact SHA256 from the reviewed plan; required on apply"},
+    {"name": "--state-dir", "type": "string", "help": "Durable local operation journal"},
+]
+
 COMMAND_SPECS: list[dict[str, Any]] = [
+    {
+        "name": "sync-pair", "kind": "write", "supports_plan": True,
+        "summary": "Plan and synchronize a mapped pair's source history in an explicit direction",
+        "constraints": ["read-only plan with exact plan SHA", "private GitHub mapping and same-project refs",
+                        "fast-forward only, matching bases and metadata", "exact destination source lease",
+                        "no provider metadata write, force rewrite, or unknown mutation replay"],
+        "options": PAIR_OPTIONS,
+    },
+    {
+        "name": "merge-pair", "kind": "write", "supports_plan": True,
+        "summary": "Verify both provider merges or preserve the original source for a missing GitLab approval",
+        "constraints": ["same exact original head", "real merge and target tree proof",
+                        "create-only source retention with explicit authorization",
+                        "cross-provider merge mutation not yet implemented; no bypass of required gates"],
+        "options": PAIR_OPTIONS,
+    },
     {
         "name": "stack-verify", "kind": "read", "supports_plan": False,
         "summary": "Verify a complete prepared artifact against its saved receipt digest",
@@ -190,6 +213,17 @@ def render_workflows() -> dict[str, Any]:
         "schema": SCHEMA_VERSION, "ok": True, "command": "workflows",
         "invocation": INVOCATION_SPEC,
         "workflows": [
+            {"name": "Plan a mapped source fast-forward and verify both sides", "steps": [
+                "Use the explicit direction and config documented in docs/t-git-pair.md",
+                "t-git sync-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan",
+                "t-git sync-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan-sha256 <PLAN_SHA>",
+                "On unknown repeat the same apply with the original config, digest, op-id and state-dir; never resubmit",
+            ]},
+            {"name": "Verify paired merges or retain the original source for missing approval", "steps": [
+                "t-git merge-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan",
+                "t-git merge-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan-sha256 <PLAN_SHA>",
+                "Follow typed input; merge is not performed by this helper",
+            ]},
             {"name": "Preserve the original GitHub source while obtaining a GitLab approval", "steps": [
                 "Use this helper after canonical GitLab merge guards report a missing required approval",
                 "t-git retain-source --config <ABS_CONFIG> --op-id <STABLE_ID> --plan",

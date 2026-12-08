@@ -57,8 +57,9 @@ COMMAND_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "source-identity", "kind": "read", "supports_plan": True,
-        "summary": "Prove the open MR source project, branch and head",
-        "options": [{"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"}],
+        "summary": "Prove the open MR source project, branch and head; optional paired ref evidence",
+        "options": [{"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+                    {"name": "--pair-state", "type": "boolean", "help": "Exact open/merged MR and branch snapshot with metadata digests"}],
     },
     {
         "name": "overview",
