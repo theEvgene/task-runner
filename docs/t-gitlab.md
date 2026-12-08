@@ -188,7 +188,7 @@ The decision file has exactly this shape (copy actual identifiers and digests fr
   "mr_url": "https://gitlab.example/team/app/-/merge_requests/11",
   "expected_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "discussions": [],
-  "jobs": [{"id": 80, "pipeline_id": 8, "safe_to_retry": true}]
+  "jobs": [{ "id": 80, "pipeline_id": 8, "safe_to_retry": true }]
 }
 ```
 
