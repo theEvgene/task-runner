@@ -11,10 +11,9 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
-import shlex
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from dell_lan_paths import (
     BASE_REQUEST_SCHEMA,
@@ -225,6 +224,124 @@ def verify_job(bridge, queue: Path, key: bytes, job_id: str, marker: str) -> dic
         raise Stop("queue-job-mismatch", detail=command[:DETAIL_MAX])
     return job
 
+def windows_command_argv(command: str) -> list[str] | None:
+    """Parse the queue's restricted Windows command line, or fail closed.
+
+    The request writer emits only whitespace-separated, double-quoted argv.
+    Shell operators and unterminated quotes are not part of that dialect.
+    """
+
+    if not isinstance(command, str) or not command.strip():
+        return None
+    command = command.strip()
+    argv: list[str] = []
+    token: list[str] = []
+    quoted = False
+    active = False
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if char in "\r\n&|<>^" and not quoted:
+            return None
+        if char in " \t" and not quoted:
+            if active:
+                argv.append("".join(token))
+                token, active = [], False
+            i += 1
+            continue
+        if char == '"':
+            quoted = not quoted
+            active = True
+            i += 1
+            continue
+        # The shared cmd dialect builder doubles a backslash run before a
+        # literal quote.
+        if char == "\\":
+            start = i
+            while i < len(command) and command[i] == "\\":
+                i += 1
+            count = i - start
+            if i < len(command) and command[i] == '"':
+                token.extend("\\" * (count // 2))
+                if count % 2:
+                    token.append('"')
+                    i += 1
+                else:
+                    quoted = not quoted
+                    i += 1
+                active = True
+            else:
+                token.extend("\\" * count)
+                active = True
+            continue
+        token.append(char)
+        active = True
+        i += 1
+    if quoted:
+        return None
+    if active:
+        argv.append("".join(token))
+    return argv
+
+# First export uses the writer's cmd dialect: each argument is either a
+# complete double-quoted word or a safe legacy bare word. In particular,
+# adjacent quoted/unquoted fragments are not separate argv boundaries.
+_FIRST_CMD_WORD = r'(?:"[^"\r\n\x00]*"|[^" \t\r\n\x00&|<>^()%!]+)'
+_FIRST_CMD_LINE = re.compile(rf"[ \t]*{_FIRST_CMD_WORD}(?:[ \t]+{_FIRST_CMD_WORD}){{5}}[ \t]*")
+_LEGACY_PYTHON = re.compile(r"(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?", re.IGNORECASE)
+
+
+def _first_absolute_file(value: str):
+    """Interpret remote Windows paths lexically, without touching their host.
+
+    Native absolute paths remain supported for the portable local fixtures.
+    Drive-relative and rooted-but-drive-less Windows paths are not absolute.
+    """
+    if not isinstance(value, str) or not value or value.endswith(("/", "\\")):
+        return None
+    windows = PureWindowsPath(value)
+    if windows.is_absolute():
+        return windows
+    native = Path(value)
+    return native if native.is_absolute() else None
+
+
+def _first_command_token(job: dict) -> str | None:
+    """Return the exact first-request token, or no proof of an invocation."""
+    command = job.get("command")
+    # The first writer supports cmd only; older signed jobs omit dialect.
+    if job.get("dialect") not in (None, "cmd") or not isinstance(command, str):
+        return None
+    # Legacy command files could end in one line terminator. It is not
+    # another command; embedded newlines still refuse.
+    command = command.removesuffix("\r\n") if command.endswith("\r\n") else command.removesuffix("\n")
+    # cmd expands these even inside quotes. Reject control characters before
+    # the shared parser can trim them, and refuse shell grammar outside words.
+    if any(c in "%!" or (ord(c) < 32 and c != "\t") or ord(c) == 127 for c in command):
+        return None
+    if not _FIRST_CMD_LINE.fullmatch(command):
+        return None
+    argv = windows_command_argv(command)
+    if argv is None or len(argv) != 6 or any(not part or '"' in part or "\t" in part for part in argv):
+        return None
+    python, driver, flag_request, request, flag_digest, digest = argv
+    if _first_absolute_file(python) is None and not _LEGACY_PYTHON.fullmatch(python):
+        return None
+    driver_path = _first_absolute_file(driver)
+    request_path = _first_absolute_file(request)
+    if driver_path is None or driver_path.name != "lenovo_first_export.py" or request_path is None:
+        return None
+    declared = job.get("receipt_script_path")
+    if declared is not None and _first_absolute_file(declared) != driver_path:
+        return None
+    if flag_request != "--request" or flag_digest != "--request-sha256":
+        return None
+    match = FIRST_REQUEST_NAME_RE.fullmatch(request_path.name)
+    if match is None or not re.fullmatch(r"[0-9a-f]{64}", digest.lower()):
+        return None
+    return match.group(1)
+
+
 def verify_first_job(bridge, queue: Path, key: bytes, job_id: str) -> dict:
     """Bind the sealed job to the exact first-export command (fail closed).
 
@@ -233,7 +350,8 @@ def verify_first_job(bridge, queue: Path, key: bytes, job_id: str) -> dict:
     ``<python> <driver> --request <request> --request-sha256 <digest>`` where
     the driver basename is ``lenovo_first_export.py``, the request basename
     is ``first-request-<16hex>.json`` and the digest is 64 hex. The driver
-    and request paths must both be absolute: a relative path names a
+    and request paths must both be absolute (drive-qualified or UNC on
+    Windows): a relative path names a
     different file for every worker cwd and cannot pin the actually invoked
     driver. Anything else is ``queue-job-mismatch``: the sealed result
     proves nothing about this import. The parsed request file token is
@@ -251,25 +369,9 @@ def verify_first_job(bridge, queue: Path, key: bytes, job_id: str) -> dict:
         job = bridge.open_envelope(raw, key, "job", job_id)
     except bridge.ProtocolError as error:
         raise Stop("queue-job-unverifiable", detail=str(error)[:DETAIL_MAX])
-    command = str(job.get("command") or "")
-    try:
-        argv = shlex.split(command, posix=True)
-    except ValueError as error:
-        raise Stop("queue-job-mismatch", detail=str(error)[:DETAIL_MAX])
-    if len(argv) != 6:
-        raise Stop("queue-job-mismatch", detail=command[:DETAIL_MAX])
-    python, driver, flag_request, request_path, flag_digest, digest = argv
-    if not python or Path(driver).name != "lenovo_first_export.py":
-        raise Stop("queue-job-mismatch", detail=command[:DETAIL_MAX])
-    if not Path(driver).is_absolute() or not Path(request_path).is_absolute():
-        raise Stop("queue-job-mismatch", detail="driver and request paths must be absolute")
-    if flag_request != "--request" or flag_digest != "--request-sha256":
-        raise Stop("queue-job-mismatch", detail=command[:DETAIL_MAX])
-    request_token = request_file_token(Path(request_path).name)
+    request_token = _first_command_token(job)
     if request_token is None:
-        raise Stop("queue-job-mismatch", detail=command[:DETAIL_MAX])
-    if not re.fullmatch(r"[0-9a-f]{64}", digest.lower()):
-        raise Stop("queue-job-mismatch", detail=command[:DETAIL_MAX])
+        raise Stop("queue-job-mismatch", detail="expected one exact cmd first-export invocation")
     job["_requestFileToken"] = request_token
     return job
 
