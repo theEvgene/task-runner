@@ -17,6 +17,9 @@ import re
 import ntpath
 from pathlib import PureWindowsPath
 
+# Shared with first-import; its existing common-file pin covers the parser.
+from dell_lan_queue import windows_command_argv as _command_argv
+
 PUBLISH_RESULT_SCHEMA = "dell-lan-publish-result/1"
 PUBLISH_EXISTING_RESULT_SCHEMA = "dell-lan-publish-existing-result/1"
 _PYTHON = re.compile(r"^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?$", re.IGNORECASE)
@@ -25,66 +28,6 @@ _POWERSHELL_LAUNCHER = re.compile(
     r"-NoProfile\s+-NonInteractive\s+-Command\s+\"([^\"]+)\"\s*$",
     re.IGNORECASE,
 )
-
-
-def _command_argv(command: str) -> list[str] | None:
-    """Parse the queue's restricted Windows command line, or fail closed.
-
-    The request writer emits only whitespace-separated, double-quoted argv.
-    Shell operators and unterminated quotes are not part of that dialect.
-    """
-
-    if not isinstance(command, str) or not command.strip():
-        return None
-    command = command.strip()
-    argv: list[str] = []
-    token: list[str] = []
-    quoted = False
-    active = False
-    i = 0
-    while i < len(command):
-        char = command[i]
-        if char in "\r\n&|<>^" and not quoted:
-            return None
-        if char in " \t" and not quoted:
-            if active:
-                argv.append("".join(token))
-                token, active = [], False
-            i += 1
-            continue
-        if char == '"':
-            quoted = not quoted
-            active = True
-            i += 1
-            continue
-        # The shared cmd dialect builder doubles a backslash run before a
-        # literal quote.
-        if char == "\\":
-            start = i
-            while i < len(command) and command[i] == "\\":
-                i += 1
-            count = i - start
-            if i < len(command) and command[i] == '"':
-                token.extend("\\" * (count // 2))
-                if count % 2:
-                    token.append('"')
-                    i += 1
-                else:
-                    quoted = not quoted
-                    i += 1
-                active = True
-            else:
-                token.extend("\\" * count)
-                active = True
-            continue
-        token.append(char)
-        active = True
-        i += 1
-    if quoted:
-        return None
-    if active:
-        argv.append("".join(token))
-    return argv
 
 
 def _powershell_command_argv(command: str) -> list[str] | None:

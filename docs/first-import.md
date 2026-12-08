@@ -157,11 +157,16 @@ same path is refused (`repo-exists`): one first copy, never replaced.
 
 The sealed job must parse to exactly
 `<python> lenovo_first_export.py --request <first-request-<token>.json> --request-sha256 <64hex>`
-with absolute driver and request paths (anything else — including a command
-that merely contains the driver name as
-a substring, carries extra arguments, or names relative paths — is
-`queue-job-mismatch` and proves
-nothing). The sealed request file name token must equal the sealed payload
+with absolute driver and request paths. The `first` writer emits `cmd` only;
+the importer uses the shared Windows argv parser, not POSIX shell splitting.
+Drive-qualified and UNC paths (including spaces) retain their backslashes.
+Exactly six complete words are required; quoted words and safe legacy bare
+words are supported, as are older jobs without a dialect field. An explicit
+non-`cmd` dialect, shell operators outside quotes, expansion markers,
+extra arguments, a non-first request name, or relative paths are
+`queue-job-mismatch`. If the job declares `receipt_script_path`, it must match
+the driver argument. The request SHA-256 is checked by the Lenovo exporter;
+its failure is not a successful import. The sealed request file name token must equal the sealed payload
 token: a job naming `first-request-A.json` whose result claims token `B` is
 `request-malformed`. The sealed Lenovo result must name
 `driverVersion: "1"` (`FIRST_IMPORT_DRIVER_VERSION` in
