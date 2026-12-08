@@ -13,6 +13,7 @@ from .diff_parser import (
 )
 from .write_baseline import prewrite_snapshot_reply, prewrite_snapshot_comment_line, reply_note_ids
 from .gitlab_client import GitLabClient
+from .devplatform import corporate_approvals, read_approvals
 from .models import (
     EXIT_BLOCKED,
     EXIT_INCOMPLETE,
@@ -330,7 +331,12 @@ def approve_mr(client: GitLabClient, *, mr_url: str, expected_sha: str, plan_onl
         )
 
     client.post(host, f"/projects/{proj}/merge_requests/{iid}/approve", {"sha": clean_sha})
-    approvals = client.get(host, f"/projects/{proj}/merge_requests/{iid}/approvals")
+    try:
+        approvals = read_approvals(client, host, proj, iid, clean_sha)
+    except TGitlabError as exc:
+        if not corporate_approvals(host):
+            raise
+        raise TGitlabError("approve_readback_unavailable", "Approval was submitted but DevPlatform readback is unavailable", exit_code=EXIT_UNKNOWN_MUTATION, details={"reason": exc.code, **exc.details}, hint="Resume the original operation; do not repeat the approval") from None
     found_actor = any(isinstance(e, dict) and isinstance(e.get("user"), dict) and (e["user"].get("id") == actor_id or e["user"].get("username") == actor) for e in (approvals or {}).get("approved_by") or [])
     if not found_actor:
         raise TGitlabError("approve_readback_missing", f"Approval by {actor!r} missing on approvals readback", exit_code=EXIT_UNKNOWN_MUTATION)

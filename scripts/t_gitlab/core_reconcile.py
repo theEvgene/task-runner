@@ -12,6 +12,7 @@ from .core_mr import created_mr_mismatches
 from .core_rebase import reconcile_rebase_readback
 from .diff_parser import _norm_path
 from .gitlab_client import GitLabClient, encode_project
+from .devplatform import corporate_approvals, read_approvals
 from .models import (
     EXIT_BLOCKED,
     EXIT_OK,
@@ -244,7 +245,14 @@ def reconcile_mutation_readback(
             )
         if expected_sha and not observed_sha:
             return _not_observed(op_id, cmd, canonical)
-        approvals = client.get(host, f"/projects/{proj}/merge_requests/{iid}/approvals")
+        if corporate_approvals(host) and (not actor or not expected_sha):
+            return _unknown_reconcile(op_id, cmd, canonical, "approve_identity_unavailable", "Original approval SHA or username is unavailable")
+        try:
+            approvals = read_approvals(client, host, proj, iid, expected_sha or observed_sha)
+        except TGitlabError as exc:
+            if not corporate_approvals(host):
+                raise
+            return _unknown_reconcile(op_id, cmd, canonical, "approve_readback_unavailable", "DevPlatform readback is unavailable", details={"reason": exc.code, **exc.details})
         if any(
             isinstance(e, dict)
             and isinstance(e.get("user"), dict)
@@ -267,6 +275,8 @@ def reconcile_mutation_readback(
                 "observed_sha": observed_sha or None,
                 "next_actions": [],
             }, EXIT_OK
+        if corporate_approvals(host):
+            return _unknown_reconcile(op_id, cmd, canonical, "approve_readback_missing", "Approval on the expected SHA is not observed; resume the original operation")
         return _not_observed(op_id, cmd, canonical)
 
     if cmd == "create-mr":

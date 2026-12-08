@@ -18,6 +18,8 @@ Repeat the command with the original `--op-id` after an interrupted call. A comp
 
 ### Read approval and merge evidence
 
+For the corporate GitLab host, the actual current-SHA approvers come from the DevPlatform MR resource on Lenovo (Spirit access token via `dp auth print-token`, Bearer header, no redirects). The client verifies the resource head and each approval SHA, projects usernames only, and reports an unavailable/changed snapshot as unknown rather than an empty list. A 401 permits one noninteractive refresh and retry; other permission failures stop. Nested-group tenant mapping is not verified and is refused. Native `/approval_state` remains a separate required-rule signal; explicit `merge-mr` does not acquire a new local approval veto. Non-corporate GitLab hosts retain native REST behavior.
+
 `overview` returns `approval_evidence.approvers`, `required_rules`, and `mergeability.mergeable` on the observed SHA. A blocked verdict carries GitLab's `block_reason`. Each unavailable field is null with a reason in its evidence object. The discussion summary has its own completeness. On head drift, discard the collected evidence and read a new overview.
 
 - **Auth on Lenovo only**: all GitLab REST calls execute via `dp glab api --hostname <host> --method <METHOD> <relative_path>` with `DP_NO_WARNINGS="true"` and a single proxy-strip retry on `127.0.0.1:9` refusal. Never place tokens or URLs with embedded credentials in Dell CLI inputs or the queue.
@@ -155,7 +157,7 @@ Acceptance: root human and JSON help must show the actual effective path, and su
 4. **Strict inline comments, approvals & explicit merge (`diff`, `comment-line`, `approve`, `merge-mr`)**:
    - `diff` pins MR head `sha` + `diff_refs` before and after pagination, checks `/versions` (`overflow`, `without_files`, `timeout`, availability, commit SHA) and `collapsed`/`too_large` files, and attaches compact ready `inline_positions` inside chunks only when comprehensive/pinned.
    - `comment-line` accepts `--position` / `--position-file` alongside `--path`/`--new-line`/`--expected-sha`, verifies current MR/`diff_refs`/hunk line (`old_line` forbidden on `+`, exact on context ` `), refuses ambiguity/removal or stale SHAs, and verifies unambiguous single-candidate readback using pre-write note IDs + actor.
-   - `approve` checks active Lenovo account (`GET /user` + `/approvals`) AND `--expected-sha`; if the MR moved, returns both `expected_sha` and `observed_sha` plus a ready `diff` action.
+   - `approve` checks active Lenovo account (`GET /user` + current-SHA approval readback (DevPlatform on the corporate host)) AND `--expected-sha`; if the MR moved, returns both `expected_sha` and `observed_sha` plus a ready `diff` action.
 5. **CI investigation & retry (`overview`, `job-log`, `job-retry`)**:
    - `overview` returns current-SHA pinned pipeline status, compact `discussions` unresolved resolvable count across all pages, bounded regular failed job summaries/IDs (with `failed_jobs_chunks` + `read-chunk` when many fail), and separate `failed_triggers` without emitting unsupported `job-log`/`job-retry` actions for trigger bridges or unpinned jobs.
    - `job-log --url <MR_URL>` ALWAYS pins the job commit against the current MR head SHA (plus `--expected-sha` if also supplied), strips ANSI escapes, redacts secrets, caps `tail_preview` bytes, and writes chunks; `--host <H> --project <P>` without `--url` runs historical/project-only mode (`sha_verified: false` unless `--expected-sha` is passed).

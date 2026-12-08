@@ -21,9 +21,13 @@ The installed launcher (`skills/t-jira/scripts/resolve.ps1`) is the Dell entry:
 it selects `--mode bridge` by default, ignoring inherited Jira cookies.
 Set `--mode lenovo-local` (or `T_JIRA_MODE=lenovo-local` / `T_JIRA_LOCAL=1`)
 only on Lenovo for direct execution. A Lenovo worker invocation already
-carries `--mode lenovo-local` from the signed request. Production network
-commands read the verified Lenovo-local cookie file on each invocation; no
-cookie is sent through the bridge.
+carries `--mode lenovo-local` from the signed request. Production `read-fields` and `search` use Spirit Jira on Lenovo by default.
+The worker account must have an authenticated Spirit Jira profile and a trusted
+local `dp.exe` (absolute `T_JIRA_DP_EXE` or the worker PATH). No Jira credential
+file or Dell credential is read. `T_JIRA_READ_EXECUTOR=legacy` is an explicit
+Lenovo-only compatibility selection; there is no automatic fallback.
+Unmigrated operations, including writes, still use the legacy protocol and need
+an explicitly provisioned worker session as described in [Jira protocol](jira-protocol.md#session-inputs).
 
 ## Signed bridge settings
 
@@ -100,7 +104,7 @@ actions; it is never completion.
 
 Set `NODE_USE_SYSTEM_CA=1` in the Node environment that executes the CLI
 (the launcher does this) so the corporate CA resolves from the host store; TLS verification stays enabled.
-See `docs/jira-protocol.md` for cookie/session loading rules.
+See `docs/jira-protocol.md` for Spirit and legacy session requirements.
 
 ## Local evaluation
 

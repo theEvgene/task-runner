@@ -61,7 +61,9 @@ class GitLabClient:
         *,
         env_overrides: dict[str, str] | None = None,
         strip_proxies: bool = False,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess:
+        timeout = self.timeout if timeout is None else min(self.timeout, timeout)
         env = dict(os.environ)
         env["DP_NO_WARNINGS"] = "true"
         if strip_proxies:
@@ -87,13 +89,13 @@ class GitLabClient:
                 encoding="utf-8",
                 errors="replace",
                 check=False,
-                timeout=self.timeout,
+                timeout=timeout,
                 env=env,
             )
         except subprocess.TimeoutExpired as exc:
             raise TGitlabError(
                 "gitlab_timeout",
-                f"dp glab api timed out after {self.timeout:g}s",
+                f"dp command timed out after {timeout:g}s",
                 exit_code=EXIT_UNKNOWN_MUTATION,
                 hint="Run `t-gitlab resume --op-id <op_id>` to verify whether the operation applied",
             ) from exc
