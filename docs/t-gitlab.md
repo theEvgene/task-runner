@@ -241,3 +241,32 @@ the original child job before another read. A terminal result or exhausted
 budget is replayed rather than silently starting a new wait. Direct Lenovo
 polling and required-check-profile behavior are unchanged. A legacy already
 submitted wait is recovered through its original signed job.
+
+### Verified Playwright artifacts
+
+`t-gitlab job-artifacts --url <MR> --expected-sha <SHA> --job-id <ID>`
+is read-only against GitLab. Dell requires the configured shared LAN directory.
+Lenovo downloads the ZIP in binary mode using the existing authenticated client,
+proves current MR SHA and parent/child pipeline membership before export and
+rechecks after export. CRC, duplicate names, unsafe paths and archive size limits
+(64 MiB compressed, 256 MiB expanded, 32 MiB/member, 10,000 entries) fail closed.
+Only explicit screenshot mismatch evidence from a Playwright JSON report or
+detail trace is paired. Timeout, functional failures and ambiguous attachment
+paths do not become baseline candidates. The manifest includes per-attempt test
+identity, original PNG dimensions, byte sizes and SHA-256, retry actual equality,
+and baseline mapping. A baseline is verified only for an explicitly reported
+repository-relative snapshot path with matching content hash at the pinned SHA;
+otherwise `baseline_mapping: unresolved`. No guessing custom snapshot templates.
+The output is a fresh directory outside checkout in the existing chunk root
+(shared on Dell/Lenovo). The signed receipt binds the manifest's hash; Dell checks
+the manifest and every PNG before returning its locally usable manifest path.
+The manifest is JSON, with `pairs[].images.{actual,expected,diff}.file` relative to
+the manifest directory. The operation never changes baselines or Git refs.
+
+Example (abbreviated synthetic manifest):
+```json
+{"schema":"t-gitlab-job-artifacts/1","parent_pipeline_id":12,"child_pipeline_id":13,"pipeline_id":13,"job_id":24,"pairs":[{"test_id":"spec-id:chromium","attempt":0,"baseline_path":null,"baseline_mapping":"unresolved","retry_actuals":"different","images":{"actual":{"file":"0001-actual.png"}}}]}
+```
+Refusals include `artifact_head_changed`, `job_provenance_unverified`,
+`artifact_duplicate_entry`, `artifact_archive_invalid`, `artifact_path_unsafe`,
+`artifact_limit_exceeded` and `artifact_transfer_unverified`.

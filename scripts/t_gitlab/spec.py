@@ -219,6 +219,18 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         ],
     },
     {
+        "name": "job-artifacts",
+        "kind": "read",
+        "supports_plan": True,
+        "summary": "Export SHA-verified Playwright actual/expected/diff PNGs and a manifest outside checkout",
+        "constraints": ["MR URL, exact SHA and GitLab job ID required; Dell requires configured shared directories; no baseline writes"],
+        "options": [
+            {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+            {"name": "--expected-sha", "type": "string", "required": True, "help": "Exact MR head SHA"},
+            {"name": "--job-id", "type": "integer", "required": True, "help": "GitLab job ID"},
+        ],
+    },
+    {
         "name": "job-log",
         "kind": "read",
         "supports_plan": True,

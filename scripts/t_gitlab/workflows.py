@@ -58,6 +58,7 @@ def render_workflows() -> dict[str, Any]:
                 "On transport unknown, t-gitlab resume --op-id <OP_ID>; inspect last_ci_observation separately from transport.",
                 "t-gitlab job-log --url <MR_URL> --job-id <FAILED_JOB_ID> --expected-sha <PUSHED_SHA>",
                 "t-gitlab job-log --url <MR_URL> --job-id <FAILED_JOB_ID> --attempt-summary --expected-sha <PUSHED_SHA>",
+                "t-gitlab job-artifacts --url <MR_URL> --job-id <FAILED_JOB_ID> --expected-sha <PUSHED_SHA>",
             ]},
             {"name": "Submit an explicitly requested merge at the reviewed SHA (GitLab decides policy)", "steps": [
                 "t-gitlab merge-mr --url <MR_URL> --expected-sha <SHA> --squash --keep-source-branch --op-id <OP_ID>",

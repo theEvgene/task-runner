@@ -61,6 +61,7 @@ class GitLabClient:
         *,
         env_overrides: dict[str, str] | None = None,
         strip_proxies: bool = False,
+        binary: bool = False,
     ) -> subprocess.CompletedProcess:
         env = dict(os.environ)
         env["DP_NO_WARNINGS"] = "true"
@@ -83,9 +84,7 @@ class GitLabClient:
                 [executable, *argv[1:]],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                **({"text": False} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}),
                 check=False,
                 timeout=self.timeout,
                 env=env,
@@ -213,6 +212,18 @@ class GitLabClient:
         if type(self).get_page is GitLabClient.get_page and type(self).get is not GitLabClient.get:
             return self.get(host, path), {}
         return self._exec(host, "GET", path, include_headers=True)
+
+    def get_binary(self, host: str, path: str, *, max_bytes: int) -> bytes:
+        """Use the same authenticated dp client without Unicode/newline decoding."""
+        argv = ["dp", "glab", "api", "--hostname", host, "--method", "GET", path]
+        proc = self._run_subprocess(argv, binary=True)
+        if proc.returncode != 0:
+            raise TGitlabError("artifact_download_failed", "GitLab binary artifact download failed",
+                               exit_code=EXIT_BLOCKED)
+        if not isinstance(proc.stdout, bytes) or len(proc.stdout) > max_bytes:
+            raise TGitlabError("artifact_limit_exceeded", "Binary artifact exceeds download limit",
+                               exit_code=EXIT_BLOCKED)
+        return proc.stdout
 
     def get_text(self, host: str, path: str) -> str:
         return str(self._exec(host, "GET", path, raw_text=True))

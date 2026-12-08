@@ -104,6 +104,10 @@ def _run_read_command(
             profile_sha256=params.get("profile_sha256"),
             max_mrs=params.get("max_mrs", 20),
         )
+    if command == "job-artifacts":
+        from .job_artifacts import export_job_artifacts
+        return export_job_artifacts(client, mr_url=params["url"], expected_sha=params["expected_sha"],
+                                    job_id=params["job_id"], chunk_dir=chunk_dir)
     if command == "ci-wait":
         return wait_for_pipeline(
             client,
@@ -161,7 +165,7 @@ def execute_local(
     chunk_dir = args.chunk_dir
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))
-    if command in ("overview", "diff", "discussions", "job-log", "pipeline-verify", "source-identity", "mr-summary", "ci-wait", "remediation-overview"):
+    if command in ("overview", "diff", "discussions", "job-log", "job-artifacts", "pipeline-verify", "source-identity", "mr-summary", "ci-wait", "remediation-overview"):
         exact = command == "discussions" and (params.get("discussion_id") or params.get("note_id"))
         with store.operation_lock(op_id) if exact else nullcontext():
             if explicit_op or exact:

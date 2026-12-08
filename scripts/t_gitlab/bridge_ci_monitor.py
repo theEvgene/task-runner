@@ -137,8 +137,6 @@ def monitor_bridge_ci(*, params, cfg, store, op_id, run_once,
                            "observation_job_id": job_id}
             if receipt["outcome"] != "unknown":
                 last = observation
-            # One atomic transition commits the observation and clears the pending child.
-            store.upsert_operation(op_id, {"ci_monitor": monitor, "last_ci_observation": last, "job_id": job_id})
             terminal = receipt["outcome"] not in PENDING or monitor["used"] == maximum
             if terminal:
                 actual = EXIT_OK if receipt["outcome"] == "passed" else (
@@ -146,7 +144,9 @@ def monitor_bridge_ci(*, params, cfg, store, op_id, run_once,
                 return save({**observation, "ok": actual == EXIT_OK}, actual, finished=True,
                             transport={"status": "confirmed", "job_id": job_id,
                                        "signed_jobs": len(monitor["job_ids"])})
-        # Crash between storing the last observation and finalizing the parent.
+            # For nonterminal receipts, commit the observation and clear its child atomically.
+            store.upsert_operation(op_id, {"ci_monitor": monitor, "last_ci_observation": last, "job_id": job_id})
+        # Defensive recovery of an exhausted monitor.
         if last is None:
             return interrupted("ci_observation_unverified", {}, None)
         code = EXIT_OK if last["outcome"] == "passed" else (

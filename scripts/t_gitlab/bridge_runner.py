@@ -80,6 +80,11 @@ def _execute_via_bridge_once(
     op_id: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Submit or resume one signed LAN bridge operation without duplicate writes."""
+    if command == "job-artifacts" and not params.get("plan") and not (
+        cfg.get("shared_dell_dir") and cfg.get("shared_lenovo_dir")
+    ):
+        raise TGitlabError("shared_dir_required", "Binary artifact export requires the configured shared LAN directory",
+                           exit_code=EXIT_INVALID)
     clean_op_id = op_id or generate_op_id(command)
     digest = compute_op_request_digest(command, params)
     queue_dir = Path(str(cfg["queue_dir"]))
@@ -309,6 +314,13 @@ def fetch_and_reconcile_job(
         raise
 
     receipt, exit_code = normalize_fetched_reply(existing, receipt, exit_code)
+    if existing.get("command") == "job-artifacts" and exit_code == EXIT_OK:
+        from .job_artifacts import verify_shared_manifest
+        try:
+            receipt = verify_shared_manifest(receipt, existing["params"], Path(cfg["shared_dell_dir"]) / "t-gitlab-chunks")
+        except TGitlabError as exc:
+            receipt = {"command": "job-artifacts", **exc.to_dict()}
+            exit_code = exc.exit_code
     receipt.setdefault("op_id", op_id)
     receipt = public_result(receipt, cfg)
     _cleanup_staged_files(staged_files)
