@@ -8,6 +8,7 @@ failure, an unrecognised pipeline status, or head drift stop immediately.
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from . import SCHEMA_VERSION
@@ -197,6 +198,7 @@ def _payload(
         "expected_sha": expected,
         "observed_head_sha": observed_head,
         "outcome": outcome,
+        "observed_at": datetime.now(timezone.utc).isoformat(),
         "reason": reason,
         "pipeline": pipeline,
         "failed_jobs": failed_jobs,
@@ -307,7 +309,7 @@ def wait_for_pipeline(
                 "status": status,
                 "web_url": detail.get("web_url") or pipeline.get("web_url"),
             }
-            if kind != "pending":
+            if kind != "pending" or max_polls == 1:
                 after_head = _read_head(client, host, project, iid)
                 if not after_head:
                     return _payload(

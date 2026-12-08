@@ -58,7 +58,20 @@ __all__ = [
 ]
 
 
-def execute_via_bridge(
+def execute_via_bridge(*, command, params, cfg, store, op_id=None):
+    """Dispatch a Dell-owned CI wait or the existing single signed operation."""
+    clean_id = op_id or generate_op_id(command)
+    existing = store.get_operation(clean_id)
+    if command == "ci-wait" and not params.get("plan") and (
+        not existing or existing.get("ci_monitor") is not None or not existing.get("job_id")
+    ):
+        from .bridge_ci_monitor import monitor_bridge_ci
+        return monitor_bridge_ci(params=params, cfg=cfg, store=store, op_id=clean_id,
+                                 run_once=_execute_via_bridge_once)
+    return _execute_via_bridge_once(command=command, params=params, cfg=cfg, store=store, op_id=clean_id)
+
+
+def _execute_via_bridge_once(
     *,
     command: str,
     params: dict[str, Any],

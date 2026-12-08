@@ -54,6 +54,9 @@ _STATUS_FIELDS = (
     "updated_at",
     "result_summary",
     "lan_job_status",
+    "ci_monitor",
+    "last_ci_observation",
+    "transport",
 )
 
 

@@ -228,3 +228,16 @@ Run standalone offline agent evals on demand (not part of CI or `test:affected`)
 ```powershell
 & $py -X utf8 $cli eval --metrics-out <path>/eval-metrics.jsonl --baseline <path>/eval-metrics.jsonl
 ```
+
+### Dell-owned CI wait
+
+`ci-wait --url <MR> --expected-sha <SHA> --max-polls 10 --interval-seconds 15 --op-id <ID>`
+uses one signed read per observation on Dell; intervals are spent on Dell, not
+inside a Lenovo worker. The original operation persists the poll budget, the
+pending observation ID, the signed job IDs, and `last_ci_observation` (including
+observed time, SHA and pipeline). `transport.status` is separate from the CI
+outcome. On an uncertain transport result, use `resume --op-id <ID>` to fetch
+the original child job before another read. A terminal result or exhausted
+budget is replayed rather than silently starting a new wait. Direct Lenovo
+polling and required-check-profile behavior are unchanged. A legacy already
+submitted wait is recovered through its original signed job.

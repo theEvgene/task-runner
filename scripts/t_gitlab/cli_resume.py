@@ -97,6 +97,13 @@ def _execute_resume(
     rec = store.get_operation(op_id)
     if rec is None:
         raise TGitlabError("op_not_found", f"No saved operation for --op-id {op_id}", exit_code=EXIT_INVALID)
+    if rec.get("command") == "ci-wait" and rec.get("ci_monitor") is not None:
+        if client_override is not None or mode != "bridge":
+            raise TGitlabError("local_execution_disallowed", "Resume the original signed CI monitor in bridge mode", exit_code=EXIT_INVALID)
+        from .bridge_runner import execute_via_bridge
+        result, code = execute_via_bridge(command="ci-wait", params=rec["params"],
+                                          cfg=named_cfg or bridge_cfg_from_args(args), store=store, op_id=op_id)
+        return {**result, "resumed": True}, code, result.get("job_id")
     cached = cached_discussion_read(rec)
     if cached is not None:
         return *cached, rec.get("job_id")

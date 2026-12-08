@@ -1,0 +1,112 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.t_gitlab.bridge_ci_monitor import monitor_bridge_ci
+from scripts.t_gitlab.models import EXIT_BLOCKED, EXIT_OK, EXIT_UNKNOWN, TGitlabError
+from scripts.t_gitlab.state import StateStore, compute_op_request_digest
+
+
+SHA = "a" * 40
+URL = "https://gitlab.example.com/group/project/-/merge_requests/1"
+
+
+class BridgeMonitorTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.store = StateStore(Path(self.temp.name))
+        self.params = {"url": URL, "expected_sha": SHA, "max_polls": 3, "interval_seconds": 7, "plan": False}
+        self.calls = []
+        self.sleeps = []
+        self.now = 100
+        self.responses = ["pending", "passed"]
+        self.active = False
+        self.pending = False
+
+    def sleep(self, seconds):
+        self.assertFalse(self.active, "worker must have returned before pacing")
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def run_once(self, *, command, params, cfg, store, op_id):
+        self.assertEqual((params["max_polls"], params["interval_seconds"]), (1, 0))
+        self.assertEqual(params["expected_sha"], SHA)
+        self.calls.append(op_id)
+        self.active = True
+        try:
+            job_id = "job-" + op_id
+            store.upsert_operation(op_id, {"command": command, "params": params,
+                "request_digest": compute_op_request_digest(command, params), "job_id": job_id, "mode": "bridge"})
+            outcome = self.responses.pop(0)
+            if outcome == "timeout":
+                raise TGitlabError("bridge_fetch_timeout", "fixture timeout", exit_code=EXIT_UNKNOWN,
+                                   details={"job_id": job_id})
+            code = EXIT_OK if outcome == "passed" else EXIT_BLOCKED if outcome in ("head_drift", "failed") else EXIT_UNKNOWN
+            result = {"command": command, "mr_url": URL, "expected_sha": SHA,
+                "observed_head_sha": "b" * 40 if outcome == "head_drift" else SHA,
+                "outcome": outcome, "ok": code == EXIT_OK,
+                "pipeline": {"id": 8, "sha": SHA, "status": "success" if outcome == "passed" else "running"},
+                "job_diagnostics": {"sha_verified_job_ids": [99]} if outcome == "failed" else {},
+                "next_actions": [{"kind": "job_log"}] if outcome == "failed" else []}
+            store.upsert_operation(op_id, {"result": result, "result_summary": {"exit_code": code}})
+            return result, code
+        finally:
+            self.active = False
+
+    def run_monitor(self):
+        return monitor_bridge_ci(params=self.params, cfg={}, store=self.store, op_id="monitor-test",
+                                 run_once=self.run_once, sleep=self.sleep, clock=lambda: self.now)
+
+    def test_running_then_success(self):
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_OK)
+        self.assertEqual(result["polls"]["used"], 2)
+        self.assertEqual(len(set(self.calls)), 2)
+        self.assertEqual(self.sleeps, [7])
+        self.assertEqual(result["transport"]["signed_jobs"], 2)
+        self.assertEqual(self.run_monitor()[1], EXIT_OK)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_timeout_preserves_running_and_resume_uses_original_child(self):
+        self.responses = ["pending", "timeout", "passed"]
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_UNKNOWN)
+        self.assertEqual(result["outcome"], "pending")
+        self.assertEqual(result["last_ci_observation"]["pipeline"]["id"], 8)
+        self.assertTrue(result["last_ci_observation"]["observed_at"])
+        self.assertEqual(result["transport"]["reason"], "bridge_fetch_timeout")
+        self.assertEqual(result["polls"]["used"], 1)
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_OK)
+        self.assertEqual(self.calls[1], self.calls[2])
+        self.assertEqual(len(set(self.calls)), 2)
+        self.assertEqual(result["polls"]["max"], 3)
+        self.assertEqual(result["polls"]["used"], 2)
+
+    def test_head_drift_stops(self):
+        self.responses = ["pending", "head_drift", "passed"]
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_BLOCKED)
+        self.assertEqual(result["outcome"], "head_drift")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_failed_keeps_diagnostics(self):
+        self.responses = ["failed"]
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_BLOCKED)
+        self.assertEqual(result["job_diagnostics"]["sha_verified_job_ids"], [99])
+        self.assertEqual(result["next_actions"][0]["kind"], "job_log")
+
+    def test_budget_exhaustion_is_not_success(self):
+        self.responses = ["pending"] * 3
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_UNKNOWN)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["polls"]["used"], 3)
+        self.assertEqual(self.run_monitor()[1], EXIT_UNKNOWN)
+        self.assertEqual(len(self.calls), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
