@@ -1,8 +1,8 @@
-"""Explicit, guarded MR merge pinned to one reviewed head SHA.
+"""Explicit MR merge pinned to a head SHA, with GitLab as policy authority.
 
-No approval, discussion resolution, retry, or bypass is performed here. The
-pre-merge assessment is read-only; the only mutation is GitLab's merge
-endpoint carrying the expected SHA.
+The separate read-only readiness assessment is used by remediation. An
+explicit merge does not require that diagnostic evidence: the only mutation
+is GitLab's native merge endpoint carrying the expected SHA.
 """
 
 from __future__ import annotations
@@ -228,7 +228,7 @@ def assess_merge(
     profile_file: str | None = None,
     profile_sha256: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
-    """Read every required gate and return the MR, stable blockers, and evidence."""
+    """Read strict readiness evidence for the separate remediation intent."""
     ident = parse_mr_url(mr_url)
     host, project, iid, canonical = (
         ident["host"], ident["project_encoded"], ident["iid"], ident["url"],
@@ -357,7 +357,7 @@ def merge_mr(
     plan_only: bool = False,
     on_attempt: Any | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """Run every guard, then merge with the expected SHA and verify the result."""
+    """Submit the requested SHA to GitLab and verify the result; no implicit policy gate."""
     ident = parse_mr_url(mr_url)
     host, project, iid, canonical = (
         ident["host"], ident["project_encoded"], ident["iid"], ident["url"],
@@ -377,25 +377,45 @@ def merge_mr(
                 "squash": bool(squash),
                 "remove_source_branch": bool(remove_source_branch),
             },
-            "guards": [
-                "exact expected head SHA",
-                "satisfied approval rules",
-                "required CI on the same SHA",
-                "no unresolved blocking discussions",
-                "native GitLab mergeability",
-            ],
+            "guards": ["exact expected head SHA"] + (
+                ["explicitly requested CI profile"] if profile_file else []
+            ),
+            "policy_authority": "gitlab",
             "next_actions": [],
         }, 0
 
-    mr, blockers, evidence = assess_merge(
-        client,
-        mr_url=canonical,
-        expected_sha=expected,
-        profile_file=profile_file,
-        profile_sha256=profile_sha256,
-    )
-    if blockers:
+    # Read identity, not readiness. Approval, discussion and pipeline evidence
+    # may be unavailable to this account even when the native merge is allowed.
+    # Do not duplicate GitLab's policy or veto a caller-authorized merge.
+    mr = client.get(host, f"/projects/{project}/merge_requests/{iid}")
+    if not isinstance(mr, dict) or not mr.get("sha"):
+        raise TGitlabError("mr_unavailable", f"MR !{iid} metadata or head SHA unavailable", exit_code=EXIT_BLOCKED)
+    observed = str(mr["sha"]).lower()
+    native = _native_status(mr)
+    evidence = {
+        "policy_authority": "gitlab",
+        "head_sha": {"expected": expected, "observed": observed, "after_read": observed},
+        "state": mr.get("state"),
+        "draft": bool(mr.get("draft")),
+        "native_mergeability": {"status": native, "mergeable": native in MERGEABLE_STATES},
+        "approvals": None,
+        "discussions": None,
+        "ci": None,
+    }
+    if observed != expected:
+        blockers = [{"code": "head_drift", "detail": {"expected": expected, "observed": observed}}]
         return _blocked_payload(canonical, expected, mr, blockers, evidence), EXIT_BLOCKED
+
+    # An explicitly supplied profile is a separate caller-selected CI contract,
+    # never an implicit requirement of merge-mr.
+    if profile_file:
+        ci, blockers = _ci_assessment(
+            client, host=host, project=project, iid=iid, canonical=canonical,
+            expected=expected, profile_file=profile_file, profile_sha256=profile_sha256,
+        )
+        evidence["ci"] = ci
+        if blockers:
+            return _blocked_payload(canonical, expected, mr, blockers, evidence), EXIT_BLOCKED
 
     body = {
         "sha": expected,

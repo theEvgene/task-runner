@@ -1,4 +1,4 @@
-"""Correction-round regressions: one attributed merge PUT and fail-closed evidence."""
+"""Correction-round regressions: one attributed merge PUT and provider-owned policy."""
 
 from __future__ import annotations
 
@@ -106,7 +106,7 @@ class MergeCorrectionTests(unittest.TestCase):
         self.assertFalse(out.get("verified"))
         self.assertEqual(len(fake.merge_calls), 1)
 
-    def test_conflicting_approvals_and_ambiguous_notes_block_before_put(self) -> None:
+    def test_conflicting_approvals_and_ambiguous_notes_do_not_veto_put(self) -> None:
         for conflict in ("approvals", "discussions"):
             with self.subTest(conflict=conflict), tempfile.TemporaryDirectory() as tmp:
                 fake = FakeGitLab()
@@ -120,14 +120,13 @@ class MergeCorrectionTests(unittest.TestCase):
                      "--log-file", str(Path(tmp) / "log")],
                     fake,
                 )
-                self.assertEqual((code, out.get("verdict")), (1, "blocked"))
-                self.assertEqual(fake.merge_calls, [])
+                self.assertEqual(code, 0)
+                self.assertTrue(out["verified"])
+                self.assertEqual(len(fake.merge_calls), 1)
 
     def test_resume_rejects_independent_merge_of_blocked_operation(self) -> None:
         fake = FakeGitLab()
-        fake.add_mr(KEY1, SHA1)
-        add_success_pipeline(fake, KEY1, SHA1)
-        fake.rules[KEY1] = {"rules": [{"name": "review", "approvals_required": 1, "approved": False}]}
+        fake.add_mr(KEY1, SHA2)
         with tempfile.TemporaryDirectory() as tmp:
             common = ["--state-dir", str(Path(tmp) / "state"), "--log-file", str(Path(tmp) / "log")]
             code, out = run_cli(
@@ -209,7 +208,7 @@ class MergeCorrectionTests(unittest.TestCase):
         self.assertEqual(out["resulting_sha"], SQUASH_SHA)
         self.assertEqual(fake.merge_calls, [])
 
-    def test_negative_approval_requirement_fails_closed_without_write(self) -> None:
+    def test_negative_approval_requirement_does_not_veto_put(self) -> None:
         fake = FakeGitLab()
         self._ready(fake)
         fake.rules[KEY1] = {"rules": [{"name": "review", "approvals_required": -1, "approved": True}]}
@@ -219,12 +218,11 @@ class MergeCorrectionTests(unittest.TestCase):
                  "--state-dir", str(Path(tmp) / "state"), "--log-file", str(Path(tmp) / "log")],
                 fake,
             )
-        self.assertEqual(code, 1)
-        self.assertEqual(out["verdict"], "blocked")
-        self.assertIn("required_approval_rules_unavailable", {b["code"] for b in out["blockers"]})
-        self.assertEqual(fake.merge_calls, [])
+        self.assertEqual(code, 0)
+        self.assertTrue(out["verified"])
+        self.assertEqual(len(fake.merge_calls), 1)
 
-    def test_unreadable_discussion_notes_fail_closed_without_write(self) -> None:
+    def test_unreadable_discussion_notes_do_not_veto_put(self) -> None:
         fake = FakeGitLab()
         self._ready(fake)
         fake.discussions[KEY1] = [{"id": "d1", "notes": [None]}]
@@ -234,10 +232,38 @@ class MergeCorrectionTests(unittest.TestCase):
                  "--state-dir", str(Path(tmp) / "state"), "--log-file", str(Path(tmp) / "log")],
                 fake,
             )
-        self.assertEqual(code, 1)
-        self.assertEqual(out["verdict"], "blocked")
-        self.assertIn("discussions_incomplete", {b["code"] for b in out["blockers"]})
-        self.assertEqual(fake.merge_calls, [])
+        self.assertEqual(code, 0)
+        self.assertTrue(out["verified"])
+        self.assertEqual(len(fake.merge_calls), 1)
+
+    def test_unavailable_approval_rules_never_read_before_explicit_merge(self) -> None:
+        class MergeOnlyGitLab(FakeGitLab):
+            def get(self, host, path):
+                # Only the MR identity and post-merge readback may be read.
+                if self._key(path)[1] != "":
+                    raise AssertionError(f"Unexpected readiness GET: {path}")
+                return super().get(host, path)
+
+            def paginate(self, host, path):
+                raise AssertionError(f"Unexpected readiness pagination: {path}")
+
+        fake = MergeOnlyGitLab()
+        fake.add_mr(KEY1, SHA1)
+        del fake.rules[KEY1]
+        del fake.approvals[KEY1]
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out = run_cli(
+                ["merge-mr", "--url", URL1, "--expected-sha", SHA1,
+                 "--state-dir", tmp, "--log-file", str(Path(tmp) / "log")],
+                fake,
+            )
+        self.assertEqual(code, 0)
+        self.assertTrue(out["verified"])
+        self.assertEqual(out["evidence"]["policy_authority"], "gitlab")
+        self.assertIsNone(out["evidence"]["approvals"])
+        self.assertEqual(fake.merge_calls, [
+            {"sha": SHA1, "squash": True, "should_remove_source_branch": False}
+        ])
 
 
 class CiEvidenceCorrectionTests(unittest.TestCase):

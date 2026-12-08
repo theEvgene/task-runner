@@ -149,10 +149,11 @@ class MergeTests(unittest.TestCase):
         fake.approvals[KEY1] = {"approved_by": [{"user": {"username": "reviewer"}}]}
         fake.rules[KEY1] = {"rules": [{"name": "review", "approvals_required": 1, "approved": True}]}
 
-    def test_blocked_merge_never_posts_and_lists_blockers(self) -> None:
+    def test_native_policy_is_not_duplicated_locally(self) -> None:
         fake = FakeGitLab()
         fake.add_mr(KEY1, SHA1)
-        add_success_pipeline(fake, KEY1, SHA1)
+        fake.mrs[KEY1].update(detailed_merge_status="not_approved", draft=True, has_conflicts=True)
+        # No CI pipeline: GitLab (the fake provider here), not the CLI, decides.
         fake.rules[KEY1] = {"rules": [{"name": "review", "approvals_required": 1, "approved": False}]}
         fake.discussions[KEY1] = [
             {"id": "d1", "notes": [{"id": 1, "resolvable": True, "resolved": False}]}
@@ -163,12 +164,9 @@ class MergeTests(unittest.TestCase):
                  "--state-dir", str(Path(tmp) / "state"), "--log-file", str(Path(tmp) / "log")],
                 fake,
             )
-        self.assertEqual(code, 1)
-        self.assertEqual(out["verdict"], "blocked")
-        codes = {blocker["code"] for blocker in out["blockers"]}
-        self.assertIn("approval_rule_unsatisfied", codes)
-        self.assertIn("discussions_not_resolved", codes)
-        self.assertEqual(fake.merge_calls, [])
+        self.assertEqual(code, 0)
+        self.assertTrue(out["verified"])
+        self.assertEqual(len(fake.merge_calls), 1)
 
     def test_guarded_merge_pins_sha_and_verifies_resulting_sha(self) -> None:
         fake = FakeGitLab()
@@ -198,6 +196,8 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(out["planned"])
         self.assertEqual(out["controls"], {"squash": True, "remove_source_branch": False})
+        self.assertEqual(out["guards"], ["exact expected head SHA"])
+        self.assertEqual(out["policy_authority"], "gitlab")
 
     def test_acknowledged_merge_is_recovered_after_readback_failure(self) -> None:
         fake = FakeGitLab()

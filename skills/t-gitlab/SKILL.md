@@ -34,7 +34,7 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - «покажи/проверь MR, статус, апрувы, CI, упавшие джобы» -> `overview --url <MR_URL>`
 - «сводка по нескольким MR» -> `mr-summary --url <MR_URL_1> --url <MR_URL_2> [--profile-file <PROFILE_JSON>]`
 - «дождись CI после push для SHA» -> `ci-wait --url <MR_URL> --expected-sha <SHA> --max-polls <N> --interval-seconds <S>`
-- «смёржи MR после проверок» -> `merge-mr --url <MR_URL> --expected-sha <SHA> --plan`, then the same guarded command without `--plan` and with `--op-id <OP_ID>`
+- «смёржи MR» -> `merge-mr --url <MR_URL> --expected-sha <SHA> --op-id <OP_ID>` directly after identifying the requested head; `--plan` is optional, not an additional approval step.
 - «сделай MR Ready / убери Draft / переведи в Draft» -> `set-draft --url <MR_URL> --ready|--draft`
 - «открой/создай MR», «закрой MR», «добавь/прикрепи картинку в MR», «сделай ребейз/rebase MR» -> `create-mr`, `close-mr`, `append-image`, `rebase`
 - «посмотри diff / комментарии / обсуждения / треды» -> `diff`, `discussions [--unresolved]`
@@ -51,7 +51,7 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 
 - Single Ready/Draft toggle -> `set-draft --ready|--draft` after Dell-side history, gate, and description checks; strict SHA + profile gate -> `pipeline-verify --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON>`; legacy `docs/pipeline-observer.md` `probe.py` uses the same strict gate through the t-gitlab transport.
 - Single CI overview / job log / job retry -> `overview|job-log|job-retry`; strict SHA + `pipeline-observer-checks/1` verdict -> `pipeline-verify` (legacy [docs/pipeline-observer.md](../../docs/pipeline-observer.md) `probe.py` uses the same gate via t-gitlab transport).
-- Several MRs in one read-only call -> `mr-summary` (independent per-MR outcomes, optional strict profile gate); exact post-push SHA wait -> `ci-wait`; explicit guarded merge -> `merge-mr` (blocks on unmet approvals/CI/discussions/mergeability and never bypasses).
+- Several MRs in one read-only call -> `mr-summary` (independent per-MR outcomes, optional strict profile gate); exact post-push SHA wait -> `ci-wait`; explicit merge -> `merge-mr` (GitLab alone enforces native merge policy; no implicit local approval/CI/discussion/mergeability gate). Use `--profile-file` only if the caller explicitly requests a separate CI gate.
 - Dell-to-Lenovo branch transfer / publish -> [docs/dell-lan.md](../../docs/dell-lan.md) or [docs/dell-lan-standalone.md](../../docs/dell-lan-standalone.md); explicit private GitHub mirroring -> [skills/mirror-mr/SKILL.md](../mirror-mr/SKILL.md).
 
 - Branch-only push through the signed Dell transport -> [docs/dell-lan-branch.md](../../docs/dell-lan-branch.md).

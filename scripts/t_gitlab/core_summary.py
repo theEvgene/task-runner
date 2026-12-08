@@ -202,7 +202,7 @@ def summarize_mrs(
             {
                 "kind": "merge_mr",
                 "command": f"t-gitlab merge-mr --url {first_available['mr_url']} --expected-sha {head} --plan",
-                "reason": "Plan the guarded merge for a mergeable MR at this head SHA",
+                "reason": "Plan an explicit GitLab merge at this head SHA",
                 "args": {"url": first_available["mr_url"], "expected_sha": head, "plan": True},
             }
         )
