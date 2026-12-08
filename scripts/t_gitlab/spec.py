@@ -295,11 +295,11 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "name": "merge-mr",
         "kind": "write",
         "supports_plan": True,
-        "summary": "Guarded merge pinned to the reviewed head SHA with approvals, required CI, discussions, and native mergeability",
+        "summary": "Explicit merge pinned to the reviewed head SHA; GitLab decides merge policy",
         "constraints": [
             "mutually_exclusive: --squash | --no-squash (default: --squash)",
             "mutually_exclusive: --remove-source-branch | --keep-source-branch (default: keep)",
-            "never approves, resolves, retries, or bypasses a failing gate",
+            "GitLab enforces approvals, CI, discussions and mergeability; no implicit local readiness gate",
         ],
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
@@ -308,7 +308,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--no-squash", "type": "boolean", "help": "Preserve commits on merge"},
             {"name": "--remove-source-branch", "type": "boolean", "help": "Delete the source branch after merge"},
             {"name": "--keep-source-branch", "type": "boolean", "help": "Keep the source branch (default)"},
-            {"name": "--profile-file", "type": "string", "help": "Optional required-check profile JSON (pipeline-observer-checks/1)"},
+            {"name": "--profile-file", "type": "string", "help": "Explicit opt-in CI gate (pipeline-observer-checks/1); omit for a normal merge"},
             {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
         ],
     },
