@@ -19,7 +19,7 @@ SCRIPTS = ROOT / "scripts" / "mirror_mr"
 
 sys.path.insert(0, str(TESTS_DIR))
 
-from mirror_fixture import MR_URL, Workspace, git  # noqa: E402
+from mirror_fixture import MR_URL, Workspace, fixture_worker_cwd, git  # noqa: E402
 
 
 def cli(ws: Workspace, *extra: str) -> tuple:
@@ -30,7 +30,7 @@ def cli(ws: Workspace, *extra: str) -> tuple:
            "--mr-url", MR_URL, "--mapping-file", str(ws.mapping),
            "--shared", str(ws.shared), "--mirror-dir", str(ws.mirror),
            "--queue", str(ws.queue), "--key-file", str(ws.key),
-           "--lenovo-checkout", str(ws.lenovo), "--python", sys.executable,
+           "--lenovo-checkout", fixture_worker_cwd(ws.lenovo), "--python", sys.executable,
            "--lenovo-driver-dir", str(SCRIPTS),
            "--state", str(state), "--receipt", str(receipt),
            "--fetch-timeout", "0.4", "--poll", "0.05",

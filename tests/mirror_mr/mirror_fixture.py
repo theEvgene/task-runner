@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parents[1]
@@ -87,6 +87,22 @@ def _wrapper_argv(command: str) -> list[str] | None:
             argv += ["--flow-dir", parsed["flowDir"]]
         return argv
     return None
+
+
+def fixture_worker_cwd(path: Path) -> str:
+    """Represent a real fixture directory with a Windows-absolute wire spelling.
+
+    On Windows the native path already has that spelling. On POSIX a leading
+    double slash denotes an UNC-shaped path in the Windows wire contract.
+    Use it only when the local filesystem proves it names the same directory.
+    The actual signed producer, expected-cwd guard and import verifier remain
+    unchanged; the worker fixture executes the same sealed cwd.
+    """
+    local = path.resolve(strict=True)
+    wire = str(local) if os.name == "nt" else "//" + str(local).lstrip("/")
+    if not PureWindowsPath(wire).is_absolute() or not Path(wire).samefile(local):
+        raise AssertionError("fixture cannot represent the same absolute Windows target")
+    return wire
 
 
 class Workspace:
@@ -210,11 +226,12 @@ class Workspace:
 
     def submit(self, command_file: Path, return_file: Path | None = None,
                cwd: Path | None = None) -> str:
+        worker_cwd = fixture_worker_cwd(cwd or self.lenovo)
         command = [sys.executable, str(BRIDGE_CLI), "submit", "--queue",
                    str(self.queue), "--key-file", str(self.key),
                    "--command-file", str(command_file),
-                   "--cwd", str(cwd or self.lenovo),
-                   "--expected-cwd", str(cwd or self.lenovo),
+                   "--cwd", worker_cwd,
+                   "--expected-cwd", worker_cwd,
                    "--timeout", "300",
                    "--max-output", "65536"]
         if return_file is not None:
@@ -230,7 +247,7 @@ class Workspace:
         proc = run([sys.executable, str(SCRIPTS / "dell_mirror_request.py"),
                     "--mr-url", mr_url, "--mapping-file", str(self.mapping),
                     "--token", token, "--shared", str(self.shared),
-                    "--lenovo-checkout", str(self.lenovo),
+                    "--lenovo-checkout", fixture_worker_cwd(self.lenovo),
                     "--lenovo-driver-dir", str(SCRIPTS),
                     "--python", sys.executable,
                     "--request-name", f"mirror-request-{token}.json",

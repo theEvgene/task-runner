@@ -340,8 +340,11 @@ def parse_mirror_command(command: str, expected_driver: str) -> dict:
     if len(argv) not in (6, 8):
         raise Stop("queue-job-mismatch", detail=command[:DETAIL_MAX])
     python, driver, flag_request, request_path, flag_digest, digest = argv[:6]
-    if PureWindowsPath(python).name.lower() not in _PYTHON_NAMES \
-            and Path(python).name.lower() not in _PYTHON_NAMES:
+    # Versioned CPython executables are normal on POSIX (e.g. python3.11).
+    # Keep exact basename matching and the separate absolute-path guard.
+    python_names = {PureWindowsPath(python).name.lower(), Path(python).name.lower()}
+    if not any(name in _PYTHON_NAMES or re.fullmatch(r"python3\.[0-9]+(?:\.exe)?", name)
+               for name in python_names):
         raise Stop("queue-job-mismatch", detail=command[:DETAIL_MAX])
     if not python or not is_absolute_lenovo_path(python):
         raise Stop("queue-job-mismatch",

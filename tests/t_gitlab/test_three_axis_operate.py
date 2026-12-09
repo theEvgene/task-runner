@@ -19,6 +19,7 @@ for _p in (SCRIPTS_DIR, SCRIPTS_DIR / "lan_bridge"):
         sys.path.insert(0, str(_p))
 
 import lan_bridge as bridge  # noqa: E402
+from bridge_target_fixtures import parser_double  # noqa: E402
 from t_gitlab.bridge_stage import bridge_wait  # noqa: E402
 from t_gitlab.cli import main  # noqa: E402
 from t_gitlab.core_ci import prewrite_snapshot_job_retry, reconcile_job_retry, retry_job  # noqa: E402
@@ -189,7 +190,7 @@ class ThreeAxisOperateTests(unittest.TestCase):
             self.assertEqual(ctx_reb.exception.code, "ancestry_unverifiable")
 
     def test_operate_5_pending_reconcile_job_timeout_resume_finished_refused_and_resubmit(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with parser_double(), tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             q, key_file, shared, state_dir = root / "q", root / "k.bin", root / "sh", root / "st"
             q.mkdir()
@@ -199,7 +200,7 @@ class ThreeAxisOperateTests(unittest.TestCase):
             cfg = root / "cfg.json"
             cfg.write_text(json.dumps({
                 "schema": "task-runner/lan-bridge-config/1", "queue_dir": str(q), "key_file": str(key_file),
-                "key_format": "raw", "lenovo_python": sys.executable, "lenovo_checkout": str(REPO_ROOT),
+                "key_format": "raw", "lenovo_python": r"C:\fixture\python.exe", "lenovo_checkout": r"C:\fixture\task-runner",
                 "shared_dell_dir": str(shared), "shared_lenovo_dir": str(shared), "wait_seconds": 0.05, "poll_seconds": 0.01,
             }), encoding="utf-8")
             store = StateStore(state_dir)
@@ -213,7 +214,7 @@ class ThreeAxisOperateTests(unittest.TestCase):
                     "params": {"url": MR_URL, "discussion_id": "d1", "resolved": True},
                     "job_id": "a" * 32, "reconcile_job_id": rec_jid, "reconcile_staged_files": [str(sf)],
                 })
-                bridge.publish(str(q / "jobs"), rec_jid, bridge.seal(bridge.build_job_payload(job_id=rec_jid, command="echo rec", working_directory=str(REPO_ROOT)), key))
+                bridge.publish(str(q / "jobs"), rec_jid, bridge.seal(bridge.build_job_payload(job_id=rec_jid, command="echo rec", working_directory=r"C:\fixture\task-runner"), key))
                 return sf
 
             # Branch 1 + 2: waiting timeout preserves staged file + ID; second resume polls same ID & cleans on complete

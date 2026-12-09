@@ -238,6 +238,49 @@ class CanonicalWrapperTests(unittest.TestCase):
             with self.subTest(actual=actual), self.assertRaises(Stop):
                 verify_open(command, expected_cwd=cwd, working_dir=actual)
 
+    def test_versioned_python_interpreter_absolute_only(self) -> None:
+        for python in ("/usr/bin/python3.11", r"C:\Python\python3.11.exe"):
+            with self.subTest(python=python):
+                parsed = parse_mirror_command(make_wrapper(
+                    python, r"C:\drv\lenovo_mr_export.py",
+                    r"C:\share\mirror-request-0123456789abcdef.json"),
+                    "lenovo_mr_export.py")
+                self.assertEqual(parsed["python"], python)
+        for python in ("python3.11", "/usr/bin/python3.11-other"):
+            with self.subTest(python=python), self.assertRaises(Stop):
+                parse_mirror_command(make_wrapper(
+                    python, r"C:\drv\lenovo_mr_export.py",
+                    r"C:\share\mirror-request-0123456789abcdef.json"),
+                    "lenovo_mr_export.py")
+
+    def test_fixture_cwd_preserves_signed_target(self) -> None:
+        from mirror_fixture import fixture_worker_cwd
+        from job_payload import build_job_payload, target_decision
+
+        with tempfile.TemporaryDirectory(prefix="mirror-cwd-") as tmp:
+            root = Path(tmp)
+            worker = root / "checkout"
+            other = root / "other"
+            worker.mkdir()
+            other.mkdir()
+            cwd = fixture_worker_cwd(worker)
+            self.assertTrue(Path(cwd).samefile(worker))
+            command = make_wrapper(r"C:\py\python.exe",
+                                   r"C:\drv\lenovo_mr_export.py",
+                                   r"C:\share\mirror-request-0123456789abcdef.json")
+            payload = build_job_payload("f" * 32, command, cwd,
+                                        expected_working_directory=cwd)
+            self.assertEqual(target_decision(payload["expected_working_directory"],
+                                             payload["working_directory"])[0], "verified")
+            self.assertEqual(verify_open(command, expected_cwd=cwd,
+                                         working_dir=cwd)["_requestFileToken"], TOKEN)
+            with self.assertRaises(Stop):
+                verify_open(command, expected_cwd=cwd,
+                            working_dir=fixture_worker_cwd(other))
+            with self.assertRaises(ValueError):
+                build_job_payload("f" * 32, command, cwd,
+                                  expected_working_directory="relative/checkout")
+
     def test_expected_cwd_binding(self) -> None:
         """A provable-but-wrong target refuses; an absent one stays bound."""
 
