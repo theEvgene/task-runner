@@ -221,3 +221,6 @@ Run standalone offline agent evals on demand (not part of CI or `test:affected`)
 ```powershell
 & $py -X utf8 $cli eval --metrics-out <path>/eval-metrics.jsonl --baseline <path>/eval-metrics.jsonl
 ```
+
+
+Paired completion only: `t-git merge-pair` may pass `merge-mr --pair-state-sha256 <SNAPSHOT_SHA>` through the named signed route. This explicit opt-in requires the exact required-check profile and rechecks strict readiness plus the pinned MR/ref snapshot immediately before the single native merge PUT on Lenovo. The normal `merge-mr` remains provider-delegated without this additional paired guard. The native SHA condition protects head, not an atomic target version; the parent verifies both providers and resulting trees, never silently repeats an uncertain submission.

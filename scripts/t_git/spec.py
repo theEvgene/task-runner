@@ -250,7 +250,8 @@ def render_workflows() -> dict[str, Any]:
                 "t-git stack-prepare --config <ABS_CONFIG> --artifact-dir <NEW_ABS_DIR>",
                 "Save artifact_sha256 from the preparation receipt",
                 "t-git stack-verify --artifact-dir <ABS_DIR> --artifact-sha256 <SAVED_DIGEST>",
-                "Result is local preparation only; paired publication requires a separate owner route",
+                "Add --pair-config-file <ABS_LINKS> to stack-inspect and stack-verify for exact paired DAG and lease-plan evidence",
+                "Result is read-only preparation; paired publication requires a verified owner route",
             ]},
             {"name": "Reconcile a mirrored MR/PR pair before review", "steps": [
                 "t-git compare --github-pr <PR_URL> --gitlab-mr <MR_URL> --mapping-file <MAPPING>",

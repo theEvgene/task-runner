@@ -343,6 +343,8 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
             # Resolving a conflict changes the pinned state. Offer a new plan,
             # never an apply command for the rejected digest.
             args = {**followup, "plan": True}
+    if kind == "input" and reason == "pair_plan_stale" and command == "merge-pair":
+        args = {"config": config, "state_dir": state_dir, "plan": True}
     if kind == "input" and (not result["ok"] or required):
         snapshot = result.get("snapshot") or (result.get("error") or {}).get("details", {}).get("observed") or result.get("planned_snapshot") or {}
         result["input"] = {"reason_code": reason, "context": snapshot,
@@ -357,7 +359,7 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
                            "continuation": args}
         if required:
             result["input"].update(required_authorize=required, requires_new_plan=True)
-        if action.get("candidate") and reason == "pair_plan_stale":
+        if command == "merge-pair" and reason == "pair_plan_stale":
             result["input"].update(requires_new_plan=True, requires_new_op_id=True)
         elif action.get("candidate") and not required:
             result["input"]["constraints"].append("resolve live gates, then resume with the original pin and op-id")
