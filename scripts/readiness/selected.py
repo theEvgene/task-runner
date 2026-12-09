@@ -168,11 +168,16 @@ def run(args: argparse.Namespace) -> int:
                 raise NotStarted("descriptor-inside-worktree")
             receipt, code = run_playwright(raw, preflight=preflight_dell, git_head=_git_head,
                                            protected=(repo_root,))
-        except (NotStarted, OSError) as error:
+        except (NotStarted, Refusal) as error:
             receipt = {"schema": "dell-playwright-receipt/1", "state": "not-started",
-                       "reason": getattr(error, "reason", "run-directory-unavailable"),
+                       "reason": getattr(error, "reason", "descriptor-invalid"),
                        "command": None, "exitCode": None, "logPath": None, "receiptPath": None}
             code = 2
+        except OSError:
+            # I/O can fail after a child has started. Do not claim NOT_RUN.
+            receipt = {"schema": "dell-playwright-receipt/1", "state": "unknown",
+                       "reason": "run-or-receipt-io-unavailable", "exitCode": None}
+            code = 3
         print(json.dumps(receipt, ensure_ascii=False, separators=(",", ":")))
         return code
     descriptor_path = Path(args.descriptor).resolve()

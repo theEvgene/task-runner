@@ -38,6 +38,20 @@ PAIR_OPTIONS: list[dict[str, Any]] = [
 
 COMMAND_SPECS: list[dict[str, Any]] = [
     {
+        "name": "sync-base", "kind": "write", "supports_plan": True,
+        "summary": "Fast-forward one explicit mapped base from a signed fresh GitLab remote export",
+        "constraints": ["authorize sync-base; exact reviewed plan digest",
+                        "fresh pinned first-import result; distinct post-plan result for apply/resume",
+                        "private mapping and explicit targets; no non-fast-forward",
+                        "exact destination SHA lease; checked-out and dirty local targets refuse",
+                        "readback-only for previously attempted writes"],
+        "options": [
+            {**PAIR_OPTIONS[0], "help": "Absolute t-git-sync-base/1 JSON"},
+            *PAIR_OPTIONS[1:],
+            {"name": "--source-job-id", "type": "string", "help": "Fresh signed first-export job ID"},
+        ],
+    },
+    {
         "name": "sync-pair", "kind": "write", "supports_plan": True,
         "summary": "Plan and synchronize a mapped pair's source history in an explicit direction",
         "constraints": ["read-only plan with exact plan SHA", "authorize sync-source and replan before apply",
@@ -214,6 +228,14 @@ def render_workflows() -> dict[str, Any]:
         "schema": SCHEMA_VERSION, "ok": True, "command": "workflows",
         "invocation": INVOCATION_SPEC,
         "workflows": [
+            {"name": "Synchronize one explicit mirror base from GitLab remote", "steps": [
+                "Use the pinned first-export flow and explicit targets in docs/t-git-sync-base.md",
+                "t-git sync-base --config <ABS_CONFIG> --op-id <STABLE_ID> --source-job-id <PLAN_JOB> --plan",
+                "Review plan_sha256, source SHA, and old target SHAs",
+                "Obtain a fresh signed first-export job after the plan",
+                "t-git sync-base --config <ABS_CONFIG> --op-id <STABLE_ID> --source-job-id <APPLY_JOB> --plan-sha256 <PLAN_SHA>",
+                "On unknown repeat the same plan digest and op-id with fresh source evidence; attempted writes are readback-only",
+            ]},
             {"name": "Plan a mapped source fast-forward and verify both sides", "steps": [
                 "Use the explicit direction and config documented in docs/t-git-pair.md",
                 "t-git sync-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan",
