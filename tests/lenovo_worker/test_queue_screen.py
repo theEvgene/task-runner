@@ -29,7 +29,7 @@ sys.path.insert(0, str(SCRIPTS))
 import lan_bridge  # noqa: E402
 import queue_status as screen  # noqa: E402
 
-SCREEN_CLI = SCRIPTS / "queue_screen.py"
+SCREEN_CLI = HERE.parents[1] / "scripts/lenovo_worker/queue_screen.py"
 SECRET_COMMAND = "fixture-secret-command-proof-9z"
 
 

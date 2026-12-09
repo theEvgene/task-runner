@@ -56,9 +56,19 @@ flow settles them.
 ## Local verification (fixtures, no network, no live queue)
 
 ```text
-<python> -m unittest discover -s tests/lenovo_worker -v
+<python> -m unittest discover -s tests/lenovo_worker -p test_queue_screen.py -v
+<python> -m unittest discover -s tests/lenovo_worker -p test_queue_screen_entry.py -v
+<python> -m unittest discover -s tests/affected_tests -p test_queue_screen_selection.py -v
 node scripts/check-file-tokens.mjs
 ```
+
+For shared worker/bridge changes, use the repository's affected-test selector
+and execute its exact `test_files`; the screen-only command above does not
+expand to the full worker suite.
+
+The static entry fixture verifies launcher and index wiring without starting a
+worker. The selector regression verifies exact selection of the static and
+runtime test files, with no unrelated neighboring tests.
 
 Covers (in `tests/lenovo_worker/test_queue_screen.py`): pending-as-unknown,
 active-as-waiting with unconfirmed start, two active jobs with confirmed
