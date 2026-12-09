@@ -26,6 +26,15 @@ class PlaywrightTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.worktree = self.root / "worktree"
         self.worktree.mkdir()
+        # mise shims need the original LOCALAPPDATA to resolve their install.
+        # Pin the actual Node before the fixture replaces the user's profile.
+        node = shutil.which("node")
+        self.assertIsNotNone(node)
+        resolved = subprocess.run([node, "-p", "process.execPath"],
+                                  cwd=self.worktree, capture_output=True,
+                                  text=True, timeout=30, check=True)
+        self.node = Path(resolved.stdout.strip()).resolve(strict=True)
+        self.assertTrue(self.node.is_file())
         subprocess.run(["git", "init", "-q", str(self.worktree)], check=True)
         subprocess.run(["git", "-C", str(self.worktree), "-c", "user.name=Fixture", "-c",
                         "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "base"], check=True)
@@ -75,7 +84,18 @@ process.exit(Number(process.env.FIXTURE_EXIT || 0));
 
     def run_fixture(self, *, exit_code=0, guard_error=None):
         env = {"LOCALAPPDATA": str(self.profile), "FIXTURE_PROFILE": str(self.profile), "FIXTURE_EXIT": str(exit_code)}
-        with patch.dict(os.environ, env), patch.object(pw, "guard", side_effect=guard_error) as guard:
+        # Keep real Node execution, but make the fixture's tool lookup independent
+        # of any profile-sensitive shim. Other tools retain normal discovery.
+        original_which = shutil.which
+
+        def fixture_which(command, *args, **kwargs):
+            if command == "node":
+                return str(self.node)
+            return original_which(command, *args, **kwargs)
+
+        with patch.dict(os.environ, env), \
+                patch.object(pw.shutil, "which", side_effect=fixture_which), \
+                patch.object(pw, "guard", side_effect=guard_error) as guard:
             os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
             result, code = pw.run_playwright(self.raw, preflight=self.preflight, git_head=git_head)
         self.assertEqual(json.loads(Path(result["receiptPath"]).read_text()), result)
@@ -86,11 +106,26 @@ process.exit(Number(process.env.FIXTURE_EXIT || 0));
         result, code, guards = self.run_fixture()
         self.assertEqual((result["state"], code, guards), ("passed", 0, 2))
         self.assertEqual(result["cachePath"], str(self.cache))
+        self.assertEqual(Path(result["command"][0]).resolve(), self.node)
         self.assertEqual(result["command"][1], str(self.modules / "@playwright/test/cli.cjs"))
         self.assertEqual(result["command"][-2:], ["--", "tests/a.spec.ts"])
         self.assertEqual(result["counts"]["expected"], 1)
         self.assertIs(result["terminationConfirmed"], True)
         self.assertIsNone(result["stop"])
+
+    def test_profile_dependent_node_shim_is_not_used_after_resolution(self):
+        # A shim on PATH becomes unusable once the original profile is gone.
+        # Make it the first candidate after setUp has pinned the real Node.
+        shim_dir = self.root / "shims"
+        shim_dir.mkdir()
+        shim = shim_dir / ("node.exe" if os.name == "nt" else "node")
+        shim.write_bytes(b"not an executable Node")
+        shim.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": str(shim_dir) + os.pathsep + os.environ.get("PATH", "")}):
+            self.assertEqual(Path(shutil.which("node")).resolve(), shim.resolve())
+            result, code, _ = self.run_fixture()
+        self.assertEqual((result["state"], code), ("passed", 0))
+        self.assertEqual(Path(result["command"][0]).resolve(), self.node)
 
     def test_nonzero_exit_is_retained(self):
         result, code, _ = self.run_fixture(exit_code=7)
