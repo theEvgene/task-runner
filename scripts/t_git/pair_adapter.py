@@ -248,8 +248,20 @@ class PairAdapter:
                                   "lenovo_python": self.route["lenovo_python"],
                                   "lenovo_skill_dir": self.route["lenovo_checkout"]})
         result = execute_branch(config, self.runner, hashlib.sha256(child.encode("utf-8")).hexdigest()[:16],
-                                before_dispatch=mark_attempted)
+                                before_dispatch=lambda: mark_attempted("delegated"))
         child_result = result.get("result") or {}
+        same_child = child_result.get("operationId") == child
+        state = child_result.get("dispatchState")
+        if (same_child and state == "not_started" and result.get("exit") == 1
+                and child_result.get("outcome") == "refused" and child_result.get("jobId") is None
+                and child_result.get("candidates") == [] and child_result.get("resubmit") is None
+                and isinstance(child_result.get("reason"), str)):
+            mark_attempted("not_started")
+            raise PairError(child_result["reason"], 1)
+        if same_child and state == "attempted":
+            mark_attempted()
+        # Missing or ambiguous evidence deliberately leaves dispatch_pending
+        # set: a driver crash may have followed publication.
         return {"outcome": child_result.get("outcome", "unknown"), "child_op_id": child,
                 "job_id": child_result.get("jobId")}
 
@@ -279,22 +291,43 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
         result = {"ok": False, "exit_code": getattr(error, "exit_code", 3), "outcome": "blocked",
                   "error": {"code": code, "details": error.details if isinstance(error, PairError) else {}}}
     result.update(schema=SCHEMA, command=command, op_id=op_id)
-    resume = {"config": config, "op_id": op_id, "state_dir": state_dir,
-              "plan_sha256": plan_sha256 or result.get("plan_sha256")}
-    reason = (result.get("error") or {}).get("code") or (result.get("action") or {}).get("reason") or result["outcome"]
-    if result.get("planned") and (result["ok"] or (result.get("action") or {}).get("restore_source")):
-        kind = "apply"
+    followup = {"config": config, "op_id": op_id, "state_dir": state_dir}
+    pin = result.get("plan_sha256") if plan_only else plan_sha256 or result.get("plan_sha256")
+    pinned = isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin) is not None
+    args = {**followup, "plan_sha256": pin} if pinned else {**followup, "plan": True}
+    action = result.get("action") or {}
+    reason = (result.get("error") or {}).get("code") or action.get("reason") or result["outcome"]
+    required = None
+    if result.get("planned") and (result["ok"] or action.get("restore_source")):
+        if command == "sync-pair":
+            required = ["sync-source"]
+        elif action.get("restore_source"):
+            required = ["restore-source"]
+        if required and adapter.binding.get("authorize") != required:
+            kind, reason = "input", "pair_authorization_required"
+            args = {**followup, "plan": True}
+        else:
+            required = None
+            kind = "apply" if pinned else "plan"
+    elif result["exit_code"] == 3:
+        # Without a reviewed digest (or in read-only plan mode), retry
+        # observation; never offer an apply-shaped resume with a null pin.
+        kind = "resume" if pinned and not plan_only else "plan"
+        if kind == "plan":
+            args = {**followup, "plan": True}
     else:
-        kind = "resume" if result["exit_code"] == 3 else "input"
-    if kind == "input" and not result["ok"]:
+        kind = "input"
+    if kind == "input" and (not result["ok"] or required):
         snapshot = result.get("snapshot") or (result.get("error") or {}).get("details", {}).get("observed") or {}
-        action = result.get("action") or {}
         result["input"] = {"reason_code": reason, "context": snapshot, "blockers": action.get("blockers", []),
-                           "choices": (["obtain_required_approval", "inspect_source_name_conflict"]
+                           "choices": (["authorize_and_replan", "cancel"] if required else
+                                       ["obtain_required_approval", "inspect_source_name_conflict"]
                                        if reason == "required_approval_missing" else
                                        ["inspect_current_pair", "prepare_new_authorized_plan", "cancel"]),
                            "constraints": ["no overwrite or approval without proof", "never replay unknown mutation"],
-                           "continuation": resume}
+                           "continuation": args}
+        if required:
+            result["input"].update(required_authorize=required, requires_new_plan=True)
     result["next_actions"] = [] if result["ok"] and not result.get("planned") else [
-        {"kind": kind, "command": f"t-git {command}", "reason": reason, "args": resume}]
+        {"kind": kind, "command": f"t-git {command}", "reason": reason, "args": args}]
     return result, result["exit_code"]

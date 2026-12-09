@@ -107,12 +107,15 @@ def main():
     job_id = args.job_id
     request_path = Path(args.request) if args.request else None
     digest = args.request_sha256
+    operation_id = None
+    dispatch_state = 'unproven'
     try:
         if not job_id and (args.reconcile or args.request or args.request_sha256):
             raise Stop('resume-requires-job-id', code=2)
         if bool(args.request) != bool(args.request_sha256):
             raise Stop('resume-requires-request-and-digest', code=2)
         c = json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
+        operation_id = c.get('operation_id')
         if 'isolated_push' in c and not isinstance(c['isolated_push'], bool):
             raise Stop('request-malformed', detail='isolated_push must be boolean')
         queue, shared = Path(c['queue']), Path(c['shared'])
@@ -124,6 +127,12 @@ def main():
             request_path, digest = Path(saved['request']), saved['requestSha256']
         if not job_id:
             with locked(c) as (operation_path, binding, record):
+                # Only a successfully bound child journal can prove that this
+                # operation has not reached the signed submission boundary.
+                if record is None or record.get('phase') == 'prepared':
+                    dispatch_state = 'not_started'
+                elif record.get('phase') == 'submitting':
+                    dispatch_state = 'attempted'
                 if record is None:
                     validate_tree(c)
                     token = secrets.token_hex(8)
@@ -173,12 +182,15 @@ def main():
                 request_path = Path(record['request'])
                 digest = record['requestSha256']
                 if record.get('phase') == 'prepared':
-                    record['phase'] = 'submitting'
-                    try:
+                    def begin_submit():
+                        nonlocal dispatch_state
+                        # Managed-submit validates the request, claims, cwd and
+                        # command before this hook; no queue call precedes it.
+                        dispatch_state = 'unproven'
+                        record['phase'] = 'submitting'
                         write_record(operation_path, record)
-                    except Exception:
-                        job_id = None  # no submit has been attempted
-                        raise
+                        dispatch_state = 'attempted'
+
                     def announce(value):
                         print(json.dumps({'outcome':'submitted', 'jobId':value,
                                           'request':str(request_path), 'requestSha256':digest,
@@ -187,9 +199,9 @@ def main():
                         submit_managed(bridge, queue, key, request_path=request_path, request_sha256=digest,
                             command=Path(record['commandFile']).read_text(encoding='utf8'), cwd=c['lenovo_checkout'],
                             dialect=c['dialect'], receipt_script_path=record['receiptScriptPath'],
-                            published=announce, job_id=job_id)
+                            published=announce, job_id=job_id, before_submit=begin_submit)
                     except Stop as error:
-                        if error.verdict == 'unknown':
+                        if dispatch_state != 'attempted' or error.verdict == 'unknown':
                             raise
                         try:
                             bridge.read(str(queue / 'jobs'), job_id)
@@ -248,14 +260,20 @@ def main():
                     raise Stop('probe-binding-mismatch', verdict='unknown', code=3)
             print(json.dumps({'outcome':'submitted-read-only', 'jobId':probe, **saved}), flush=True)
         result = observe(bridge, queue, key, job_id, request_path, digest, c.get('fetch_timeout', 600))
+        result.update(operationId=operation_id, dispatchState=dispatch_state)
         print(json.dumps(result))
         return 0 if result['outcome'] == 'published' else 1
     except Exception as error:  # report bounded recovery even on malformed input or bridge failures
         candidates = getattr(error, 'candidates', [])
         if not job_id and len(candidates) == 1:
             job_id = candidates[0].get('jobId')
+        # A prepared job ID is not a submitted job. Preserve the journal
+        # and permit retry only for a proven pre-dispatch refusal.
+        if dispatch_state == 'not_started' and not candidates:
+            job_id = None
         unknown = bool(job_id or candidates)
         print(json.dumps({'outcome':'unknown' if unknown else 'refused', 'jobId':job_id,
+              'operationId':operation_id, 'dispatchState':dispatch_state,
               'request':str(request_path) if request_path else None, 'requestSha256':digest,
               'reason':getattr(error, 'reason', type(error).__name__), 'candidates': candidates,
               'resubmit':'forbidden' if unknown else None,

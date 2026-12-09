@@ -40,7 +40,8 @@ COMMAND_SPECS: list[dict[str, Any]] = [
     {
         "name": "sync-pair", "kind": "write", "supports_plan": True,
         "summary": "Plan and synchronize a mapped pair's source history in an explicit direction",
-        "constraints": ["read-only plan with exact plan SHA", "private GitHub mapping and same-project refs",
+        "constraints": ["read-only plan with exact plan SHA", "authorize sync-source and replan before apply",
+                        "private GitHub mapping and same-project refs",
                         "fast-forward only, matching bases and metadata", "exact destination source lease",
                         "no provider metadata write, force rewrite, or unknown mutation replay"],
         "options": PAIR_OPTIONS,
@@ -49,7 +50,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "name": "merge-pair", "kind": "write", "supports_plan": True,
         "summary": "Verify both provider merges or preserve the original source for a missing GitLab approval",
         "constraints": ["same exact original head", "real merge and target tree proof",
-                        "create-only source retention with explicit authorization",
+                        "create-only source retention with explicit authorization; replan after consent",
                         "cross-provider merge mutation not yet implemented; no bypass of required gates"],
         "options": PAIR_OPTIONS,
     },
@@ -217,7 +218,8 @@ def render_workflows() -> dict[str, Any]:
                 "Use the explicit direction and config documented in docs/t-git-pair.md",
                 "t-git sync-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan",
                 "t-git sync-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan-sha256 <PLAN_SHA>",
-                "On unknown repeat the same apply with the original config, digest, op-id and state-dir; never resubmit",
+                "Before a plan digest exists retry --plan on read failure; after consent, make a new plan",
+                "On unknown after apply repeat the same apply with the original config, digest, op-id and state-dir; never resubmit",
             ]},
             {"name": "Verify paired merges or retain the original source for missing approval", "steps": [
                 "t-git merge-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan",

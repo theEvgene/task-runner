@@ -26,11 +26,17 @@ Run plan with the stable operation ID:
 
 Plan reads both providers, the mapping and the local Git objects, but does not publish. It returns plan_sha256, snapshots with both head and target SHAs, relation, changed_fields and blockers. Metadata is compared by SHA256 of title/body and explicit draft state. GitLab's Draft/WIP prefix is normalized on draft MRs; null body and empty body are equivalent. Raw descriptions are not put in pair receipts. Equal or fast-forward history, equal bases, matching metadata, private same-repository GitHub identity and non-fork GitLab identity are required. Divergence (including different commits with equivalent patches), reverse direction, missing evidence or conflicting metadata cannot authorize a write.
 
+A read-only plan may be inspected before authorization. When a write requires
+consent and it is absent, the next action is input with required_authorize;
+update the config only after explicit consent, then run a **new plan** because
+the config and authorization are digest-bound. A read failure without a pinned
+plan offers a read-only plan retry, not an apply or resume.
+
 Apply only the reviewed plan with the unchanged authorized config:
 
     t-git sync-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan-sha256 <PLAN_SHA>
 
-Keep the same config, digest, op-id and state-dir on recovery. A per-operation record reserves the original attempt and child ID immediately before mutation dispatch, after preflight. Preflight refusals keep the original plan retryable with the same op-id; unknown dispatched effects are never dispatched again and only provider readback can complete them. Completed replay is a cached receipt, not a new observation. Source-ref push uses an explicit lease and full SHA; GitHub writes and Lenovo delivery are independently reread. There is no distributed transaction: concurrent changes on the other provider or in metadata after the source-ref CAS result in unknown/blocked readback, not rollback or success. No target base or user branch is overwritten.
+Keep the same config, digest, op-id and state-dir on recovery. GitHub marks an attempt immediately before push. For GitLab, the parent reserves the original child ID before launching the driver (dispatch_pending); the child's locked journal records submitting only after local and managed request checks, immediately before the signed queue call. A bound not_started refusal clears the pending delegation and keeps the original plan retryable with the same op-id. A missing, malformed, or ambiguous driver response leaves the reservation in place: the parent may read back, but never launches another push. Unknown dispatched effects are never dispatched again and only provider readback can complete them. Completed replay is a cached receipt, not a new observation. Source-ref push uses an explicit lease and full SHA; GitHub writes and Lenovo delivery are independently reread. There is no distributed transaction: concurrent changes on the other provider or in metadata after the source-ref CAS result in unknown/blocked readback, not rollback or success. No target base or user branch is overwritten.
 
 ## Merge evidence and retention
 

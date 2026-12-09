@@ -56,6 +56,7 @@ class OperationRecovery(unittest.TestCase):
     def test_crash_after_signed_publish_before_callback_recovers_same_job(self):
         def crash(*args, **kwargs):
             self.assertEqual(kwargs['job_id'], self.job)
+            kwargs['before_submit']()
             job = {'kind':'job','id':self.job,'command':self.command,'dialect':'powershell',
                    'receipt_script_path':self.driver,'working_directory':str(self.root)}
             (self.queue / 'jobs' / (self.job + '.json')).write_bytes(lan_bridge.seal(job, self.key))
@@ -81,12 +82,26 @@ class OperationRecovery(unittest.TestCase):
             submit.assert_not_called()
 
     def test_prepublication_refusal_is_persisted_without_retry(self):
-        with patch.object(branch_push, 'submit_managed', side_effect=Stop('reservation-refused')) as submit:
+        def refused(*args, **kwargs):
+            kwargs['before_submit']()
+            raise Stop('reservation-refused')
+        with patch.object(branch_push, 'submit_managed', side_effect=refused) as submit:
             code, result = self.invoke()
             self.assertEqual((code, result['outcome'], result['jobId']), (1, 'refused', None))
             code, result = self.invoke()
             self.assertEqual((code, result['outcome']), (1, 'refused'))
             self.assertEqual(submit.call_count, 1)
+
+    def test_managed_preflight_refusal_leaves_prepared_job_retryable(self):
+        with patch.object(branch_push, 'submit_managed', side_effect=Stop('request-mismatch')) as submit:
+            code, result = self.invoke()
+            self.assertEqual((code, result['outcome'], result['jobId']), (1, 'refused', None))
+            self.assertEqual(result['dispatchState'], 'not_started')
+            self.assertEqual(result['operationId'], self.config['operation_id'])
+            with branch_operation.locked(self.config) as (_, _, record):
+                self.assertEqual(record['phase'], 'prepared')
+                self.assertEqual(record['jobId'], self.job)
+            submit.assert_called_once()
 
     def test_uncertain_queue_io_preserves_job_id(self):
         from dell_lan_common import PUBLISH_REQUEST_SCHEMA

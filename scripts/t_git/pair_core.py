@@ -122,9 +122,10 @@ def _after_sync(before, after, plan):
 def sync(*, binding, op_id, plan_sha256, plan_only, observe, git, publish, store):
     """One read-only plan or one authorized source update, no unknown replay.
 
-    The publisher calls mark_attempted immediately before its first mutation
-    dispatch, after local and provider preflight checks. Recovery observes the
-    same pinned pair; it never dispatches another push on an unknown result.
+    Direct publishers mark the attempt immediately before mutation. The
+    subprocess publisher reserves delegation first, then reports its child
+    journal's dispatch evidence. A lost response keeps the reservation;
+    only a proven not-started refusal permits another attempt.
     """
     def read():
         return check_pair(observe(), source_branch=binding["source_branch"],
@@ -152,6 +153,7 @@ def sync(*, binding, op_id, plan_sha256, plan_only, observe, git, publish, store
         if record and record.get("status") == "completed":
             return {**record["result"], "cached": True}
         attempted = bool((record or {}).get("attempted"))
+        pending = bool((record or {}).get("dispatch_pending"))
         if record:
             plan = record["plan"]
             if digest(plan) != plan_sha256:
@@ -170,27 +172,40 @@ def sync(*, binding, op_id, plan_sha256, plan_only, observe, git, publish, store
                                            "plan": plan, "status": "planned", "attempted": False})
         before = plan["snapshot"]
         child = (record or {}).get("child")
-        if not attempted:
+        if not attempted and not pending:
             fresh = read()
             if fresh != before:
                 raise PairError("pair_plan_stale", observed=fresh)
             if action["relation"] == "fast-forward":
                 child_id = child_operation_id(op_id)
-                def mark_attempted():
-                    nonlocal attempted, child
-                    if attempted:
+                def mark_attempted(state="attempted"):
+                    nonlocal attempted, pending, child
+                    if attempted or state == "delegated" and pending:
                         raise PairError("pair_duplicate_dispatch")
+                    if state == "not_started":
+                        if not pending:
+                            raise PairError("pair_dispatch_evidence_invalid")
+                        store.upsert_operation(op_id, {"dispatch_pending": False, "child": None,
+                                                       "status": "planned"})
+                        pending, child = False, None
+                        return
+                    if state not in ("delegated", "attempted"):
+                        raise PairError("pair_dispatch_evidence_invalid")
                     child = {"outcome": "unknown", "child_op_id": child_id}
-                    store.upsert_operation(op_id, {"attempted": True, "status": "in_progress", "child": child})
-                    attempted = True
+                    # Reserve before launching the driver, but do not claim a
+                    # mutation attempt until its actual boundary is proven.
+                    new_attempted, new_pending = state == "attempted", state == "delegated"
+                    store.upsert_operation(op_id, {"attempted": new_attempted, "dispatch_pending": new_pending,
+                                                   "status": "in_progress", "child": child})
+                    attempted, pending = new_attempted, new_pending
 
                 try:
                     published = publish(action, before, op_id, mark_attempted)
-                    if not attempted:
+                    if not attempted and not pending:
                         raise PairError("pair_dispatch_not_started", 3)
                     child = {**child, **published}
                 except Exception as error:
-                    if not attempted:
+                    if not attempted and not pending:
                         # No dispatch occurred. Keep the pinned plan retryable
                         # and preserve the typed preflight refusal, not unknown.
                         result = {"ok": False, "exit_code": getattr(error, "exit_code", 3),
@@ -201,20 +216,22 @@ def sync(*, binding, op_id, plan_sha256, plan_only, observe, git, publish, store
                                   "child": None, "cached": False}
                         store.upsert_operation(op_id, {"status": "blocked", "result": result})
                         return result
-                    # Once dispatch starts, even a typed refusal could follow
-                    # a remote effect. Only readback can settle that attempt.
+                    # A lost delegated result or a confirmed attempt might
+                    # have changed the remote. Neither permits another push.
                 store.upsert_operation(op_id, {"child": child})
         try:
             after = read()
             verified = _after_sync(before, after, action)
         except Exception:
             after, verified = None, False
-        result = {"ok": verified, "exit_code": 0 if verified else 3 if attempted else 4,
-                  "outcome": "synced" if verified else "unknown" if attempted else "conflict",
-                  "mutation_attempted": attempted, "action": action, "snapshot": after,
+        possibly_dispatched = attempted or pending
+        result = {"ok": verified, "exit_code": 0 if verified else 3 if possibly_dispatched else 4,
+                  "outcome": "synced" if verified else "unknown" if possibly_dispatched else "conflict",
+                  "mutation_attempted": possibly_dispatched, "dispatch_pending": pending,
+                  "action": action, "snapshot": after, "plan_sha256": plan_sha256,
                   "planned_snapshot": before, "child": child, "cached": False,
                   "proof": "provider_readback" if verified else None}
-        store.upsert_operation(op_id, {"status": "completed" if verified else "unknown" if attempted else "blocked",
+        store.upsert_operation(op_id, {"status": "completed" if verified else "unknown" if possibly_dispatched else "blocked",
                                        "result": result})
         return result
 

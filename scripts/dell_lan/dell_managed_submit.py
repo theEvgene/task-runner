@@ -256,7 +256,7 @@ def submit_managed(bridge, queue: Path, key: bytes, *, request_path: Path,
                    dialect: str, receipt_script_path: str,
                    timeout_seconds: int = 600,
                    max_output_bytes: int = 65536,
-                   published=None, job_id: str | None = None) -> dict:
+                   published=None, job_id: str | None = None, before_submit=None) -> dict:
     """Reserve the proven footprint and publish the signed job atomically."""
 
     request, digest = load_request(Path(request_path), request_sha256)
@@ -265,6 +265,8 @@ def submit_managed(bridge, queue: Path, key: bytes, *, request_path: Path,
     target = working_directory(request, cwd)
     bind_command(command, Path(request_path), digest, str(request["schema"]),
                  dialect)
+    if before_submit is not None:
+        before_submit()
     try:
         submit_options = {"job_id": job_id} if job_id is not None else {}
         job_id = bridge.submit_job(
