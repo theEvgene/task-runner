@@ -51,6 +51,9 @@ original operation ID. Never submit a second write while the outcome is unknown.
 - Jira compact reads and search use the worker account's Spirit Jira profile.
   Unmigrated Jira operations require an explicitly provisioned local legacy
   session in the worker environment; see [Jira session inputs](jira-protocol.md#session-inputs).
+  `JIRA_SESSION_COOKIE` is a synthetic loopback fixture input only; production
+  ignores it. Unmigrated operations use `T_JIRA_LEGACY_SESSION_COOKIE` and, where
+  required, `T_JIRA_LEGACY_ATL_TOKEN` on Lenovo. No local token file is read.
   DCO uses `DCO_TEST_ACCESS_TOKEN` / `DCO_PRODUCTION_ACCESS_TOKEN` (or shared
   `DCO_ACCESS_TOKEN` fallback). Never pass credentials in argv, command files,
   plans, receipts or queue payloads.
