@@ -23,6 +23,8 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts" / "dell_lan")]
 import t_git.deliver_steps as deliver_steps
 from t_git.deliver_config import validate_config
 from t_git.pair_adapter import PairAdapter
+from t_git.pair_contract import PairError
+from t_git.pair_core import child_operation_id
 
 
 class PairDeliveryAnchorTests(unittest.TestCase):
@@ -103,6 +105,53 @@ class PairDeliveryAnchorTests(unittest.TestCase):
             "expected_old_sha": self.old, "expected_base_sha": self.base,
             "tree_sha": "c" * 40})
         self.assertEqual(config["worktree"], str(self.root / "artifact"))
+
+    def refusal_dispatch(self, result, op_id="op-1"):
+        modes = []
+
+        def execute(config, runner, token, *, before_dispatch=None):
+            before_dispatch()
+            return result
+
+        with patch.object(deliver_steps, "execute_branch", execute):
+            try:
+                outcome = self.adapter.push_gitlab(self.action, self.snapshot, op_id,
+                                                   lambda mode="sent": modes.append(mode))
+            except PairError as error:
+                outcome = error
+        return outcome, modes
+
+    def test_definitive_not_started_refusal_releases_its_reservation(self):
+        child = child_operation_id("op-1")
+        error, modes = self.refusal_dispatch({
+            "exit": 1, "result": {"operationId": child, "dispatchState": "not_started",
+                                  "outcome": "refused", "jobId": None, "candidates": [],
+                                  "resubmit": None, "reason": "pre_submit_guard_refused"}})
+        self.assertIsInstance(error, PairError)
+        self.assertEqual((error.code, error.exit_code), ("pre_submit_guard_refused", 1))
+        self.assertEqual(modes, ["delegated", "not_started"])
+
+    def test_incomplete_refusal_proof_keeps_the_reservation(self):
+        child = child_operation_id("op-1")
+        for result in (
+                {"operationId": child, "dispatchState": "not_started", "outcome": "refused",
+                 "jobId": "job-1", "candidates": [], "resubmit": None, "reason": "guard"},
+                {"operationId": child, "dispatchState": "not_started", "outcome": "refused",
+                 "candidates": [], "resubmit": None, "reason": "guard"},
+                {"operationId": "another-child", "dispatchState": "not_started",
+                 "outcome": "refused", "jobId": None, "candidates": [], "resubmit": None,
+                 "reason": "guard"}):
+            with self.subTest(result=result):
+                outcome, modes = self.refusal_dispatch({"exit": 1, "result": result})
+                self.assertNotIsInstance(outcome, PairError)
+                self.assertEqual(modes, ["delegated"])
+
+    def test_unknown_dispatch_keeps_the_reservation(self):
+        child = child_operation_id("op-1")
+        outcome, modes = self.refusal_dispatch(
+            {"exit": 1, "result": {"operationId": child, "dispatchState": "attempted"}})
+        self.assertNotIsInstance(outcome, PairError)
+        self.assertEqual(modes, ["delegated", "sent"])
 
 
 if __name__ == "__main__":

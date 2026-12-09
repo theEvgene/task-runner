@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from t_git.pair_contract import PairError
-from t_git.stack_pair_plan import bind_stack, publication_plan
+from t_git.stack_pair_plan import bind_stack, bind_stack_resume, publication_plan
+from t_git.stack_publish_run import _layers
 
 
 class StackPairPlanTests(unittest.TestCase):
@@ -109,6 +110,61 @@ class StackPairPlanTests(unittest.TestCase):
         self.manifest["updates"][1]["new_base_sha"] = self.a
         with self.assertRaisesRegex(PairError, "stack_artifact_parent_mismatch"):
             publication_plan(self.stack, self.manifest, linked, "a" * 64)
+
+    def resume(self):
+        linked = self.bind()
+        plan = publication_plan(self.stack, self.manifest, linked, "a" * 64)
+        return plan, _layers(plan, "op-resume")
+
+    def resume_bind(self, plan, layers):
+        return bind_stack_resume(self.stack, self.links, self.adapters.__getitem__, plan, layers)
+
+    def test_resume_allows_a_new_head_only_where_the_journal_progressed(self):
+        plan, layers = self.resume()
+        adapter = self.adapters[self.links["pairs"]["refs/heads/a"]]
+        desired = plan["steps"][0]["new_sha"]
+        adapter.snapshot["github"].update({"source_sha": desired, "head_sha": desired})
+        # A pending child still requires the exact pre-publication old head.
+        with self.assertRaisesRegex(PairError, "stack_pair_resume_head_drift") as ctx:
+            self.resume_bind(plan, layers)
+        self.assertEqual(ctx.exception.details["progressed"], False)
+        layers[0]["providers"]["github"].update(status="applied", attempts=1)
+        resumed = self.resume_bind(plan, layers)
+        self.assertEqual(resumed["pairs"][0]["snapshot"]["github"]["source_sha"], desired)
+        self.assertTrue(resumed["read_only"])
+        self.assertEqual(len(resumed["pair_evidence_sha256"]), 64)
+
+    def test_resume_keeps_identity_route_and_target_guards(self):
+        plan, layers = self.resume()
+        layers[0]["providers"]["github"].update(status="applied", attempts=1)
+        adapter = self.adapters[self.links["pairs"]["refs/heads/a"]]
+        adapter.snapshot["github"].update({"source_sha": plan["steps"][0]["new_sha"],
+                                           "head_sha": plan["steps"][0]["new_sha"]})
+        adapter.snapshot["github"]["target_sha"] = "e" * 40
+        with self.assertRaisesRegex(PairError, "stack_pair_resume_target_drift"):
+            self.resume_bind(plan, layers)
+        adapter.snapshot["github"]["target_sha"] = self.main
+        adapter.snapshot["github"]["url"] = "https://github.example/org/repo/pull/99"
+        with self.assertRaisesRegex(PairError, "stack_pair_pin_mismatch") as ctx:
+            self.resume_bind(plan, layers)
+        self.assertEqual(ctx.exception.details["field"], "url")
+        adapter.snapshot["github"]["url"] = plan["steps"][0]["providers"]["github"]["url"]
+        adapter.snapshot["github"]["state"] = "merged"
+        with self.assertRaisesRegex(PairError, "stack_pair_resume_not_open"):
+            self.resume_bind(plan, layers)
+
+    def test_resume_rejects_a_journal_that_disagrees_with_the_plan(self):
+        plan, layers = self.resume()
+        layers[0]["providers"]["github"]["desired_sha"] = "d" * 40
+        with self.assertRaisesRegex(PairError, "stack_pair_resume_plan_mismatch"):
+            self.resume_bind(plan, layers)
+        layers[0]["providers"]["github"]["desired_sha"] = plan["steps"][0]["new_sha"]
+        with self.assertRaisesRegex(PairError, "stack_pair_resume_plan_mismatch"):
+            self.resume_bind(plan, list(reversed(layers)))
+        with self.assertRaisesRegex(PairError, "stack_pair_resume_plan_mismatch"):
+            self.resume_bind(plan, layers[:1])
+        self.assertEqual(self.calls[-1], "refs/heads/b")
+        self.assertIsNotNone(self.resume_bind(plan, layers))
 
 
 if __name__ == "__main__":

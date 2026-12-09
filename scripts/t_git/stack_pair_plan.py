@@ -6,9 +6,11 @@ from pathlib import Path
 
 from .pair_contract import PairError, digest
 
+SIDES = ("github", "gitlab")
 
-def bind_stack(stack, links, adapter_factory):
-    """The local DAG was already validated by stack-inspect; require exact pairs."""
+
+def _prepare(stack, links, adapter_factory):
+    """Validate identities, routes and every explicit pair config first."""
     nodes = stack["branches"]
     entries = links.get("pairs") if isinstance(links, dict) else None
     if (not isinstance(links, dict) or set(links) != {"schema", "pairs"}
@@ -42,12 +44,23 @@ def bind_stack(stack, links, adapter_factory):
             raise PairError("stack_pair_identity_duplicate", ref=ref)
         identities.update(urls)
         prepared.append((node, adapter))
+    return prepared
+
+
+def _snapshot(adapter, ref):
+    snapshot = adapter.observe()
+    if not isinstance(snapshot, dict) or set(snapshot) != set(SIDES):
+        raise PairError("stack_pair_evidence_unavailable", 3, ref=ref)
+    return snapshot
+
+
+def bind_stack(stack, links, adapter_factory):
+    """The local DAG was already validated by stack-inspect; require exact pairs."""
+    prepared = _prepare(stack, links, adapter_factory)
     observations = []
     for node, adapter in prepared:
         ref = node["ref"]
-        snapshot = adapter.observe()
-        if set(snapshot) != {"github", "gitlab"}:
-            raise PairError("stack_pair_evidence_unavailable", 3, ref=ref)
+        snapshot = _snapshot(adapter, ref)
         for side, row in snapshot.items():
             expected = {"url": adapter.binding["github_pr" if side == "github" else "gitlab_mr"],
                         "state": "open", "source_branch": ref.removeprefix("refs/heads/"),
@@ -62,6 +75,84 @@ def bind_stack(stack, links, adapter_factory):
                              "binding": adapter.binding, "snapshot": snapshot})
     evidence = {"base": stack["base"], "pairs": observations}
     return {**evidence, "pair_evidence_sha256": digest(evidence), "read_only": True}
+
+
+def bind_stack_resume(stack, links, adapter_factory, plan, layers):
+    """Bind a resumed publication to the stored plan and real provider progress.
+
+    The pre-publication pin equality above is a planning precondition: after a
+    partial success a provider legitimately holds the planned head, so it can
+    no longer be re-asserted.  This binding keeps the same immutable identity,
+    private route and pair-config proofs, revalidates the persisted plan and
+    journal, and allows an already-progressed head only where the journal says
+    this operation dispatched, behind an exact live head and target guard.  A
+    fresh plan keeps using ``bind_stack``; nothing here accepts an unfamiliar
+    ref, a foreign route or a journal that disagrees with the plan.
+    """
+    prepared = _prepare(stack, links, adapter_factory)
+    steps = plan.get("steps") if isinstance(plan, dict) else None
+    refs = ([step.get("ref") if isinstance(step, dict) else None for step in steps]
+            if isinstance(steps, list) else None)
+    journal = ([row.get("ref") if isinstance(row, dict) else None for row in layers]
+               if isinstance(layers, list) else None)
+    if (not refs or not journal or refs != journal
+            or set(refs) != {node["ref"] for node in stack["branches"]}):
+        raise PairError("stack_pair_resume_plan_mismatch", 4)
+    stored = {step["ref"]: (step, layer) for step, layer in zip(steps, layers)}
+    for step, layer in zip(steps, layers):
+        for side in SIDES:
+            _resume_plan_row(step, layer, side)
+    observations = []
+    for node, adapter in prepared:
+        ref = node["ref"]
+        step, layer = stored[ref]
+        snapshot = _snapshot(adapter, ref)
+        for side in SIDES:
+            _resume_row(ref, node, step, layer, side, snapshot[side], adapter)
+        observations.append({"ref": ref, "parent_ref": node["parent_ref"],
+                             "binding": adapter.binding, "snapshot": snapshot})
+    evidence = {"base": stack["base"], "pairs": observations}
+    return {**evidence, "pair_evidence_sha256": digest(evidence), "read_only": True}
+
+
+def _resume_plan_row(step, layer, side):
+    """The persisted journal must still describe exactly this planned child."""
+    providers = step.get("providers") if isinstance(step.get("providers"), dict) else {}
+    planned = providers.get(side)
+    children = layer.get("providers") if isinstance(layer, dict) else None
+    child = children.get(side) if isinstance(children, dict) else None
+    if (not isinstance(planned, dict) or not isinstance(child, dict)
+            or not isinstance(child.get("expected_old_sha"), str)
+            or child.get("expected_old_sha") != planned.get("expected_old_sha")
+            or child.get("desired_sha") != step.get("new_sha")
+            or child.get("expected_target_sha") != step.get("expected_target_sha")):
+        raise PairError("stack_pair_resume_plan_mismatch", 4, ref=step.get("ref"), side=side)
+
+
+def _resume_row(ref, node, step, layer, side, row, adapter):
+    if not isinstance(row, dict):
+        raise PairError("stack_pair_evidence_unavailable", 3, ref=ref, side=side)
+    _resume_plan_row(step, layer, side)
+    child = layer["providers"][side]
+    for field, value in (("url", adapter.binding["github_pr" if side == "github" else "gitlab_mr"]),
+                         ("source_branch", ref.removeprefix("refs/heads/")),
+                         ("target_branch", node["parent_ref"].removeprefix("refs/heads/"))):
+        if row.get(field) != value:
+            raise PairError("stack_pair_pin_mismatch", ref=ref, side=side, field=field,
+                            expected=value, observed=row.get(field))
+    if row.get("state") != "open":
+        raise PairError("stack_pair_resume_not_open", 4, ref=ref, side=side,
+                        state=row.get("state"))
+    old, new = child["expected_old_sha"], child["desired_sha"]
+    progressed = child.get("status") in ("applied", "attempted", "unknown") or bool(child.get("attempts"))
+    source, head, target = row.get("source_sha"), row.get("head_sha"), row.get("target_sha")
+    if head != source or source not in ({old, new} if progressed else {old}):
+        raise PairError("stack_pair_resume_head_drift", 4, ref=ref, side=side,
+                        expected_old_sha=old, expected_new_sha=new,
+                        progressed=progressed, observed_head=head, observed_source=source)
+    if progressed and target != step.get("expected_target_sha"):
+        raise PairError("stack_pair_resume_target_drift", 4, ref=ref, side=side,
+                        expected=step.get("expected_target_sha"), observed=target)
 
 
 def publication_plan(stack, manifest, linked, artifact_sha256):

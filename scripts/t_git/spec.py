@@ -67,6 +67,8 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             "apply requires the exact reviewed publication plan SHA-256",
             "fresh exact old-head lease on both providers before every write",
             "per-layer/per-provider journal is persisted before dispatch; unknown is never repeated",
+            "same-op resume binds the stored plan and journal to exact live head and target guards",
+            "only a proven pre-dispatch refusal stays retryable, with a bounded count",
             "rewritten history only; ordinary fast-forward delivery is unchanged",
             "no blind force, ref delete, rollback, MR/PR creation or gate bypass",
         ],

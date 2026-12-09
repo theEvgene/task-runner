@@ -18,6 +18,11 @@ from .stack_git import Git
 
 RESULT_SCHEMA = "t-git-stack-publish/1"
 SIDES = ("github", "gitlab")
+# A proven pre-submit refusal releases only its own reservation, so the same
+# operation may continue.  Retrying is bounded: after this many proven refusals
+# for one child the operation stops with the recorded typed reason instead of
+# dispatching again.
+REFUSAL_LIMIT = 2
 
 
 def _provider_row(snapshot: dict[str, Any], side: str) -> dict[str, Any]:
@@ -41,8 +46,8 @@ def _layers(plan: dict[str, Any], op_id: str) -> list[dict[str, Any]]:
                          "expected_old_sha": step["providers"][side]["expected_old_sha"],
                          "desired_sha": step["new_sha"],
                          "expected_target_sha": step["expected_target_sha"],
-                         "status": "pending", "attempts": 0, "observed_sha": None,
-                         "reason": None} for side in SIDES}})
+                         "status": "pending", "attempts": 0, "refused": 0,
+                         "observed_sha": None, "reason": None} for side in SIDES}})
     return rows
 
 
@@ -145,6 +150,10 @@ def run_publication(intent: dict[str, Any], manifest: dict[str, Any], plan: dict
             if child["attempts"]:
                 return _blocked(plan, layers, "stack_publish_unknown", EXIT_UNKNOWN,
                                 ref=step["ref"], side=side, child_id=child["child_id"])
+            if child.get("refused", 0) >= REFUSAL_LIMIT:
+                return _blocked(plan, layers, "stack_publish_refused_repeated", EXIT_BLOCKED,
+                                ref=step["ref"], side=side, reason=child.get("reason"),
+                                refusals=child.get("refused"))
             try:
                 _prove_step(manifest, step)
             except PairError as error:
@@ -154,9 +163,13 @@ def run_publication(intent: dict[str, Any], manifest: dict[str, Any], plan: dict
 
             def mark_attempted(mode: str = "sent") -> None:
                 if mode == "not_started":
-                    # A definitive pre-dispatch refusal leaves the child
-                    # retryable: no transport carried it to the provider.
-                    child.update(observed_sha=row.get("source_sha"))
+                    # A definitive pre-dispatch refusal released nothing at the
+                    # provider: drop only this child's own reservation so the
+                    # same operation can continue, and keep the refusal count.
+                    if child.get("status") == "attempted":
+                        child.update(status="pending", attempts=0,
+                                     observed_sha=row.get("source_sha"))
+                    child.update(refused=child.get("refused", 0) + 1)
                     _persist(store, op_id, layers, status="in_progress")
                     return
                 attempts["count"] += 1
@@ -170,8 +183,16 @@ def run_publication(intent: dict[str, Any], manifest: dict[str, Any], plan: dict
                                           plan["publication_plan_sha256"])
             except PairError as error:
                 if not child["attempts"]:
+                    child.update(reason=error.code)
+                    _persist(store, op_id, layers, status="in_progress")
                     return _blocked(plan, layers, error.code, error.exit_code,
                                     ref=step["ref"], side=side)
+                published = {"outcome": "unknown", "reason": error.code}
+            except TGitError as error:
+                if not child["attempts"]:
+                    raise
+                # The driver already ran behind this reservation: a mutation may
+                # have been sent, so the only safe classification is unknown.
                 published = {"outcome": "unknown", "reason": error.code}
             try:
                 after = owner.observe(step["ref"])

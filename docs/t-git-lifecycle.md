@@ -159,15 +159,28 @@ owners, then read back before the next layer. GitHub reuses the private
 transport exists, and ordinary fast-forward delivery is unchanged.
 
 The durable journal is written before dispatch and stores each layer/provider
-original child ID, expected old head, expected target and status. A definitive
-pre-dispatch refusal stays retryable. A sent attempt that is refused is
-terminal for that operation. An unknown response is never repeated: rerunning
-the same config, op-id, plan digest and state directory only reads both
-providers back, and resumes the original child when it already holds the
-planned head. There is no automatic rollback, ref delete, blind force, MR/PR
-creation or gate bypass. These commands do not mark a PR/MR synced or merged,
-update provider fields, retire legacy skills, or claim to complete every
-requirement of issue #185.
+original child ID, expected old head, expected target, status, attempt count and
+proven-refusal count. A fresh apply re-asserts the original local pins; a rerun
+of the same config, op-id, plan digest and state directory instead binds the
+stored plan and journal to the same private identities and route, revalidates
+the plan against the verified artifact, and accepts a moved provider head only
+for the side this operation already dispatched. Both sides still need the exact
+live target and a head equal to the planned old or new head; any other head,
+state, identity, route or journal shape is a typed refusal before any write.
+
+A definitive pre-dispatch refusal (proof that nothing reached the signed queue)
+releases only that child's own reservation, so the same operation may continue;
+the typed reason and a bounded refusal count are kept, and further continuation
+stops instead of dispatching again. A sent attempt that is refused is terminal
+for that operation. An unknown response is never repeated: rerunning only reads
+both providers back, and resumes the original child when it already holds the
+planned head. A driver failure raised after dispatch is classified as unknown
+and read back, not as invalid input. Paired evidence refusals from planning or
+apply are returned as typed error codes with their exit code and details, never
+as an internal error. There is no automatic rollback, ref delete,
+blind force, MR/PR creation or gate bypass. These commands do not mark a PR/MR
+synced or merged, update provider fields, retire legacy skills, or claim to
+complete every requirement of issue #185.
 
 
 ## Link a stack to its provider pairs (read only)

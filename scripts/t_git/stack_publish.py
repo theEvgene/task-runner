@@ -15,11 +15,14 @@ from pathlib import Path
 from typing import Any
 
 from . import retain_source, stack
-from .errors import EXIT_BLOCKED, EXIT_CONFLICT, EXIT_INVALID, EXIT_OK, TGitError
+from .errors import (EXIT_BLOCKED, EXIT_CONFLICT, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN,
+                     TGitError)
 from .pair_contract import PairError, digest
-from .stack_pair_plan import bind_stack, publication_plan
+from .stack_pair_plan import bind_stack, bind_stack_resume, publication_plan
 from .stack_prepare import verify_artifact
 from .stack_publish_run import RESULT_SCHEMA, SIDES, _layers, run_publication
+from t_gitlab.models import TGitlabError
+from t_gitlab.pair_state import EvidenceError
 
 CONFIG_SCHEMA = "t-git-stack-publish/1"
 PLAN_SCHEMA = "t-git-stack-publish-plan/1"
@@ -111,13 +114,20 @@ def build_plan(intent: dict[str, Any], manifest: dict[str, Any],
 class OwnedStackPublisher:
     """Bind each stack layer to its existing paired provider adapter."""
 
-    def __init__(self, manifest: dict[str, Any], pair_config_file: str, runner):
+    def __init__(self, manifest: dict[str, Any], pair_config_file: str, runner,
+                 resume: tuple[dict[str, Any], list[dict[str, Any]]] | None = None):
         self.runner = runner
         self.manifest = manifest
         self.adapters: dict[str, Any] = {}
         info = stack.inspect(_stack_config(manifest))
         pairs = retain_source.load_config(pair_config_file)
-        self.linked = bind_stack(info, pairs, self._factory)
+        if resume is None:
+            self.linked = bind_stack(info, pairs, self._factory)
+        else:
+            # A partial success legitimately moved a provider head, so re-assert
+            # only the identity/route/mapping proofs and validate the persisted
+            # plan and journal against exact live head/target guards.
+            self.linked = bind_stack_resume(info, pairs, self._factory, *resume)
         self.info = info
 
     def _factory(self, path):
@@ -183,10 +193,26 @@ def _manifest_for(intent: dict[str, Any]) -> dict[str, Any]:
     return verify_artifact(intent["artifact_dir"], intent["artifact_sha256"])
 
 
+def _typed_boundary(error: Exception) -> TGitError:
+    """Paired evidence refusals are typed, never an internal error at the CLI."""
+    if isinstance(error, PairError):
+        return TGitError(error.code, "Paired stack publication evidence was refused.",
+                         exit_code=getattr(error, "exit_code", EXIT_UNKNOWN),
+                         details=error.details)
+    code = getattr(error, "code", "stack_pair_evidence_unavailable")
+    details = getattr(error, "details", None)
+    return TGitError(code, "Paired stack publication evidence is unavailable.",
+                     exit_code=getattr(error, "exit_code", EXIT_UNKNOWN),
+                     details=details if isinstance(details, dict) else {})
+
+
 def plan(intent: dict[str, Any], runner) -> dict[str, Any]:
     manifest = _manifest_for(intent)
-    owner = OwnedStackPublisher(manifest, intent["pair_config_file"], runner)
-    built = build_plan(intent, manifest, owner.linked)
+    try:
+        owner = OwnedStackPublisher(manifest, intent["pair_config_file"], runner)
+        built = build_plan(intent, manifest, owner.linked)
+    except (PairError, TGitlabError, EvidenceError) as error:
+        raise _typed_boundary(error) from error
     payload = {**built, "schema": RESULT_SCHEMA, "command": "stack-publish",
                "ok": True, "planned": True, "read_only": True, "published": False,
                "artifact_sha256": intent["artifact_sha256"],
@@ -207,40 +233,45 @@ def publish(intent: dict[str, Any], runner, *, op_id: str | None = None,
               "Apply requires the exact reviewed publication plan SHA-256.")
     manifest = _manifest_for(intent)
     store = _store(state_dir or intent.get("state_dir"))
-    with store.operation_lock(op_id):
-        record = store.get_operation(op_id)
-        if record and record.get("command") != "stack-publish":
-            _fail("stack_publish_request_conflict",
-                  "The same operation ID names a different operation.",
-                  exit_code=EXIT_CONFLICT)
-        if record:
-            fresh = _stored_plan(record, intent, manifest, plan_sha256)
-            if record.get("status") == "published":
-                # A completed replay is the stored receipt, not a fresh read.
-                return {**record["result"], "cached": True, "schema": RESULT_SCHEMA,
-                        "command": "stack-publish", "op_id": op_id}
-            owner = OwnedStackPublisher(manifest, intent["pair_config_file"], runner)
-            _inspect_verified(manifest)
-        else:
-            owner = OwnedStackPublisher(manifest, intent["pair_config_file"], runner)
-            _inspect_verified(manifest)
-            fresh = build_plan(intent, manifest, owner.linked)["plan"]
-            if fresh["publication_plan_sha256"] != plan_sha256:
-                _fail("stack_publish_plan_stale",
-                      "The reviewed publication plan no longer matches.",
-                      exit_code=EXIT_CONFLICT,
-                      expected_sha256=plan_sha256,
-                      observed_sha256=fresh["publication_plan_sha256"])
-            if not fresh["publication_ready"]:
-                _fail("stack_publish_not_ready", "Remote publication readiness is unproven.",
-                      exit_code=EXIT_BLOCKED, reason_code=fresh["reason_code"])
-        result = execute_plan(intent, manifest, fresh, owner, store, op_id)
+    try:
+        with store.operation_lock(op_id):
+            record = store.get_operation(op_id)
+            if record and record.get("command") != "stack-publish":
+                _fail("stack_publish_request_conflict",
+                      "The same operation ID names a different operation.",
+                      exit_code=EXIT_CONFLICT)
+            if record:
+                stored, layers = _stored_plan(record, intent, manifest, plan_sha256)
+                if record.get("status") == "published":
+                    # A completed replay is the stored receipt, not a fresh read.
+                    return {**record["result"], "cached": True, "schema": RESULT_SCHEMA,
+                            "command": "stack-publish", "op_id": op_id}
+                owner = OwnedStackPublisher(manifest, intent["pair_config_file"], runner,
+                                            resume=(stored, layers))
+                _inspect_verified(manifest)
+            else:
+                owner = OwnedStackPublisher(manifest, intent["pair_config_file"], runner)
+                _inspect_verified(manifest)
+                stored = build_plan(intent, manifest, owner.linked)["plan"]
+                if stored["publication_plan_sha256"] != plan_sha256:
+                    _fail("stack_publish_plan_stale",
+                          "The reviewed publication plan no longer matches.",
+                          exit_code=EXIT_CONFLICT,
+                          expected_sha256=plan_sha256,
+                          observed_sha256=stored["publication_plan_sha256"])
+                if not stored["publication_ready"]:
+                    _fail("stack_publish_not_ready", "Remote publication readiness is unproven.",
+                          exit_code=EXIT_BLOCKED, reason_code=stored["reason_code"])
+            result = execute_plan(intent, manifest, stored, owner, store, op_id)
+    except (PairError, TGitlabError, EvidenceError) as error:
+        raise _typed_boundary(error) from error
     return {**result, "schema": RESULT_SCHEMA, "command": "stack-publish",
             "op_id": op_id}
 
 
 def _stored_plan(record: dict[str, Any], intent: dict[str, Any],
-                 manifest: dict[str, Any], plan_sha256: str) -> dict[str, Any]:
+                 manifest: dict[str, Any], plan_sha256: str) -> tuple[dict[str, Any],
+                                                                     list[dict[str, Any]]]:
     """A resumed attempt reuses the reviewed plan instead of re-observing it.
 
     Live provider leases move as layers publish, so recomputing the plan after
@@ -277,7 +308,35 @@ def _stored_plan(record: dict[str, Any], intent: dict[str, Any],
                 _fail("stack_publish_journal_mismatch",
                       "The stored layer journal is incomplete.",
                       exit_code=EXIT_CONFLICT)
-    return plan
+    return plan, _stored_layers(plan, record.get("layers"))
+
+
+def _stored_layers(plan: dict[str, Any], layers: Any) -> list[dict[str, Any]]:
+    """The resume binding trusts this journal, so re-prove its exact shape."""
+    if (not isinstance(layers, list) or len(layers) != len(plan["steps"])
+            or [row.get("ref") if isinstance(row, dict) else None for row in layers]
+            != [step["ref"] for step in plan["steps"]]):
+        _fail("stack_publish_journal_mismatch",
+              "The stored layer journal differs from the reviewed plan.",
+              exit_code=EXIT_CONFLICT)
+    for step, layer in zip(plan["steps"], layers):
+        for side in SIDES:
+            row = (step.get("providers") or {}).get(side)
+            child = (layer.get("providers") or {}).get(side)
+            refused = child.get("refused", 0) if isinstance(child, dict) else None
+            if (not isinstance(row, dict) or not isinstance(child, dict)
+                    or not isinstance(child.get("child_id"), str)
+                    or child.get("expected_old_sha") != row.get("expected_old_sha")
+                    or child.get("desired_sha") != step.get("new_sha")
+                    or child.get("expected_target_sha") != step.get("expected_target_sha")
+                    or child.get("status") not in ("pending", "attempted", "unknown",
+                                                   "applied", "refused")
+                    or not isinstance(refused, int) or isinstance(refused, bool)
+                    or not 0 <= refused):
+                _fail("stack_publish_journal_mismatch",
+                      "The stored layer journal is incomplete.",
+                      exit_code=EXIT_CONFLICT)
+    return layers
 
 
 def _store(state_dir: str | None):
