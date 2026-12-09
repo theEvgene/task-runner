@@ -27,8 +27,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from mirror_mr_common import (DETAIL_MAX, Stop, load_mapping, parse_mr_url,
-                              resolve_mirror)
+from mirror_mr_common import (DETAIL_MAX, Stop, is_absolute_lenovo_path,
+                              load_mapping, parse_mr_url, resolve_mirror)
 
 CLI_SCHEMA = "mirror-mr-cli/1"
 TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -189,7 +189,7 @@ def main(argv=None) -> int:
         receipt_path = Path(args.receipt)
         for label, value in (("--lenovo-checkout", args.lenovo_checkout),
                              ("--python", args.python)):
-            if not value or not Path(value).is_absolute():
+            if not value or not is_absolute_lenovo_path(value):
                 fail("usage", f"{label} must be absolute on its host", code=2)
         if not mirror.is_absolute() or not state_path.is_absolute() \
                 or not receipt_path.is_absolute():
