@@ -5,7 +5,7 @@ import { JiraSessionError } from "../t-jira-session.mjs";
 const HINT = "Use the authenticated Spirit Jira profile of the Lenovo worker. Do not retry an uncertain write; inspect the original operation.";
 const fail = (code, message) => new JiraSessionError(code, message, HINT);
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
-const id = value => /^[1-9]\d*$/.test(String(value ?? ""));
+const id = value => (typeof value === "string" || Number.isSafeInteger(value)) && /^[1-9]\d*$/.test(String(value));
 const issueKey = value => typeof value === "string" && /^LEL-\d+$/.test(value);
 const PROJECT = "LEL";
 const PROJECT_ID = "10848";
@@ -82,13 +82,15 @@ export class SpiritOperationExecutor extends SpiritReadExecutor {
       !object(type) || !id(type.id) || typeof type.name !== "string" || !type.name.trim() || typeof type.subtask !== "boolean"
     ) || new Set(types.map(type => String(type.id))).size !== types.length)
       throw unavailable("Spirit create metadata does not prove the LEL issue types");
+    const subtaskTypes = new Map();
     for (const type of types.filter(type => type.subtask)) {
       if (!object(type.fields) || !object(type.fields.summary)
           || Object.values(type.fields).some(field => !object(field) || typeof field.required !== "boolean")
           || types.filter(other => other.name === type.name).length !== 1)
         throw unavailable("Spirit create metadata does not prove subtask fields and unique type");
-      this.subtaskTypes.set(String(type.id), type.name);
+      subtaskTypes.set(String(type.id), { name: type.name, fields: new Set(Object.keys(type.fields)) });
     }
+    this.subtaskTypes = subtaskTypes;
     return meta;
   }
 
@@ -97,11 +99,12 @@ export class SpiritOperationExecutor extends SpiritReadExecutor {
       throw unavailable("Only live-model-validated LEL subtask creation is mapped to Spirit");
     const type = this.subtaskTypes.get(String(fields.issuetype?.id));
     if (!type) throw unavailable("No current Spirit subtask type metadata for this creation");
-    const args = ["--project-key", PROJECT, "--issue-type", argument(type, "issue type"),
+    const args = ["--project-key", PROJECT, "--issue-type", argument(type.name, "issue type"),
       "--summary", argument(fields.summary, "summary"), "--parent", fields.parent.key, "--output", "json"];
     for (const [field, value] of Object.entries(fields).sort(([a], [b]) => a.localeCompare(b))) {
       if (["project", "parent", "issuetype", "summary"].includes(field)) continue;
-      if (!/^(?:[a-z][a-z0-9_]*|customfield_\d+)$/i.test(field) || value === undefined)
+      if (!/^(?:[a-z][a-z0-9_]*|customfield_\d+)$/i.test(field) || value === undefined
+          || (field !== "description" && !type.fields.has(field)))
         throw fail("JIRA_SPIRIT_INPUT_UNSUPPORTED", "Unsupported Spirit create field");
       args.push("--field", `${field}=${JSON.stringify(value)}`);
     }
@@ -140,9 +143,12 @@ export class SpiritOperationExecutor extends SpiritReadExecutor {
       const target = transition.targetStatus ?? transition.to?.id;
       // The form-free property must be explicit, not guessed from a
       // transition name or a missing field. Unknown forms remain blocked.
-      const formFree = transition.hasTransitionView === false
-        || (transition.hasTransitionView === undefined && transition.hasScreen === false
-          && object(transition.fields) && Object.values(transition.fields).every(field => field?.required === false));
+      const fieldsFree = object(transition.fields)
+        && Object.values(transition.fields).every(field => field?.required === false);
+      const formFree = transition.hasScreen !== true
+        && (transition.hasTransitionView === false
+          ? transition.fields === undefined || fieldsFree
+          : transition.hasTransitionView === undefined && transition.hasScreen === false && fieldsFree);
       return { id: transition.id, name: transition.name,
         targetStatus: id(target) ? String(target) : null,
         hasTransitionView: !formFree };

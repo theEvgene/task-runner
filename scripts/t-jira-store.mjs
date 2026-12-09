@@ -59,6 +59,12 @@ export function operationStore(root, { executor = () => undefined } = {}) {
     return record;
   }
   async function publishResult(id, record) {
+    const plan = await read(id, "plan");
+    if (plan.executor === "spirit") {
+      record = { ...record, executor: "spirit",
+        ...(record.state === "Completed" && record.confirmation !== undefined
+          ? { confirmation: plan.confirmation } : {}) };
+    }
     try {
       return await publish(id, "result", record);
     } catch (error) {
@@ -83,6 +89,10 @@ export function operationStore(root, { executor = () => undefined } = {}) {
   function checkExecutor(plan) {
     assertPlanExecutor(plan, executor());
   }
+  function bindingReceipt(plan) {
+    return { confirmation: plan.confirmation,
+      ...(plan.executor === "spirit" ? { executor: "spirit" } : {}) };
+  }
   async function publishNoop(id, result) {
     const receipt = { op_id: id, ...result, next_actions: [] };
     await publishPlan(id, { kind: "noop", receipt });
@@ -106,7 +116,7 @@ export function operationStore(root, { executor = () => undefined } = {}) {
         batchConfirmation: plan.confirmation,
         confirmation,
       });
-      return { op_id: id, ...plan, confirmation: stored.confirmation };
+      return { op_id: id, ...plan, ...bindingReceipt(stored) };
     },
     async planSubtask(id, transport, args) {
       validateOpId(id);
@@ -118,7 +128,7 @@ export function operationStore(root, { executor = () => undefined } = {}) {
         operation: plan.operation,
         confirmation: plan.confirmation,
       });
-      return { op_id: id, ...plan, confirmation: stored.confirmation };
+      return { op_id: id, ...plan, ...bindingReceipt(stored) };
     },
     async planBacklogIssue(id, transport, args) {
       validateOpId(id);
@@ -133,7 +143,7 @@ export function operationStore(root, { executor = () => undefined } = {}) {
         fields: plan.operation.fields,
         confirmation: plan.confirmation,
       });
-      return { op_id: id, ...plan, confirmation: stored.confirmation };
+      return { op_id: id, ...plan, ...bindingReceipt(stored) };
     },
     async planWrite(id, transport, kind, args) {
       validateOpId(id);
@@ -142,7 +152,7 @@ export function operationStore(root, { executor = () => undefined } = {}) {
         args
       );
       const stored = await publishPlan(id, { kind, args, confirmation: plan.confirmation });
-      return { op_id: id, ...plan, confirmation: stored.confirmation };
+      return { op_id: id, ...plan, ...bindingReceipt(stored) };
     },
     async planComment(id, args) {
       validateOpId(id);
@@ -155,7 +165,7 @@ export function operationStore(root, { executor = () => undefined } = {}) {
         op_id: id,
         state: "AwaitingConfirmation",
         operation: comment,
-        confirmation: stored.confirmation,
+        ...bindingReceipt(stored),
       };
     },
     async planTarget(id, transport, args) {
@@ -205,7 +215,7 @@ export function operationStore(root, { executor = () => undefined } = {}) {
           firstConfirmation: single.confirmation,
           confirmation,
         });
-        return { op_id: id, ...route, targets, confirmation: stored.confirmation };
+        return { op_id: id, ...route, targets, ...bindingReceipt(stored) };
       }
       const route = await planTransitionRoute(transport, {
         issueKey: args.issueKey,
@@ -237,7 +247,7 @@ export function operationStore(root, { executor = () => undefined } = {}) {
         targetStatus: route.target.statusId,
         currentStatus: route.current.statusId,
       });
-      return { op_id: id, ...route, confirmation: stored.confirmation };
+      return { op_id: id, ...route, ...bindingReceipt(stored) };
     },
     async plan(id, transport, args) {
       validateOpId(id);
@@ -247,7 +257,7 @@ export function operationStore(root, { executor = () => undefined } = {}) {
         confirmation: plan.confirmation,
         targetStatus: plan.operation.targetStatus,
       });
-      return { op_id: id, state: "AwaitingConfirmation", ...plan, confirmation: stored.confirmation };
+      return { op_id: id, state: "AwaitingConfirmation", ...plan, ...bindingReceipt(stored) };
     },
     async confirm(id, digest, transportOrFactory) {
       const plan = await read(id, "plan");

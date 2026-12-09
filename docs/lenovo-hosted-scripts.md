@@ -48,12 +48,13 @@ original operation ID. Never submit a second write while the outcome is unknown.
   (or the installed skill directory that holds the same runtime); DCO
   `--plan`/`--state` paths are separate Lenovo-local file arguments, not the
   cwd.
-- Jira compact reads and search use the worker account's Spirit Jira profile.
-  Unmigrated Jira operations require an explicitly provisioned local legacy
-  session in the worker environment; see [Jira session inputs](jira-protocol.md#session-inputs).
+- Jira network commands default to the worker account's Spirit Jira profile.
+  See [Jira session inputs](jira-protocol.md#session-inputs) for the native
+  capability limits, executor-bound plans and explicit compatibility route.
   `JIRA_SESSION_COOKIE` is a synthetic loopback fixture input only; production
-  ignores it. Unmigrated operations use `T_JIRA_LEGACY_SESSION_COOKIE` and, where
-  required, `T_JIRA_LEGACY_ATL_TOKEN` on Lenovo. No local token file is read.
+  ignores it. Only the explicitly selected legacy compatibility executor uses
+  `T_JIRA_LEGACY_SESSION_COOKIE` and, where required,
+  `T_JIRA_LEGACY_ATL_TOKEN` on Lenovo. No local token file is read.
   DCO uses `DCO_TEST_ACCESS_TOKEN` / `DCO_PRODUCTION_ACCESS_TOKEN` (or shared
   `DCO_ACCESS_TOKEN` fallback). Never pass credentials in argv, command files,
   plans, receipts or queue payloads.

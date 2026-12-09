@@ -21,13 +21,15 @@ The installed launcher (`skills/t-jira/scripts/resolve.ps1`) is the Dell entry:
 it selects `--mode bridge` by default, ignoring inherited Jira cookies.
 Set `--mode lenovo-local` (or `T_JIRA_MODE=lenovo-local` / `T_JIRA_LOCAL=1`)
 only on Lenovo for direct execution. A Lenovo worker invocation already
-carries `--mode lenovo-local` from the signed request. Production `read-fields` and `search` use Spirit Jira on Lenovo by default.
+carries `--mode lenovo-local` from the signed request. All network operations select the same Spirit Jira executor by default.
 The worker account must have an authenticated Spirit Jira profile and a trusted
 local `dp.exe` (absolute `T_JIRA_DP_EXE` or the worker PATH). No Jira credential
-file or Dell credential is read. `T_JIRA_READ_EXECUTOR=legacy` is an explicit
-Lenovo-only compatibility selection; there is no automatic fallback.
-Unmigrated operations, including writes, still use the legacy protocol and need
-an explicitly provisioned worker session as described in [Jira protocol](jira-protocol.md#session-inputs).
+file or Dell credential is read. New Spirit plans bind their executor and
+instance for confirmation and recovery. The explicit Lenovo-only
+`T_JIRA_EXECUTOR=legacy` selection is compatibility only; there is no
+automatic fallback. See [the capability and acceptance boundary](jira-protocol.md#spirit-capabilities-and-acceptance-boundary)
+for native write candidates and operations that refuse before mutation until
+their Spirit equivalent is verified.
 
 ## Signed bridge settings
 
