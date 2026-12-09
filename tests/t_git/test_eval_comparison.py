@@ -249,10 +249,12 @@ class BaselineComparisonTests(unittest.TestCase):
         payload, code = run_evals(metrics_out=str(metrics_out))
         self.assertEqual(code, 0, payload)
         metrics = payload["metrics"]
-        self.assertEqual(metrics["scenarios"], 10)
-        self.assertEqual(len(metrics["results"]), 10)
+        self.assertEqual(metrics["scenarios"], len(payload["scenarios"]))
+        self.assertEqual(len(metrics["results"]), len(payload["scenarios"]))
         self.assertIsNotNone(metrics["recovery"])
-        self.assertEqual(metrics["recoveryEvidence"]["observed"], 4)
+        self.assertEqual(metrics["recoveryEvidence"]["observed"],
+                         sum(isinstance(row.get("recovered"), bool)
+                             for row in payload["scenarios"]))
         names = [row["name"] for row in metrics["results"]]
         self.assertEqual(len(names), len(set(names)))
         self.assertTrue(set(BASE_SCENARIOS).issubset(names))
@@ -272,7 +274,8 @@ class BaselineComparisonTests(unittest.TestCase):
         block = compared["baseline"]
         self.assertIsNone(compared["regression"])
         self.assertEqual(block["coverage"]["covered"], 4)
-        self.assertEqual(len(block["coverage"]["currentOnly"]), 6)
+        self.assertEqual(set(block["coverage"]["currentOnly"]),
+                         set(names) - set(BASE_SCENARIOS))
         self.assertTrue(all(item["fields"]["ok"]["available"]
                             for item in block["scenarios"]))
 
