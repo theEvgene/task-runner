@@ -54,9 +54,11 @@ def render_workflows() -> dict[str, Any]:
                 "t-gitlab mr-summary --url <MR_URL_1> --url <MR_URL_2> --profile-file <PROFILE_JSON>  # optional strict gate per MR",
             ]},
             {"name": "Wait for the exact pushed SHA pipeline", "steps": [
-                "t-gitlab ci-wait --url <MR_URL> --expected-sha <PUSHED_SHA> --max-polls 10 --interval-seconds 15",
+                "t-gitlab ci-wait --url <MR_URL> --expected-sha <PUSHED_SHA> --max-polls 10 --interval-seconds 15 --op-id <OP_ID>",
+                "On transport unknown, t-gitlab resume --op-id <OP_ID>; inspect last_ci_observation separately from transport.",
                 "t-gitlab job-log --url <MR_URL> --job-id <FAILED_JOB_ID> --expected-sha <PUSHED_SHA>",
                 "t-gitlab job-log --url <MR_URL> --job-id <FAILED_JOB_ID> --attempt-summary --expected-sha <PUSHED_SHA>",
+                "t-gitlab job-artifacts --url <MR_URL> --job-id <FAILED_JOB_ID> --expected-sha <PUSHED_SHA>",
             ]},
             {"name": "Submit an explicitly requested merge at the reviewed SHA (GitLab decides policy)", "steps": [
                 "t-gitlab merge-mr --url <MR_URL> --expected-sha <SHA> --squash --keep-source-branch --op-id <OP_ID>",

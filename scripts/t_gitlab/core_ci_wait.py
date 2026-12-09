@@ -8,6 +8,7 @@ failure, an unrecognised pipeline status, or head drift stop immediately.
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from . import SCHEMA_VERSION
@@ -197,6 +198,7 @@ def _payload(
         "expected_sha": expected,
         "observed_head_sha": observed_head,
         "outcome": outcome,
+        "observed_at": datetime.now(timezone.utc).isoformat(),
         "reason": reason,
         "pipeline": pipeline,
         "failed_jobs": failed_jobs,
@@ -307,7 +309,7 @@ def wait_for_pipeline(
                 "status": status,
                 "web_url": detail.get("web_url") or pipeline.get("web_url"),
             }
-            if kind != "pending":
+            if kind != "pending" or max_polls == 1:
                 after_head = _read_head(client, host, project, iid)
                 if not after_head:
                     return _payload(
@@ -334,6 +336,25 @@ def wait_for_pipeline(
                 failed_jobs, jobs_completeness = failed_jobs_for_pipeline(
                     client, host, project, pipeline_id, expected
                 )
+                from .ci_provenance import pipeline_tree
+                children, tree_reasons = pipeline_tree(client, host, project, pipeline_id, expected)
+                jobs_completeness = {**jobs_completeness, "reasons": list(jobs_completeness.get("reasons") or [])}
+                for child_id in children:
+                    if child_id == pipeline_id:
+                        continue
+                    extra, complete = failed_jobs_for_pipeline(client, host, project, child_id, expected)
+                    failed_jobs.extend(extra)
+                    if not complete.get("comprehensive"):
+                        tree_reasons.append(f"child_{child_id}:jobs_incomplete")
+                if tree_reasons:
+                    jobs_completeness["comprehensive"] = False
+                    jobs_completeness["reasons"].extend(tree_reasons)
+                after_head = _read_head(client, host, project, iid)
+                if after_head != expected:
+                    return _payload(canonical=canonical, expected=expected, observed_head=after_head or None,
+                        outcome="head_drift" if after_head else "unknown", reason="head_sha_changed" if after_head else "mr_head_unavailable",
+                        observations=observations, max_polls=max_polls, interval_seconds=interval_seconds,
+                        pipeline=summary, failed_jobs=[]), EXIT_BLOCKED if after_head else EXIT_UNKNOWN
                 return _payload(
                     canonical=canonical, expected=expected, observed_head=observed_head,
                     outcome="failed", reason="pipeline_failed", observations=observations,

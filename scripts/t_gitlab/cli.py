@@ -54,6 +54,9 @@ _STATUS_FIELDS = (
     "updated_at",
     "result_summary",
     "lan_job_status",
+    "ci_monitor",
+    "last_ci_observation",
+    "transport",
 )
 
 
@@ -361,7 +364,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     else:
                         raise
             elif args.plan:
-                if command in ("overview", "diff", "discussions", "job-log", "source-identity", "mr-summary", "ci-wait", "remediation-overview"):
+                if command in ("overview", "diff", "discussions", "job-log", "job-artifacts", "source-identity", "mr-summary", "ci-wait", "remediation-overview"):
                     result_payload = {
                         "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,
                         "op_id": op_id, "mode": mode, "validated_params": params, "next_actions": [],

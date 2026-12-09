@@ -7,7 +7,7 @@ from typing import Any
 from . import SCHEMA_VERSION
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 28
+MAX_COMMANDS_THRESHOLD = 29
 
 BRIDGE_TARGET_CONTRACT: dict[str, Any] = {
     "selection": "--target selects one declared t-lan profile as a complete signed bridge route",
@@ -216,6 +216,18 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
             {"name": "--expected-sha", "type": "string", "required": True, "help": "Reviewed 40-hex MR head SHA"},
+        ],
+    },
+    {
+        "name": "job-artifacts",
+        "kind": "read",
+        "supports_plan": True,
+        "summary": "Export verified Playwright snapshot PNGs and manifest outside checkout",
+        "constraints": ["MR URL, exact SHA and job ID required; Dell needs shared directories; no baseline writes"],
+        "options": [
+            {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+            {"name": "--expected-sha", "type": "string", "required": True, "help": "Exact MR head SHA"},
+            {"name": "--job-id", "type": "integer", "required": True, "help": "GitLab job ID"},
         ],
     },
     {
