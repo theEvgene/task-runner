@@ -239,14 +239,24 @@ class CanonicalWrapperTests(unittest.TestCase):
                 verify_open(command, expected_cwd=cwd, working_dir=actual)
 
     def test_versioned_python_interpreter_absolute_only(self) -> None:
-        for python in ("/usr/bin/python3.11", r"C:\Python\python3.11.exe"):
+        # Windows accepts drive-qualified and UNC paths. A POSIX-native
+        # spelling is absolute only when the verifier itself runs on POSIX.
+        absolute = [r"C:\Python\python3.11.exe",
+                    r"\\SERVER\python\python3.11.exe"]
+        invalid = ["python3.11", r"C:python3.11.exe",
+                   r"C:\Python\python3.11-other.exe"]
+        if sys.platform == "win32":
+            invalid.append("/usr/bin/python3.11")
+        else:
+            absolute.append("/usr/bin/python3.11")
+        for python in absolute:
             with self.subTest(python=python):
                 parsed = parse_mirror_command(make_wrapper(
                     python, r"C:\drv\lenovo_mr_export.py",
                     r"C:\share\mirror-request-0123456789abcdef.json"),
                     "lenovo_mr_export.py")
                 self.assertEqual(parsed["python"], python)
-        for python in ("python3.11", "/usr/bin/python3.11-other"):
+        for python in invalid:
             with self.subTest(python=python), self.assertRaises(Stop):
                 parse_mirror_command(make_wrapper(
                     python, r"C:\drv\lenovo_mr_export.py",

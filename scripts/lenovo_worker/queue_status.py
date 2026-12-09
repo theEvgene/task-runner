@@ -63,8 +63,8 @@ def _list_ids(directory: Path) -> tuple[list[str], str | None]:
     try:
         names = sorted(path.name for path in directory.iterdir()
                        if path.is_file() and path.name.endswith(".json"))
-    except OSError as error:
-        return [], f"unreadable ({error})"
+    except OSError:
+        return [], "directory unreadable"
     return [name[:-5] for name in names if _valid_id(name[:-5])], None
 
 
@@ -73,8 +73,10 @@ def _read_verified(subdir: Path, job_id: str, key: bytes,
     """(payload_or_None, proof) with proof in signed/absent/unverifiable."""
     try:
         raw = _bridge.read(str(subdir), job_id)
-    except Exception:
+    except _bridge.JobNotFoundError:
         return None, "absent"
+    except Exception:
+        return None, "unverifiable"
     try:
         return _bridge.open_envelope(raw, key, kind, job_id), "signed"
     except Exception:
@@ -172,14 +174,16 @@ def _role_state(state_dir: Path | None, role: str,
 
 
 def _classify_job(queue: Path, job_id: str, key: bytes,
-                  now_epoch: float) -> dict:
+                  now_epoch: float, *, result_listed: bool = False) -> dict:
     """One job entry: finished/waiting/unknown/refused, never liveness."""
     job, job_proof = _read_verified(queue / "jobs", job_id, key, "job")
     result, result_proof = _read_verified(
         queue / "results", job_id, key, "result")
-    if result_proof == "unverifiable":
+    if result_proof == "unverifiable" or (result_listed and result is None):
+        # A listed result that cannot be read is not an absent result and
+        # must never count as a completed job or fall back to a lease.
         return {"id": job_id, "outcome": "refused", "confirmed": False,
-                "detail": "result file present but unverifiable: not "
+                "detail": "result file listed or present but unverifiable: not "
                           "evidence of any terminal state",
                 "proof": {"result": "unverifiable", "job": job_proof,
                           "lease": "not read"}}
@@ -266,15 +270,12 @@ def build_snapshot(queue: Path | str, key: bytes,
     now_epoch = time.time() if now_epoch is None else float(now_epoch)
     snapshot: dict = {"schema": SNAPSHOT_SCHEMA, "at": _now_iso(),
                       "queue": os.fspath(queue)}
-    missing = [name for name in ("jobs", "results")
-               if not (queue / name).is_dir()]
-    if not queue.is_dir() or missing:
+    job_ids, jobs_note = _list_ids(queue / "jobs")
+    result_ids, results_note = _list_ids(queue / "results")
+    if jobs_note or results_note:
         snapshot["connection"] = {
             "state": "lost",
-            "detail": ("queue unreachable: "
-                       + (f"{queue} is not a directory" if not queue.is_dir()
-                          else f"missing: {', '.join(missing)}")
-                       + "; nothing below is health evidence")}
+            "detail": "queue dirs unreadable; nothing below is health evidence"}
         snapshot.update({"worker": _role_state(state_path, "worker",
                                               "worker.py"),
                          "cleaner": _role_state(state_path, "cleaner",
@@ -283,68 +284,49 @@ def build_snapshot(queue: Path | str, key: bytes,
                                     "finished": 0, "refused": 0,
                                     "unknown": 0},
                          "active": [], "pending": [], "recent": [],
+                         "refused": [],
                          "recentNote": "queue unreadable: no recent data"})
         return snapshot
     snapshot["connection"] = {"state": "ok",
-                              "detail": "queue dirs readable; every job "
-                                        "below is MAC-verified"}
-    job_ids, jobs_note = _list_ids(queue / "jobs")
-    result_ids, results_note = _list_ids(queue / "results")
+                              "detail": "queue dirs readable; states depend on "
+                                        "verified evidence"}
     result_set = set(result_ids)
-    active, refused, unknown = [], [], []
-    for job_id in job_ids:
-        if job_id in result_set:
-            continue
+    active, refused, unknown, finished = [], [], [], []
+    # Classify each observed ID exactly once, including result-only IDs.
+    # The display limit applies only to recent verified results, never counts.
+    for job_id in sorted(set(job_ids) | result_set):
         try:
-            entry = _classify_job(queue, job_id, key, now_epoch)
-        except Exception as error:
+            entry = _classify_job(queue, job_id, key, now_epoch,
+                                  result_listed=job_id in result_set)
+        except Exception:
             entry = {"id": job_id, "outcome": "unknown", "confirmed": False,
-                     "detail": "job could not be verified on this read "
-                               f"({error}): not evidence of any state",
+                     "detail": "job could not be verified on this read: "
+                               "not evidence of any state",
                      "proof": {"result": "not read", "job": "not read",
                                "lease": "not read"}}
-            unknown.append(entry)
-            continue
-        ({"waiting": active, "unknown": unknown,
-          "refused": refused}.get(entry["outcome"], unknown)).append(entry)
-    pending_ids = sorted(job_id for job_id in job_ids
-                         if job_id not in result_set)
-    counts = {"active": len(active), "pending": len(pending_ids),
-              "finished": len(result_ids), "refused": len(refused),
+        ({"waiting": active, "unknown": unknown, "refused": refused,
+          "finished": finished}.get(entry["outcome"], unknown)).append(entry)
+
+    def result_order(entry):
+        try:
+            modified = (queue / "results" / (entry["id"] + ".json")).stat().st_mtime_ns
+        except OSError:
+            # The verified bytes were already observed; ordering is advisory.
+            modified = 0
+        return modified, entry["id"]
+
+    recent = [{"id": entry["id"], "outcome": entry["terminal"]["outcome"],
+               "confirmed": True, "terminal": entry["terminal"]}
+              for entry in sorted(finished, key=result_order, reverse=True)[:max(0, int(recent_limit))]]
+    # pending and unknown are compatibility names for the same unresolved group.
+    counts = {"active": len(active), "pending": len(unknown),
+              "finished": len(finished), "refused": len(refused),
               "unknown": len(unknown)}
-    recent = []
-    try:
-        files = sorted((queue / "results").glob("*.json"),
-                       key=lambda p: p.stat().st_mtime, reverse=True)
-    except OSError:
-        files = []
-        results_note = (results_note or "") + "; results unreadable"
-    for path in files[:max(0, int(recent_limit))]:
-        job_id = path.name[:-5]
-        if not _valid_id(job_id):
-            continue
-        payload, proof = _read_verified(
-            queue / "results", job_id, key, "result")
-        if payload is None:
-            recent.append({"id": job_id, "outcome": "refused",
-                           "confirmed": False,
-                           "detail": "result file unverifiable: not "
-                                     "evidence of any terminal state"})
-            continue
-        terminal = _result_terminal(payload)
-        recent.append({"id": job_id, "outcome": terminal["outcome"],
-                       "confirmed": True, "terminal": terminal})
-    if jobs_note or results_note:
-        snapshot["listNote"] = "; ".join(
-            note for note in (jobs_note, results_note) if note)
     snapshot.update({
         "worker": _role_state(state_path, "worker", "worker.py"),
         "cleaner": _role_state(state_path, "cleaner", "cleaner.py"),
-        "counts": counts,
-        "active": sorted(active, key=lambda e: e["id"]),
-        "pending": [e for e in sorted(
-            unknown + refused, key=lambda e: e["id"])],
-        "recent": recent})
+        "counts": counts, "active": active, "pending": unknown,
+        "refused": refused, "recent": recent})
     return snapshot
 
 
@@ -366,11 +348,10 @@ def render_text(snapshot: dict, interval_s: object = None) -> str:
                      f"-- {info.get('detail', '')}")
     counts = snapshot.get("counts", {})
     lines += ["",
-              f"Active: {counts.get('active', 0)} | Pending ids: "
-              f"{counts.get('pending', 0)} | Finished results: "
+              f"Active: {counts.get('active', 0)} | Pending/unknown: "
+              f"{counts.get('unknown', 0)} | Finished results: "
               f"{counts.get('finished', 0)} | Refused: "
-              f"{counts.get('refused', 0)} | Unknown: "
-              f"{counts.get('unknown', 0)}",
+              f"{counts.get('refused', 0)}",
               ""]
     actives = snapshot.get("active", [])
     if actives:
@@ -391,20 +372,15 @@ def render_text(snapshot: dict, interval_s: object = None) -> str:
                          f"{deadline}")
     else:
         lines.append("Active jobs: none observed.")
-    unknowns = [e for e in snapshot.get("pending", [])
-                if e.get("outcome") == "unknown"]
+    unknowns = snapshot.get("pending", [])
     if unknowns:
-        lines.append("Awaiting lease (signed request, no lease, no result):")
+        lines.append("Pending/unknown (no verified lease or terminal result):")
         lines += [f"  {e['id']}" for e in unknowns]
-    refused = ([e for e in snapshot.get("pending", [])
-                if e.get("outcome") == "refused"]
-               + [e for e in snapshot.get("recent", [])
-                  if e.get("outcome") == "refused"])
+    refused = snapshot.get("refused", [])
     if refused:
         lines.append("Refused (present but unverifiable; not evidence):")
         lines += [f"  {e['id']} -- {e.get('detail', '')}" for e in refused]
-    recent = [e for e in snapshot.get("recent", [])
-              if e.get("outcome") != "refused"]
+    recent = snapshot.get("recent", [])
     if recent:
         lines.append("Recent verified results:")
         for entry in recent:

@@ -163,12 +163,43 @@ class QueueScreenTests(unittest.TestCase):
         (self.queue / "results" / f"{job_id}.json").write_bytes(
             b"not-a-signed-envelope")
         snapshot = self.snapshot()
-        refused = [entry for entry in snapshot["recent"]
-                   if entry["id"] == job_id]
+        refused = snapshot["refused"]
         self.assertEqual(len(refused), 1)
+        self.assertEqual(refused[0]["id"], job_id)
         self.assertEqual(refused[0]["outcome"], "refused")
         self.assertFalse(refused[0]["confirmed"])
+        self.assertEqual(snapshot["recent"], [])
+        self.assertEqual(snapshot["counts"]["finished"], 0)
+        self.assertEqual(snapshot["counts"]["refused"], 1)
         self.assertIn(job_id, screen.render_text(snapshot))
+
+    def test_counts_are_disjoint_and_refused_visible_beyond_recent_limit(self) -> None:
+        active = seal_job(self.queue, self.key)
+        publish_claim(self.queue, self.key, active, pid=os.getpid())
+        pending = seal_job(self.queue, self.key)
+        finished = seal_job(self.queue, self.key)
+        publish_result(self.queue, self.key, finished, status="ok", exit_code=0)
+        orphan = "f" * 32
+        publish_result(self.queue, self.key, orphan, status="ok", exit_code=0)
+        bad_result = seal_job(self.queue, self.key)
+        (self.queue / "results" / f"{bad_result}.json").write_bytes(b"corrupt")
+        bad_request = "e" * 32
+        (self.queue / "jobs" / f"{bad_request}.json").write_bytes(b"corrupt")
+        for limit in (0, 1, 10):
+            with self.subTest(recent_limit=limit):
+                snapshot = self.snapshot(recent_limit=limit)
+                self.assertEqual(snapshot["counts"], {"active": 1, "pending": 1,
+                    "finished": 2, "refused": 2, "unknown": 1})
+                self.assertEqual([entry["id"] for entry in snapshot["active"]], [active])
+                self.assertEqual([entry["id"] for entry in snapshot["pending"]], [pending])
+                self.assertEqual({entry["id"] for entry in snapshot["refused"]},
+                                 {bad_result, bad_request})
+                self.assertEqual(len(snapshot["recent"]), min(2, limit))
+                self.assertTrue(all(entry["confirmed"] for entry in snapshot["recent"]))
+                text = screen.render_text(snapshot)
+                self.assertIn("Active: 1 | Pending/unknown: 1 | Finished results: 2 | Refused: 2", text)
+                for job_id in (bad_result, bad_request):
+                    self.assertEqual(text.count(job_id), 1)
 
     def test_missing_queue_is_connection_lost(self) -> None:
         gone = self.root.root / "no-queue"

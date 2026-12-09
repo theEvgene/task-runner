@@ -45,6 +45,11 @@ exit `2` = refused (bad config/key/args: nothing verifiable).
 
 Missing data is never shown as healthy. Two lease-held jobs are listed
 side by side (the existing one-or-two-active bound); a third waits.
+The counters classify each observed ID once: active (verified lease),
+pending/unknown (no verified lease or terminal result), finished (verified
+result), or refused (unverifiable request/result). In JSON, pending and unknown
+are two names for the same group. The Refused section lists every refused ID;
+--recent limits only the verified results shown, not the counters or refusals.
 No command text, working directory, output, file content, password,
 host name or private path ever appears on the screen, in `--json`, or in
 logs — only job ids, states, counts and timings.
@@ -76,6 +81,18 @@ starts, dead owner staying unknown, verified success/failure/timeout
 outcomes, unverifiable-result refusal, connection loss on a missing queue,
 stale pid as stopped, CLI `--once` output with privacy, and bad-key refusal.
 
-Live screen check on an isolated Lenovo queue: NOT run by the agent (needs
-the owner at the keyboard). Record its commands, exits and revision in
-issue #169 when done; until then treat this as fixture-verified only.
+Manual Lenovo acceptance (owner-controlled isolated queue only; not run by
+this agent):
+
+1. Record the deployed checkout SHA and the isolated queue configuration.
+   Use fixture jobs/results under a disposable key and queue; do not corrupt
+   or modify a live queue to create these examples.
+2. Run Show-Queue.bat with that config. Observe at least two refreshes; verify
+   pending/unknown, two lease-held jobs with unconfirmed/confirmed starts,
+   verified success/failure/timeout and a refused envelope. Compare the summary
+   and Refused section to the same observations from queue_screen.py --once
+   --json. Repeat with --recent 0: counts and refused IDs must stay the same.
+3. Stop with Ctrl+C; verify exit 0 and that the screen did not modify the
+   isolated queue. Record commands, observed counts, exit, revision and any
+   discrepancy in issue #169. Do not mark the manual criterion passed until
+   this evidence is collected.
