@@ -1,6 +1,7 @@
 """Offline native completion contracts: real Git trees, provider/store doubles."""
 
 import copy
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -219,6 +220,20 @@ class CompletionTests(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(self.apply(plan)["outcome"], "unknown")
         self.assertEqual(self.apply(plan)["outcome"], "unknown")
+        self.assertEqual(len(self.writes), 1)
+
+    def test_pre_upgrade_reservation_reports_original_child_id(self):
+        self.keep_open = True
+        plan = self.plan()
+        self.assertEqual(self.apply(plan)["outcome"], "unknown")
+        record = self.store.records["pair-op"]
+        for field in ("merge_attempt", "merge_child", "merge_release"):
+            record.pop(field, None)
+
+        result = self.apply(plan)
+        old_child = "pair-merge-" + hashlib.sha256(b"pair-op").hexdigest()[:32]
+        self.assertEqual(result["merge_child_op_id"], old_child)
+        self.assertEqual(result["outcome"], "unknown")
         self.assertEqual(len(self.writes), 1)
 
     def test_name_conflict_tree_conflict_and_independent_base_refuse(self):

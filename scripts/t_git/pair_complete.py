@@ -21,7 +21,8 @@ MAX_MERGE_ATTEMPTS = 8
 
 def _merge_child_id(op_id, attempt):
     """One child ID per merge attempt: a refused child record is terminal."""
-    seed = f"{op_id}\n{attempt}".encode("utf-8")
+    # Existing in-flight reservations used the operation ID alone.
+    seed = (f"{op_id}\n{attempt}" if attempt else op_id).encode("utf-8")
     return "pair-merge-" + hashlib.sha256(seed).hexdigest()[:32]
 
 
