@@ -193,6 +193,9 @@ class CanonicalWrapperTests(unittest.TestCase):
             "relative-driver": make_wrapper(
                 r"C:\py\python.exe", r"drv\lenovo_mr_export.py",
                 r"C:\share\mirror-request-0123456789abcdef.json"),
+            "relative-request": make_wrapper(
+                r"C:\py\python.exe", r"C:\drv\lenovo_mr_export.py",
+                r"mirror-request-0123456789abcdef.json"),
             "empty": "",
         }
         for label, command in cases.items():
@@ -220,6 +223,20 @@ class CanonicalWrapperTests(unittest.TestCase):
         parsed = parse_mirror_command(direct, "lenovo_mr_export.py")
         self.assertEqual(parsed["requestToken"], TOKEN)
         self.assertEqual(parsed["digest"], DIGEST)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX-native fixture paths")
+    def test_posix_expected_cwd_binding(self) -> None:
+        command = make_wrapper("/usr/bin/python3",
+                               "/tmp/drv/lenovo_mr_export.py",
+                               "/tmp/share/mirror-request-0123456789abcdef.json")
+        cwd = "/tmp/Lenovo/checkout"
+        good = verify_open(command, expected_cwd=cwd, working_dir=cwd + "/")
+        self.assertEqual(good["_requestFileToken"], TOKEN)
+        for actual in ("/tmp/lenovo/checkout", "/tmp/Lenovo/other",
+                       "tmp/Lenovo/checkout", "/tmp/Lenovo/../Lenovo/checkout",
+                       r"C:\tmp\Lenovo\checkout"):
+            with self.subTest(actual=actual), self.assertRaises(Stop):
+                verify_open(command, expected_cwd=cwd, working_dir=actual)
 
     def test_expected_cwd_binding(self) -> None:
         """A provable-but-wrong target refuses; an absent one stays bound."""

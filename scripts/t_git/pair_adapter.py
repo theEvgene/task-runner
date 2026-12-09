@@ -60,8 +60,11 @@ def _config(path, command):
             or not required <= set(config) or set(config) - required - optional
             or any(not isinstance(config[key], str) or not config[key] for key in required)):
         raise PairError("pair_config_invalid", 2)
-    _branch(config["source_branch"])
-    _branch(config["target_branch"])
+    for field in ("source_branch", "target_branch"):
+        try:
+            _branch(config[field])
+        except EvidenceError as error:
+            raise PairError("pair_config_invalid", 2, field=field, reason="invalid_branch") from error
     if not Path(config["repo"]).is_absolute() or not Path(config["repo"]).is_dir():
         raise PairError("pair_local_repo_required", 2)
     if command == "sync-pair" and config.get("direction") not in DIRECTIONS:

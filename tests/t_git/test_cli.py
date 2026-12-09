@@ -61,6 +61,50 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertEqual(payload["error"]["code"], "pair_file_unreadable")
 
+    def test_pair_invalid_config_branch_requires_input_without_dispatch(self) -> None:
+        path = self.root / "pair.json"
+        state = self.root / "state"
+        log = self.root / "pair.log"
+        common = {
+            "schema": "t-git-pair/1",
+            "github_pr": "https://github.example/owner/app/pull/11",
+            "gitlab_mr": "https://gitlab.example/group/app/-/merge_requests/22",
+            "mapping_file": str(self.root / "mapping.json"),
+            "repo": str(self.root),
+            "source_branch": "feature/a",
+            "target_branch": "main",
+            "bridge_config": str(self.root / "bridge.json"),
+            "bridge_target": "fixture",
+        }
+
+        def forbidden_runner(argv):
+            self.fail(f"Invalid config must not invoke a runner: {argv}")
+
+        for command in ("sync-pair", "merge-pair"):
+            config = dict(common)
+            if command == "sync-pair":
+                config.update(direction="github-to-gitlab", authorize=["sync-source"])
+            else:
+                config["authorize"] = ["restore-source"]
+            for field in ("source_branch", "target_branch"):
+                for branch in ("feature.", "feature.lock/topic"):
+                    path.write_text(json.dumps({**config, field: branch}), encoding="utf-8")
+                    for mode in (["--plan"], ["--plan-sha256", "a" * 64]):
+                        with self.subTest(command=command, field=field, branch=branch, mode=mode):
+                            code, payload = call([
+                                command, "--config", str(path), "--op-id", "pair-bad-branch",
+                                "--state-dir", str(state), "--log-file", str(log), *mode,
+                            ], forbidden_runner)
+                            self.assertEqual(code, 2, payload)
+                            self.assertEqual(payload["exit_code"], 2)
+                            self.assertFalse(payload["ok"])
+                            self.assertEqual(payload["error"]["code"], "pair_config_invalid")
+                            self.assertEqual(payload["error"]["details"],
+                                             {"field": field, "reason": "invalid_branch"})
+                            self.assertEqual(payload["input"]["reason_code"], "pair_config_invalid")
+                            self.assertEqual([a["kind"] for a in payload["next_actions"]], ["input"])
+                            self.assertFalse(state.exists())
+
     def test_unknown_command_is_structured(self) -> None:
         code, payload = call(["no-such-command"])
         self.assertEqual(code, 2)

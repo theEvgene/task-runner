@@ -346,7 +346,7 @@ def parse_mirror_command(command: str, expected_driver: str) -> dict:
     if not python or not is_absolute_lenovo_path(python):
         raise Stop("queue-job-mismatch",
                    detail="interpreter path must be absolute")
-    if not is_absolute_lenovo_path(driver):
+    if not is_absolute_lenovo_path(driver) or not is_absolute_lenovo_path(request_path):
         raise Stop("queue-job-mismatch",
                    detail="driver and request paths must be absolute")
     if Path(driver).name != expected_driver \
@@ -374,25 +374,28 @@ def parse_mirror_command(command: str, expected_driver: str) -> dict:
             "requestToken": match.group(1), "flowDir": flow_dir}
 
 
-def _canonical_lenovo_path(value: object) -> str | None:
-    """Canonical Windows identity of a Lenovo path, or None when unprovable."""
+def _canonical_lenovo_path(value: object) -> tuple[str, str] | None:
+    """Canonical path identity, keeping Windows and POSIX namespaces distinct.
 
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        path = PureWindowsPath(value.strip())
-    except (TypeError, ValueError):
-        return None
-    if not path.is_absolute():
-        return None
-    anchor = path.anchor.rstrip("\\/")
-    if not anchor:
-        return None
-    rest = [part for part in path.parts[1:] if part not in ("\\", "/")]
-    if any(part in (".", "..") for part in rest):
-        return None
-    return "\\".join([anchor.casefold(), *(part.casefold() for part in rest)])
+    Windows drive/UNC paths are compared case-insensitively on every host.
+    POSIX-native paths are accepted only on POSIX and compared case-sensitively.
+    Relative or traversal paths cannot prove a signed working directory.
+    """
 
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        return None
+    windows = PureWindowsPath(value)
+    if windows.is_absolute():
+        if ".." in windows.parts:
+            return None
+        return "windows", str(windows).casefold()
+
+    if sys.platform == "win32":
+        return None
+    local = Path(value)
+    if not local.is_absolute() or ".." in local.parts:
+        return None
+    return "posix", str(local)
 
 def verify_export_job(bridge, queue, key: bytes, job_id: str,
                       expected_driver: str) -> dict:
@@ -425,9 +428,9 @@ def verify_export_job(bridge, queue, key: bytes, job_id: str,
     expected = job.get("expected_working_directory")
     if expected is not None:
         actual = job.get("working_directory")
-        if _canonical_lenovo_path(expected) is None \
-                or _canonical_lenovo_path(expected) \
-                != _canonical_lenovo_path(actual):
+        expected_identity = _canonical_lenovo_path(expected)
+        actual_identity = _canonical_lenovo_path(actual)
+        if expected_identity is None or expected_identity != actual_identity:
             raise Stop("queue-job-mismatch",
                        detail="sealed working directory disagrees with its expectation")
     job["_requestFileToken"] = parsed["requestToken"]
