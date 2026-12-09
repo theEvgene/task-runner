@@ -143,3 +143,19 @@ obtain exact leases and support partial progress/recovery. The existing
 do not remove that guard or feed a rewritten stack into that route. These
 commands do not mark a PR/MR synced or merged, update provider fields, retire
 legacy skills, or claim to complete every requirement of issue #185.
+
+
+## Link a stack to its provider pairs (read only)
+
+Provide a separate absolute JSON file with schema `t-git-stack-pairs/1` and a `pairs` object mapping each full stack branch ref to one absolute `t-git-pair/1` config file. For example:
+
+```json
+{"schema":"t-git-stack-pairs/1","pairs":{"refs/heads/feature-a":"C:/private/pair-a.json","refs/heads/feature-b":"C:/private/pair-b.json"}}
+```
+
+Each pair config uses the stack's repository, its source branch and explicit parent as target branch, a shared private mirror mapping and named bridge route, and empty authorization. Every stack node must be linked, not only selected nodes. No title or naming heuristic establishes a dependency. Inspect and verify:
+
+    t-git stack-inspect --config <ABS_CONFIG> --pair-config-file <ABS_LINKS>
+    t-git stack-verify --artifact-dir <ABS_DIR> --artifact-sha256 <SAVED_DIGEST> --pair-config-file <ABS_LINKS>
+
+Inspect proves each live open PR/MR identity and head/source/target ref against local pins. Verify also rechecks actual artifact parents, ordered deltas and selected squash range against the request, then emits an ordered `publication_plan` with expected old source leases on both providers, expected new parent, artifact and plan digests. A local dirty worktree or remote drift refuses the plan. `publication_ready: false` and `published: false` are intentional: no rewritten-history Lenovo owner or per-layer durable publication executor is available yet. Do not execute the plan as shell instructions. See the [handoff](agents/issue-185-handoff.md).

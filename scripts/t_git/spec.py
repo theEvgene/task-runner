@@ -51,20 +51,24 @@ COMMAND_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "merge-pair", "kind": "write", "supports_plan": True,
-        "summary": "Verify both provider merges or preserve the original source for a missing GitLab approval",
+        "summary": "Verify a merged pair, retain the original source, or complete a provable native merge",
         "constraints": ["same exact original head", "real merge and target tree proof",
                         "create-only source retention with explicit authorization; replan after consent",
-                        "cross-provider merge mutation not yet implemented; no bypass of required gates"],
+                        "completion:true requires complete-merge consent and restore-source consent for GitLab destination",
+                        "native squash with expected head and proven equal trees; no target push or gate bypass",
+                        "same operation resumes by readback after an unknown merge"],
         "options": PAIR_OPTIONS,
     },
     {
         "name": "stack-verify", "kind": "read", "supports_plan": False,
-        "summary": "Verify a complete prepared artifact against its saved receipt digest",
+        "summary": "Verify artifact digest, parents, deltas and optional paired publication plan",
         "options": [
             {"name": "--artifact-dir", "type": "string", "required": True,
              "help": "Absolute prepared artifact directory"},
             {"name": "--artifact-sha256", "type": "string", "required": True,
              "help": "Expected digest saved from the preparation receipt"},
+            {"name": "--pair-config-file", "type": "string",
+             "help": "Absolute read-only t-git-stack-pairs/1 JSON; never publishes"},
         ],
     },
     {
@@ -86,9 +90,11 @@ COMMAND_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "stack-inspect", "kind": "read", "supports_plan": False,
-        "summary": "Inspect explicit local stack pins and report stale descendants",
+        "summary": "Inspect explicit stack pins and optional linked private PR/MR identities",
         "options": [{"name": "--config", "type": "string", "required": True,
-                     "help": "Absolute t-git-stack-config/1 JSON file"}],
+                     "help": "Absolute t-git-stack-config/1 JSON file"},
+                    {"name": "--pair-config-file", "type": "string",
+                     "help": "Absolute read-only t-git-stack-pairs/1 JSON"}],
     },
     {
         "name": "stack-prepare", "kind": "local", "supports_plan": True,
@@ -229,7 +235,7 @@ def render_workflows() -> dict[str, Any]:
             {"name": "Verify paired merges or retain the original source for missing approval", "steps": [
                 "t-git merge-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan",
                 "t-git merge-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan-sha256 <PLAN_SHA>",
-                "Follow typed input; merge is not performed by this helper",
+                "Use completion:true for native completion; follow typed input and resume the same authorized operation",
             ]},
             {"name": "Preserve the original GitHub source while obtaining a GitLab approval", "steps": [
                 "Use this helper after canonical GitLab merge guards report a missing required approval",

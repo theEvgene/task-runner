@@ -56,6 +56,8 @@ def _config(path, command):
                 "source_branch", "target_branch", "bridge_config", "bridge_target"}
     optional = ({"direction", "authorize", "github_remote", "delivery"} if command == "sync-pair"
                 else {"authorize", "profile_file", "profile_sha256", "completion"})
+    if command == "stack-inspect":
+        optional = {"authorize"}
     if (not isinstance(config, dict) or config.get("schema") != SCHEMA
             or not required <= set(config) or set(config) - required - optional
             or any(not isinstance(config[key], str) or not config[key] for key in required)):
@@ -76,6 +78,8 @@ def _config(path, command):
             raise PairError("pair_merge_authorization_invalid", 2)
     if command == "sync-pair" and config.get("authorize", []) not in ([], ["sync-source"]):
         raise PairError("pair_sync_authorization_invalid", 2)
+    if command == "stack-inspect" and config.get("authorize", []) != []:
+        raise PairError("stack_pair_read_only_authorization", 2)
     return config
 
 

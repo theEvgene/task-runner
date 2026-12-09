@@ -159,12 +159,18 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:
             payload = {"schema": "t-git-stack/1", "ok": True, "command": command,
                        "artifact": manifest, "artifact_sha256": args.artifact_sha256,
                        "published": False, "preparation_only": True, "next_actions": []}
+            if getattr(args, "pair_config_file", None):
+                from .stack_pairs import linked_artifact
+                payload.update(linked_artifact(manifest, args.artifact_sha256, args.pair_config_file, active_runner))
             code = EXIT_OK
         elif command in {"stack-inspect", "stack-prepare"}:
             from . import stack
             config = retain_source.load_config(args.config)
             if command == "stack-inspect":
                 payload = stack.inspect(config)
+                if getattr(args, "pair_config_file", None):
+                    from .stack_pairs import linked_stack
+                    payload.update(linked_stack(config, payload, args.pair_config_file, active_runner))
             elif args.plan:
                 payload = stack.plan(config)
             else:
