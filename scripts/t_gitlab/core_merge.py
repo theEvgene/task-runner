@@ -8,6 +8,7 @@ from . import SCHEMA_VERSION
 from .core_ci_wait import latest_pipeline_for_sha, pipeline_status_kind
 from .core_gate import pipeline_verify
 from .gitlab_client import GitLabClient
+from .devplatform import corporate_approvals, read_approvals
 from .models import (
     EXIT_BLOCKED,
     EXIT_UNKNOWN_MUTATION,
@@ -41,11 +42,11 @@ def _result_sha(mr: dict[str, Any], squash: bool) -> str:
 
 
 def _approval_assessment(
-    client: GitLabClient, host: str, project: str, iid: int
+    client: GitLabClient, host: str, project: str, iid: int, expected_sha: str
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     blockers: list[dict[str, Any]] = []
     try:
-        approvals = client.get(host, f"/projects/{project}/merge_requests/{iid}/approvals")
+        approvals = read_approvals(client, host, project, iid, expected_sha)
     except TGitlabError:
         approvals = None
     try:
@@ -246,7 +247,7 @@ def assess_merge(
     if bool(mr.get("has_conflicts")):
         blockers.append({"code": "conflict", "detail": True})
 
-    approval_evidence, approval_blockers = _approval_assessment(client, host, project, iid)
+    approval_evidence, approval_blockers = _approval_assessment(client, host, project, iid, expected)
     blockers.extend(approval_blockers)
     discussion_evidence, discussion_blockers = _discussion_assessment(client, host, project, iid)
     blockers.extend(discussion_blockers)

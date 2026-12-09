@@ -12,6 +12,8 @@ from .core_mr import created_mr_mismatches
 from .core_rebase import reconcile_rebase_readback
 from .diff_parser import _norm_path
 from .gitlab_client import GitLabClient, encode_project
+from .core_approval import reconcile_approval
+from .reconcile_result import _not_observed, _unknown_reconcile
 from .models import (
     EXIT_BLOCKED,
     EXIT_OK,
@@ -221,53 +223,7 @@ def reconcile_mutation_readback(
         return _not_observed(op_id, cmd, canonical)
 
     if cmd == "approve":
-        ident = parse_mr_url(str(params.get("url") or ""))
-        host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
-        expected_sha = str(params.get("expected_sha") or "").lower()
-        user = client.get(host, "/user")
-        actor = str((user or {}).get("username") or "") if isinstance(user, dict) else ""
-        actor_id = user.get("id") if isinstance(user, dict) else None
-        if not actor and actor_id is None:
-            return _not_observed(op_id, cmd, canonical)
-        mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
-        observed_sha = str((mr or {}).get("sha") or "").lower()
-        if expected_sha and observed_sha and observed_sha != expected_sha:
-            raise TGitlabError(
-                "sha_mismatch",
-                f"MR revision changed before/during approval reconciliation: expected {expected_sha}, observed {observed_sha}",
-                exit_code=EXIT_BLOCKED,
-                details={"expected_sha": expected_sha, "observed_sha": observed_sha},
-                next_actions=[
-                    {"kind": "diff", "command": f"t-gitlab diff --url {canonical}", "reason": "Read new MR changes", "args": {"url": canonical}},
-                    {"kind": "overview", "command": f"t-gitlab overview --url {canonical}", "reason": "Check MR overview", "args": {"url": canonical}},
-                ],
-            )
-        if expected_sha and not observed_sha:
-            return _not_observed(op_id, cmd, canonical)
-        approvals = client.get(host, f"/projects/{proj}/merge_requests/{iid}/approvals")
-        if any(
-            isinstance(e, dict)
-            and isinstance(e.get("user"), dict)
-            and (
-                (bool(actor) and e["user"].get("username") == actor)
-                or (actor_id is not None and e["user"].get("id") == actor_id)
-            )
-            for e in (approvals or {}).get("approved_by") or []
-        ):
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "approve",
-                "mr_url": canonical,
-                "account": actor,
-                "expected_sha": expected_sha or None,
-                "observed_sha": observed_sha or None,
-                "next_actions": [],
-            }, EXIT_OK
-        return _not_observed(op_id, cmd, canonical)
+        return reconcile_approval(client, params=params, pre_write=pre_write, op_id=op_id)
 
     if cmd == "create-mr":
         host = validate_host(str(params.get("host") or ""))
@@ -415,43 +371,3 @@ def reconcile_mutation_readback(
         f"Readback reconciliation not supported for command {cmd!r}",
         exit_code=EXIT_UNKNOWN_MUTATION,
     )
-
-
-def _unknown_reconcile(
-    op_id: str | None,
-    cmd: str,
-    target: str,
-    code: str,
-    message: str,
-    *,
-    details: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], int]:
-    return {
-        "schema": SCHEMA_VERSION,
-        "ok": False,
-        "reconciled": True,
-        "applied": None,
-        "op_id": op_id,
-        "command": cmd,
-        "target": target,
-        "error": {"code": code, "message": message, "details": details or {}},
-        "next_actions": [],
-    }, EXIT_UNKNOWN_MUTATION
-
-
-def _not_observed(op_id: str | None, cmd: str, target: str) -> tuple[dict[str, Any], int]:
-    return {
-        "schema": SCHEMA_VERSION,
-        "ok": False,
-        "reconciled": True,
-        "applied": False,
-        "op_id": op_id,
-        "command": cmd,
-        "target": target,
-        "error": {
-            "code": "mutation_not_observed",
-            "message": f"Readback confirms {cmd} has not landed on GitLab",
-            "hint": f"Safe to invoke a fresh {cmd} with a new --op-id",
-        },
-        "next_actions": [],
-    }, EXIT_UNKNOWN_MUTATION

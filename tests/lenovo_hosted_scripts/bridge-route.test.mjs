@@ -81,6 +81,8 @@ test("bridge doc is the single generic route and stays username-free", async () 
     "lan_bridge/get.py",
     "docs/lan-bridge.md",
     "JIRA_SESSION_COOKIE",
+    "T_JIRA_LEGACY_SESSION_COOKIE",
+    "T_JIRA_LEGACY_ATL_TOKEN",
     "DCO_TEST_ACCESS_TOKEN",
     "t-jira.mjs read-fields",
     "t-jira.mjs create-subtask --op-id",
@@ -91,6 +93,8 @@ test("bridge doc is the single generic route and stays username-free", async () 
     "original operation ID",
   ])
     assert.ok(doc.includes(needle), needle);
+  assert.match(doc, /`JIRA_SESSION_COOKIE` is a synthetic loopback fixture input only; production\s+ignores it\./);
+  assert.doesNotMatch(doc, /jira-cookie\.txt|jira-cookie\*\.lnk/i);
   assert.doesNotMatch(doc, /C:\\Users\\/);
   const bridge = await readFile(join(root, "docs", "lan-bridge.md"), "utf8");
   assert.match(bridge, /error.*stdout receipt/s);

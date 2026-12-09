@@ -263,10 +263,11 @@ export async function readCompactFields(
   const key = assertIssueKey(issueKey);
   const requested = parseFieldList(rawFields);
   const restFields = restFieldsFor(requested);
-  const { payload } = await transport.request({
+  const spirit = typeof transport.readIssue === "function";
+  const payload = spirit ? await transport.readIssue(key) : (await transport.request({
     path: `/rest/api/2/issue/${key}`,
     query: { fields: restFields.join(",") },
-  });
+  })).payload;
   if (
     !payload ||
     typeof payload !== "object" ||
@@ -336,7 +337,7 @@ export async function readCompactFields(
       omitted: [],
     },
     provenance: {
-      issueResource: `/rest/api/2/issue/{key}?fields=${restQuery}`,
+      issueResource: spirit ? "dp jira issue --jira-instance jira3 --key {key} --raw" : `/rest/api/2/issue/{key}?fields=${restQuery}`,
       commentsFetched: false,
       parentFetched,
       parentDepth: 0,

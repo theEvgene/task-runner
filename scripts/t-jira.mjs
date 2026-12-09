@@ -7,6 +7,7 @@ import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
 import { readCompactFields } from "./jira_protocol/read-fields.mjs";
 import { searchIssues } from "./jira_protocol/search.mjs";
+import { createReadExecutor } from "./jira_protocol/spirit-read.mjs";
 import { findSiblingIssues } from "./jira_protocol/siblings.mjs";
 import { readChunk, saveLargeResult } from "./t-jira-chunks.mjs";
 import {
@@ -456,7 +457,7 @@ try {
             : result
         );
       } else if (command === "search") {
-        const transport = makeTransport();
+        const transport = createReadExecutor(makeTransport);
         result = await searchIssues(transport, validated);
         emit(
           await saveLargeResult(
@@ -466,7 +467,7 @@ try {
           )
         );
       } else if (command === "read-fields") {
-        const transport = makeTransport();
+        const transport = createReadExecutor(makeTransport);
         result = await readCompactFields(transport, {
           issueKey: validated.issueKey,
           fields: validated.fields.join(","),
@@ -540,7 +541,8 @@ try {
       message,
       ...(Number.isInteger(error.status) ? { httpStatus: error.status } : {}),
       ...(bridgeDetails ? { details: bridgeDetails } : {}),
-      ...(["transition", "transition-to-status"].includes(cmd) &&
+      ...((["transition", "transition-to-status"].includes(cmd) ||
+      (error instanceof JiraSessionError && ["create-subtask", "create-backlog-issue", "comment", "assign", "flag"].includes(cmd))) &&
       requestValidated
         ? { phase: "planning", mutation: "not_attempted" }
         : {}),

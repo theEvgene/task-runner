@@ -17,7 +17,7 @@ Invoke `resolve.ps1 <command> ...`. Use `--help --json`, command help, and `work
 ## Hosts and modes
 
 - The installed launcher is the Dell entry: by default it adds `--mode bridge` and runs the same CLI on Lenovo through `%USERPROFILE%\.config\task-runner\lan-bridge.json`. Inherited cookies never select a route.
-- On Lenovo the signed worker already passes `--mode lenovo-local`. For direct installed-launcher use, explicitly select that mode (or `T_JIRA_MODE=lenovo-local` / `T_JIRA_LOCAL=1`). Direct `node scripts/t-jira.mjs` defaults to `lenovo-local`. Network invocations automatically read the verified owner-provided local file; never export or relay the cookie. On a typed `JIRA_SESSION_*` failure restore the file on Lenovo, then recover the original operation if one exists.
+- On Lenovo the signed worker already passes `--mode lenovo-local`. For direct installed-launcher use, explicitly select that mode (or `T_JIRA_MODE=lenovo-local` / `T_JIRA_LOCAL=1`). Direct `node scripts/t-jira.mjs` defaults to `lenovo-local`. `read-fields` and `search` use the authenticated Spirit Jira profile on Lenovo by default. On `JIRA_SPIRIT_*`, diagnose the Lenovo worker profile/installation and retry the read; never fall back automatically. Unmigrated operations need an explicitly provisioned legacy Lenovo session (see the protocol docs); no local credential file is used. On `JIRA_SESSION_*`, restore that session and recover the original operation if one exists.
 - Help, `workflows`, and `validate` are offline in every mode. Bridge mode needs owner-provided `lenovo_jira_working_dir` and `jira_instance`; a missing field is a `bridge_config_missing` blocker, never an invented value.
 
 ## Working safely

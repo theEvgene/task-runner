@@ -80,12 +80,16 @@ Rules:
   the same task-runner revision on the target host (`docs/jira-agent-skills.md`);
   commands resolve relative to the installed skill directory, never to the
   caller's checkout.
-- Carry only plans, digests, and file paths across the boundary (signed
-  queue or LAN share). Lenovo reads the session cookie from the verified
-  [owner-provided file](jira-protocol.md#lenovo-owner-provided-cookie-file-local-process-only)
-  for each request-making invocation. Assignment takes `JIRA_ATL_TOKEN`
-  from the same-session Lenovo environment. Keep both out of output, queue
-  payloads, and Git.
+- Carry only plans, digests, and non-credential file paths across the boundary
+  (signed queue or LAN share). Compact reads and search use the Spirit Jira
+  profile of the Lenovo worker account. For this write scenario (including
+  planning and recovery), the owner explicitly provisions
+  `T_JIRA_LEGACY_SESSION_COOKIE` in the Lenovo worker process environment;
+  assignment also uses the same-session `T_JIRA_LEGACY_ATL_TOKEN` when required.
+  Follow [session inputs](jira-protocol.md#session-inputs). No credential
+  files are read, and credentials never enter output, queue payloads or Git.
+  Missing legacy credentials refuse the operation; failed Spirit reads do
+  not fall back to the legacy executor.
 - Multiline or non-ASCII free text travels as UTF-8 files
   (`--summary-file`, `--description-file`, `--comment-file`, batch
   `--file`); inline and file forms of one field stay mutually exclusive.
