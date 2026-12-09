@@ -36,18 +36,32 @@ foreign listeners. Package engines outside the supported >=version form
 refuse rather than assuming compatibility.
 
 Read runDir/receipt.json and its logPath. A running receipt is not a result;
-only a terminal passed/failed receipt with a child exit code and accessible
-log proves completion. not-started is a refusal, not a failed test run;
-unknown or absent receipts require operator inspection, not a success claim.
-The actual child exit is preserved, and counts are null unless a valid JSON
-report was produced. Revision drift invalidates a pass. A timeout terminates
-only the owned test child; it is not evidence that all descendants stopped.
-Use a different directory for another explicitly authorized run.
+only a terminal passed/failed receipt with terminationConfirmed=true, a
+child exit code and accessible log proves completion. not-started is a
+refusal, not a failed test run. The actual child exit is preserved; revision
+drift invalidates a pass.
+
+On timeout or interrupted/failed wait, the runner requests termination of
+only its owned child, then waits at most another 10 seconds. The receipt
+records the original reason, childPid, terminationConfirmed, and the kill
+and wait outcomes in stop (error types, not raw diagnostics). A confirmed
+exit after timeout is failed even if its exit code is zero. When stopping
+or waiting fails and the exit cannot be confirmed, the final receipt is
+unknown (CLI exit 3), with terminationConfirmed=false and exitCode=null.
+The runner retains the isolated profile and logs and does not report
+partial counters or an unverified final revision. An unknown result requires
+operator inspection before any retry; the PID is evidence, not authorization
+to kill another process. A confirmed direct-child exit does not prove that
+every descendant stopped. Use a different directory for another explicitly
+authorized run only after reconciling the old one.
 
 Offline pass/fail recipe (no GitLab):
 `python -m unittest discover -s tests/readiness -p test_selected_playwright.py -v`.
 The fixture uses real Node child processes and fake installed browser packages,
 checks exit 0 and 7, missing CLI/browser, stale revision, incompatible packages
-and the Windows port-guard response. To verify the existing route and real
-Windows host, run the readiness suite and repeat the descriptor on an authorized
-Dell worktree. A native guard refusal must never be overridden.
+and the Windows port-guard response. Child-process doubles also cover a
+second wait timeout after kill, failed kill/wait, confirmed termination,
+and interruption, including the final on-disk receipt and retained profile.
+To verify the existing route and real Windows host, run the readiness suite
+and repeat the descriptor on an authorized Dell worktree. A native guard
+refusal must never be overridden.

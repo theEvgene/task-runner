@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "readiness"))
@@ -89,10 +89,13 @@ process.exit(Number(process.env.FIXTURE_EXIT || 0));
         self.assertEqual(result["command"][1], str(self.modules / "@playwright/test/cli.cjs"))
         self.assertEqual(result["command"][-2:], ["--", "tests/a.spec.ts"])
         self.assertEqual(result["counts"]["expected"], 1)
+        self.assertIs(result["terminationConfirmed"], True)
+        self.assertIsNone(result["stop"])
 
     def test_nonzero_exit_is_retained(self):
         result, code, _ = self.run_fixture(exit_code=7)
         self.assertEqual((result["state"], result["exitCode"], code), ("failed", 7, 7))
+        self.assertIs(result["terminationConfirmed"], True)
 
     def test_missing_cli(self):
         (self.modules / "@playwright/test/cli.cjs").unlink()
@@ -137,6 +140,118 @@ process.exit(Number(process.env.FIXTURE_EXIT || 0));
                     else:
                         with self.assertRaisesRegex(pw.NotStarted, expected):
                             pw.guard(config, {})
+
+
+class StopReceiptTests(unittest.TestCase):
+    """Faults at the owned child boundary, independent of Node and Windows."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.worktree = self.root / "worktree"
+        self.worktree.mkdir()
+        self.run_dir = self.root / "run"
+        self.revision = "a" * 40
+        self.raw = {"schema": pw.SCHEMA, "worktree": str(self.worktree),
+                    "config": str(self.worktree / "playwright.config.ts"),
+                    "filter": ["test.spec.ts"], "revision": self.revision,
+                    "runDir": str(self.run_dir), "browsers": ["chromium"],
+                    "timeoutSeconds": 1}
+        self.argv = [sys.executable, "fixture-cli", "test"]
+
+    def run_child(self, waits, *, kill_error=None, observed=None):
+        child = Mock(pid=12345)
+        child.kill.side_effect = kill_error
+        outcomes = iter(waits)
+        receipt_path = self.run_dir / "receipt.json"
+
+        def wait(*, timeout):
+            running = json.loads(receipt_path.read_text(encoding="utf-8"))
+            self.assertEqual(running["state"], "running")
+            self.assertIs(running["terminationConfirmed"], False)
+            result = next(outcomes)
+            if isinstance(result, BaseException):
+                raise result
+            return result
+
+        child.wait.side_effect = wait
+        git_head = Mock(return_value=observed or self.revision)
+
+        def prepare(config, env, profile, preflight):
+            # Even a complete-looking report cannot prove a still-live child exited.
+            (self.run_dir / "report.json").write_text(json.dumps({"stats": {
+                "expected": 1, "unexpected": 0, "flaky": 0, "skipped": 0}}), encoding="utf-8")
+            return self.argv, env, str(self.root / "cache"), "1.50.0", self.revision
+
+        with patch.object(pw, "prepare", side_effect=prepare), \
+                patch.object(pw.subprocess, "Popen", return_value=child):
+            receipt, code = pw.run_playwright(self.raw, preflight=Mock(), git_head=git_head)
+        self.assertEqual(json.loads(receipt_path.read_text(encoding="utf-8")), receipt)
+        self.assertTrue(Path(receipt["logPath"]).is_file())
+        self.assertEqual(receipt["command"], self.argv)
+        self.assertEqual(receipt["childPid"], child.pid)
+        child.kill.assert_called_once_with()
+        self.assertEqual(child.wait.call_args_list, [call(timeout=1), call(timeout=10)])
+        if receipt["terminationConfirmed"]:
+            git_head.assert_called_once_with("git", str(self.worktree.resolve()))
+            self.assertEqual(list(self.run_dir.glob("localappdata-*")), [])
+        else:
+            git_head.assert_not_called()
+            self.assertEqual(len(list(self.run_dir.glob("localappdata-*"))), 1)
+            self.assertIsNone(receipt["counts"])
+            self.assertIsNone(receipt["revision"]["observed"])
+        return receipt, code
+
+    def timeout(self, seconds):
+        return subprocess.TimeoutExpired(self.argv, seconds)
+
+    def test_second_wait_timeout_persists_unknown_instead_of_running(self):
+        receipt, code = self.run_child([self.timeout(1), self.timeout(10)])
+        self.assertEqual((receipt["state"], receipt["reason"], code),
+                         ("unknown", "timeout-stop-unconfirmed", 3))
+        self.assertIs(receipt["terminationConfirmed"], False)
+        self.assertIsNone(receipt["exitCode"])
+        self.assertEqual(receipt["stop"], {"kill": "requested", "wait": "timeout"})
+
+    def test_timeout_and_confirmed_stop_preserve_real_exit_and_reason(self):
+        receipt, code = self.run_child([self.timeout(1), -9], observed="b" * 40)
+        self.assertEqual((receipt["state"], receipt["reason"], code), ("failed", "timeout", 1))
+        self.assertIs(receipt["terminationConfirmed"], True)
+        self.assertEqual(receipt["exitCode"], -9)
+        self.assertEqual(receipt["stop"], {"kill": "requested", "wait": "confirmed"})
+        self.assertEqual(receipt["revision"]["observed"], "b" * 40)
+
+    def test_kill_failure_and_wait_failure_persist_unknown(self):
+        receipt, code = self.run_child([self.timeout(1), OSError("private wait detail")],
+                                       kill_error=PermissionError("private kill detail"))
+        self.assertEqual((receipt["state"], receipt["reason"], code),
+                         ("unknown", "timeout-stop-unconfirmed", 3))
+        self.assertIs(receipt["terminationConfirmed"], False)
+        self.assertIsNone(receipt["exitCode"])
+        self.assertEqual(receipt["stop"], {"kill": "failed", "killError": "PermissionError",
+                                           "wait": "failed", "waitError": "OSError"})
+        self.assertNotIn("private", json.dumps(receipt))
+
+    def test_kill_failure_but_exit_observed_is_failed_not_passed(self):
+        receipt, code = self.run_child([self.timeout(1), 0], kill_error=ProcessLookupError())
+        self.assertEqual((receipt["state"], receipt["reason"], code), ("failed", "timeout", 1))
+        self.assertIs(receipt["terminationConfirmed"], True)
+        self.assertEqual(receipt["exitCode"], 0)
+        self.assertEqual(receipt["stop"], {"kill": "failed", "killError": "ProcessLookupError",
+                                           "wait": "confirmed"})
+
+    def test_interruption_with_unconfirmed_stop_is_unknown(self):
+        receipt, code = self.run_child([KeyboardInterrupt(), self.timeout(10)])
+        self.assertEqual((receipt["state"], receipt["reason"], code),
+                         ("unknown", "interrupted-stop-unconfirmed", 3))
+        self.assertIs(receipt["terminationConfirmed"], False)
+
+    def test_confirmed_interruption_preserves_exit_and_returns_130(self):
+        receipt, code = self.run_child([KeyboardInterrupt(), 1])
+        self.assertEqual((receipt["state"], receipt["reason"], receipt["exitCode"], code),
+                         ("failed", "interrupted", 1, 130))
+        self.assertIs(receipt["terminationConfirmed"], True)
 
 
 if __name__ == "__main__":

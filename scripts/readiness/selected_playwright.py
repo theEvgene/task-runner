@@ -165,6 +165,51 @@ def write_receipt(path, receipt):
     os.replace(tmp, path)
 
 
+STOP_WAIT_SECONDS = 10
+
+
+def stop_child(child):
+    """Attempt to stop only the owned child; success requires a real exit."""
+    stop = {"kill": "requested", "wait": "unconfirmed"}
+    try:
+        child.kill()
+    except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        stop.update(kill="failed", killError=type(error).__name__)
+    try:
+        code = child.wait(timeout=STOP_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        stop["wait"] = "timeout"
+    except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        stop.update(wait="failed", waitError=type(error).__name__)
+    else:
+        if type(code) is int:
+            stop["wait"] = "confirmed"
+            return {"terminationConfirmed": True, "exitCode": code, "stop": stop}
+        stop["wait"] = "exit-unverified"
+    return {"terminationConfirmed": False, "exitCode": None, "stop": stop}
+
+
+def wait_child(child, timeout):
+    try:
+        code = child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        reason = "timeout"
+    except KeyboardInterrupt:
+        reason = "interrupted"
+    except (OSError, subprocess.SubprocessError):
+        reason = "wait-failed"
+    else:
+        if type(code) is int:
+            return {"state": "passed" if code == 0 else "failed",
+                    "reason": "completed" if code == 0 else "nonzero-exit",
+                    "exitCode": code, "terminationConfirmed": True, "stop": None}
+        reason = "exit-unverified"
+    result = stop_child(child)
+    confirmed = result["terminationConfirmed"]
+    return {**result, "state": "failed" if confirmed else "unknown",
+            "reason": reason if confirmed else reason + "-stop-unconfirmed"}
+
+
 def run_playwright(raw, *, preflight, git_head, protected=()):
     config = descriptor(raw)
     run_dir = Path(config["runDir"])
@@ -175,42 +220,51 @@ def run_playwright(raw, *, preflight, git_head, protected=()):
     receipt = {"schema": RECEIPT, "state": "not-started", "reason": None, "command": None,
                "revision": {"expected": config["revision"], "observed": None}, "exitCode": None,
                "logPath": str(log_path), "receiptPath": str(receipt_path), "counts": None,
-               "cachePath": None, "version": None}
+               "cachePath": None, "version": None, "childPid": None,
+               "terminationConfirmed": None, "stop": None}
     with log_path.open("xb") as log:
+        profile = Path(tempfile.mkdtemp(prefix="localappdata-", dir=run_dir))
         try:
-            with tempfile.TemporaryDirectory(prefix="localappdata-", dir=run_dir, ignore_cleanup_errors=True) as profile:
-                argv, env, cache, version, revision = prepare(config, dict(os.environ), profile, preflight)
-                receipt.update(command=argv, cachePath=cache, version=version)
-                receipt["revision"]["observed"] = revision
-                try:
-                    child = subprocess.Popen(argv, cwd=config["worktree"], env=env,
-                                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-                except OSError as error:
-                    raise NotStarted("test-spawn-failed") from error
-                receipt.update(state="running", reason="child-started")
-                try:
-                    write_receipt(receipt_path, receipt)
-                    code = child.wait(timeout=config["timeoutSeconds"])
-                    receipt.update(exitCode=code, state="passed" if code == 0 else "failed",
-                                   reason="completed" if code == 0 else "nonzero-exit")
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    code = child.wait(timeout=10)
-                    receipt.update(state="failed", reason="timeout", exitCode=code)
-                except BaseException:
-                    # No completion claim after interruption, even if a child exited.
-                    if child.poll() is None:
-                        child.kill()
-                        child.wait(timeout=10)
-                    raise
+            argv, env, cache, version, revision = prepare(config, dict(os.environ), profile, preflight)
+            receipt.update(command=argv, cachePath=cache, version=version)
+            receipt["revision"]["observed"] = revision
+            try:
+                child = subprocess.Popen(argv, cwd=config["worktree"], env=env,
+                                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            except OSError as error:
+                raise NotStarted("test-spawn-failed") from error
+            receipt.update(state="running", reason="child-started", childPid=child.pid,
+                           terminationConfirmed=False)
+            try:
+                write_receipt(receipt_path, receipt)
+            except BaseException:
+                # Do not abandon the owned child if the initial receipt write fails.
+                receipt.update(stop_child(child))
+                receipt.update(state="unknown", reason="running-receipt-write-failed")
+                write_receipt(receipt_path, receipt)
+                raise
+            receipt.update(wait_child(child, config["timeoutSeconds"]))
+            if receipt["terminationConfirmed"]:
                 observed = git_head("git", config["worktree"])
                 receipt["revision"]["observed"] = observed
-                if observed != config["revision"]:
+                if observed != config["revision"] and receipt["stop"] is None:
                     receipt.update(state="failed", reason="revision-changed")
                 receipt["counts"] = counts(run_dir / "report.json")
+            else:
+                # The child may still use the isolated profile and write its report.
+                # Preserve both; do not treat a partial report as final evidence.
+                receipt["revision"]["observed"] = None
         except NotStarted as error:
             receipt["reason"] = error.reason
             log.write((error.reason + "\n").encode("utf-8"))
+        finally:
+            # Keep the profile when the direct child's termination is unproven.
+            if receipt["terminationConfirmed"] is not False:
+                shutil.rmtree(profile, ignore_errors=True)
         write_receipt(receipt_path, receipt)
     code = receipt["exitCode"]
+    if receipt["state"] == "unknown":
+        return receipt, 3
+    if receipt["reason"] == "interrupted":
+        return receipt, 130
     return receipt, (0 if receipt["state"] == "passed" else code if type(code) is int and 1 <= code <= 255 else 1)
