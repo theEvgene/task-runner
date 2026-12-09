@@ -19,7 +19,8 @@ from .compare import validate_pair
 from .errors import TGitError
 from .github_source import GitHubSource
 from .pair_core import (DIRECTIONS, GitEvidence, PairError, check_pair, digest,
-                        child_operation_id, github_push_args, merge_assessment, sync)
+                        child_operation_id, github_push_args, sync)
+from .pair_merge import merge as _merge
 from .proc import last_json_object
 from .readers import verify_github_repo
 from .stack_git import Git
@@ -174,13 +175,13 @@ class PairAdapter:
         return check_pair({"github": github, "gitlab": gitlab}, source_branch=self.config["source_branch"],
                           target_branch=self.config["target_branch"])
 
-    def publish(self, action, before, op_id):
+    def publish(self, action, before, op_id, mark_attempted):
         self.check_inputs()
         if action["destination"] == "github":
-            return self.push_github(action, before)
-        return self.push_gitlab(action, before, op_id)
+            return self.push_github(action, before, mark_attempted)
+        return self.push_gitlab(action, before, op_id, mark_attempted)
 
-    def push_github(self, action, before):
+    def push_github(self, action, before, mark_attempted):
         remote = self.config.get("github_remote")
         if not isinstance(remote, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", remote):
             raise PairError("github_remote_required", 2)
@@ -204,10 +205,12 @@ class PairAdapter:
         if code != 0 or out.splitlines() != [expected_url]:
             raise PairError("github_push_destination_unproven")
         self.check_inputs()
-        code, _, _ = self.runner(git + github_push_args(remote, branch, old, new))
+        argv = git + github_push_args(remote, branch, old, new)
+        mark_attempted()
+        code, _, _ = self.runner(argv)
         return {"outcome": "sent" if code == 0 else "unknown", "git_exit": code}
 
-    def push_gitlab(self, action, before, op_id):
+    def push_gitlab(self, action, before, op_id, mark_attempted):
         from .deliver_config import validate_config
         from .deliver_steps import execute_branch
 
@@ -241,7 +244,8 @@ class PairAdapter:
                                   "key_file": self.route["key_file"], "key_format": self.route["key_format"],
                                   "lenovo_python": self.route["lenovo_python"],
                                   "lenovo_skill_dir": self.route["lenovo_checkout"]})
-        result = execute_branch(config, self.runner, hashlib.sha256(child.encode("utf-8")).hexdigest()[:16])
+        result = execute_branch(config, self.runner, hashlib.sha256(child.encode("utf-8")).hexdigest()[:16],
+                                before_dispatch=mark_attempted)
         child_result = result.get("result") or {}
         return {"outcome": child_result.get("outcome", "unknown"), "child_op_id": child,
                 "job_id": child_result.get("jobId")}
@@ -253,81 +257,6 @@ class PairAdapter:
         _, result = self.gitlab("remediation-overview", ["--expected-sha", snapshot["gitlab"]["head_sha"],
                                "--profile-file", c["profile_file"], "--profile-sha256", c["profile_sha256"]])
         return result
-
-
-def _merge(adapter, op_id, plan_only, plan_sha256, store):
-    def evaluate():
-        snapshot = adapter.observe()
-        gh, gl = snapshot["github"], snapshot["gitlab"]
-        approval = adapter.approval(snapshot) if gh["state"] == "merged" and gl["state"] == "open" else None
-        action = merge_assessment(snapshot, adapter.git, approval)
-        plan = {"binding": adapter.binding, "snapshot": snapshot, "action": action}
-        return plan
-
-    def receipt(plan):
-        action = plan["action"]
-        verified = bool(action.get("verified"))
-        return {"ok": verified, "exit_code": 0 if verified else 1,
-                "outcome": "merged_verified" if verified else "blocked", "snapshot": plan["snapshot"],
-                "action": action, "plan_sha256": digest(plan), "merge_completed": verified}
-
-    if plan_only:
-        return {**receipt(evaluate()), "planned": True, "mutation_attempted": False}
-    if not isinstance(plan_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", plan_sha256):
-        raise PairError("pair_plan_sha256_required", 2)
-    request = digest({"binding": adapter.binding, "plan_sha256": plan_sha256})
-    with store.operation_lock(op_id):
-        old = store.get_operation(op_id)
-        if old and (old.get("command") != "merge-pair" or old.get("request_digest") != request):
-            raise PairError("operation_request_conflict")
-        if old and old.get("status") == "completed":
-            return {**old["result"], "cached": True}
-        plan = evaluate()
-        snapshot, action = plan["snapshot"], plan["action"]
-        gh, gl = snapshot["github"], snapshot["gitlab"]
-        output = receipt(plan)
-        if not old:
-            if output["plan_sha256"] != plan_sha256:
-                raise PairError("pair_plan_stale")
-            store.upsert_operation(op_id, {"command": "merge-pair", "request_digest": request,
-                                           "snapshot": snapshot, "plan": plan, "status": "planned"})
-        else:
-            pinned = old["snapshot"]
-            # Never change the reviewed original source identity on recovery.
-            if (pinned["github"]["head_sha"] != gh["head_sha"]
-                    or pinned["gitlab"]["head_sha"] != gl["head_sha"]):
-                raise PairError("pair_plan_stale")
-        if not action.get("restore_source"):
-            output["mutation_attempted"] = bool((old or {}).get("child_op_id"))
-            store.upsert_operation(op_id, {"status": "completed" if output["ok"] else "blocked", "result": output})
-            return output
-        if adapter.config.get("authorize") != ["restore-source"]:
-            raise PairError("pair_restore_authorization_required", 2)
-        if old and old.get("plan", {}).get("action") != action:
-            raise PairError("pair_plan_stale")
-        pinned = (old or {}).get("snapshot", snapshot)
-        if pinned["gitlab"] != gl or {**pinned["github"], "source_sha": gh["source_sha"]} != gh:
-            raise PairError("pair_plan_stale")
-        if evaluate() != plan:
-            raise PairError("pair_plan_stale")
-        child = "pair-retain-" + hashlib.sha256(op_id.encode("utf-8")).hexdigest()[:32]
-        store.upsert_operation(op_id, {"status": "in_progress", "child_op_id": child})
-        result, code = retain_source.retain({"schema": retain_source.SCHEMA, "github_pr": gh["url"],
-                                            "gitlab_mr": gl["url"], "mapping_file": adapter.config["mapping_file"],
-                                            "source_branch": gh["source_branch"], "expected_head_sha": gh["head_sha"],
-                                            "authorize": ["restore-source"]}, op_id=child, runner=adapter.runner,
-                                           state_dir=str(store.dir))
-        output["source_retention"] = result
-        output["child_op_id"] = child
-        output["mutation_attempted"] = True
-        output["exit_code"] = 1 if code == 0 else code
-        fresh = adapter.observe()
-        if code == 0 and fresh["github"]["source_sha"] != gh["head_sha"]:
-            output["exit_code"] = 3
-            output["outcome"] = "unknown"
-        output["snapshot"] = fresh
-        store.upsert_operation(op_id, {"status": "blocked", "result": output})
-        return output
 
 
 def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runner):

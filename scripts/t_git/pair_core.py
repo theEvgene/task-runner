@@ -122,9 +122,9 @@ def _after_sync(before, after, plan):
 def sync(*, binding, op_id, plan_sha256, plan_only, observe, git, publish, store):
     """One read-only plan or one authorized source update, no unknown replay.
 
-    The store is the existing StateStore. The attempted marker is written
-    before calling either provider. Recovery observes the same pinned pair;
-    it never dispatches another push on an unknown result.
+    The publisher calls mark_attempted immediately before its first mutation
+    dispatch, after local and provider preflight checks. Recovery observes the
+    same pinned pair; it never dispatches another push on an unknown result.
     """
     def read():
         return check_pair(observe(), source_branch=binding["source_branch"],
@@ -176,14 +176,33 @@ def sync(*, binding, op_id, plan_sha256, plan_only, observe, git, publish, store
                 raise PairError("pair_plan_stale", observed=fresh)
             if action["relation"] == "fast-forward":
                 child_id = child_operation_id(op_id)
-                child = {"outcome": "unknown", "child_op_id": child_id}
-                store.upsert_operation(op_id, {"attempted": True, "status": "in_progress", "child": child})
-                attempted = True
+                def mark_attempted():
+                    nonlocal attempted, child
+                    if attempted:
+                        raise PairError("pair_duplicate_dispatch")
+                    child = {"outcome": "unknown", "child_op_id": child_id}
+                    store.upsert_operation(op_id, {"attempted": True, "status": "in_progress", "child": child})
+                    attempted = True
+
                 try:
-                    child = {**child, **publish(action, before, op_id)}
-                except Exception:
-                    # Even a lost local response can follow a remote effect.
-                    pass
+                    published = publish(action, before, op_id, mark_attempted)
+                    if not attempted:
+                        raise PairError("pair_dispatch_not_started", 3)
+                    child = {**child, **published}
+                except Exception as error:
+                    if not attempted:
+                        # No dispatch occurred. Keep the pinned plan retryable
+                        # and preserve the typed preflight refusal, not unknown.
+                        result = {"ok": False, "exit_code": getattr(error, "exit_code", 3),
+                                  "outcome": "blocked", "mutation_attempted": False,
+                                  "error": {"code": getattr(error, "code", "pair_preflight_failed"),
+                                            "details": error.details if isinstance(error, PairError) else {}},
+                                  "action": action, "snapshot": fresh, "plan_sha256": plan_sha256,
+                                  "child": None, "cached": False}
+                        store.upsert_operation(op_id, {"status": "blocked", "result": result})
+                        return result
+                    # Once dispatch starts, even a typed refusal could follow
+                    # a remote effect. Only readback can settle that attempt.
                 store.upsert_operation(op_id, {"child": child})
         try:
             after = read()

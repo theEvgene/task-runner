@@ -87,8 +87,10 @@ class PairCoreTests(unittest.TestCase):
         self.reads += 1
         return copy.deepcopy(self.snapshot)
 
-    def publish(self, action, before, op_id):
-        # The orchestration must reserve the original ID before dispatch.
+    def publish(self, action, before, op_id, mark_attempted):
+        # The orchestration reserves the original ID at dispatch, not preflight.
+        self.assertFalse(self.store.get_operation(op_id)["attempted"])
+        mark_attempted()
         self.assertTrue(self.store.get_operation(op_id)["attempted"])
         self.writes.append((action["destination"], action["expected_old_sha"], action["desired_sha"]))
         side = self.snapshot[action["destination"]]
@@ -200,7 +202,8 @@ class PairCoreTests(unittest.TestCase):
 
     def test_unknown_never_dispatches_again_then_readback_completes(self):
         pin = self.invoke(plan=True)["plan_sha256"]
-        def lost(*args):
+        def lost(action, before, op_id, mark_attempted):
+            mark_attempted()
             self.writes.append("unknown")
             raise TimeoutError()
         self.assertEqual(self.invoke(pin=pin, publish=lost)["outcome"], "unknown")
@@ -209,6 +212,35 @@ class PairCoreTests(unittest.TestCase):
         self.snapshot["gitlab"] = self.row(self.new)
         self.assertTrue(self.invoke(pin=pin)["ok"])
         self.assertEqual(self.writes, ["unknown"])
+
+    def test_pre_dispatch_refusal_can_retry_same_pin_and_op(self):
+        pin = self.invoke(plan=True)["plan_sha256"]
+
+        def refused(action, before, op_id, mark_attempted):
+            self.assertFalse(self.store.get_operation(op_id)["attempted"])
+            raise PairError("github_push_destination_unproven")
+
+        blocked = self.invoke(pin=pin, publish=refused)
+        self.assertEqual(blocked["error"]["code"], "github_push_destination_unproven")
+        self.assertEqual(blocked["outcome"], "blocked")
+        self.assertFalse(blocked["mutation_attempted"])
+        self.assertFalse(self.store.get_operation("pair-test")["attempted"])
+        self.assertEqual(self.writes, [])
+        self.assertTrue(self.invoke(pin=pin)["ok"])
+        self.assertEqual(len(self.writes), 1)
+
+    def test_typed_error_after_dispatch_still_requires_readback(self):
+        pin = self.invoke(plan=True)["plan_sha256"]
+
+        def lost(action, before, op_id, mark_attempted):
+            mark_attempted()
+            self.writes.append("sent")
+            raise PairError("github_push_destination_unproven")
+
+        self.assertEqual(self.invoke(pin=pin, publish=lost)["outcome"], "unknown")
+        self.assertTrue(self.store.get_operation("pair-test")["attempted"])
+        self.assertEqual(self.invoke(pin=pin)["outcome"], "unknown")
+        self.assertEqual(self.writes, ["sent"])
 
     def test_post_write_field_drift_never_reports_success(self):
         pin = self.invoke(plan=True)["plan_sha256"]
