@@ -18,6 +18,8 @@ Repeat the command with the original `--op-id` after an interrupted call. A comp
 
 ### Read approval and merge evidence
 
+Corporate approvers are read from DevPlatform and pinned to HEAD; see [approval authorization and recovery](t-gitlab-approvals.md).
+
 `overview` returns `approval_evidence.approvers`, `required_rules`, and `mergeability.mergeable` on the observed SHA. A blocked verdict carries GitLab's `block_reason`. Each unavailable field is null with a reason in its evidence object. The discussion summary has its own completeness. On head drift, discard the collected evidence and read a new overview.
 
 - **Auth on Lenovo only**: all GitLab REST calls execute via `dp glab api --hostname <host> --method <METHOD> <relative_path>` with `DP_NO_WARNINGS="true"` and a single proxy-strip retry on `127.0.0.1:9` refusal. Never place tokens or URLs with embedded credentials in Dell CLI inputs or the queue.
@@ -155,7 +157,8 @@ Acceptance: root human and JSON help must show the actual effective path, and su
 4. **Strict inline comments, approvals & explicit merge (`diff`, `comment-line`, `approve`, `merge-mr`)**:
    - `diff` pins MR head `sha` + `diff_refs` before and after pagination, checks `/versions` (`overflow`, `without_files`, `timeout`, availability, commit SHA) and `collapsed`/`too_large` files, and attaches compact ready `inline_positions` inside chunks only when comprehensive/pinned.
    - `comment-line` accepts `--position` / `--position-file` alongside `--path`/`--new-line`/`--expected-sha`, verifies current MR/`diff_refs`/hunk line (`old_line` forbidden on `+`, exact on context ` `), refuses ambiguity/removal or stale SHAs, and verifies unambiguous single-candidate readback using pre-write note IDs + actor.
-   - `approve` checks active Lenovo account (`GET /user` + `/approvals`) AND `--expected-sha`; if the MR moved, returns both `expected_sha` and `observed_sha` plus a ready `diff` action.
+   - `approve` checks active Lenovo account (`GET /user` + current-SHA approval readback (DevPlatform on the corporate host)) AND `--expected-sha`; if the MR moved, returns both `expected_sha` and `observed_sha` plus a ready `diff` action.
+   - Corporate approval recovery is [bound to the original actor and SHA](t-gitlab-approvals.md); never repeat an unknown POST.
 5. **CI investigation and Playwright artifacts**. See [CI workflows and artifacts](t-gitlab-ci-artifacts.md) for CI reads, recovery, and SHA-bound artifact export.
 6. **Large outputs, chunk split protocol, & crash reconciliation (`read-chunk`, `status`, `resume`)**:
    - Every chunk stored via `write_chunks` bounds serialized `ensure_ascii=True` output (including `read-chunk` envelope overhead) to `<= 16,384` bytes. Oversized discussion notes split into parts retaining `note.id` + `author` plus `body_part`/`body_total_parts` inside `chunked_part`/`chunked_total_parts` slices so callers reconstruct full threads by joining ordered parts.

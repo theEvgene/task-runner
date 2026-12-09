@@ -28,70 +28,48 @@ bodies outside the claimed scope.
 
 ## Session inputs
 
-The CLI accepts no credential flags and writes no credential files. For
-production, the only Jira Cookie header source is the verified owner-provided
-Lenovo file below. No environment cookie fallback is allowed. Supply
-`JIRA_ATL_TOKEN` from the same session separately only for assignment.
+The CLI accepts no credential flags and does not discover or read local
+credential files. The signed queue and Dell never receive a Jira credential.
+
+### Spirit reads (default)
+
+On Lenovo, provision the Jira plugin and authenticate the Spirit profile of the
+actual signed worker account. Set an absolute trusted local `T_JIRA_DP_EXE`
+or make `dp.exe` available in the worker's controlled absolute PATH. The read
+executor resolves that executable once per invocation and uses argv, no shell,
+closed stdin, bounded output and timeout. It sets `DP_NO_WARNINGS=true`, removes
+inherited `JIRA_TOKEN` and legacy session variables, and pins `--jira-instance jira3`.
+It never obtains a DevPlatform Bearer token for Jira, starts an interactive
+login, updates a plugin or falls back on a failed read.
+
+`read-fields` uses `dp jira issue --jira-instance jira3 --key <KEY> --raw`
+and projects only requested fields, preserving observed empty vs unobserved
+values. `search` uses `dp jira jql_search --jira-instance jira3` with the
+validated JQL, offset, page limit and selected fields. Existing completeness
+and chunking contracts remain. Invalid JSON, timeouts and permission/session
+failures return typed `JIRA_SPIRIT_*` diagnostics without raw subprocess output.
+
+### Explicit legacy executor (migration boundary)
+
+Writes, their planning and recovery, and `extract` / `siblings` still use the
+existing Jira HTTP protocol until Spirit equivalents have passed live parity
+and recovery acceptance. The owner must explicitly provision the Lenovo
+worker process with `T_JIRA_LEGACY_SESSION_COOKIE` and, for assignment when
+required, the same-session `T_JIRA_LEGACY_ATL_TOKEN`. These values are not
+loaded from files, sent via the queue or printed. Do not copy fixture credentials
+into production. `T_JIRA_READ_EXECUTOR=legacy` selects that same executor for
+reads explicitly; it is not a fallback. Missing credentials refuse the operation.
+Restore the session on Lenovo and recover any existing write with its original
+operation ID. No migration of unverified write semantics is implied.
 
 Launch every Node invocation with `NODE_USE_SYSTEM_CA=1` in the environment
-(POSIX shells: prefix `NODE_USE_SYSTEM_CA=1 node ...`) so the corporate chain
-resolves from the host system store. TLS verification stays enabled:
-`NODE_TLS_REJECT_UNAUTHORIZED` is never set to `0`, `rejectUnauthorized` is
-never disabled, and no error handling is added around it.
+so the corporate chain resolves from the host system store. TLS verification stays enabled.
+Production is pinned to `https://jira3.tcsbank.ru`. Synthetic
+`JIRA_SESSION_COOKIE` and `JIRA_ATL_TOKEN` are fixture-only and require
+`JIRA_PROTOCOL_TEST_MODE=1` and an explicit HTTP(S) loopback `JIRA_BASE_URL`.
+HTTP 401 and 403 are final denials for the legacy transport.
 
-### Lenovo owner-provided cookie file (local process only)
-
-On Lenovo the owner provides the session cookie as a file rather than typed
-text: shortcut `Documents\performance\task-runner\jira-cookie*.lnk` points at
-`%LOCALAPPDATA%\LanTaskRunnerData\private\jira-cookie.txt`. Read it only on the
-host that already holds it (a Lenovo-local run, or the Lenovo worker process
-for a signed-queue run). Keep its bytes out of command files, plans, receipts,
-queue payloads, logs, and the repository, and never print them.
-
-Discover both ends without a username and without launching the shortcut:
-
-```powershell
-$profile = [Environment]::GetFolderPath('UserProfile')
-$linkDir = Join-Path $profile 'Documents\performance\task-runner'
-$localAppData = [Environment]::GetFolderPath('LocalApplicationData')
-$expected = Join-Path $localAppData 'LanTaskRunnerData\private\jira-cookie.txt'
-```
-
-List `$linkDir\jira-cookie*.lnk`, read each link target through
-`WScript.Shell` `CreateShortcut(...).TargetPath` (read-only metadata; do not
-invoke or double-click the link, and inspect only its metadata),
-and proceed only when the resolved target equals `$expected` and that file
-exists. With several matches prefer the one targeting `$expected`; with no
-match there, stop and report cookie discovery as unverified.
-
-The local CLI performs this discovery automatically immediately before
-constructing its Jira transport. It opens only the verified regular local file,
-reads a bounded UTF-8 Cookie header, and never modifies the file or
-`JIRA_SESSION_COOKIE`. Each new network invocation, including a signed worker
-invocation, reads the current file; an inherited environment value is ignored.
-No worker restart or manual export is required.
-
-Missing, empty, unreadable, invalid or unverifiable files fail before HTTP with
-exit 1 and a typed `JIRA_SESSION_MISSING`, `JIRA_SESSION_EMPTY`,
-`JIRA_SESSION_UNREADABLE`, `JIRA_SESSION_INVALID` or
-`JIRA_SESSION_UNVERIFIED` receipt and Lenovo-local recovery hint. Restore the
-owner-provided file and shortcut; do not copy credentials to Dell. For an
-existing write, recover the original operation using status/resume, never
-resubmit blindly. Offline help, validation and local stored results need no
-session. Synthetic fixture credentials in `JIRA_SESSION_COOKIE` are accepted
-only with `JIRA_PROTOCOL_TEST_MODE=1` and an explicit HTTP(S) loopback
-`JIRA_BASE_URL`. `JIRA_ATL_TOKEN` is not loaded from the cookie file.
-TLS verification stays enabled as above.
-
-Production is pinned to `https://jira3.tcsbank.ru`. Fixture mode
-(`JIRA_PROTOCOL_TEST_MODE=1`) requires an explicit HTTP(S) loopback
-`JIRA_BASE_URL` (`localhost`, `127.0.0.1`, or `::1`). This keeps a real
-session cookie from being routed to an arbitrary or cleartext remote origin.
-HTTP 401 and 403 are final policy denials; the client does not switch protocols
-or retry them.
-
-Receipts never include the cookie, `atl_token`, Quick Create `formToken`, raw
-request headers, or the Quick Create field HTML that can contain hidden state.
+Receipts never include credentials, raw request headers or hidden form state.
 
 ## Command contracts
 

@@ -75,10 +75,12 @@ export async function searchIssues(
       pages = 0;
     while (pages < maxPages) {
       const startAt = issues.length;
-      const { payload: page } = await transport.request({
-        path: "/rest/api/2/search",
-        query: { jql, startAt, maxResults: pageSize, fields: fields.join(",") },
-      });
+      const page = typeof transport.searchPage === "function"
+        ? await transport.searchPage({ jql, startAt, maxResults: pageSize, fields })
+        : (await transport.request({
+            path: "/rest/api/2/search",
+            query: { jql, startAt, maxResults: pageSize, fields: fields.join(",") },
+          })).payload;
       pages++;
       if (
         !page ||

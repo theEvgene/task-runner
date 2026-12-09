@@ -48,16 +48,16 @@ original operation ID. Never submit a second write while the outcome is unknown.
   (or the installed skill directory that holds the same runtime); DCO
   `--plan`/`--state` paths are separate Lenovo-local file arguments, not the
   cwd.
-- Jira production session cookies are loaded automatically from the verified
-  Lenovo owner-provided local file on every network invocation; inherited
-  `JIRA_SESSION_COOKIE` is ignored. Lenovo-only environment credentials are
-  same-session `JIRA_ATL_TOKEN` for `assign` and `DCO_TEST_ACCESS_TOKEN` /
-  `DCO_PRODUCTION_ACCESS_TOKEN` (or shared `DCO_ACCESS_TOKEN` fallback). The
-  CLIs accept no credential flags and write no credential files. Never place a
-  token in argv, a command file, a plan, a receipt, or the queue. The
-  owner-provided Lenovo cookie-file location and its local process-only loading
-  rule live in `docs/jira-protocol.md` (`Lenovo owner-provided cookie file`);
-  this doc keeps no second copy.
+- Jira compact reads and search use the worker account's Spirit Jira profile.
+  Unmigrated Jira operations require an explicitly provisioned local legacy
+  session in the worker environment; see [Jira session inputs](jira-protocol.md#session-inputs).
+  `JIRA_SESSION_COOKIE` is a synthetic loopback fixture input only; production
+  ignores it. Unmigrated operations use `T_JIRA_LEGACY_SESSION_COOKIE` and, where
+  required, `T_JIRA_LEGACY_ATL_TOKEN` on Lenovo. No local token file is read.
+  DCO uses `DCO_TEST_ACCESS_TOKEN` / `DCO_PRODUCTION_ACCESS_TOKEN` (or shared
+  `DCO_ACCESS_TOKEN` fallback). Never pass credentials in argv, command files,
+  plans, receipts or queue payloads.
+
 - Every Jira CLI invocation requires `NODE_USE_SYSTEM_CA=1` in the Lenovo
   worker process environment inherited by Node. Verify it is present there
   before submitting; setting it only in the Dell process does not propagate

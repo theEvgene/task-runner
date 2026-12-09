@@ -46,7 +46,7 @@ def current_approval(client: Any, url: str, expected: str) -> dict[str, Any]:
     if not isinstance(before, dict) or before.get("sha") != expected or before.get("state") != "opened":
         refuse("remediation_head_changed", "Expected an open MR at the approved SHA",
                expected_sha=expected, observed_sha=(before or {}).get("sha") if isinstance(before, dict) else None)
-    evidence, blockers = _approval_assessment(client, host, project, iid)
+    evidence, blockers = _approval_assessment(client, host, project, iid, expected_sha=expected)
     if blockers or not evidence.get("approvers"):
         refuse("remediation_approval_required", "Current required approvals and at least one approval are required",
                blockers=blockers, expected_sha=expected)

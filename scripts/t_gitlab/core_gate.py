@@ -15,6 +15,7 @@ from typing import Any
 from . import SCHEMA_VERSION
 from .gitlab_client import GitLabClient
 from .overview_readiness import parse_approvers, readiness, summarize_discussion_threads
+from .devplatform import corporate_approvals, read_approvals
 from .models import EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, TGitlabError, parse_mr_url, validate_sha
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -80,7 +81,17 @@ def pipeline_verify(
                 return client.get(host, prefix + suffix)
             except Exception:
                 return None
-        approvals = safe_get("/approvals")
+        approval_error = None
+        try:
+            approvals = read_approvals(client, host, project, iid, str(mr.get("sha") or "").lower())
+        except TGitlabError as exc:
+            approvals = None
+            approval_error = exc.code
+        except Exception:
+            # Approval evidence is optional to the strict SHA/CI verdict.
+            # Keep failures unknown; never substitute an empty approval list.
+            approvals = None
+            approval_error = "approval_read_unavailable"
         rules = safe_get("/approval_state")
         if isinstance(rules, dict) and isinstance(rules.get("rules"), list) and any(
             isinstance(rule, dict) and type(rule.get("approvals_required")) is int
@@ -98,6 +109,13 @@ def pipeline_verify(
             discussions = {"status": "unknown", "complete": False, "unresolved_count": None}
         def finish(initial, final, sha):
             approval, mergeability = readiness(initial, final, sha, sha, names, valid, rules)
+            if corporate_approvals(host):
+                approval["source"] = "devplatform"
+                approval["request_id"] = (approvals or {}).get("request_id")
+                if approval_error:
+                    approval["reason"] = approval_error
+            if approval_error:
+                approval["read_error"] = approval_error
             return {"approval_evidence": approval, "discussions": discussions, "mergeability": mergeability}
         return finish
 

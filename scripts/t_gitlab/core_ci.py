@@ -11,6 +11,7 @@ from . import SCHEMA_VERSION
 from .chunks import bound_log_tail, write_chunks
 from .ci_retry import prewrite_snapshot_job_retry, reconcile_job_retry, retry_job
 from .gitlab_client import GitLabClient, encode_project
+from .devplatform import corporate_approvals, read_approvals
 from .models import (
     EXIT_BLOCKED,
     EXIT_INCOMPLETE,
@@ -78,10 +79,12 @@ def read_overview(
         raise TGitlabError("mr_unavailable", f"Merge request !{iid} metadata or head SHA unavailable", exit_code=EXIT_BLOCKED)
     sha = str(mr["sha"]).lower()
 
+    approval_error = None
     try:
-        approvals_raw = client.get(host, f"/projects/{proj}/merge_requests/{iid}/approvals")
-    except TGitlabError:
+        approvals_raw = read_approvals(client, host, proj, iid, sha)
+    except TGitlabError as exc:
         approvals_raw = None
+        approval_error = exc.code
     try:
         rules_raw = client.get(host, f"/projects/{proj}/merge_requests/{iid}/approval_state")
     except TGitlabError:
@@ -270,6 +273,15 @@ def read_overview(
         ]
 
     approval_evidence, mergeability = readiness(mr, mr_after, sha, after_sha, approved_by, approvers_valid, rules_raw)
+    if corporate_approvals(host):
+        approval_evidence["source"] = "devplatform"
+        approval_evidence["request_id"] = (approvals_raw or {}).get("request_id")
+        if approval_error:
+            approval_evidence["read_error"] = approval_error
+            completeness["comprehensive"] = False
+            completeness["reasons"].append(approval_error)
+            if sha == after_sha:
+                approval_evidence["reason"] = approval_error
 
     next_candidates.extend(
         [
@@ -295,7 +307,7 @@ def read_overview(
             "merge_status": mr.get("detailed_merge_status") or mr.get("merge_status"),
             "squash": mr.get("squash"),
             "remove_source_branch": mr.get("force_remove_source_branch", mr.get("remove_source_branch")),
-            "approved_by": approved_by,
+            "approved_by": approval_evidence["approvers"] if corporate_approvals(host) else approved_by,
         },
         "discussions": disc_summary,
         "approval_evidence": approval_evidence,

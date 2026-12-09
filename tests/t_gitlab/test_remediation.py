@@ -68,6 +68,28 @@ class RemediationTests(unittest.TestCase):
         self.assertEqual(self.fake.reads, 0)
         self.assertIn("--decisions-file", valid["next_actions"][0]["command"])
 
+    def test_guarded_retry_reads_approval_for_exact_corporate_sha(self):
+        from unittest.mock import patch
+        from t_gitlab.models import TGitlabError
+        from t_gitlab.remediation_guard import guard_retry
+
+        url = URL1.replace("gitlab.corp.internal", "gitlab.tcsbank.ru")
+        selected = self.fake.jobs[8][0]
+        with patch("t_gitlab.devplatform.read_devplatform", return_value={
+            "approved_by": [{"user": {"username": "reviewer"}}],
+        }) as read:
+            guard_retry(self.fake, url, SHA1, selected, 8)
+            read.assert_called_once_with(self.fake, KEY1[0], int(KEY1[1]), SHA1)
+        with patch("t_gitlab.devplatform.read_devplatform", side_effect=TGitlabError(
+            "devplatform_head_mismatch", "Different approval revision",
+        )) as read:
+            with self.assertRaises(TGitlabError) as refused:
+                guard_retry(self.fake, url, SHA1, selected, 8)
+            read.assert_called_once_with(self.fake, KEY1[0], int(KEY1[1]), SHA1)
+            self.assertEqual(refused.exception.code, "remediation_approval_required")
+            self.assertFalse(refused.exception.details["mutation_attempted"])
+        self.assertEqual(self.fake.writes, [])
+
     def test_approval_missing_returns_input_then_same_intent_can_resume(self):
         self.fake.approve(False)
         code, blocked = self.run_intent()

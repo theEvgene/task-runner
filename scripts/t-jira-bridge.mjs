@@ -2,7 +2,7 @@ export const MODES = Object.freeze({
   default: "lenovo-local",
   values: {
     "lenovo-local":
-      "Run locally on Lenovo. Network commands require the verified owner-provided cookie file.",
+      "Run locally on Lenovo. Spirit reads use the worker profile; legacy operations require explicitly provisioned Lenovo environment credentials (see docs/jira-protocol.md).",
     bridge:
       "Run the installed Jira CLI on Lenovo through the signed LAN queue. Requires lan-bridge.json with lenovo_jira_working_dir and jira_instance.",
     auto: "Use lenovo-local with explicit T_JIRA_LOCAL=1 or loopback fixture mode; otherwise require the signed bridge.",

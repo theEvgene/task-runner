@@ -133,6 +133,63 @@ class PipelineVerifyTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["verdict"], "passed")
 
+    def test_unavailable_approvals_preserve_ci_verdict_and_unknown_evidence(self):
+        from unittest.mock import patch
+        from t_gitlab.models import TGitlabError
+
+        class Client:
+            def __init__(self, failure):
+                self.failure = failure
+                self.paths = []
+
+            def get(self, host, path):
+                self.paths.append(path)
+                if path == BASE:
+                    return {"sha": SHA1, "detailed_merge_status": "not_approved"}
+                if path == BASE + "/pipelines":
+                    return [pipe(1, SHA1, "success")]
+                if path == BASE + "/approvals":
+                    raise self.failure
+                if path == BASE + "/approval_state":
+                    return {"rules": [{"name": "review", "approvals_required": 1, "approved": False}]}
+                if path.endswith("/jobs?per_page=100"):
+                    return [job("unit", "success", 11)]
+                if path.endswith("/bridges?per_page=100"):
+                    return []
+                return pipe(1, SHA1, "success")
+
+            def paginate(self, host, path):
+                return {"items": [], "completeness": {"comprehensive": True}}
+
+        for corporate, failure, error_code in (
+            (False, AssertionError("unexpected path"), "approval_read_unavailable"),
+            (False, TGitlabError("endpoint_unavailable", "unavailable"), "endpoint_unavailable"),
+            (True, TGitlabError("devplatform_unavailable", "unavailable"), "devplatform_unavailable"),
+        ):
+            with self.subTest(corporate=corporate, error_code=error_code):
+                client = Client(failure)
+                url = URL.replace("gitlab.example", "gitlab.tcsbank.ru") if corporate else URL
+                with patch("t_gitlab.devplatform.read_devplatform", side_effect=failure) as read:
+                    payload, code = pipeline_verify(client, mr_url=url, expected_sha=SHA1,
+                                                    profile={"required_jobs": ["unit"]})
+                self.assertEqual((code, payload["verdict"]), (0, "passed"))
+                evidence = payload["approval_evidence"]
+                self.assertEqual(evidence["sha"], SHA1)
+                self.assertIsNone(evidence["approvers"])
+                self.assertEqual(evidence["read_error"], error_code)
+                self.assertEqual(evidence["required_rules"], [{"name": "review", "satisfied": False}])
+                self.assertEqual(payload["discussions"]["unresolved_count"], 0)
+                self.assertEqual(payload["mergeability"]["block_reason"], "not_approved")
+                if corporate:
+                    read.assert_called_once_with(client, "team%2Fapp", 7, SHA1)
+                    self.assertNotIn(BASE + "/approvals", client.paths)
+                    self.assertEqual(evidence["source"], "devplatform")
+                    self.assertEqual(evidence["reason"], error_code)
+                else:
+                    read.assert_not_called()
+                    self.assertIn(BASE + "/approvals", client.paths)
+                    self.assertEqual(evidence["reason"], "approval_evidence_incomplete")
+
     def test_mismatch_for_other_sha(self) -> None:
         client = make_client(SHA1, [pipe(1, SHA1, "success")],
                              {"1": pipe(1, SHA1, "success")},
