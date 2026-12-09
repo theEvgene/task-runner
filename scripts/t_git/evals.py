@@ -158,6 +158,8 @@ def _deliver_refusal_case() -> tuple[int, int]:
 
 
 def _run_scenarios() -> list[dict[str, Any]]:
+    from .pair_evals import pair_scenarios
+
     return [
         _scenario("compare_exact", _Runner(gitlab_head=_GH_HEAD),
                   lambda: _compare_case(_GH_HEAD, _PATCH)),
@@ -167,6 +169,7 @@ def _run_scenarios() -> list[dict[str, Any]]:
         _scenario("deps_plan_no_calls", _Runner(), _deps_plan_case),
         _scenario("recovery_unauthorized_push_refused", _Runner(),
                   _deliver_refusal_case),
+        *pair_scenarios(),
     ]
 
 

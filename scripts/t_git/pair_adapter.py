@@ -298,7 +298,10 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
     pinned = isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin) is not None
     args = {**followup, "plan_sha256": pin} if pinned else {**followup, "plan": True}
     action = result.get("action") or {}
-    reason = (result.get("error") or {}).get("code") or action.get("reason") or result["outcome"]
+    blockers = action.get("blockers", [])
+    reason = ((result.get("error") or {}).get("code") or action.get("reason")
+              or ("pair_history_unavailable" if action.get("relation") == "unavailable" else None)
+              or (blockers[0] if blockers else None) or result["outcome"])
     required = None
     if result.get("planned") and (result["ok"] or action.get("restore_source")):
         if command == "sync-pair":
@@ -311,6 +314,10 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
         else:
             required = None
             kind = "apply" if pinned else "plan"
+    elif (command == "sync-pair" and action.get("relation") == "unavailable"
+          and result.get("mutation_attempted") is False):
+        # Acquiring local Git evidence changes the plan; never apply its old pin.
+        kind, args = "plan", {**followup, "plan": True}
     elif result["exit_code"] == 3:
         # Without a reviewed digest (or in read-only plan mode), retry
         # observation; never offer an apply-shaped resume with a null pin.
@@ -319,12 +326,18 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
             args = {**followup, "plan": True}
     else:
         kind = "input"
+        if command == "sync-pair" and blockers and result.get("mutation_attempted") is False:
+            # Resolving a conflict changes the pinned state. Offer a new plan,
+            # never an apply command for the rejected digest.
+            args = {**followup, "plan": True}
     if kind == "input" and (not result["ok"] or required):
         snapshot = result.get("snapshot") or (result.get("error") or {}).get("details", {}).get("observed") or {}
         result["input"] = {"reason_code": reason, "context": snapshot, "blockers": action.get("blockers", []),
                            "choices": (["authorize_and_replan", "cancel"] if required else
                                        ["obtain_required_approval", "inspect_source_name_conflict"]
                                        if reason == "required_approval_missing" else
+                                       ["resolve_metadata_on_providers", "prepare_new_authorized_plan", "cancel"]
+                                       if reason == "pair_metadata_conflict" else
                                        ["inspect_current_pair", "prepare_new_authorized_plan", "cancel"]),
                            "constraints": ["no overwrite or approval without proof", "never replay unknown mutation"],
                            "continuation": args}
