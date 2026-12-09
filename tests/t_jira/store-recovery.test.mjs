@@ -238,7 +238,7 @@ test("missing auth, drift, missing required fields, concurrency, and crash-unkno
       { issueKey: "LEL-1", assignee: "alice" }
     );
     // The confirm path re-reads the issue before dispatch; a read failure must
-    // fail closed there without ever sending the assignment POST.
+    // fail closed there without ever sending the assignment PUT.
     detailsFail = true;
     assert.equal(
       (

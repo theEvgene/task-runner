@@ -113,7 +113,6 @@ export class JiraTransport {
       );
     this.origin = parsed.origin;
     this.authorization = provider;
-    this.executor = "http";
     this.timeoutMs = timeoutMs;
     this.fetchImpl = fetchImpl;
   }
