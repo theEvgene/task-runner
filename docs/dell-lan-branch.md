@@ -47,6 +47,16 @@ selected commit tree; `expected_previous` pins a repeat import. The command
 requires HEAD equal to `commit`, a clean worktree, the local `origin/<target>`
 at `base`, and `base` as an ancestor. It uses the existing verified stager.
 
+A verified rewritten-history publication adds `"history": "rewritten"` plus an
+exact `rewrite` object (`artifact_sha256`, `plan_sha256`, `expected_old_sha`,
+`expected_base_sha`, `tree_sha`) and authorizes `publish-rewrite`. In that mode
+the worktree is the detached prepared artifact, `HEAD` need not equal `commit`,
+and the old head need not be an ancestor of the new commit; the exact
+`expected_remote_sha` lease and the reviewed tree still apply, and the owned
+Lenovo worktree is reset to the artifact tip instead of asserting a
+fast-forward. `isolated_push` is refused with rewritten history. Ordinary
+fast-forward delivery is unchanged.
+
 ```powershell
 & $py -X utf8 (Join-Path $checkout 'scripts/dell_lan/branch_push.py') --config <config.json>
 ```

@@ -81,6 +81,36 @@ class StackCliTests(unittest.TestCase):
         self.assertTrue(any("publish" in text for text in result["command"]["constraints"]))
         self.assertIn("--artifact-dir", {item["name"] for item in result["command"]["options"]})
 
+    def test_publish_help_exposes_write_intent_and_reviewed_digest(self):
+        code, result = self.cli("stack-publish", "--help", "--json")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["command"]["kind"], "write")
+        self.assertTrue(result["command"]["supports_plan"])
+        names = {item["name"] for item in result["command"]["options"]}
+        self.assertLessEqual({"--config", "--op-id", "--plan-sha256", "--state-dir"}, names)
+        self.assertTrue(any("publish-rewrite" in text
+                            for text in result["command"]["constraints"]))
+        self.assertTrue(any("unknown" in text for text in result["command"]["constraints"]))
+
+    def test_publish_requires_an_absolute_intent_config(self):
+        code, result = self.cli("stack-publish", "--config", "stack.json", "--plan")
+        self.assertEqual(code, 2, result)
+        self.assertEqual(result["error"]["code"], "invalid_config")
+
+    def test_publish_apply_requires_an_explicit_operation_id(self):
+        intent = self.root / "publish.json"
+        intent.write_text(json.dumps({
+            "schema": "t-git-stack-publish/1", "artifact_dir": str(self.artifact),
+            "artifact_sha256": "a" * 64, "pair_config_file": str(self.root / "pairs.json"),
+            "authorize": ["publish-rewrite"]}), encoding="utf-8")
+        code, result = self.cli("stack-publish", "--config", str(intent),
+                                "--plan-sha256", "b" * 64)
+        self.assertEqual(code, 2, result)
+        self.assertEqual(result["error"]["code"], "missing_op_id")
+        # A plan stays a read-only preview and may generate its own event ID.
+        _, planned = self.cli("stack-publish", "--config", str(intent), "--plan")
+        self.assertNotEqual(planned.get("error", {}).get("code"), "missing_op_id")
+
     def test_inspect_reads_pins_from_unrelated_cwd(self):
         before = self.git("show-ref")
         code, result = self.cli("stack-inspect", "--config", str(self.config_file))

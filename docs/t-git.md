@@ -32,10 +32,11 @@ Exit codes: `0` success, `1` blocked/divergent/mismatch, `2` invalid input or
 configuration, `3` unknown or unavailable evidence (reconcile before retry),
 `4` local or remote state conflict, `6` incomplete provider evidence.
 
-For `retain-source`, `stack-inspect`, `stack-prepare`, and `stack-verify`, see
+For `retain-source`, `stack-inspect`, `stack-prepare`, `stack-verify`, and
+`stack-publish`, see
 [source retention and local stack preparation](t-git-lifecycle.md).
 These are explicit intents with narrower completion contracts than a full
-two-provider merge or stack publication.
+two-provider merge.
 
 ## 1. Reconcile a private GitHub PR and a corporate GitLab MR (`compare`)
 
@@ -228,7 +229,10 @@ base ancestry.
   without proposing an MR. It requires `push` in `authorize`. MR creation is
   deliberately separate: `t-gitlab create-mr`/`set-draft` after the push.
   Pass `job_id` or `reconcile` in the config to resume/observe an existing
-  job; never resubmit an unknown one.
+  job; never resubmit an unknown one. A rewritten history (`history:
+  "rewritten"` with the exact `rewrite` proof and `publish-rewrite` in
+  `authorize`) uses the detached prepared artifact and an exact old-head lease
+  instead of fast-forward ancestry; normal delivery is unchanged.
 
 ## 3. Restore exact npm dependencies (`deps-restore`)
 

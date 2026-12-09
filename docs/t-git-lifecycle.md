@@ -135,14 +135,39 @@ replacement manifest. The same check is exposed as a read-only CLI command:
 Use this to recover a completed preparation. Re-running `stack-prepare` with
 an existing directory is refused; the directory is never overwritten.
 
-**Publication is a separate unfinished integration.** These old ref values
-prove a local snapshot, not remote leases. Before any publisher writes GitHub
-or GitLab, it must read both remote heads, validate the prepared parent/tree,
-obtain exact leases and support partial progress/recovery. The existing
-`isolated_push` owner permits one commit whose parent is `expectedRemoteSha`;
-do not remove that guard or feed a rewritten stack into that route. These
-commands do not mark a PR/MR synced or merged, update provider fields, retire
-legacy skills, or claim to complete every requirement of issue #185.
+**Publication is a separate, explicit intent.** The old ref values above prove a
+local snapshot, not remote leases. `stack-publish` adds the missing owner:
+
+```powershell
+& $py -X utf8 $cli stack-publish --config C:/private/stack-publish.json --plan
+& $py -X utf8 $cli stack-publish --config C:/private/stack-publish.json `
+    --op-id <STABLE_ID> --plan-sha256 <REVIEWED_PUBLICATION_PLAN_SHA256>
+```
+
+The config schema is `t-git-stack-publish/1` with absolute `artifact_dir`,
+`artifact_sha256`, `pair_config_file`, an optional absolute `state_dir`, and
+`authorize`. Planning requires `authorize: []`; apply requires exactly
+`["publish-rewrite"]`, a stable `--op-id`, and the review digest from the plan
+receipt. Apply recomputes the plan from live evidence before the first write and
+refuses a changed digest, dirty source worktree, stale stack pins, or an
+incomplete artifact.
+
+Layers publish in DAG order, and for each layer both providers are read, given
+a fresh exact old-head and expected-target lease, written through the existing
+owners, then read back before the next layer. GitHub reuses the private
+`--force-with-lease` push; GitLab reuses the signed Lenovo branch owner. No new
+transport exists, and ordinary fast-forward delivery is unchanged.
+
+The durable journal is written before dispatch and stores each layer/provider
+original child ID, expected old head, expected target and status. A definitive
+pre-dispatch refusal stays retryable. A sent attempt that is refused is
+terminal for that operation. An unknown response is never repeated: rerunning
+the same config, op-id, plan digest and state directory only reads both
+providers back, and resumes the original child when it already holds the
+planned head. There is no automatic rollback, ref delete, blind force, MR/PR
+creation or gate bypass. These commands do not mark a PR/MR synced or merged,
+update provider fields, retire legacy skills, or claim to complete every
+requirement of issue #185.
 
 
 ## Link a stack to its provider pairs (read only)
@@ -158,4 +183,4 @@ Each pair config uses the stack's repository, its source branch and explicit par
     t-git stack-inspect --config <ABS_CONFIG> --pair-config-file <ABS_LINKS>
     t-git stack-verify --artifact-dir <ABS_DIR> --artifact-sha256 <SAVED_DIGEST> --pair-config-file <ABS_LINKS>
 
-Inspect proves each live open PR/MR identity and head/source/target ref against local pins. Verify also rechecks actual artifact parents, ordered deltas and selected squash range against the request, then emits an ordered `publication_plan` with expected old source leases on both providers, expected new parent, artifact and plan digests. A local dirty worktree or remote drift refuses the plan. `publication_ready: false` and `published: false` are intentional: no rewritten-history Lenovo owner or per-layer durable publication executor is available yet. Do not execute the plan as shell instructions. See the [handoff](agents/issue-185-handoff.md).
+Inspect proves each live open PR/MR identity and head/source/target ref against local pins. Verify also rechecks actual artifact parents, ordered deltas and selected squash range against the request, then emits an ordered `publication_plan` with expected old source leases on both providers, expected new parent, artifact and plan digests. A local dirty worktree or remote drift refuses the plan. `publication_ready: false` and `published: false` on this read-only receipt are intentional: publication happens only through the separate `stack-publish` intent above, which recomputes this plan from live evidence before its first write. Do not execute the plan as shell instructions. See the [handoff](agents/issue-185-handoff.md).

@@ -21,6 +21,7 @@ from .github_source import GitHubSource
 from .pair_core import (DIRECTIONS, GitEvidence, PairError, check_pair, digest,
                         child_operation_id, github_push_args, sync)
 from .pair_merge import merge as _merge
+from .pair_rewrite import branch_delivery, import_objects
 from .proc import last_json_object
 from .readers import verify_github_repo
 from .stack_git import Git
@@ -56,7 +57,7 @@ def _config(path, command):
                 "source_branch", "target_branch", "bridge_config", "bridge_target"}
     optional = ({"direction", "authorize", "github_remote", "delivery"} if command == "sync-pair"
                 else {"authorize", "profile_file", "profile_sha256", "completion"})
-    if command == "stack-inspect":
+    if command in ("stack-inspect", "stack-publish"):
         optional = {"authorize"}
     if (not isinstance(config, dict) or config.get("schema") != SCHEMA
             or not required <= set(config) or set(config) - required - optional
@@ -79,6 +80,8 @@ def _config(path, command):
     if command == "sync-pair" and config.get("authorize", []) not in ([], ["sync-source"]):
         raise PairError("pair_sync_authorization_invalid", 2)
     if command == "stack-inspect" and config.get("authorize", []) != []:
+        raise PairError("stack_pair_read_only_authorization", 2)
+    if command == "stack-publish" and config.get("authorize", []) != []:
         raise PairError("stack_pair_read_only_authorization", 2)
     return config
 
@@ -191,7 +194,16 @@ class PairAdapter:
             return self.push_github(action, before, mark_attempted)
         return self.push_gitlab(action, before, op_id, mark_attempted)
 
-    def push_github(self, action, before, mark_attempted):
+    def publish_rewrite(self, action, before, op_id, mark_attempted):
+        """Publish one verified rewritten history under an exact old-SHA lease."""
+        self.check_inputs()
+        if action.get("rewrite_proved") is not True:
+            raise PairError("stack_rewrite_unproved", 2)
+        if action["destination"] == "github":
+            return self.push_github(action, before, mark_attempted, rewrite=True)
+        return self.push_gitlab(action, before, op_id, mark_attempted, rewrite=True)
+
+    def push_github(self, action, before, mark_attempted, rewrite=False):
         remote = self.config.get("github_remote")
         if not isinstance(remote, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", remote):
             raise PairError("github_remote_required", 2)
@@ -207,8 +219,10 @@ class PairAdapter:
         verify_github_repo(identity["host"], identity["repo"], self.runner)
         branch = self.config["source_branch"]
         old, new = action["expected_old_sha"], action["desired_sha"]
-        if not self.git.ancestor(old, new):
+        if not rewrite and not self.git.ancestor(old, new):
             raise PairError("pair_history_conflict")
+        if rewrite:
+            import_objects(self.repo, self.runner, action, branch, new)
         if self.observe() != before:
             raise PairError("pair_plan_stale")
         code, out, _ = self.runner(git + ["remote", "get-url", "--push", "--all", remote])
@@ -220,7 +234,7 @@ class PairAdapter:
         code, _, _ = self.runner(argv)
         return {"outcome": "sent" if code == 0 else "unknown", "git_exit": code}
 
-    def push_gitlab(self, action, before, op_id, mark_attempted):
+    def push_gitlab(self, action, before, op_id, mark_attempted, rewrite=False):
         from .deliver_config import validate_config
         from .deliver_steps import execute_branch
 
@@ -236,24 +250,15 @@ class PairAdapter:
                 or receipt.resolve().is_relative_to(shared.resolve())):
             raise PairError("pair_receipt_path_unproven", 2)
         old, new = action["expected_old_sha"], action["desired_sha"]
-        if not self.git.ancestor(old, new):
+        if not rewrite and not self.git.ancestor(old, new):
             raise PairError("pair_history_conflict")
-        identity, gl = self.pair["gitlab"], before["gitlab"]
         child = child_operation_id(op_id)
         if self.observe() != before:
             raise PairError("pair_plan_stale")
         # The existing branch publisher enforces target SHA, exact remote lease,
         # ancestry, ownership of the Lenovo worktree and same-operation journal.
-        config = validate_config({**owned, "intent": "branch", "authorize": ["import", "push"],
-                                  "worktree": str(self.repo), "branch": gl["source_branch"],
-                                  "target_branch": gl["target_branch"], "host": identity["host"],
-                                  "project": identity["project"], "base": gl["target_sha"], "commit": new,
-                                  "selection": {"commit": new}, "expected_previous": old,
-                                  "expected_remote_sha": old, "operation_id": child,
-                                  "shared": self.route["shared_dell_dir"], "queue": self.route["queue_dir"],
-                                  "key_file": self.route["key_file"], "key_format": self.route["key_format"],
-                                  "lenovo_python": self.route["lenovo_python"],
-                                  "lenovo_skill_dir": self.route["lenovo_checkout"]})
+        config = validate_config(branch_delivery(self.route, self.pair, self.repo, owned,
+                                                 action, before, child, rewrite))
         result = execute_branch(config, self.runner, hashlib.sha256(child.encode("utf-8")).hexdigest()[:16],
                                 before_dispatch=lambda: mark_attempted("delegated"))
         child_result = result.get("result") or {}

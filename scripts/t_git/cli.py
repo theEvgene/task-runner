@@ -163,6 +163,21 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:
                 from .stack_pairs import linked_artifact
                 payload.update(linked_artifact(manifest, args.artifact_sha256, args.pair_config_file, active_runner))
             code = EXIT_OK
+        elif command == "stack-publish":
+            from . import stack_publish
+            intent = stack_publish.load_config(retain_source.load_config(args.config))
+            if args.plan:
+                payload = stack_publish.plan(intent, active_runner)
+                code = EXIT_OK
+            else:
+                if not getattr(args, "op_id", None):
+                    raise TGitError("missing_op_id",
+                                    "stack-publish apply requires a stable --op-id")
+                payload = stack_publish.publish(
+                    intent, active_runner, op_id=op_id,
+                    plan_sha256=getattr(args, "plan_sha256", None),
+                    state_dir=getattr(args, "state_dir", None))
+                code = payload["exit_code"]
         elif command in {"stack-inspect", "stack-prepare"}:
             from . import stack
             config = retain_source.load_config(args.config)

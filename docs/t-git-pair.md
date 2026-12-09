@@ -57,7 +57,11 @@ For an explicitly requested native completion, set `"completion": true` in the s
 
 The supported completion is deliberately narrow: one merged side, identical original head, open linked destination, destination target ancestor of both the head and the completed merge, and identical original-head/completed-merge/current-completed-target trees. The native squash must produce a real merged PR/MR. No target push, synthetic commit, force rewrite, or approval bypass. Native APIs compare the head SHA; target state is freshly observed, not an atomic target lease. Concurrent target changes are not overwritten and incompatible readback cannot produce success. GitLab rechecks strict readiness and the exact MR/ref digest on Lenovo via the opt-in `merge-mr --pair-state-sha256` guard; ordinary merge-mr is unchanged. An unknown write is reconciled by reading both providers with the original ID, never by redispatching merge. If the merge commit object is missing locally, obtain it through the authorized read-only route, then resume; do not infer tree equality from SHA or provider response. Verified pair state is not attribution of the write to this caller.
 
-Metadata mutation, broader base reconciliation, non-fast-forward stack publication, automatic resolution of discussions, and skill retirement are not implemented. See [remaining acceptance and handoff](agents/issue-185-handoff.md).
+Metadata mutation, broader base reconciliation, automatic resolution of
+discussions, and skill retirement are not implemented. Rewritten stack
+publication is a separate explicit `stack-publish` intent with exact
+per-provider leases and a durable per-layer journal; it is not part of
+`merge-pair`. See [remaining acceptance and handoff](agents/issue-185-handoff.md).
 
 ## Legacy discovery inventory (review only)
 

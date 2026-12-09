@@ -60,6 +60,28 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "options": PAIR_OPTIONS,
     },
     {
+        "name": "stack-publish", "kind": "write", "supports_plan": True,
+        "summary": "Publish a verified stack rewrite to both paired providers by exact lease",
+        "constraints": [
+            "requires a verified artifact digest and an explicit publish-rewrite authorization",
+            "apply requires the exact reviewed publication plan SHA-256",
+            "fresh exact old-head lease on both providers before every write",
+            "per-layer/per-provider journal is persisted before dispatch; unknown is never repeated",
+            "rewritten history only; ordinary fast-forward delivery is unchanged",
+            "no blind force, ref delete, rollback, MR/PR creation or gate bypass",
+        ],
+        "options": [
+            {"name": "--config", "type": "string", "required": True,
+             "help": "Absolute t-git-stack-publish/1 JSON"},
+            {"name": "--op-id", "type": "string",
+             "help": "Required for apply; stable ID reused for same-op recovery"},
+            {"name": "--plan-sha256", "type": "string",
+             "help": "Exact reviewed publication plan digest; required without --plan"},
+            {"name": "--state-dir", "type": "string",
+             "help": "Durable local operation journal"},
+        ],
+    },
+    {
         "name": "stack-verify", "kind": "read", "supports_plan": False,
         "summary": "Verify artifact digest, parents, deltas and optional paired publication plan",
         "options": [
@@ -252,6 +274,14 @@ def render_workflows() -> dict[str, Any]:
                 "t-git stack-verify --artifact-dir <ABS_DIR> --artifact-sha256 <SAVED_DIGEST>",
                 "Add --pair-config-file <ABS_LINKS> to stack-inspect and stack-verify for exact paired DAG and lease-plan evidence",
                 "Result is read-only preparation; paired publication requires a verified owner route",
+            ]},
+            {"name": "Publish a verified stack rewrite by exact per-provider lease", "steps": [
+                "t-git stack-publish --config <ABS_PUBLISH_CONFIG> --plan",
+                "Save publication_plan.publication_plan_sha256 from the plan receipt",
+                "Set authorize:['publish-rewrite'] only after reviewing that plan digest",
+                "t-git stack-publish --config <ABS_PUBLISH_CONFIG> --op-id <STABLE_ID> --plan-sha256 <PLAN_SHA>",
+                "Read back both providers after every layer; layers publish in DAG order",
+                "On unknown, rerun the same config/op-id/state-dir for readback only; never repeat an unknown child",
             ]},
             {"name": "Reconcile a mirrored MR/PR pair before review", "steps": [
                 "t-git compare --github-pr <PR_URL> --gitlab-mr <MR_URL> --mapping-file <MAPPING>",
