@@ -137,6 +137,14 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:
             payload, code = deps_cmd.restore(
                 args.config, runner=active_runner, plan=bool(args.plan),
                 verify_only=bool(getattr(args, "verify_only", False)))
+        elif command in {"sync-pair", "merge-pair"}:
+            from .pair_adapter import run_pair
+            if not getattr(args, "op_id", None):
+                raise TGitError("missing_op_id", f"{command} requires a stable --op-id")
+            payload, code = run_pair(command, config=args.config, op_id=op_id,
+                                     state_dir=getattr(args, "state_dir", None),
+                                     plan_sha256=getattr(args, "plan_sha256", None),
+                                     plan_only=bool(args.plan), runner=active_runner)
         elif command == "retain-source":
             if not getattr(args, "op_id", None):
                 raise TGitError("missing_op_id", "retain-source requires a stable --op-id")

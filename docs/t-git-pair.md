@@ -1,0 +1,67 @@
+# Paired source synchronization and merge evidence (partial #185)
+
+The canonical entry remains t-git on Dell; GitLab reads and writes go through the existing named signed LAN route. This is not a continuous mirror. No new queue, credentials, or installed skill is introduced.
+
+## Discover and plan
+
+- t-git sync-pair --help --json
+- t-git merge-pair --help --json
+- t-git workflows
+
+Both commands accept an absolute UTF-8 JSON config with schema t-git-pair/1. Required fields:
+
+| Field | Meaning |
+| --- | --- |
+| github_pr, gitlab_mr | Exact existing PR and MR HTTPS URLs |
+| mapping_file | Absolute existing mirror-mapping/1 JSON |
+| repo | Absolute local project worktree containing both heads, bases, and any merge commit objects; no implicit network fetch |
+| source_branch, target_branch | Exact branch names, identical for the mapped pair |
+| bridge_config, bridge_target | Absolute t-lan profiles JSON and explicit named target |
+
+For sync-pair specify direction as github-to-gitlab or gitlab-to-github. Set authorize to ["sync-source"] only after the user authorizes the operation. For a GitHub destination specify github_remote, the name of the one verified HTTPS mirror push remote. For a GitLab destination provide delivery with lenovo_checkout, lenovo_worktree, receipt_dir (absolute owned paths outside the project/share), and dialect. The existing branch publisher enforces its worktree, remote-target and ancestry prerequisites.
+
+Run plan with the stable operation ID:
+
+    t-git sync-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan
+
+Plan reads both providers, the mapping and the local Git objects, but does not publish. It returns plan_sha256, snapshots with both head and target SHAs, relation, changed_fields and blockers. Metadata is compared by SHA256 of title/body and explicit draft state. GitLab's Draft/WIP prefix is normalized on draft MRs; null body and empty body are equivalent. Raw descriptions are not put in pair receipts. Equal or fast-forward history, equal bases, matching metadata, private same-repository GitHub identity and non-fork GitLab identity are required. Divergence (including different commits with equivalent patches), reverse direction, missing evidence or conflicting metadata cannot authorize a write.
+
+A read-only plan may be inspected before authorization. When a write requires
+consent and it is absent, the next action is input with required_authorize;
+update the config only after explicit consent, then run a **new plan** because
+the config and authorization are digest-bound. A read failure without a pinned
+plan offers a read-only plan retry, not an apply or resume.
+
+Apply only the reviewed plan with the unchanged authorized config:
+
+    t-git sync-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan-sha256 <PLAN_SHA>
+
+Keep the same config, digest, op-id and state-dir on recovery. GitHub marks an attempt immediately before push. For GitLab, the parent reserves the original child ID before launching the driver (dispatch_pending); the child's locked journal records submitting only after local and managed request checks, immediately before the signed queue call. A bound not_started refusal clears the pending delegation and keeps the original plan retryable with the same op-id. A missing, malformed, or ambiguous driver response leaves the reservation in place: the parent may read back, but never launches another push. Unknown dispatched effects are never dispatched again and only provider readback can complete them. Completed replay is a cached receipt, not a new observation. Source-ref push uses an explicit lease and full SHA; GitHub writes and Lenovo delivery are independently reread. There is no distributed transaction: concurrent changes on the other provider or in metadata after the source-ref CAS result in unknown/blocked readback, not rollback or success. No target base or user branch is overwritten.
+
+## Merge evidence and retention
+
+For merge-pair use the common fields and an absolute profile_file plus profile_sha256 (the existing required-check profile) if GitHub is merged but GitLab is open. Set authorize to ["restore-source"] only with explicit permission for create-only preservation of the original GitHub source.
+
+    t-git merge-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan
+    t-git merge-pair --config <ABS_CONFIG> --op-id <STABLE_ID> --plan-sha256 <PLAN_SHA>
+
+Success requires both providers to report merged, matching original heads, proven reachability of each merge commit from its live target ref, and equal merge and current target tree hashes. Equal SHA alone does not establish a merge. With explicitly missing required approval on the exact GitLab head, the existing retain-source helper can preserve or recreate the original GitHub PR head, never the merge SHA and never overwrite an occupied different ref. The result remains blocked and requests approval. The same operation ID cannot authorize a different original head or replay an unknown mutation. A verified source-retention result remains blocked for merge and is replayed as a cached historical receipt with the original plan digest. After an interrupted response, recovery reuses the same retain-source journal and accepts only the pinned missing source ref becoming the exact original head.
+
+This change does **not** implement merge on the other provider, metadata writes, non-fast-forward stack publication, automatic resolution of discussions, or skill retirement. Do not interpret a plan, publication receipt, equal tree without provider merge state, or retained source as completed cross-provider merge. Use the existing guarded workflows only under separate authorization and their own verified prerequisites.
+
+## Legacy discovery inventory (review only)
+
+| Existing entry | Canonical overlap | Unique behavior retained / decision |
+| --- | --- | --- |
+| mirror-mr | t-git compare/deliver and paired-source intent | Import/mirror existing open and merged MR history; parity not proven, retain |
+| dell-lan-local-dev | t-git deliver and deps-restore; t-gitlab apply-commit | Full task checkout / first-import, local and host-specific delivery flows; parity not proven, retain |
+| t-gitlab | t-gitlab | Canonical corporate MR/CI CLI; retain |
+| t-git | t-git | Canonical paired orchestration; retain |
+| t-lan and lan-task-bridge | signed generic queue | General queue/worker scenarios independent of Git; retain |
+| t-jira | t-jira | Jira and existing ownership-safe migration; unchanged |
+
+No installed links/copies or rollout rules have changed. Ownership-safe preview, migration, readback and rollback still require proof of parity and separate acceptance.
+
+## Validation and limitations
+
+Local Linux contract tests: tests/t_git/test_pair_core.py and tests/t_gitlab/test_pair_state.py. The new core tests use real local Git objects and a real disposable bare remote for exact-lease acceptance/refusal; provider and operation-store fixtures are doubles. The MR evidence tests use provider doubles. These do not prove native Windows/SMB, live credentials, full CLI integration or the real signed bridge. Run the existing full affected selector and standalone agent evals on a verified checkout before merging. See PR verification for actual run counts and open acceptance items.

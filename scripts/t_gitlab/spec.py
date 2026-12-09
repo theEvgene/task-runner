@@ -5,43 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from . import SCHEMA_VERSION
+from .common_spec import BRIDGE_TARGET_CONTRACT, COMMON_OPTIONS  # noqa: F401
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
 MAX_COMMANDS_THRESHOLD = 29
-
-BRIDGE_TARGET_CONTRACT: dict[str, Any] = {
-    "selection": "--target selects one declared t-lan profile as a complete signed bridge route",
-    "configuration": "--config, then T_LAN_CONFIG, then t-lan's default config path",
-    "overrides": "Explicit route overrides must match the profile; --wait/--poll only adjust observation",
-    "paths": "Route paths must be absolute and contain no parent-directory traversal (..)",
-    "recovery": "status/resume restore the saved route by op-id, before any key read or cached return",
-    "identity": "A saved route cannot switch target, queue, key, format, working directory or Lenovo parameters",
-    "output": "Named calls report target/op_id/job_id when known; key paths and key contents stay private",
-    "legacy": "Without --target or a saved named route, the previous manual configuration contract applies",
-}
-
-COMMON_OPTIONS: list[dict[str, Any]] = [
-    {"name": "--mode", "type": "string", "choices": ["auto", "bridge", "lenovo-local"], "default": "auto", "help": "Host mode"},
-    {"name": "--op-id", "type": "string", "help": "Operation ID for idempotent resume"},
-    {"name": "--plan", "type": "boolean", "help": "Dry-run plan (read/write commands only)"},
-    {"name": "--dry-run", "type": "boolean", "help": "Alias for --plan (read/write commands only)"},
-    {"name": "--target", "type": "string",
-     "help": "Declared t-lan profile; select the whole route and retain it for same-op recovery"},
-    {"name": "--queue", "type": "string", "help": "Signed LAN bridge queue dir"},
-    {"name": "--key-file", "type": "string", "help": "32-byte HMAC key path"},
-    {"name": "--key-format", "type": "string", "choices": ["raw", "base64"], "default": None, "help": "Key encoding"},
-    {"name": "--lenovo-python", "type": "string", "help": "Lenovo Python path"},
-    {"name": "--lenovo-checkout", "type": "string", "help": "Lenovo repo path"},
-    {"name": "--shared-dell-dir", "type": "string", "help": "Dell SMB share path"},
-    {"name": "--shared-lenovo-dir", "type": "string", "help": "Lenovo SMB share path"},
-    {"name": "--chunk-dir", "type": "string", "help": "Chunk dir override"},
-    {"name": "--state-dir", "type": "string", "help": "State dir override"},
-    {"name": "--log-file", "type": "string", "help": "JSONL log path override"},
-    {"name": "--config", "type": "string", "help": "Legacy lan-bridge.json, or t-lan targets config when --target is used"},
-    {"name": "--wait", "type": "float", "help": "Wait timeout (s)"},
-    {"name": "--poll", "type": "float", "help": "Poll interval (s)"},
-    {"name": "--job-timeout", "type": "integer", "help": "Worker timeout (1..600s)"},
-]
 
 from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
 
@@ -57,8 +24,9 @@ COMMAND_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "source-identity", "kind": "read", "supports_plan": True,
-        "summary": "Prove the open MR source project, branch and head",
-        "options": [{"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"}],
+        "summary": "Prove the open MR source project, branch and head; optional paired ref evidence",
+        "options": [{"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+                    {"name": "--pair-state", "type": "boolean", "help": "Exact open/merged MR and branch snapshot with metadata digests"}],
     },
     {
         "name": "overview",

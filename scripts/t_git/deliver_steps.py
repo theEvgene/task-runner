@@ -358,7 +358,8 @@ def execute_transfer(config: dict[str, Any], runner: Runner, token: str) -> dict
     return payload
 
 
-def execute_branch(config: dict[str, Any], runner: Runner, token: str) -> dict[str, Any]:
+def execute_branch(config: dict[str, Any], runner: Runner, token: str, *, before_dispatch=None) -> dict[str, Any]:
+    """Prepare locally, then notify the caller at the branch driver dispatch boundary."""
     sel = resolve_selection(config, runner)
     receipt_dir = Path(str(config["receipt_dir"]))
     cfg_path = receipt_dir / f"t-git-branch-config-{token}.json"
@@ -391,6 +392,8 @@ def execute_branch(config: dict[str, Any], runner: Runner, token: str) -> dict[s
         argv += ["--job-id", str(config["job_id"])]
     if config.get("reconcile"):
         argv += ["--reconcile"]
+    if before_dispatch is not None:
+        before_dispatch()
     code, out, err = runner(argv)
     result = last_json_object(out)
     if result is None:

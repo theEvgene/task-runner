@@ -67,7 +67,13 @@ is returned directly. It returns a new probe id; resume
 that id if needed. The probe never imports, pushes or calls an MR API. Retain
 the original job and reservation while its outcome is unknown. A timeout,
 truncated result, failed push or unverifiable result remains unknown. A
-pre-push refusal identifies the failed stage.
+pre-push refusal identifies the failed stage. The local driver additionally
+reports operationId and dispatchState. A bound not_started refusal means
+the child journal proves no queue dispatch (a prepared ID is not a submitted
+job); the same configuration may be retried after correcting the local
+condition. An attempted or unproven response is not proof of no dispatch.
+The durable submitting marker is recorded after managed request checks
+and immediately before the signed queue call.
 
 For frontend checks, run from the task worktree using its pinned Node and its
 own installed package. Use the absolute selector path from this checkout:
