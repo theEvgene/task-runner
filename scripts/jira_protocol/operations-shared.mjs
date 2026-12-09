@@ -32,6 +32,14 @@ export function integer(value, name) {
 
 export async function getIssue(transport, issueKey) {
   const key = assertIssueKey(issueKey);
+  if (transport.executor === "spirit") {
+    const state = await getIssueState(transport, key, ["issuetype"]);
+    const isSubtask = state.fields.issuetype?.subtask;
+    if (!Number.isSafeInteger(Number(state.id)) || Number(state.id) <= 0 ||
+        typeof isSubtask !== "boolean")
+      throw new JiraProtocolError("Spirit issue does not prove its id and subtask type");
+    return { key, id: Number(state.id), isSubtask };
+  }
   const { payload } = await transport.request({
     path: "/rest/greenhopper/1.0/xboard/issue/details.json",
     query: {
@@ -80,10 +88,11 @@ export async function getIssueState(
 
 export async function getIssueTransitions(transport, issueKey) {
   const issue = await getIssue(transport, issueKey);
-  const { payload } = await transport.request({
-    path: "/rest/greenhopper/1.0/xboard/issue/transitions.json",
-    query: { issueId: issue.id },
-  });
+  const { payload } = await transport.request(
+    transport.executor === "spirit"
+      ? { action: "available-transitions", key: issue.key }
+      : { path: "/rest/greenhopper/1.0/xboard/issue/transitions.json", query: { issueId: issue.id } }
+  );
   if (!payload || !Array.isArray(payload.transitions))
     throw new JiraProtocolError(
       "issue transitions returned an unsupported body"
@@ -135,6 +144,7 @@ export function observedStatus(result) {
 export function observingTransport(transport, statuses) {
   return {
     origin: transport.origin,
+    executor: transport.executor,
     atlToken: transport.atlToken,
     request: async (request) => {
       const result = await transport.request(request);

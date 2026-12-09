@@ -1,5 +1,6 @@
 import { planTransitionRoute } from "./jira_protocol/route.mjs";
 import { resumeOperation } from "./t-jira-store-resume.mjs";
+import { assertPlanExecutor, bindExecutorPlan } from "./t-jira-executor.mjs";
 import { executeOrderedRoute } from "./jira_protocol/ordered-route.mjs";
 import { createSubtaskBatch } from "./jira_protocol/batch-execute.mjs";
 import { randomUUID, createHash } from "node:crypto";
@@ -32,7 +33,7 @@ export function validateOpId(id) {
 const STALE_PRE_DISPATCH =
   /(?:status changed|changed before step|changed during planning|issue state did not report a status id|requires a direct transition|no direct transition to status|no transition is currently available|several transitions reach status|no live status named|not currently available|workflow form|target column|transition was not verified|already has requested flag state|comment marker already exists|no longer matches live metadata|ambiguous subtask matches|parent issue is a subtask|absent from the live|not a live LEL subtask|multiple subtask issue types|parent issue is not in the LEL project)/i;
 
-export function operationStore(root) {
+export function operationStore(root, { executor = () => undefined } = {}) {
   const path = (id, suffix) => join(root, `${validateOpId(id)}.${suffix}.json`);
   const read = async (id, suffix) =>
     JSON.parse(await readFile(path(id, suffix), "utf8"));
@@ -77,7 +78,10 @@ export function operationStore(root) {
   }
   async function publishPlan(id, record) {
     await assertUnusedOp(id, "result");
-    return await publish(id, "plan", record);
+    return await publish(id, "plan", bindExecutorPlan(id, record, executor()));
+  }
+  function checkExecutor(plan) {
+    assertPlanExecutor(plan, executor());
   }
   async function publishNoop(id, result) {
     const receipt = { op_id: id, ...result, next_actions: [] };
@@ -96,25 +100,25 @@ export function operationStore(root) {
       const confirmation = createHash("sha256")
         .update(JSON.stringify({ id, args, digest: plan.confirmation }))
         .digest("hex");
-      await publishPlan(id, {
+      const stored = await publishPlan(id, {
         kind: "batch",
         args,
         batchConfirmation: plan.confirmation,
         confirmation,
       });
-      return { op_id: id, ...plan, confirmation };
+      return { op_id: id, ...plan, confirmation: stored.confirmation };
     },
     async planSubtask(id, transport, args) {
       validateOpId(id);
       const plan = await createSubtask(transport, args);
       if (plan.state !== "AwaitingConfirmation") return { op_id: id, ...plan };
-      await publishPlan(id, {
+      const stored = await publishPlan(id, {
         kind: "subtask",
         args,
         operation: plan.operation,
         confirmation: plan.confirmation,
       });
-      return { op_id: id, ...plan };
+      return { op_id: id, ...plan, confirmation: stored.confirmation };
     },
     async planBacklogIssue(id, transport, args) {
       validateOpId(id);
@@ -123,13 +127,13 @@ export function operationStore(root) {
         requireBacklog: true,
       });
       if (plan.state !== "AwaitingConfirmation") return { op_id: id, ...plan };
-      await publishPlan(id, {
+      const stored = await publishPlan(id, {
         kind: "backlog-epic",
         args,
         fields: plan.operation.fields,
         confirmation: plan.confirmation,
       });
-      return { op_id: id, ...plan };
+      return { op_id: id, ...plan, confirmation: stored.confirmation };
     },
     async planWrite(id, transport, kind, args) {
       validateOpId(id);
@@ -137,8 +141,8 @@ export function operationStore(root) {
         transport,
         args
       );
-      await publishPlan(id, { kind, args, confirmation: plan.confirmation });
-      return { op_id: id, ...plan };
+      const stored = await publishPlan(id, { kind, args, confirmation: plan.confirmation });
+      return { op_id: id, ...plan, confirmation: stored.confirmation };
     },
     async planComment(id, args) {
       validateOpId(id);
@@ -146,12 +150,12 @@ export function operationStore(root) {
       const confirmation = createHash("sha256")
         .update(JSON.stringify(comment))
         .digest("hex");
-      await publishPlan(id, { kind: "comment", comment, args, confirmation });
+      const stored = await publishPlan(id, { kind: "comment", comment, args, confirmation });
       return {
         op_id: id,
         state: "AwaitingConfirmation",
         operation: comment,
-        confirmation,
+        confirmation: stored.confirmation,
       };
     },
     async planTarget(id, transport, args) {
@@ -193,7 +197,7 @@ export function operationStore(root) {
             })
           )
           .digest("hex");
-        await publishPlan(id, {
+        const stored = await publishPlan(id, {
           kind: "ordered-target-status",
           args: { issueKey: args.issueKey },
           targets,
@@ -201,7 +205,7 @@ export function operationStore(root) {
           firstConfirmation: single.confirmation,
           confirmation,
         });
-        return { op_id: id, ...route, targets, confirmation };
+        return { op_id: id, ...route, targets, confirmation: stored.confirmation };
       }
       const route = await planTransitionRoute(transport, {
         issueKey: args.issueKey,
@@ -226,30 +230,40 @@ export function operationStore(root) {
         single.operation.targetColumnName !== step.targetColumnName
       )
         throw new Error("Live transition changed during planning");
-      await publishPlan(id, {
+      const stored = await publishPlan(id, {
         kind: "target-status",
         args: stepArgs,
         confirmation: single.confirmation,
         targetStatus: route.target.statusId,
         currentStatus: route.current.statusId,
       });
-      return { op_id: id, ...route, confirmation: single.confirmation };
+      return { op_id: id, ...route, confirmation: stored.confirmation };
     },
     async plan(id, transport, args) {
       validateOpId(id);
       const plan = await planTransition(transport, args);
-      await publishPlan(id, {
+      const stored = await publishPlan(id, {
         args,
         confirmation: plan.confirmation,
         targetStatus: plan.operation.targetStatus,
       });
-      return { op_id: id, state: "AwaitingConfirmation", ...plan };
+      return { op_id: id, state: "AwaitingConfirmation", ...plan, confirmation: stored.confirmation };
     },
-    async confirm(id, digest, transport) {
+    async confirm(id, digest, transportOrFactory) {
       const plan = await read(id, "plan");
       if (plan.kind === "noop") return plan.receipt;
       if (digest !== plan.confirmation)
         throw new Error("Confirmation digest does not match");
+      try {
+        await readFile(path(id, "claim"));
+        return this.status(id);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      checkExecutor(plan);
+      const transport = typeof transportOrFactory === "function"
+        ? transportOrFactory() : transportOrFactory;
+      const operationDigest = plan.operationConfirmation ?? digest;
       const claimPayload = {
         claimed: true,
         ...(plan.kind === "target-status"
@@ -379,7 +393,7 @@ export function operationStore(root) {
           return await finish(
             await createSubtask(tracked, {
               ...plan.args,
-              confirm: digest,
+              confirm: operationDigest,
               onCreated: (issueKey) => publish(id, "observation", { issueKey }),
             }),
             "Subtask plan changed; create a new operation."
@@ -390,7 +404,7 @@ export function operationStore(root) {
             await createEpic(tracked, {
               ...plan.args,
               requireBacklog: true,
-              confirm: digest,
+              confirm: operationDigest,
               onCreated: (issueKey) => publish(id, "observation", { issueKey }),
             }),
             "Epic plan changed; create a new operation."
@@ -399,7 +413,7 @@ export function operationStore(root) {
         if (["assign", "flag"].includes(plan.kind)) {
           const operation = plan.kind === "assign" ? assignIssue : flagIssue;
           return await finish(
-            await operation(tracked, { ...plan.args, confirm: digest }),
+            await operation(tracked, { ...plan.args, confirm: operationDigest }),
             "Operation plan changed; create a new operation."
           );
         }
@@ -440,7 +454,7 @@ export function operationStore(root) {
             ...plan.args,
             requireUniqueTarget: plan.kind === "target-status",
             expectedTargetStatus: plan.targetStatus,
-            confirm: digest,
+            confirm: operationDigest,
           }),
           "Transition plan changed; create a new operation."
         );
@@ -464,7 +478,7 @@ export function operationStore(root) {
       }
     },
     async resume(id, makeTransport) {
-      return resumeOperation.call(this, id, makeTransport, read, publishResult);
+      return resumeOperation.call(this, id, makeTransport, read, publishResult, checkExecutor);
     },
     async status(id) {
       try {

@@ -1,4 +1,4 @@
-const LEGACY_HINT = "On Lenovo, restore the explicitly provisioned legacy Jira session for unmigrated operations. Never relay credentials through Dell or the queue. Recover existing writes with the original --op-id.";
+const LEGACY_HINT = "The explicitly selected legacy compatibility route has no usable session. Use the original executor for recovery; new supported Spirit operations use the worker profile. Never relay credentials through Dell or the queue.";
 
 export class JiraSessionError extends Error {
   constructor(code, message, hint = LEGACY_HINT, status) {
@@ -29,7 +29,7 @@ export function jiraSessionOptions({ env = process.env } = {}) {
   }
   const cookie = test ? env.JIRA_SESSION_COOKIE : env.T_JIRA_LEGACY_SESSION_COOKIE;
   const atlToken = test ? env.JIRA_ATL_TOKEN : env.T_JIRA_LEGACY_ATL_TOKEN;
-  if (!test && !cookie) throw new JiraSessionError("JIRA_SESSION_MISSING", "Legacy Jira executor requires an explicitly provisioned Lenovo session");
+  if (!test && !cookie) throw new JiraSessionError("JIRA_SESSION_MISSING", "Explicit legacy compatibility executor has no Lenovo session");
   if (!test && (typeof cookie !== "string" || cookie.length > 65536 || !/^[\x20-\x7e]+$/.test(cookie) || !/^[^=;\s]+\s*=/.test(cookie))) {
     throw new JiraSessionError("JIRA_SESSION_INVALID", "Invalid legacy Jira session value");
   }

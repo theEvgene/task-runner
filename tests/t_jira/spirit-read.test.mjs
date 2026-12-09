@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SpiritReadExecutor, createReadExecutor, runBounded, spiritEnvironment } from "../../scripts/jira_protocol/spirit-read.mjs";
+import { SpiritReadExecutor, runBounded, spiritEnvironment } from "../../scripts/jira_protocol/spirit-read.mjs";
 import { jiraSessionOptions } from "../../scripts/t-jira-session.mjs";
+import { createJiraExecutor } from "../../scripts/t-jira-executor.mjs";
 
 const fakeExe = "trusted-dp.exe";
 const issue = { key: "LEL-9", fields: { summary: "Привет", assignee: null, privateField: "not requested" } };
@@ -37,12 +38,12 @@ test("invalid JSON, warnings, mismatched key and malformed fields fail closed", 
 test("selection never falls back from Spirit; loopback fixture and legacy are explicit", () => {
   const options = { resolveExecutable: () => fakeExe, run: async () => Buffer.from("{}") };
   const legacy = () => "legacy";
-  assert.ok(createReadExecutor(() => assert.fail("fallback"), { env: {}, ...options }) instanceof SpiritReadExecutor);
-  assert.equal(createReadExecutor(legacy, { env: { T_JIRA_READ_EXECUTOR: "legacy" }, ...options }), "legacy");
-  assert.equal(createReadExecutor(legacy, { env: { JIRA_PROTOCOL_TEST_MODE: "1" }, ...options }), "legacy");
-  assert.throws(() => createReadExecutor(legacy, { env: { T_JIRA_READ_EXECUTOR: "unexpected" }, ...options }), errorCode("JIRA_SPIRIT_CONFIG"));
-  assert.throws(() => createReadExecutor(() => assert.fail("fallback"), { env: {}, resolveExecutable() { throw new Error("unavailable"); } }), /unavailable/);
-  assert.throws(() => createReadExecutor(legacy, { env: { JIRA_BASE_URL: "https://other.invalid" }, ...options }), errorCode("JIRA_SPIRIT_INSTANCE"));
+  assert.ok(createJiraExecutor(() => assert.fail("fallback"), { env: {}, ...options }) instanceof SpiritReadExecutor);
+  assert.equal(createJiraExecutor(legacy, { env: { T_JIRA_READ_EXECUTOR: "legacy" }, ...options }), "legacy");
+  assert.equal(createJiraExecutor(legacy, { env: { JIRA_PROTOCOL_TEST_MODE: "1" }, ...options }), "legacy");
+  assert.throws(() => createJiraExecutor(legacy, { env: { T_JIRA_READ_EXECUTOR: "unexpected" }, ...options }), errorCode("JIRA_EXECUTOR_CONFIG"));
+  assert.throws(() => createJiraExecutor(() => assert.fail("fallback"), { env: {}, resolveExecutable() { throw new Error("unavailable"); } }), /unavailable/);
+  assert.throws(() => createJiraExecutor(legacy, { env: { JIRA_BASE_URL: "https://other.invalid" }, ...options }), errorCode("JIRA_SPIRIT_INSTANCE"));
 });
 
 test("real subprocess preserves argv as data and closes stdin", async () => {

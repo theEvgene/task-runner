@@ -7,7 +7,7 @@ import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
 import { readCompactFields } from "./jira_protocol/read-fields.mjs";
 import { searchIssues } from "./jira_protocol/search.mjs";
-import { createReadExecutor } from "./jira_protocol/spirit-read.mjs";
+import { createJiraExecutor, selectedJiraExecutor, assertSpiritCapability } from "./t-jira-executor.mjs";
 import { findSiblingIssues } from "./jira_protocol/siblings.mjs";
 import { readChunk, saveLargeResult } from "./t-jira-chunks.mjs";
 import {
@@ -131,7 +131,7 @@ function classifyStateOutcome(command, result) {
 }
 
 function makeTransport() {
-  return new JiraTransport(jiraSessionOptions());
+  return createJiraExecutor(() => new JiraTransport(jiraSessionOptions()));
 }
 
 function preScanTargetCommand(tokens) {
@@ -354,8 +354,11 @@ try {
       ) {
         const store = operationStore(
           process.env.T_JIRA_STATE_DIR ??
-            join(homedir(), ".t-jira", "operations")
+            join(homedir(), ".t-jira", "operations"),
+          { executor: selectedJiraExecutor }
         );
+        if (!["status", "resume", "confirm"].includes(command))
+          assertSpiritCapability(command, validated, selectedJiraExecutor());
         if (command === "comment") {
           result = await store.planComment(validated.opId, {
             issueKey: validated.issueKey,
@@ -365,6 +368,8 @@ try {
           result = await store.status(validated.opId);
         } else if (command === "resume") {
           result = await store.resume(validated.opId, makeTransport);
+        } else if (command === "confirm") {
+          result = await store.confirm(validated.opId, validated.digest, makeTransport);
         } else {
           const transport = makeTransport();
           if (command === "create-subtask") {
@@ -426,12 +431,6 @@ try {
               action: validated.action,
               comment: validated.comment,
             });
-          } else {
-            result = await store.confirm(
-              validated.opId,
-              validated.digest,
-              transport
-            );
           }
         }
         emit(result);
@@ -457,7 +456,7 @@ try {
             : result
         );
       } else if (command === "search") {
-        const transport = createReadExecutor(makeTransport);
+        const transport = makeTransport();
         result = await searchIssues(transport, validated);
         emit(
           await saveLargeResult(
@@ -467,7 +466,7 @@ try {
           )
         );
       } else if (command === "read-fields") {
-        const transport = createReadExecutor(makeTransport);
+        const transport = makeTransport();
         result = await readCompactFields(transport, {
           issueKey: validated.issueKey,
           fields: validated.fields.join(","),
