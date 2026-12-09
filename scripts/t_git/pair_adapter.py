@@ -55,7 +55,7 @@ def _config(path, command):
     required = {"schema", "github_pr", "gitlab_mr", "mapping_file", "repo",
                 "source_branch", "target_branch", "bridge_config", "bridge_target"}
     optional = ({"direction", "authorize", "github_remote", "delivery"} if command == "sync-pair"
-                else {"authorize", "profile_file", "profile_sha256"})
+                else {"authorize", "profile_file", "profile_sha256", "completion"})
     if (not isinstance(config, dict) or config.get("schema") != SCHEMA
             or not required <= set(config) or set(config) - required - optional
             or any(not isinstance(config[key], str) or not config[key] for key in required)):
@@ -69,8 +69,11 @@ def _config(path, command):
         raise PairError("pair_local_repo_required", 2)
     if command == "sync-pair" and config.get("direction") not in DIRECTIONS:
         raise PairError("pair_direction_required", 2)
-    if command == "merge-pair" and config.get("authorize", []) not in ([], ["restore-source"]):
-        raise PairError("pair_merge_authorization_invalid", 2)
+    if command == "merge-pair":
+        completion = config.get("completion", False)
+        allowed = ([], ["complete-merge"], ["complete-merge", "restore-source"]) if completion else ([], ["restore-source"])
+        if type(completion) is not bool or config.get("authorize", []) not in allowed:
+            raise PairError("pair_merge_authorization_invalid", 2)
     if command == "sync-pair" and config.get("authorize", []) not in ([], ["sync-source"]):
         raise PairError("pair_sync_authorization_invalid", 2)
     return config
@@ -286,6 +289,10 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
         if command == "sync-pair":
             result = sync(binding=adapter.binding, op_id=op_id, plan_sha256=plan_sha256, plan_only=plan_only,
                           observe=adapter.observe, git=adapter.git, publish=adapter.publish, store=store)
+        elif adapter.config.get("completion") is True:
+            from .pair_complete import complete
+            from .pair_complete_io import CompletionAdapter
+            result = complete(CompletionAdapter(adapter), op_id, plan_only, plan_sha256, store)
         else:
             result = _merge(adapter, op_id, plan_only, plan_sha256, store)
     except (PairError, EvidenceError, TGitlabError, TGitError) as error:
@@ -306,6 +313,8 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
     if result.get("planned") and (result["ok"] or action.get("restore_source")):
         if command == "sync-pair":
             required = ["sync-source"]
+        elif action.get("candidate"):
+            required = action["required_authorize"]
         elif action.get("restore_source"):
             required = ["restore-source"]
         if required and adapter.binding.get("authorize") != required:
@@ -331,8 +340,9 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
             # never an apply command for the rejected digest.
             args = {**followup, "plan": True}
     if kind == "input" and (not result["ok"] or required):
-        snapshot = result.get("snapshot") or (result.get("error") or {}).get("details", {}).get("observed") or {}
-        result["input"] = {"reason_code": reason, "context": snapshot, "blockers": action.get("blockers", []),
+        snapshot = result.get("snapshot") or (result.get("error") or {}).get("details", {}).get("observed") or result.get("planned_snapshot") or {}
+        result["input"] = {"reason_code": reason, "context": snapshot,
+                           "blockers": (result.get("gate") or action.get("gate") or {}).get("codes", blockers),
                            "choices": (["authorize_and_replan", "cancel"] if required else
                                        ["obtain_required_approval", "inspect_source_name_conflict"]
                                        if reason == "required_approval_missing" else
@@ -343,6 +353,10 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
                            "continuation": args}
         if required:
             result["input"].update(required_authorize=required, requires_new_plan=True)
+        if action.get("candidate") and reason == "pair_plan_stale":
+            result["input"].update(requires_new_plan=True, requires_new_op_id=True)
+        elif action.get("candidate") and not required:
+            result["input"]["constraints"].append("resolve live gates, then resume with the original pin and op-id")
     result["next_actions"] = [] if result["ok"] and not result.get("planned") else [
         {"kind": kind, "command": f"t-git {command}", "reason": reason, "args": args}]
     return result, result["exit_code"]

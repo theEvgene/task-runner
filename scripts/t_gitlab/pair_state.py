@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from urllib.parse import quote
 
@@ -95,6 +96,12 @@ def observe(client, ident):
     if before != after:
         raise EvidenceError("mr_snapshot_changed")
     return after
+
+
+def snapshot_digest(snapshot):
+    """Bind the complete redacted pair observation to a guarded native merge."""
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def pair_state(client, url):
