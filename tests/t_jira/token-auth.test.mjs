@@ -11,7 +11,7 @@ import {
 } from "../../scripts/jira_protocol/dp-token.mjs";
 import { JiraSessionError } from "../../scripts/t-jira-session.mjs";
 import { JIRA_EXECUTOR } from "../../scripts/t-jira-executor.mjs";
-import { confirmationDigest } from "../../scripts/jira_protocol/protocol.mjs";
+import { JiraTransport, confirmationDigest } from "../../scripts/jira_protocol/protocol.mjs";
 import { operationStore } from "../../scripts/t-jira-store.mjs";
 
 const SECRET = "fixture-secret-token-value";
@@ -118,7 +118,7 @@ test("real token subprocess keeps argv as data, closes stdin and bounds failures
   );
 });
 
-function assignTransport({ losePost = false } = {}) {
+function assignTransport({ loseWrite = false } = {}) {
   const calls = [];
   let assignee = "old.user";
   return {
@@ -127,10 +127,10 @@ function assignTransport({ losePost = false } = {}) {
       calls.push(request);
       if (request.path.endsWith("/issue/details.json"))
         return { payload: { key: "LEL-1", id: 1, isSubtask: false } };
-      if (request.method === "POST" && request.path === "/rest/api/2/issue/LEL-1/assignee") {
-        if (losePost) throw new Error("response lost after dispatch");
+      if (request.method === "PUT" && request.path === "/rest/api/2/issue/LEL-1/assignee") {
+        if (loseWrite) throw new Error("response lost after dispatch");
         assignee = request.json.name;
-        return { payload: {} };
+        return { payload: null };
       }
       if (request.path === "/rest/api/2/issue/LEL-1")
         return {
@@ -191,6 +191,41 @@ test("new plans bind a distinct Bearer confirmation and ignore historical digest
     const replay = await store.confirm("op", plan.confirmation, transport);
     assert.equal(replay.state, "Completed");
     assert.equal(transport.writes(), 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("assignment completes after a Jira PUT 204 and verified readback", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "t-jira-assign-204-"));
+  try {
+    const store = operationStore(dir);
+    const fixture = assignTransport();
+    const transport = new JiraTransport({
+      token: SECRET,
+      fetchImpl: async (url, { method, body }) => {
+        const path = url.pathname;
+        const { payload } = await fixture.request({
+          method,
+          path,
+          json: body ? JSON.parse(body) : undefined,
+          mutation: method === "PUT",
+        });
+        return method === "PUT"
+          ? new Response(null, { status: 204 })
+          : Response.json(payload);
+      },
+    });
+    const plan = await store.planWrite("assign-204", transport, "assign", {
+      issueKey: "LEL-1",
+      assignee: "alice",
+    });
+
+    assert.equal(fixture.writes(), 0);
+    const result = await store.confirm("assign-204", plan.confirmation, transport);
+    assert.equal(result.state, "Completed");
+    assert.equal(fixture.writes(), 1);
+    assert.equal(fixture.calls.at(-1).method, "GET");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -258,7 +293,7 @@ test("unknown Bearer operation stays read-only on resume", async () => {
       issueKey: "LEL-1",
       assignee: "alice",
     });
-    const lost = await store.confirm("lost", plan.confirmation, assignTransport({ losePost: true }));
+    const lost = await store.confirm("lost", plan.confirmation, assignTransport({ loseWrite: true }));
     assert.equal(lost.state, "Unknown");
     const reads = assignTransport();
     const resumed = await store.resume("lost", () => reads);

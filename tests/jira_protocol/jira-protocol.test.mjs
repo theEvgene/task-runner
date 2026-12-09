@@ -334,7 +334,7 @@ test("assignment uses the REST assignee write and confirms issue readback", asyn
   const write = transport.calls.find(
     (call) => call.path === "/rest/api/2/issue/LEL-42/assignee"
   );
-  assert.equal(write.method, "POST");
+  assert.equal(write.method, "PUT");
   assert.deepEqual(write.json, { name: "new.user" });
   assert.equal(write.mutation, true);
 });

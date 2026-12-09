@@ -26,9 +26,10 @@ export async function assignIssue(transport, { issueKey, assignee, confirm }) {
   if (confirm !== confirmation)
     return { state: "AwaitingConfirmation", ...plan };
   await transport.request({
-    method: "POST",
+    method: "PUT",
     path: `/rest/api/2/issue/${key}/assignee`,
     json: { name: login },
+    expect: "text",
     mutation: true,
   });
   let readback;
