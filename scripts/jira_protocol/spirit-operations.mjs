@@ -94,7 +94,7 @@ export class SpiritOperationExecutor extends SpiritReadExecutor {
     return meta;
   }
 
-  async createSubtask(fields) {
+  subtaskArguments(fields) {
     if (!object(fields) || String(fields.project?.id) !== PROJECT_ID || !issueKey(fields.parent?.key))
       throw unavailable("Only live-model-validated LEL subtask creation is mapped to Spirit");
     const type = this.subtaskTypes.get(String(fields.issuetype?.id));
@@ -108,7 +108,12 @@ export class SpiritOperationExecutor extends SpiritReadExecutor {
         throw fail("JIRA_SPIRIT_INPUT_UNSUPPORTED", "Unsupported Spirit create field");
       args.push("--field", `${field}=${JSON.stringify(value)}`);
     }
-    const result = await this.write(["create"], args);
+    safeArgs(["jira", "create", "--jira-instance", "jira3", ...args]);
+    return args;
+  }
+
+  async createSubtask(fields) {
+    const result = await this.write(["create"], this.subtaskArguments(fields));
     if (!issueKey(result.key))
       throw new JiraAmbiguousOutcome("Spirit create did not return a confirmed LEL issue key");
     return { key: result.key };

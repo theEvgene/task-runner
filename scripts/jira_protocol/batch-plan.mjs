@@ -9,6 +9,7 @@ import {
   getIssueState,
   getSubtaskCreateMeta,
 } from "./operations.mjs";
+import { validStatusId, restFieldPayload } from "./operations-shared.mjs";
 import { BATCH_MAX_ITEMS, normalizeSummary } from "./batch-parse.mjs";
 import { verifyCreatedSubtask } from "./operations-subtask.mjs";
 
@@ -112,6 +113,10 @@ export async function planSubtaskBatch(
     throw new JiraProtocolError(
       "parent issue does not declare an issue type id"
     );
+  if (transport.executor === "spirit" &&
+      (parentState.fields.issuetype?.subtask !== false ||
+        !validStatusId(parentState.id) || !validStatusId(parentTypeId)))
+    throw new JiraProtocolError("Spirit parent must prove a non-subtask issue and its identity");
   if (
     parentTypeId === meta.subtaskType.id ||
     meta.availableSubtaskTypes.some(
@@ -155,6 +160,27 @@ export async function planSubtaskBatch(
       missingFields: missing,
     };
   });
+  // Validate every potential native create before returning a batch digest.
+  // Existing/skipped entries do not need a representable write.
+  if (transport.executor === "spirit") {
+    for (const item of planned) {
+      if (!["new", "duplicate-allowed"].includes(item.match) || item.missingFields.length) continue;
+      const fields = { summary: item.summary,
+        ...(item.description !== undefined ? { description: item.description } : {}) };
+      for (const [fieldId, supplied] of Object.entries(item.fields)) {
+        if (["parent", "project", "issuetype"].includes(fieldId))
+          throw new JiraProtocolError("Managed subtask field must not be supplied");
+        // The single-item path owns summary and explicit description.
+        if (fieldId === "summary" || (fieldId === "description" && item.description !== undefined)) continue;
+        if (fieldId !== "description" && !Object.hasOwn(meta.fieldsMeta, fieldId))
+          throw new JiraProtocolError("Field is absent from the live create metadata");
+        fields[fieldId] = fieldId === "description" ? String(supplied)
+          : restFieldPayload({ ...meta.fieldsMeta[fieldId], id: fieldId }, supplied);
+      }
+      transport.subtaskArguments({ ...fields, project: { id: String(CONTRACT.projectId) },
+        parent: { key: parentKey }, issuetype: { id: meta.subtaskType.id } });
+    }
+  }
   if (verifyMatches) {
     for (const item of planned) {
       if (item.match !== "exists") continue;

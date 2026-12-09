@@ -85,7 +85,7 @@ async function setup(t) {
   const store = operationStore(root, { executor: () => state.executor });
   const writes = () => events.filter(argv => (argv[1] === "create" && !argv.includes("--show-meta"))
     || ["update", "comment"].includes(argv[1]) || (argv[1] === "workflow" && argv[2] === "move"));
-  return { root, state, store, factory, events, writes };
+  return { root, state, store, factory, events, writes, issues };
 }
 
 test("single subtask plan, confirmed write and cached confirm use Spirit without a cookie", async t => {
@@ -108,6 +108,21 @@ test("single subtask plan, confirmed write and cached confirm use Spirit without
   state.executor = "legacy";
   assert.deepEqual(await store.confirm("one", plan.confirmation, () => assert.fail("cached confirm initialized transport")), result);
   assert.equal(writes().length, 1);
+});
+
+test("oversized inputs and unproven parent identity are refused during planning", async t => {
+  const { store, factory, writes, issues } = await setup(t);
+  const input = { parent: "LEL-1", summary: "x".repeat(30000) };
+  await assert.rejects(store.planSubtask("too-long", factory(), input),
+    e => e.code === "JIRA_SPIRIT_INPUT_UNSUPPORTED");
+  await assert.rejects(store.planBatch("long-batch", factory(), {
+    parent: "LEL-1", items: parseBatchFile(JSON.stringify([{ summary: input.summary }]))
+  }), e => e.code === "JIRA_SPIRIT_INPUT_UNSUPPORTED");
+  issues.get("LEL-1").fields.issuetype = { id: "999", subtask: true };
+  await assert.rejects(store.planSubtask("bad-parent", factory(), {
+    parent: "LEL-1", summary: "child",
+  }), /non-subtask/);
+  assert.equal(writes().length, 0);
 });
 
 test("known created key survives failed readback; resume verifies it with no second create", async t => {
