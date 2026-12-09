@@ -141,9 +141,11 @@ class BaselineComparisonTests(unittest.TestCase):
     def test_manual_input_increase_is_a_real_regression(self) -> None:
         old = {"schema": "t-git-eval/1", "successRate": 1.0, "calls": 1,
                "results": [{"name": "completion_recovery_gitlab", "ok": True,
-                            "calls": 1, "manualInputs": 1}]}
+                            "calls": 1, "manualInputs": 1},
+                           {"name": "compare_exact", "ok": True, "calls": 7}]}
         current = [{"name": "completion_recovery_gitlab", "ok": True,
-                    "calls": 1, "manualInputs": 2}]
+                    "calls": 1, "manualInputs": 2},
+                   {"name": "compare_exact", "ok": True, "calls": 7}]
         compared = comparison.compare(
             current, {"successRate": 1.0, "calls": 1},
             comparison.load_baseline(_baseline_file(self.root, old)))

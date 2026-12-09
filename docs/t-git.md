@@ -322,13 +322,15 @@ file (last line) and compares **only the scenario IDs present on both sides**:
 - `baseline.coverage` reports the baseline, current and covered scenario counts
   and the `baselineOnly`/`currentOnly` IDs. A scenario missing from one side is
   unmatched, never inferred.
-- `baseline.scenarios` lists each covered ID with `success`, `calls`,
-  `cliCalls`, `manualInputs` and `recovery`, each with `available` and `delta`.
+- `baseline.scenarios` lists each covered ID with `ok`, `calls`,
+  `cliCalls`, `manualInputs` and `recovered`, each with `available` and
+  `delta`. Boolean fields have a null delta.
   A field absent on either side stays `null` (unavailable), which is not an
   observed `0`.
-- `baseline.covered` holds the like-for-like aggregates; only that common
-  subset can flag `success-rate-dropped`, `call-count-increased`,
-  `manual-inputs-increased` or `recovery-dropped`.
+- `baseline.covered` holds the like-for-like aggregates used for
+  `success-rate-dropped` and `call-count-increased`. A covered scenario
+  with evidence on both sides can flag `manual-inputs-increased`,
+  `cli-calls-increased` or `recovery-dropped`.
 - `baseline.aggregates` keeps the whole-run summaries as context only. They
   cover different scenario sets as journeys are added, so they never decide a
   regression.

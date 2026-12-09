@@ -140,8 +140,10 @@ def _scenario_diff(name: str, baseline_row: dict[str, Any],
             continue
         if field == "ok" and old is True and new is False:
             reasons.append("success-dropped")
-        elif field in ("calls", "cliCalls") and int(new) > int(old):
+        elif field == "calls" and int(new) > int(old):
             reasons.append("calls-increased")
+        elif field == "cliCalls" and int(new) > int(old):
+            reasons.append("cli-calls-increased")
         elif field == "manualInputs" and int(new) > int(old):
             reasons.append("manual-inputs-increased")
         elif field == "recovered" and old is True and new is False:
@@ -198,10 +200,10 @@ def _regression(covered: dict[str, Any],
         return "success-rate-dropped"
     if delta.get("calls") is not None and delta["calls"] > 0:
         return "call-count-increased"
-    if delta.get("manualInputs") is not None and delta["manualInputs"] > 0:
-        return "manual-inputs-increased"
-    if any("recovery-dropped" in item["reasons"] for item in details):
-        return "recovery-dropped"
+    reasons = {reason for item in details for reason in item["reasons"]}
+    for reason in ("manual-inputs-increased", "cli-calls-increased", "recovery-dropped"):
+        if reason in reasons:
+            return reason
     return None
 
 
