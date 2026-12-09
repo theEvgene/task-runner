@@ -12,6 +12,13 @@ class PairError(ValueError):
         self.code, self.exit_code, self.details = code, exit_code, details
 
 
+# Only the existing t-gitlab paired guard may prove that a guarded merge was
+# never submitted: it runs before the single PUT and reports one of these codes
+# with an explicit ``mutation_attempted: false`` under ``error.details``.
+PRE_SUBMIT_REFUSALS = frozenset({"pair_merge_gates_changed", "pair_merge_snapshot_changed",
+                                 "pair_merge_snapshot_unavailable"})
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
