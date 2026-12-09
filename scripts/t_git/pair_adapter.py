@@ -21,6 +21,7 @@ from .github_source import GitHubSource
 from .pair_core import (DIRECTIONS, GitEvidence, PairError, check_pair, digest,
                         child_operation_id, github_push_args, sync)
 from .pair_merge import merge as _merge
+from .pair_refusal import merge_refusal
 from .pair_rewrite import branch_delivery, import_objects
 from .proc import last_json_object
 from .readers import verify_github_repo
@@ -162,13 +163,17 @@ class PairAdapter:
                 or (c.get("profile_file") and _sha_file(c["profile_file"]) != c.get("profile_sha256"))):
             raise PairError("pair_input_changed")
 
-    def gitlab(self, command, extra=()):
+    def gitlab(self, command, extra=(), *, refusal=None):
         self.check_inputs()
         code, stdout, _ = self.runner([sys.executable, str(SCRIPTS / "t-gitlab.py"), command,
                                       "--mode", "bridge", "--target", self.config["bridge_target"],
                                       "--config", self.config["bridge_config"], "--url", self.pair["gitlab"]["url"], *extra])
         self.check_inputs()
         result = last_json_object(stdout)
+        if refusal is not None and merge_refusal(result, **refusal) is not None:
+            # The owner's pre-submit refusal is a definitive not-started receipt,
+            # not an unreadable provider: never collapse it into an unknown write.
+            return code, result
         if not isinstance(result, dict) or result.get("mr_url") != self.pair["gitlab"]["url"]:
             raise PairError("gitlab_pair_read_unavailable", 3)
         return code, result
@@ -336,6 +341,11 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
           and result.get("mutation_attempted") is False):
         # Acquiring local Git evidence changes the plan; never apply its old pin.
         kind, args = "plan", {**followup, "plan": True}
+    elif pinned and result.get("merge_not_started") is True:
+        # A signed child proved its guarded merge never reached the PUT. The
+        # reservation is released; resolve the live gates, then resume this
+        # same operation with the original reviewed pin.
+        kind, args = "resume", {**followup, "plan_sha256": pin}
     elif result["exit_code"] == 3:
         # Without a reviewed digest (or in read-only plan mode), retry
         # observation; never offer an apply-shaped resume with a null pin.

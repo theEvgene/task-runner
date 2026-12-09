@@ -7,7 +7,8 @@ from t_gitlab.pair_state import snapshot_digest
 from . import retain_source
 from .github_source import GitHubSource
 from .pair_complete import gitlab_gate
-from .pair_contract import PairError
+from .pair_contract import PairError, digest
+from .pair_refusal import merge_refusal
 from .readers import verify_github_repo
 
 
@@ -55,20 +56,36 @@ class CompletionAdapter:
         if (row["state"] != "open" or row["head_sha"] != action["expected_head_sha"]
                 or row["target_sha"] != action["expected_target_sha"]):
             raise PairError("pair_plan_stale")
+        identity = {"child_op_id": child, "destination": destination, "mr_url": row["url"],
+                    "expected_head_sha": row["head_sha"], "expected_target_sha": row["target_sha"]}
         if destination == "gitlab":
             c = self.base.config
-            reserve()
+            pin = snapshot_digest(row)
+            identity.update(pair_state_sha256=pin, identity_sha256=digest(
+                {**identity, "pair_state_sha256": pin}))
+            reserve(dict(identity))
             code, result = self.base.gitlab("merge-mr", [
-                "--expected-sha", row["head_sha"], "--pair-state-sha256", snapshot_digest(row),
+                "--expected-sha", row["head_sha"], "--pair-state-sha256", pin,
                 "--profile-file", c["profile_file"], "--profile-sha256", c["profile_sha256"],
-                "--op-id", child, "--squash", "--keep-source-branch"])
+                "--op-id", child, "--squash", "--keep-source-branch"],
+                refusal={"op_id": child, "mr_url": row["url"],
+                         "expected_sha": row["head_sha"]})
+            refusal = merge_refusal(result, op_id=child, mr_url=row["url"],
+                                    expected_sha=row["head_sha"])
+            if refusal is not None:
+                # Proven pre-submit refusal: report the original child identity
+                # and state so the parent can release its reservation once.
+                return {**identity, **refusal, "outcome": "refused", "state": "not_started"}
             if result.get("op_id") != child:
                 raise PairError("gitlab_merge_child_unproven", 3)
-            return {"exit_code": code, "job_id": result.get("job_id"),
+            return {**identity, "exit_code": code, "job_id": result.get("job_id"),
+                    "state": "attempted",
                     "outcome": "reported" if code == 0 and result.get("ok") is True else "unknown"}
-        identity = self.base.pair["github"]
-        api = GitHubSource(identity, self.base.runner)
-        reserve()
-        status, data = api.request("PUT", f"{api.prefix}/pulls/{identity['number']}/merge",
+        identity["identity_sha256"] = digest(identity)
+        pr = self.base.pair["github"]
+        api = GitHubSource(pr, self.base.runner)
+        reserve(dict(identity))
+        status, data = api.request("PUT", f"{api.prefix}/pulls/{pr['number']}/merge",
                                    {"sha": row["head_sha"], "merge_method": action["merge_method"]})
-        return {"http_status": status, "outcome": "reported" if status == 200 and data.get("merged") is True else "unknown"}
+        return {**identity, "http_status": status, "state": "attempted",
+                "outcome": "reported" if status == 200 and data.get("merged") is True else "unknown"}

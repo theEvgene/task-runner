@@ -1,6 +1,7 @@
 """Offline native completion contracts: real Git trees, provider/store doubles."""
 
 import copy
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from t_git.pair_complete import candidate, complete, gitlab_gate
-from t_git.pair_contract import PairError
+from t_git.pair_contract import PairError, digest
 
 
 class Store:
@@ -82,6 +83,9 @@ class CompletionTests(unittest.TestCase):
         self.fail_next_read = False
         self.keep_open = False
         self.retention_lost = False
+        self.refuse_merge = False
+        self.refuse_reason = "pair_merge_gates_changed"
+        self.refuse_patch = {}
         self.configure("github")
 
     def configure(self, source):
@@ -119,7 +123,21 @@ class CompletionTests(unittest.TestCase):
             self.rows["github"]["source_sha"] = self.head
 
     def submit_merge(self, action, snapshot, child, reserve):
-        reserve()
+        destination = action["destination"]
+        row = snapshot[destination]
+        # Mirror the real adapter: the exact child identity is persisted with
+        # the reservation, and a refusal repeats it with the not-started flag.
+        identity = {"child_op_id": child, "destination": destination, "mr_url": row["url"],
+                    "expected_head_sha": row["head_sha"], "expected_target_sha": row["target_sha"],
+                    "pair_state_sha256": "c" * 64}
+        identity["identity_sha256"] = digest(dict(identity))
+        reserve(dict(identity))
+        if self.refuse_merge:
+            self.writes.append(("refused", child))
+            refused = {**identity, "outcome": "refused", "state": "not_started",
+                       "reason": self.refuse_reason, "job_id": None, "mutation_attempted": False}
+            refused.update(self.refuse_patch)
+            return refused
         self.writes.append(("merge", child, action["destination"]))
         if not self.keep_open:
             merge = self.gl_merge if self.destination == "gitlab" else self.gh_merge
@@ -204,6 +222,20 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(self.apply(plan)["outcome"], "unknown")
         self.assertEqual(len(self.writes), 1)
 
+    def test_pre_upgrade_reservation_reports_original_child_id(self):
+        self.keep_open = True
+        plan = self.plan()
+        self.assertEqual(self.apply(plan)["outcome"], "unknown")
+        record = self.store.records["pair-op"]
+        for field in ("merge_attempt", "merge_child", "merge_release"):
+            record.pop(field, None)
+
+        result = self.apply(plan)
+        old_child = "pair-merge-" + hashlib.sha256(b"pair-op").hexdigest()[:32]
+        self.assertEqual(result["merge_child_op_id"], old_child)
+        self.assertEqual(result["outcome"], "unknown")
+        self.assertEqual(len(self.writes), 1)
+
     def test_name_conflict_tree_conflict_and_independent_base_refuse(self):
         for field, sha, reason in (("source_sha", self.other, "source_branch_name_conflict"),
                                    ("target_sha", self.other, "pair_merge_base_conflict")):
@@ -245,6 +277,71 @@ class CompletionTests(unittest.TestCase):
                     self.rows["gitlab"].update(merge_sha=self.other, target_sha=self.other)
                 self.assertEqual(self.apply(plan)["outcome"], "unknown")
                 self.assertEqual(len(self.writes), 1)
+
+    def test_pre_submit_refusal_releases_once_and_resumes_with_new_child(self):
+        self.configure("github")
+        self.refuse_merge = True
+        plan = self.plan()
+        first = self.apply(plan)
+        self.assertEqual(first["outcome"], "blocked")
+        self.assertTrue(first["merge_not_started"])
+        self.assertFalse(first["mutation_attempted"])
+        self.assertIsNone(first["merge_child_op_id"])
+        self.assertEqual(first["merge_attempt"], 1)
+        self.assertEqual(first["merge_release"]["reason"], "pair_merge_gates_changed")
+        record = self.store.get_operation("pair-op")
+        self.assertFalse(record["merge_reserved"])
+        self.assertEqual(record["merge_attempt"], 1)
+        self.refuse_merge = False
+        final = self.apply(plan)
+        self.assertTrue(final["merge_completed"], final)
+        self.assertEqual([item[0] for item in self.writes], ["refused", "merge"])
+        self.assertNotEqual(self.writes[0][1], self.writes[1][1])
+        # A refused child record is terminal, so the retry carries a new ID.
+        self.assertNotEqual(final["merge_child_op_id"], self.writes[0][1])
+
+    def test_persisted_refusal_releases_on_resume_without_duplicate_write(self):
+        self.configure("github")
+        self.refuse_merge = True
+        self.refuse_reason = "pair_merge_snapshot_changed"
+        plan = self.plan()
+        self.assertEqual(self.apply(plan)["outcome"], "blocked")
+        # Simulate a crash that persisted the child refusal but not the release.
+        self.store.records["pair-op"].update(merge_reserved=True, merge_attempt=0, merge_release=None)
+        self.refuse_merge = False
+        result = self.apply(plan)
+        self.assertTrue(result["merge_completed"], result)
+        self.assertEqual([item[0] for item in self.writes], ["refused", "merge"])
+        self.assertEqual(self.store.get_operation("pair-op")["merge_attempt"], 1)
+
+    def test_unproven_refusal_stays_unknown_and_never_resubmits(self):
+        for field, value in (("reason", "pair_merge_outcome_unknown"), ("mutation_attempted", True),
+                             ("child_op_id", "pair-merge-other"), ("expected_head_sha", self.other),
+                             ("expected_target_sha", self.other), ("identity_sha256", "d" * 64),
+                             ("state", "attempted"), ("outcome", "unknown")):
+            with self.subTest(field=field):
+                self.setUp()
+                self.configure("github")
+                self.refuse_merge = True
+                self.refuse_patch = {field: value}
+                plan = self.plan()
+                result = self.apply(plan)
+                self.assertEqual(result["outcome"], "unknown")
+                self.assertTrue(result["mutation_attempted"])
+                self.assertIsNone(result["merge_release"])
+                self.assertEqual(self.apply(plan)["outcome"], "unknown")
+                self.assertEqual([item[0] for item in self.writes], ["refused"])
+
+    def test_merge_attempts_are_bounded(self):
+        self.configure("github")
+        self.refuse_merge = True
+        plan = self.plan()
+        for _ in range(8):
+            self.assertEqual(self.apply(plan)["outcome"], "blocked")
+        final = self.apply(plan)
+        self.assertEqual(final["outcome"], "blocked")
+        self.assertEqual(final["action"]["reason"], "pair_merge_attempt_limit")
+        self.assertEqual(len(self.writes), 8)
 
     def test_gitlab_gate_requires_exact_strict_evidence(self):
         row = self.rows["gitlab"]

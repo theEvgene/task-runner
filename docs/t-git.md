@@ -305,12 +305,14 @@ use `source_dir`, instead of weakening the proof.
 & $py -X utf8 $cli eval --baseline C:\private\prior.json --metrics-out C:\private\t-git-metrics.jsonl
 ```
 
-Offline and on demand, never in CI or a default test loop. It replays ten
+Offline and on demand, never in CI or a default test loop. It replays thirteen
 scenarios from fresh temporary state under stable IDs: four entry-point
 journeys (exact reconcile, divergent reconcile, dependency plan with zero
 driver calls, unauthorized-push refusal), four pair journeys (both directions ×
-patch-equivalent refusal and interrupted-publication recovery), and two native
-pair-completion journeys. Each metrics record keeps `succeeded`, `calls`,
+patch-equivalent refusal and interrupted-publication recovery), three native
+pair-completion journeys (both directions and a proven pre-submit merge-refusal
+recovery), and two stack-publish refusals (unauthorized intent, stale lease).
+Each metrics record keeps `succeeded`, `calls`,
 `successRate` and `controlledErrors`, plus the per-scenario `results` behind
 them.
 
