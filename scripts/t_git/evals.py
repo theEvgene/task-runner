@@ -18,6 +18,7 @@ from . import SCHEMA_VERSION
 from . import compare as compare_cmd
 from . import deps as deps_cmd
 from . import deliver as deliver_cmd
+from . import eval_comparison as comparison
 from .errors import TGitError
 
 EVAL_SCHEMA = "t-git-eval/1"
@@ -182,22 +183,13 @@ def _append_metrics(path: str | Path, record: dict[str, Any]) -> None:
         handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
-def _baseline(path: str) -> tuple[float | None, int | None]:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        if isinstance(data, list) and data:
-            data = data[-1]
-        return float(data.get("successRate")), int(data.get("calls"))
-    except (OSError, ValueError, TypeError, AttributeError):
-        return None, None
-
-
 def run_evals(*, baseline_path: str | None = None,
               metrics_out: str | None = None) -> tuple[dict[str, Any], int]:
     scenarios = _run_scenarios()
     succeeded = sum(1 for item in scenarios if item["ok"])
     calls = sum(int(item.get("calls") or 0) for item in scenarios)
     controlled_errors = sum(1 for item in scenarios if not item["ok"])
+    recovery, recovery_evidence = comparison.recovery_summary(scenarios)
     metrics = {
         "schema": EVAL_SCHEMA,
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -207,19 +199,18 @@ def run_evals(*, baseline_path: str | None = None,
         "calls": calls,
         "successRate": round(succeeded / len(scenarios), 4) if scenarios else 0.0,
         "controlledErrors": controlled_errors,
-        "recovery": next((item["ok"] for item in scenarios
-                          if "recovery" in item["name"]), None),
+        "recovery": recovery,
+        "recoveryEvidence": recovery_evidence,
+        # Stable IDs plus per-scenario measurements, so a later run compares
+        # like with like instead of whole-run totals from unlike sets.
+        "results": comparison.scenario_results(scenarios),
     }
-    regression = None
-    base_rate, base_calls = _baseline(baseline_path) if baseline_path else (None, None)
-    if base_rate is not None and metrics["successRate"] < base_rate:
-        regression = "success-rate-dropped"
-    elif base_calls is not None and calls > base_calls:
-        regression = "call-count-increased"
+    compared = comparison.compare(scenarios, metrics,
+                                  comparison.load_baseline(baseline_path))
     if metrics_out:
         _append_metrics(metrics_out, metrics)
     payload = {"schema": SCHEMA_VERSION, "ok": succeeded == len(scenarios),
                "command": "eval", "scenarios": scenarios, "metrics": metrics,
-               "baseline": {"successRate": base_rate, "calls": base_calls},
-               "regression": regression, "next_actions": []}
+               "baseline": compared["baseline"],
+               "regression": compared["regression"], "next_actions": []}
     return payload, 0 if succeeded == len(scenarios) else 1
