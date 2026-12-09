@@ -158,3 +158,26 @@ def read_approvals(client, host, project, iid, expected_sha):
     if corporate_approvals(host):
         return read_devplatform(client, project, iid, expected_sha)
     return client.get(host, f"/projects/{project}/merge_requests/{iid}/approvals")
+
+
+def original_approval_actor(pre_write, expected_sha):
+    """Recover the username bound before the approval POST, never the active user."""
+    actor = pre_write.get("approval_actor") if isinstance(pre_write, dict) else None
+    if (not isinstance(actor, str) or not actor.strip()
+            or not isinstance(expected_sha, str) or not SHA_RE.fullmatch(expected_sha)
+            or pre_write.get("approval_sha") != expected_sha):
+        raise error("approve_identity_unavailable", "Original approval username or SHA is unavailable")
+    return actor
+
+
+def verify_corporate_approval(client, host, project, iid, expected_sha, actor):
+    """Confirm the exact original actor on a pinned DevPlatform and GitLab HEAD."""
+    if not corporate_approvals(host) or not isinstance(actor, str) or not actor.strip():
+        raise error("approve_identity_unavailable", "Original approval username or host is unavailable")
+    approvals = read_devplatform(client, project, iid, expected_sha)
+    after = client.get(host, f"/projects/{project}/merge_requests/{iid}")
+    observed = str(after.get("sha") or "").lower() if isinstance(after, dict) else ""
+    if observed != expected_sha:
+        raise error("devplatform_head_mismatch", "GitLab HEAD changed or is unavailable after approval readback",
+                    expected_sha=expected_sha, observed_sha=observed or None)
+    return any(entry["user"]["username"] == actor for entry in approvals["approved_by"])

@@ -351,7 +351,7 @@ def _mutate(
             client, mr_url=params["url"], image_file=params["image_file"], alt=params.get("alt"), plan_only=plan_only, on_uploaded=on_uploaded
         )
     if command == "approve":
-        return approve_mr(client, mr_url=params["url"], expected_sha=params["expected_sha"], plan_only=plan_only)
+        return approve_mr(client, mr_url=params["url"], expected_sha=params["expected_sha"], plan_only=plan_only, on_before_post=on_before)
     if command == "job-retry":
         return retry_job(
             client, job_id=params["job_id"], mr_url=params.get("url"),

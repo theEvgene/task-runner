@@ -7,6 +7,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -289,6 +290,29 @@ class MRAndReviewFlowTests(unittest.TestCase):
             self.assertEqual(c_ok, 0)
             self.assertTrue(o_ok["verified"])
             self.assertEqual(o_ok["account"], "reviewer-dev")
+
+    def test_corporate_approve_resume_uses_original_actor_without_reposting(self) -> None:
+        api = FakeLifecycleAPI()
+        client = GitLabClient(runner=api)
+        corporate_url = MR_URL.replace("gitlab.corp.internal", "gitlab.tcsbank.ru")
+        api.drop_next_approve = True
+        op_id = "corp-approve-identity"
+        with tempfile.TemporaryDirectory() as tmp, patch("t_gitlab.devplatform.read_devplatform") as read:
+            common = ["--state-dir", str(Path(tmp) / "s"), "--log-file", str(Path(tmp) / "l.jsonl")]
+            code, out = _cli(["approve", "--url", corporate_url, "--expected-sha", SHA_A, "--op-id", op_id, *common], client)
+            self.assertEqual(code, 5, out)
+            api.user = {"id": 10, "username": "other-reviewer"}
+            read.return_value = {"approved_by": [{"user": {"username": "other-reviewer"}}]}
+            code, out = _cli(["resume", "--op-id", op_id, *common], client)
+            self.assertEqual(code, 5, out)
+            self.assertIsNone(out["applied"])
+            read.return_value = {"approved_by": [{"user": {"username": "reviewer-dev"}}]}
+            code, out = _cli(["resume", "--op-id", op_id, *common], client)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out["account"], "reviewer-dev")
+            self.assertTrue(out["verified"])
+        self.assertEqual(sum(method == "POST" and path.endswith("/approve") for method, path, _ in api.calls), 1)
+        self.assertFalse(any(path.endswith("/approvals") for _, path, _ in api.calls))
 
 
 if __name__ == "__main__":

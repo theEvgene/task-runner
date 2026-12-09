@@ -13,7 +13,7 @@ from .diff_parser import (
 )
 from .write_baseline import prewrite_snapshot_reply, prewrite_snapshot_comment_line, reply_note_ids
 from .gitlab_client import GitLabClient
-from .devplatform import corporate_approvals, read_approvals
+from .devplatform import corporate_approvals, read_approvals, verify_corporate_approval
 from .models import (
     EXIT_BLOCKED,
     EXIT_INCOMPLETE,
@@ -299,7 +299,8 @@ def comment_line(
     return {"schema": SCHEMA_VERSION, "ok": True, "verified": True, "command": "comment-line", "mr_url": canonical, "discussion_id": disc_id, "note_id": note_id, "author": actor, "position": gitlab_pos, "next_actions": build_next_actions([{"kind": "discussions", "command": f"t-gitlab discussions --url {canonical} --unresolved", "reason": "Inspect unresolved discussions", "args": {"url": canonical, "unresolved": True}}])}, EXIT_OK
 
 
-def approve_mr(client: GitLabClient, *, mr_url: str, expected_sha: str, plan_only: bool = False) -> tuple[dict[str, Any], int]:
+def approve_mr(client: GitLabClient, *, mr_url: str, expected_sha: str, plan_only: bool = False,
+               on_before_post: Any | None = None) -> tuple[dict[str, Any], int]:
     """Approve MR verifying active account AND reviewed --expected-sha; return both SHAs on drift."""
     ident = parse_mr_url(mr_url)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
@@ -330,18 +331,24 @@ def approve_mr(client: GitLabClient, *, mr_url: str, expected_sha: str, plan_onl
             ],
         )
 
+    corporate = corporate_approvals(host)
+    if corporate and on_before_post is not None:
+        on_before_post({"approval_actor": actor, "approval_sha": clean_sha})
     client.post(host, f"/projects/{proj}/merge_requests/{iid}/approve", {"sha": clean_sha})
-    try:
+    if corporate:
+        try:
+            found_actor = verify_corporate_approval(client, host, proj, iid, clean_sha, actor)
+        except TGitlabError as exc:
+            raise TGitlabError("approve_readback_unavailable", "Approval was submitted but pinned readback is unavailable", exit_code=EXIT_UNKNOWN_MUTATION, details={"reason": exc.code, **exc.details}, hint="Resume the original operation; do not repeat the approval") from None
+        after_sha = clean_sha
+    else:
         approvals = read_approvals(client, host, proj, iid, clean_sha)
-    except TGitlabError as exc:
-        if not corporate_approvals(host):
-            raise
-        raise TGitlabError("approve_readback_unavailable", "Approval was submitted but DevPlatform readback is unavailable", exit_code=EXIT_UNKNOWN_MUTATION, details={"reason": exc.code, **exc.details}, hint="Resume the original operation; do not repeat the approval") from None
-    found_actor = any(isinstance(e, dict) and isinstance(e.get("user"), dict) and (e["user"].get("id") == actor_id or e["user"].get("username") == actor) for e in (approvals or {}).get("approved_by") or [])
+        found_actor = any(isinstance(e, dict) and isinstance(e.get("user"), dict) and (e["user"].get("id") == actor_id or e["user"].get("username") == actor) for e in (approvals or {}).get("approved_by") or [])
     if not found_actor:
         raise TGitlabError("approve_readback_missing", f"Approval by {actor!r} missing on approvals readback", exit_code=EXIT_UNKNOWN_MUTATION)
-    after_mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
-    after_sha = str((after_mr or {}).get("sha") or "").lower()
+    if not corporate:
+        after_mr = client.get(host, f"/projects/{proj}/merge_requests/{iid}")
+        after_sha = str((after_mr or {}).get("sha") or "").lower()
     if after_sha != clean_sha:
         raise TGitlabError("sha_mismatch", f"MR head moved during approval: expected {clean_sha}, observed {after_sha}", exit_code=EXIT_BLOCKED, details={"expected_sha": clean_sha, "observed_sha": after_sha}, next_actions=[{"kind": "diff", "command": f"t-gitlab diff --url {canonical}", "reason": "Read new MR changes", "args": {"url": canonical}}])
     return {"schema": SCHEMA_VERSION, "ok": True, "verified": True, "command": "approve", "mr_url": canonical, "account": actor, "expected_sha": clean_sha, "observed_sha": after_sha, "next_actions": build_next_actions([{"kind": "overview", "command": f"t-gitlab overview --url {canonical}", "reason": "Inspect post-approval MR state", "args": {"url": canonical}}])}, EXIT_OK

@@ -5,10 +5,11 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from t_gitlab.devplatform import (NoRedirect, approval_url, parse_snapshot, read_approvals, read_devplatform)
+from t_gitlab.devplatform import (NoRedirect, approval_url, original_approval_actor, parse_snapshot, read_approvals, read_devplatform, verify_corporate_approval)
 from t_gitlab.models import TGitlabError
 
 HEAD, OLD = "a" * 40, "b" * 40
@@ -124,6 +125,26 @@ class DevPlatformTests(unittest.TestCase):
         self.assert_code("devplatform_project_unsupported", lambda: read_approvals(cli, "gitlab.tcsbank.ru", "nested%2Fteam%2Fapp", 12, HEAD))
         cli.get = lambda host, path: (host, path)
         self.assertEqual(read_approvals(cli, "gitlab.example", "team%2Fapp", 12, HEAD), ("gitlab.example", "/projects/team%2Fapp/merge_requests/12/approvals"))
+
+    def test_recovery_requires_original_actor_and_sha(self):
+        self.assertEqual(original_approval_actor({"approval_actor": "alice", "approval_sha": HEAD}, HEAD), "alice")
+        for record in ({}, {"approval_actor": "alice", "approval_sha": OLD}, {"approval_actor": "", "approval_sha": HEAD}, None):
+            self.assert_code("approve_identity_unavailable", lambda: original_approval_actor(record, HEAD))
+
+    def test_readback_uses_bound_actor_and_rechecks_gitlab_head(self):
+        cli = Spirit()
+        reads = []
+        def get(host, path):
+            reads.append((host, path))
+            return {"sha": HEAD}
+        cli.get = get
+        with patch("t_gitlab.devplatform.read_devplatform", return_value={"approved_by": [{"user": {"username": "alice"}}]}):
+            self.assertTrue(verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice"))
+            self.assertFalse(verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "bob"))
+            self.assertEqual(reads, [("gitlab.tcsbank.ru", "/projects/team%2Fapp/merge_requests/12")] * 2)
+            for head in (OLD, None):
+                cli.get = lambda *_: {"sha": head}
+                self.assert_code("devplatform_head_mismatch", lambda: verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice"))
 
 
 if __name__ == "__main__":
