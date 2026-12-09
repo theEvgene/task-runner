@@ -1,11 +1,4 @@
 import { JiraAmbiguousOutcome, JiraProtocolError } from "./protocol.mjs";
-import { JiraSessionError } from "../t-jira-session.mjs";
-
-function spiritDenied(error) {
-  for (let depth = 0; error && depth < 8; depth++, error = error.cause)
-    if (error instanceof JiraSessionError && [401, 403].includes(error.status)) return true;
-  return false;
-}
 import { CONTRACT, createSubtask } from "./operations.mjs";
 import { toHandoffEvidence } from "./handoff.mjs";
 import {
@@ -471,9 +464,6 @@ export async function createSubtaskBatch(
             note: "outcome unknown; no automatic retry",
           })
         );
-        // A plugin denial after dispatch remains uncertain, but stop the
-        // whole batch rather than attempting later mutations under that profile.
-        if (spiritDenied(error)) break;
         continue;
       }
       if (
@@ -544,7 +534,6 @@ export async function createSubtaskBatch(
           note: "outcome unknown; no automatic retry",
         })
       );
-      if (spiritDenied(error)) break;
     }
   }
   for (const item of planned.items.filter(

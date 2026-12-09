@@ -1,6 +1,6 @@
 import { planTransitionRoute } from "./jira_protocol/route.mjs";
 import { resumeOperation } from "./t-jira-store-resume.mjs";
-import { assertPlanExecutor, bindExecutorPlan } from "./t-jira-executor.mjs";
+import { assertPlanExecutor, bindExecutorPlan, JIRA_EXECUTOR } from "./t-jira-executor.mjs";
 import { executeOrderedRoute } from "./jira_protocol/ordered-route.mjs";
 import { createSubtaskBatch } from "./jira_protocol/batch-execute.mjs";
 import { randomUUID, createHash } from "node:crypto";
@@ -33,7 +33,7 @@ export function validateOpId(id) {
 const STALE_PRE_DISPATCH =
   /(?:status changed|changed before step|changed during planning|issue state did not report a status id|requires a direct transition|no direct transition to status|no transition is currently available|several transitions reach status|no live status named|not currently available|workflow form|target column|transition was not verified|already has requested flag state|comment marker already exists|no longer matches live metadata|ambiguous subtask matches|parent issue is a subtask|absent from the live|not a live LEL subtask|multiple subtask issue types|parent issue is not in the LEL project)/i;
 
-export function operationStore(root, { executor = () => undefined } = {}) {
+export function operationStore(root) {
   const path = (id, suffix) => join(root, `${validateOpId(id)}.${suffix}.json`);
   const read = async (id, suffix) =>
     JSON.parse(await readFile(path(id, suffix), "utf8"));
@@ -59,12 +59,6 @@ export function operationStore(root, { executor = () => undefined } = {}) {
     return record;
   }
   async function publishResult(id, record) {
-    const plan = await read(id, "plan");
-    if (plan.executor === "spirit") {
-      record = { ...record, executor: "spirit",
-        ...(record.state === "Completed" && record.confirmation !== undefined
-          ? { confirmation: plan.confirmation } : {}) };
-    }
     try {
       return await publish(id, "result", record);
     } catch (error) {
@@ -84,14 +78,16 @@ export function operationStore(root, { executor = () => undefined } = {}) {
   }
   async function publishPlan(id, record) {
     await assertUnusedOp(id, "result");
-    return await publish(id, "plan", bindExecutorPlan(id, record, executor()));
+    return await publish(id, "plan", bindExecutorPlan(id, record));
   }
   function checkExecutor(plan) {
-    assertPlanExecutor(plan, executor());
+    assertPlanExecutor(plan);
   }
   function bindingReceipt(plan) {
-    return { confirmation: plan.confirmation,
-      ...(plan.executor === "spirit" ? { executor: "spirit" } : {}) };
+    return {
+      confirmation: plan.confirmation,
+      ...(plan.executor ? { executor: plan.executor } : {}),
+    };
   }
   async function publishNoop(id, result) {
     const receipt = { op_id: id, ...result, next_actions: [] };
@@ -264,13 +260,16 @@ export function operationStore(root, { executor = () => undefined } = {}) {
       if (plan.kind === "noop") return plan.receipt;
       if (digest !== plan.confirmation)
         throw new Error("Confirmation digest does not match");
+      // Refuse a retired executor before the claim shortcut so a historical
+      // plan always fails with its own typed error instead of a status read
+      // that could look like a resumable operation.
+      checkExecutor(plan);
       try {
         await readFile(path(id, "claim"));
         return this.status(id);
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
       }
-      checkExecutor(plan);
       const transport = typeof transportOrFactory === "function"
         ? transportOrFactory() : transportOrFactory;
       const operationDigest = plan.operationConfirmation ?? digest;
@@ -498,6 +497,25 @@ export function operationStore(root, { executor = () => undefined } = {}) {
       }
       const plan = await read(id, "plan");
       if (plan.kind === "noop") return plan.receipt;
+      // Local status must stay readable for a retired plan, but it must not
+      // advertise resume: the Bearer transport refuses that plan before any
+      // request, so an offered resume would only mislead.
+      const retired = plan.executor !== JIRA_EXECUTOR;
+      const unknownReceipt = (extra = {}) => ({
+        op_id: id,
+        state: "Unknown",
+        ...extra,
+        ...(retired
+          ? {
+              message:
+                "Planned under a retired Jira executor; this is local status only. Reconcile the original outcome read-only; the Bearer transport never replays it.",
+            }
+          : {
+              next_actions: [
+                { kind: "resume", argv: ["resume", "--op-id", id] },
+              ],
+            }),
+      });
       if (plan.kind === "ordered-target-status") {
         const steps = [];
         for (let index = 0; index < plan.targets.length; index += 1) {
@@ -510,12 +528,7 @@ export function operationStore(root, { executor = () => undefined } = {}) {
         }
         try {
           await readFile(path(id, "claim"));
-          return {
-            op_id: id,
-            state: "Unknown",
-            steps,
-            next_actions: [{ kind: "resume", argv: ["resume", "--op-id", id] }],
-          };
+          return unknownReceipt({ steps });
         } catch (error) {
           if (error.code !== "ENOENT") throw error;
           return { op_id: id, state: "AwaitingConfirmation", steps };
@@ -532,12 +545,7 @@ export function operationStore(root, { executor = () => undefined } = {}) {
         } catch (error) {
           if (error.code !== "ENOENT") throw error;
         }
-        return {
-          op_id: id,
-          state: "Unknown",
-          ...(observation ? { observation } : {}),
-          next_actions: [{ kind: "resume", argv: ["resume", "--op-id", id] }],
-        };
+        return unknownReceipt(observation ? { observation } : {});
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
         return { op_id: id, state: "AwaitingConfirmation" };

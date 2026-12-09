@@ -66,7 +66,7 @@ test("skills and runtime add no TLS bypass or error-handling shim", async () => 
     script("jira_protocol/operations-comment.mjs"),
     script("jira_protocol/ordered-route.mjs"),
     script("jira_protocol/search.mjs"),
-    script("jira_protocol/spirit-read.mjs"),
+    script("jira_protocol/dp-token.mjs"),
     script("jira_protocol/extract.mjs"),
     script("jira_protocol/html-form.mjs"),
   ];

@@ -1,4 +1,4 @@
-﻿import { test } from "node:test";
+import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { spawn } from "node:child_process";
@@ -51,7 +51,7 @@ test("transition planning 401 reports no mutation and makes no writes", async (t
     await new Promise((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   });
-  const env = makeEnv(dir, { JIRA_PROTOCOL_TEST_MODE: "1", JIRA_BASE_URL: `http://127.0.0.1:${server.address().port}`, JIRA_SESSION_COOKIE: "fixture" });
+  const env = makeEnv(dir, { JIRA_PROTOCOL_TEST_MODE: "1", JIRA_BASE_URL: `http://127.0.0.1:${server.address().port}`, JIRA_TEST_TOKEN: "fixture-token" });
   for (const args of [
     ["transition", "--op-id", "one", "--issue", "LEL-1", "--transition-id", "1", "--target-column", "2"],
     ["transition-to-status", "--op-id", "two", "--issue", "LEL-1", "--status", "2"],

@@ -48,14 +48,14 @@ original operation ID. Never submit a second write while the outcome is unknown.
   (or the installed skill directory that holds the same runtime); DCO
   `--plan`/`--state` paths are separate Lenovo-local file arguments, not the
   cwd.
-- Jira network commands default to the worker account's Spirit Jira profile.
-  See [Jira session inputs](jira-protocol.md#session-inputs) for the native
-  capability limits, executor-bound plans and explicit compatibility route.
-  `JIRA_SESSION_COOKIE` is a synthetic loopback fixture input only; production
-  ignores it. Only the explicitly selected legacy compatibility executor uses
-  `T_JIRA_LEGACY_SESSION_COOKIE` and, where required,
-  `T_JIRA_LEGACY_ATL_TOKEN` on Lenovo. No local token file is read.
-  DCO uses `DCO_TEST_ACCESS_TOKEN` / `DCO_PRODUCTION_ACCESS_TOKEN` (or shared
+- Jira network commands obtain only a DevPlatform access token from the worker
+  account's authenticated Spirit profile (`dp auth print-token`) and make every
+  Jira HTTP request directly with that Bearer token against the pinned
+  `https://jira3.tcsbank.ru` origin. See [Jira session
+  inputs](jira-protocol.md#session-inputs). `JIRA_TEST_TOKEN` is a synthetic
+  loopback fixture input only; production never reads it. Retired cookie
+  variables are ignored, and no local token file is read. DCO uses
+  `DCO_TEST_ACCESS_TOKEN` / `DCO_PRODUCTION_ACCESS_TOKEN` (or shared
   `DCO_ACCESS_TOKEN` fallback). Never pass credentials in argv, command files,
   plans, receipts or queue payloads.
 

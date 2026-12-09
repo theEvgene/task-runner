@@ -14,7 +14,6 @@ import {
   resolveRestSelectValue,
   restFieldPayload,
   statusFor,
-  validStatusId,
 } from "./operations-shared.mjs";
 
 export async function getSubtaskCreateMeta(transport, { issueTypeId } = {}) {
@@ -165,10 +164,6 @@ export async function createSubtask(
       throw new JiraProtocolError(
         "parent issue does not declare an issue type id"
       );
-    if (transport.executor === "spirit" &&
-        (parentState.fields.issuetype?.subtask !== false ||
-          !validStatusId(parentState.id) || !validStatusId(parentTypeId)))
-      throw new JiraProtocolError("Spirit parent must prove a non-subtask issue and its identity");
     if (
       parentTypeId === meta.subtaskType.id ||
       meta.availableSubtaskTypes.some(
@@ -236,17 +231,8 @@ export async function createSubtask(
         issuetypeId: parentTypeId || null,
       },
     };
-    const createFields = {
-      ...resolvedPayloadFields,
-      project: { id: String(CONTRACT.projectId) },
-      parent: { key: parentKey },
-      issuetype: { id: meta.subtaskType.id },
-    };
-    if (transport.executor === "spirit" && missing.length === 0)
-      transport.subtaskArguments(createFields);
     const confirmation = confirmationDigest({ operation, submission });
     return {
-      createFields,
       operation,
       submission,
       confirmation,
@@ -281,10 +267,16 @@ export async function createSubtask(
       confirmation: refreshed.confirmation,
       model: refreshed.model,
     };
+  const createFields = {
+    ...refreshed.resolvedPayloadFields,
+    project: { id: String(CONTRACT.projectId) },
+    parent: { key: parentKey },
+    issuetype: { id: refreshed.meta.subtaskType.id },
+  };
   const { payload } = await createRequest(watched, "subtask_submission", {
     method: "POST",
     path: "/rest/api/2/issue",
-    json: { fields: refreshed.createFields },
+    json: { fields: createFields },
     mutation: true,
   });
   if (
@@ -371,9 +363,7 @@ export async function verifyCreatedSubtask(
   const isExpectedProject =
     issue.fields.project?.key === CONTRACT.projectKey &&
     Number(issue.fields.project?.id) === CONTRACT.projectId;
-  const isExpectedType = String(issue.fields.issuetype?.id) === expectedTypeId &&
-    (transport.executor !== "spirit" || issue.fields.issuetype?.subtask === true);
-  const identityProven = transport.executor !== "spirit" || validStatusId(issue.id);
+  const isExpectedType = String(issue.fields.issuetype?.id) === expectedTypeId;
   const actualParentKey =
     issue.fields.parent && typeof issue.fields.parent === "object"
       ? issue.fields.parent.key
@@ -398,7 +388,6 @@ export async function verifyCreatedSubtask(
   if (
     !isExpectedProject ||
     !isExpectedType ||
-    !identityProven ||
     !isExpectedParent ||
     !fieldsPersisted
   )
@@ -409,7 +398,6 @@ export async function verifyCreatedSubtask(
         verification: {
           isExpectedProject,
           isExpectedType,
-          ...(transport.executor === "spirit" ? { identityProven } : {}),
           isExpectedParent,
           fieldsPersisted,
         },

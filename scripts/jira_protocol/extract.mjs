@@ -401,8 +401,7 @@ async function extractOne(transport, issueKey, options) {
           });
   const categories = {
     coreFields: {
-      status: transport.executor === "spirit" ? "incomplete" : "complete",
-      ...(transport.executor === "spirit" ? { reason: "spirit_raw_field_parity_unverified" } : {}),
+      status: "complete",
       visibility: "caller_visible_fields_only",
       instanceSelf: first.instance,
     },
@@ -524,8 +523,8 @@ export async function extractIssue(transport, issueKey, options = {}) {
       ],
     },
     provenance: {
-      issueResource: transport.executor === "spirit" ? "dp jira issue --jira-instance jira3 --raw" : "/rest/api/2/issue/{key}?fields=*all&expand=names,schema",
-      comments: transport.executor === "spirit" ? "complete embedded comment collection only" : "/rest/api/2/issue/{key}/comment?startAt={n}&maxResults={n}",
+      issueResource: "/rest/api/2/issue/{key}?fields=*all&expand=names,schema",
+      comments: "/rest/api/2/issue/{key}/comment?startAt={n}&maxResults={n}",
       parentDepth: 1,
       attachmentBodiesFetched: false,
       wikiFetched: false,

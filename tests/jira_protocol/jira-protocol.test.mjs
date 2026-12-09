@@ -47,7 +47,6 @@ function board(key = "LEL-42", issue = {}) {
 class FakeTransport {
   constructor() {
     this.calls = [];
-    this.atlToken = "test-csrf-token";
     this.issue = details();
     this.issueState = {
       key: "LEL-42",
@@ -124,6 +123,12 @@ class FakeTransport {
     this.calls.push(request);
     if (request.path.endsWith("/issue/details.json"))
       return { payload: this.issue };
+    if (request.path === "/rest/api/2/issue/LEL-42/assignee") {
+      if (this.board.issuesData.issues[0])
+        this.board.issuesData.issues[0].assignee = request.json.name;
+      this.issueState.fields.assignee = { name: request.json.name };
+      return { payload: {} };
+    }
     if (request.path.startsWith("/rest/api/2/issue/"))
       return { payload: structuredClone(this.issueState) };
     if (request.path.endsWith("/issue/transitions.json"))
@@ -135,12 +140,6 @@ class FakeTransport {
         this.board.issuesData.issues[0].statusId = "10217";
       this.issueState.fields.status = { id: "10217", name: "Development" };
       return { payload: {} };
-    }
-    if (request.path === "/secure/AssignIssue.jspa") {
-      if (this.board.issuesData.issues[0])
-        this.board.issuesData.issues[0].assignee = request.query.assignee;
-      this.issueState.fields.assignee = { name: request.query.assignee };
-      return { payload: "assigned" };
     }
     if (request.path === "/secure/QuickCreateIssue!default.jspa")
       return { payload: this.quickModel };
@@ -319,7 +318,7 @@ test("transition refuses workflow forms instead of bypassing them", async () => 
   );
 });
 
-test("assignment uses the captured action and confirms issue readback", async () => {
+test("assignment uses the REST assignee write and confirms issue readback", async () => {
   const transport = new FakeTransport();
   const preview = await assignIssue(transport, {
     issueKey: "LEL-42",
@@ -333,13 +332,10 @@ test("assignment uses the captured action and confirms issue readback", async ()
   });
   assert.equal(result.state, "Completed");
   const write = transport.calls.find(
-    (call) => call.path === "/secure/AssignIssue.jspa"
+    (call) => call.path === "/rest/api/2/issue/LEL-42/assignee"
   );
-  assert.deepEqual(write.query, {
-    atl_token: "test-csrf-token",
-    id: 42,
-    assignee: "new.user",
-  });
+  assert.equal(write.method, "POST");
+  assert.deepEqual(write.json, { name: "new.user" });
   assert.equal(write.mutation, true);
 });
 
@@ -373,10 +369,10 @@ test("HTML defaults retain checked controls and selected options only", () => {
   });
 });
 
-test("mutation transport failures are unknown outcomes and never expose cookie", async () => {
+test("mutation transport failures are unknown outcomes and never expose the access token", async () => {
   const transport = new JiraTransport({
     origin: "http://127.0.0.1:9123",
-    cookie: "secret-cookie",
+    token: "secret-token",
     allowTestOrigin: true,
     fetchImpl: async () => {
       throw new Error("offline");
@@ -400,12 +396,12 @@ test("mutation 2xx with an unreadable JSON body is an unknown outcome", async ()
   assert.equal(requests.length, 1);
 });
 
-test("transport pins production credentials to Jira and explicit loopback test mode", () => {
+test("transport pins the production origin and explicit loopback test mode", () => {
   assert.throws(
     () =>
       new JiraTransport({
         origin: "http://example.invalid",
-        cookie: "secret-cookie",
+        token: "secret-token",
       }),
     /must be https:\/\/jira3\.tcsbank\.ru/
   );
@@ -413,7 +409,7 @@ test("transport pins production credentials to Jira and explicit loopback test m
     () =>
       new JiraTransport({
         origin: "https://example.invalid",
-        cookie: "secret-cookie",
+        token: "secret-token",
         allowTestOrigin: true,
       }),
     /loopback origins only/
@@ -422,9 +418,13 @@ test("transport pins production credentials to Jira and explicit loopback test m
     () =>
       new JiraTransport({
         origin: "http://localhost:9123",
-        cookie: "fixture-cookie",
+        token: "fixture-token",
         allowTestOrigin: true,
       })
+  );
+  assert.throws(
+    () => new JiraTransport({ origin: "http://localhost:9123", allowTestOrigin: true }),
+    /access token is required/
   );
 });
 

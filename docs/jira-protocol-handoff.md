@@ -82,11 +82,14 @@ Rules:
   caller's checkout.
 - Carry only plans, digests, and non-credential file paths across the boundary
   (signed queue or LAN share). By default, planning, submission and recovery
-  use the authenticated Spirit Jira profile of the Lenovo worker account.
-  The candidate create metadata and subtask commands must satisfy the same
-  live-model and key-specific readback checks. The ledger paths above denote
-  logical operation contracts for Spirit; the HTTP status stays unknown.
-  Only an explicitly selected compatibility executor uses a legacy session.
+  use one Bearer executor: Spirit only supplies a DevPlatform access token
+  (`dp auth print-token`), and the CLI makes every Jira HTTP request directly
+  against the pinned `https://jira3.tcsbank.ru` origin. The create metadata and
+  subtask commands must satisfy the same live-model and key-specific readback
+  checks. The ledger paths above denote logical operation contracts; a
+  transport failure stays unknown rather than an observed status. Historical
+  cookie plans (no executor marker) and retired `spirit` plugin plans are
+  refused with `JIRA_EXECUTOR_MISMATCH` before mutation and are never replayed.
   Follow [session inputs](jira-protocol.md#session-inputs). No credential
   files are read, and credentials never enter output, queue payloads or Git.
   No executor switch or retry after an uncertain write.

@@ -18,18 +18,20 @@ surface. To validate selected fields before reading an issue, use `validate`; he
 | `auto` | either | `lenovo-local` only with `T_JIRA_LOCAL=1` or explicit fixture mode; otherwise require `bridge` (missing configuration is an error). |
 
 The installed launcher (`skills/t-jira/scripts/resolve.ps1`) is the Dell entry:
-it selects `--mode bridge` by default, ignoring inherited Jira cookies.
-Set `--mode lenovo-local` (or `T_JIRA_MODE=lenovo-local` / `T_JIRA_LOCAL=1`)
-only on Lenovo for direct execution. A Lenovo worker invocation already
-carries `--mode lenovo-local` from the signed request. All network operations select the same Spirit Jira executor by default.
-The worker account must have an authenticated Spirit Jira profile and a trusted
-local `dp.exe` (absolute `T_JIRA_DP_EXE` or the worker PATH). No Jira credential
-file or Dell credential is read. New Spirit plans bind their executor and
-instance for confirmation and recovery. The explicit Lenovo-only
-`T_JIRA_EXECUTOR=legacy` selection is compatibility only; there is no
-automatic fallback. See [the capability and acceptance boundary](jira-protocol.md#spirit-capabilities-and-acceptance-boundary)
-for native write candidates and operations that refuse before mutation until
-their Spirit equivalent is verified.
+it selects `--mode bridge` by default. Set `--mode lenovo-local` (or
+`T_JIRA_MODE=lenovo-local` / `T_JIRA_LOCAL=1`) only on Lenovo for direct
+execution. A Lenovo worker invocation already carries `--mode lenovo-local`
+from the signed request. Every network command uses the same Bearer executor:
+this CLI makes all Jira HTTP requests against the pinned
+`https://jira3.tcsbank.ru` origin, and the only Spirit involvement is
+`dp auth print-token` supplying a DevPlatform access token. The worker account
+must have an authenticated Spirit profile and a trusted local `dp.exe`
+(absolute `T_JIRA_DP_EXE` or the worker PATH). No Jira credential file or Dell
+credential is read. New plans bind the `bearer` executor and instance for
+confirmation and recovery; historical cookie or `spirit` plugin plans are
+refused with `JIRA_EXECUTOR_MISMATCH` before any mutation. There is no
+automatic fallback or second executor. See [session
+inputs](jira-protocol.md#session-inputs).
 
 ## Signed bridge settings
 
@@ -106,7 +108,7 @@ actions; it is never completion.
 
 Set `NODE_USE_SYSTEM_CA=1` in the Node environment that executes the CLI
 (the launcher does this) so the corporate CA resolves from the host store; TLS verification stays enabled.
-See `docs/jira-protocol.md` for Spirit and legacy session requirements.
+See `docs/jira-protocol.md` for the Bearer session and historical-plan refusal.
 
 ## Local evaluation
 

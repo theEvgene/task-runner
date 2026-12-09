@@ -35,9 +35,8 @@ export function confirmationDigest(operation) {
 }
 
 const SECRET_KEY =
-  /(?:atl_?token|auth[_-]?token|formtoken|authorization|set-?cookie|cookie|session|secret|passwd|password|credential)/i;
+  /(?:atl_?token|auth[_-]?token|access[_-]?token|bearer|formtoken|authorization|set-?cookie|cookie|session|secret|passwd|password|credential)/i;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const MAX_REDIRECTS = 5;
 
 function redactTokenInputs(value) {
   return value.replace(/<input\b[^>]*>/gi, (tag) => {
@@ -82,13 +81,20 @@ function responseDetails(payload) {
 export class JiraTransport {
   constructor({
     origin = "https://jira3.tcsbank.ru",
-    cookie,
-    atlToken,
+    token,
+    tokenProvider,
     timeoutMs = 20_000,
     fetchImpl = globalThis.fetch,
     allowTestOrigin = false,
   } = {}) {
-    if (!cookie) throw new JiraProtocolError("JIRA_SESSION_COOKIE is required");
+    const provider =
+      typeof tokenProvider === "function"
+        ? tokenProvider
+        : typeof token === "string" && token
+          ? async () => token
+          : null;
+    if (!provider)
+      throw new JiraProtocolError("A Jira access token is required");
     let parsed;
     try {
       parsed = new URL(origin);
@@ -106,8 +112,8 @@ export class JiraTransport {
         "Jira origin must be https://jira3.tcsbank.ru; test mode permits loopback origins only"
       );
     this.origin = parsed.origin;
-    this.cookie = cookie;
-    this.atlToken = atlToken;
+    this.authorization = provider;
+    this.executor = "http";
     this.timeoutMs = timeoutMs;
     this.fetchImpl = fetchImpl;
   }
@@ -135,12 +141,17 @@ export class JiraTransport {
     mutation = false,
   }) {
     const url = this.url(path, query);
+    // Token acquisition happens before any dispatch, so its failure is always
+    // a definite no-write error, never an ambiguous mutation outcome.
+    const token = await this.authorization();
+    if (typeof token !== "string" || !token)
+      throw new JiraProtocolError("Jira access token is unavailable");
     const headers = {
       accept:
         expect === "json"
           ? "application/json, text/javascript, */*; q=0.01"
           : "text/html, application/json;q=0.9, */*;q=0.8",
-      cookie: this.cookie,
+      authorization: `Bearer ${token}`,
       "x-requested-with": "XMLHttpRequest",
       "x-atlassian-greenhopper-gadget": "false",
     };
@@ -154,46 +165,16 @@ export class JiraTransport {
       body = form instanceof URLSearchParams ? form.toString() : String(form);
     }
     let response;
-    let requestUrl = url;
-    let requestMethod = method;
-    let requestBody = body;
-    let followedRedirect = false;
     try {
-      for (let redirects = 0; ; redirects += 1) {
-        if (requestUrl.origin !== this.origin)
-          throw new JiraProtocolError(
-            "Jira redirect left the configured origin"
-          );
-        response = await this.fetchImpl(requestUrl, {
-          method: requestMethod,
-          headers,
-          body: requestBody,
-          redirect: "manual",
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-        if (response.url && new URL(response.url).origin !== this.origin)
-          throw new JiraProtocolError("Jira response came from another origin");
-        if (!REDIRECT_STATUSES.has(response.status)) break;
-        const location = response.headers.get("location");
-        if (!location) break;
-        if (redirects >= MAX_REDIRECTS)
-          throw new JiraProtocolError("Jira redirect limit exceeded");
-        const nextUrl = new URL(location, requestUrl);
-        if (nextUrl.origin !== this.origin)
-          throw new JiraProtocolError(
-            "Jira redirect left the configured origin"
-          );
-        if (
-          response.status === 303 ||
-          ((response.status === 301 || response.status === 302) &&
-            requestMethod === "POST")
-        ) {
-          requestMethod = "GET";
-          requestBody = undefined;
-        }
-        requestUrl = nextUrl;
-        followedRedirect = true;
-      }
+      response = await this.fetchImpl(url, {
+        method,
+        headers,
+        body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (response.url && new URL(response.url).origin !== this.origin)
+        throw new JiraProtocolError("Jira response came from another origin");
     } catch (error) {
       if (error instanceof JiraProtocolError && !mutation) throw error;
       const ErrorType = mutation ? JiraAmbiguousOutcome : JiraProtocolError;
@@ -202,6 +183,18 @@ export class JiraTransport {
           ? "transport failed after a Jira write may have started"
           : "Jira request failed before a readable response",
         { cause: error }
+      );
+    }
+    // Redirects are refused, never followed: a Bearer token must not be sent
+    // to any other location, and a redirected write has an unknown outcome.
+    if (REDIRECT_STATUSES.has(response.status)) {
+      if (mutation)
+        throw new JiraAmbiguousOutcome(
+          `Jira redirected the request (HTTP ${response.status}); the write outcome is unconfirmed`
+        );
+      throw new JiraProtocolError(
+        `Jira redirected the read (HTTP ${response.status}); redirects are not followed`,
+        { status: response.status }
       );
     }
 
@@ -226,7 +219,7 @@ export class JiraTransport {
     }
 
     if (!response.ok) {
-      if (mutation && (followedRedirect || response.status >= 500))
+      if (mutation && response.status >= 500)
         throw new JiraAmbiguousOutcome(
           `Jira returned HTTP ${response.status} after a write may have started`
         );

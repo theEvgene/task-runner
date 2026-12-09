@@ -3,11 +3,10 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractIssue } from "./jira_protocol/extract.mjs";
-import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
+import { jiraTransportOptions, JiraSessionError } from "./t-jira-session.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
 import { readCompactFields } from "./jira_protocol/read-fields.mjs";
 import { searchIssues } from "./jira_protocol/search.mjs";
-import { createJiraExecutor, selectedJiraExecutor, assertSpiritCapability } from "./t-jira-executor.mjs";
 import { findSiblingIssues } from "./jira_protocol/siblings.mjs";
 import { readChunk, saveLargeResult } from "./t-jira-chunks.mjs";
 import {
@@ -131,7 +130,7 @@ function classifyStateOutcome(command, result) {
 }
 
 function makeTransport() {
-  return createJiraExecutor(() => new JiraTransport(jiraSessionOptions()));
+  return new JiraTransport(jiraTransportOptions());
 }
 
 function preScanTargetCommand(tokens) {
@@ -354,11 +353,8 @@ try {
       ) {
         const store = operationStore(
           process.env.T_JIRA_STATE_DIR ??
-            join(homedir(), ".t-jira", "operations"),
-          { executor: selectedJiraExecutor }
+            join(homedir(), ".t-jira", "operations")
         );
-        if (!["status", "resume", "confirm"].includes(command))
-          assertSpiritCapability(command, validated, selectedJiraExecutor());
         if (command === "comment") {
           result = await store.planComment(validated.opId, {
             issueKey: validated.issueKey,

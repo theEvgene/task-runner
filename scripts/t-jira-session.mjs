@@ -1,7 +1,11 @@
-const LEGACY_HINT = "The explicitly selected legacy compatibility route has no usable session. Use the original executor for recovery; new supported Spirit operations use the worker profile. Never relay credentials through Dell or the queue.";
+import { createTokenProvider } from "./jira_protocol/dp-token.mjs";
+
+const ORIGIN = "https://jira3.tcsbank.ru";
+const HINT =
+  "On Lenovo, authenticate the Spirit profile with dp auth login so it can print a DevPlatform token. Jira HTTP requests are made by this client with that Bearer token. Never relay credentials through Dell or the queue. Recover an existing write with the original --op-id; never repeat an uncertain write.";
 
 export class JiraSessionError extends Error {
-  constructor(code, message, hint = LEGACY_HINT, status) {
+  constructor(code, message, hint = HINT, status) {
     super(message);
     this.name = "JiraSessionError";
     this.code = code;
@@ -13,25 +17,65 @@ export class JiraSessionError extends Error {
 function isLoopbackOrigin(value) {
   try {
     const url = new URL(value);
-    return ["http:", "https:"].includes(url.protocol) &&
-      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    return (
+      ["http:", "https:"].includes(url.protocol) &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    );
   } catch {
     return false;
   }
 }
 
-// Only the explicitly selected legacy executor uses a session. No file discovery,
-// no inherited fixture cookie in production, and no fallback from Spirit.
-export function jiraSessionOptions({ env = process.env } = {}) {
+function fixtureToken(env) {
+  const token = env.JIRA_TEST_TOKEN;
+  if (typeof token !== "string" || !token)
+    throw new JiraSessionError(
+      "JIRA_TEST_TOKEN_MISSING",
+      "Loopback fixture mode requires JIRA_TEST_TOKEN",
+      "Fixture mode is synthetic-only; it never reads a real credential."
+    );
+  if (token.length > 65_536 || !/^[\x21-\x7e]+$/.test(token))
+    throw new JiraSessionError(
+      "JIRA_TEST_TOKEN_INVALID",
+      "Invalid loopback fixture token"
+    );
+  return token;
+}
+
+// One HTTP executor. Production obtains only a DevPlatform access token from
+// the Spirit CLI and keeps the pinned jira3 origin. Synthetic loopback fixture
+// mode never resolves dp and never reads a real credential.
+export function jiraTransportOptions({
+  env = process.env,
+  tokenProvider,
+  resolveExecutable,
+  run,
+} = {}) {
   const test = env.JIRA_PROTOCOL_TEST_MODE === "1";
-  if (test && !isLoopbackOrigin(env.JIRA_BASE_URL)) {
-    throw new JiraSessionError("JIRA_SESSION_TEST_ORIGIN", "Jira fixture mode requires an explicit HTTP(S) loopback origin", "Use synthetic fixture credentials with a loopback JIRA_BASE_URL.");
+  if (test) {
+    if (!isLoopbackOrigin(env.JIRA_BASE_URL))
+      throw new JiraSessionError(
+        "JIRA_SESSION_TEST_ORIGIN",
+        "Jira fixture mode requires an explicit HTTP(S) loopback origin",
+        "Use synthetic fixture credentials with a loopback JIRA_BASE_URL."
+      );
+    return {
+      origin: env.JIRA_BASE_URL,
+      token: fixtureToken(env),
+      allowTestOrigin: true,
+    };
   }
-  const cookie = test ? env.JIRA_SESSION_COOKIE : env.T_JIRA_LEGACY_SESSION_COOKIE;
-  const atlToken = test ? env.JIRA_ATL_TOKEN : env.T_JIRA_LEGACY_ATL_TOKEN;
-  if (!test && !cookie) throw new JiraSessionError("JIRA_SESSION_MISSING", "Explicit legacy compatibility executor has no Lenovo session");
-  if (!test && (typeof cookie !== "string" || cookie.length > 65536 || !/^[\x20-\x7e]+$/.test(cookie) || !/^[^=;\s]+\s*=/.test(cookie))) {
-    throw new JiraSessionError("JIRA_SESSION_INVALID", "Invalid legacy Jira session value");
-  }
-  return { origin: env.JIRA_BASE_URL, cookie, atlToken, allowTestOrigin: test };
+  const configured = env.JIRA_BASE_URL ?? ORIGIN;
+  if (configured !== ORIGIN)
+    throw new JiraSessionError(
+      "JIRA_SESSION_ORIGIN",
+      "Jira commands must use the pinned https://jira3.tcsbank.ru origin",
+      "Remove a JIRA_BASE_URL override; only the canonical corporate Jira origin is supported."
+    );
+  return {
+    origin: ORIGIN,
+    tokenProvider:
+      tokenProvider ??
+      createTokenProvider({ env, resolveExecutable, run }),
+  };
 }

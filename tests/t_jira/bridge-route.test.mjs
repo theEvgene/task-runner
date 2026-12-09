@@ -102,7 +102,7 @@ function setup(t, { shared = false, config = {} } = {}) {
     env(response, extra = {}) {
       return {
         ...process.env,
-        JIRA_SESSION_COOKIE: "",
+        JIRA_TEST_TOKEN: "",
         T_JIRA_BRIDGE_CONFIG: configPath,
         T_JIRA_BRIDGE_HELPER: stub,
         T_JIRA_BRIDGE_STATE_DIR: join(dir, "bridge-state"),
@@ -142,23 +142,32 @@ function run(args, env) {
   };
 }
 
+const readArgs = (mode, issue = "LEL-9") => [
+  "--mode",
+  mode,
+  "read-fields",
+  "--issue",
+  issue,
+  "--fields",
+  "summary",
+];
+
+const bridgeConfirm = (op, digest) => [
+  "--mode",
+  "bridge",
+  "confirm",
+  "--op-id",
+  op,
+  "--digest",
+  digest,
+];
+
 test("bridge read returns the Lenovo receipt, canonical link, and signed job id", (t) => {
   const ctx = setup(t);
   const env = ctx.env(found(READ_RECEIPT), {
-    JIRA_SESSION_COOKIE: "super-secret-cookie-value",
+    T_JIRA_LEGACY_SESSION_COOKIE: "super-secret-cookie-value",
   });
-  const res = run(
-    [
-      "--mode",
-      "bridge",
-      "read-fields",
-      "--issue",
-      "LEL-9",
-      "--fields",
-      "summary",
-    ],
-    env
-  );
+  const res = run(readArgs("bridge"), env);
   assert.equal(res.status, 0, res.stderr || res.stdout);
   assert.equal(res.json.mode, "bridge");
   assert.equal(res.json.key, "LEL-9");
@@ -190,19 +199,11 @@ test("bridge read returns the Lenovo receipt, canonical link, and signed job id"
 test("auto mode ignores an inherited stale cookie", (t) => {
   const ctx = setup(t);
   const res = run(
-    [
-      "--mode",
-      "auto",
-      "read-fields",
-      "--issue",
-      "LEL-9",
-      "--fields",
-      "summary",
-    ],
+    readArgs("auto"),
     ctx.env(found(READ_RECEIPT), {
       JIRA_PROTOCOL_TEST_MODE: "",
       T_JIRA_LOCAL: "",
-      JIRA_SESSION_COOKIE: "JSESSIONID=synthetic-stale",
+      T_JIRA_LEGACY_SESSION_COOKIE: "JSESSIONID=synthetic-stale",
     })
   );
   assert.equal(res.status, 0, res.stdout);
@@ -308,15 +309,7 @@ test("plan and confirm keep the original Jira op-id and cache the terminal recei
 
 test("an unknown write is resumed through the original JOBID, never resubmitted", (t) => {
   const ctx = setup(t);
-  const args = [
-    "--mode",
-    "bridge",
-    "confirm",
-    "--op-id",
-    "op2",
-    "--digest",
-    "d2",
-  ];
+  const args = bridgeConfirm("op2", "d2");
   const timedOut = run(args, ctx.env(TIMEOUT));
   assert.equal(timedOut.status, 1);
   assert.equal(timedOut.json.state, "Unknown");
@@ -395,15 +388,7 @@ test("planning 401 preserves zero-write context and is not retried", (t) => {
 
 test("repeating an unknown confirm after interruption recovers the original job id", (t) => {
   const ctx = setup(t);
-  const args = [
-    "--mode",
-    "bridge",
-    "confirm",
-    "--op-id",
-    "op7",
-    "--digest",
-    "d7",
-  ];
+  const args = bridgeConfirm("op7", "d7");
   const first = run(args, ctx.env(TIMEOUT));
   assert.equal(first.status, 1);
   const jobId = first.json.job_id;
@@ -451,17 +436,7 @@ test("status without a pending write relays to Lenovo; job-id recovery is bound 
   assert.equal(ctx.requests()[0].logical[1], "status");
 
   const unbound = run(
-    [
-      "--mode",
-      "bridge",
-      "read-fields",
-      "--issue",
-      "LEL-9",
-      "--fields",
-      "summary",
-      "--job-id",
-      "b".repeat(32),
-    ],
+    [...readArgs("bridge"), "--job-id", "b".repeat(32)],
     ctx.env(found(READ_RECEIPT))
   );
   assert.equal(unbound.status, 2, unbound.stdout);
@@ -469,28 +444,15 @@ test("status without a pending write relays to Lenovo; job-id recovery is bound 
   assert.equal(
     ctx.requests().filter((request) => request.action === "fetch").length,
     0,
-    "an unbound job id is refused before any signed fetch"
+    "unbound job id refuses fetch"
   );
 
-  const read = run(
-    ["--mode", "bridge", "read-fields", "--issue", "LEL-9", "--fields", "summary"],
-    ctx.env(found(READ_RECEIPT))
-  );
+  const read = run(readArgs("bridge"), ctx.env(found(READ_RECEIPT)));
   assert.equal(read.status, 0, read.stdout);
   const jobId = read.json.job_id;
 
   const fetched = run(
-    [
-      "--mode",
-      "bridge",
-      "read-fields",
-      "--issue",
-      "LEL-9",
-      "--fields",
-      "summary",
-      "--job-id",
-      jobId,
-    ],
+    [...readArgs("bridge"), "--job-id", jobId],
     ctx.env(found(READ_RECEIPT))
   );
   assert.equal(fetched.status, 0, fetched.stdout);
@@ -503,26 +465,13 @@ test("status without a pending write relays to Lenovo; job-id recovery is bound 
 
 test("a stored result is never reused for a different issue, command, or op-id", (t) => {
   const ctx = setup(t);
-  const read = run(
-    ["--mode", "bridge", "read-fields", "--issue", "LEL-9", "--fields", "summary"],
-    ctx.env(found(READ_RECEIPT))
-  );
+  const read = run(readArgs("bridge"), ctx.env(found(READ_RECEIPT)));
   assert.equal(read.status, 0, read.stdout);
   const jobId = read.json.job_id;
   const before = ctx.requests().length;
 
   const otherIssue = run(
-    [
-      "--mode",
-      "bridge",
-      "read-fields",
-      "--issue",
-      "LEL-22",
-      "--fields",
-      "summary",
-      "--job-id",
-      jobId,
-    ],
+    [...readArgs("bridge", "LEL-22"), "--job-id", jobId],
     ctx.env(found(READ_RECEIPT))
   );
   assert.equal(otherIssue.status, 2, otherIssue.stdout);
@@ -551,21 +500,13 @@ test("a stored result is never reused for a different issue, command, or op-id",
   const requests = ctx.requests().slice(before);
   assert.ok(
     requests.every((request) => request.action === "fetch"),
-    "a refused recovery performs no new submission"
+    "refused recovery submits nothing"
   );
 });
 
 test("an unknown confirm is never resubmitted after the route changes", (t) => {
   const ctx = setup(t);
-  const args = [
-    "--mode",
-    "bridge",
-    "confirm",
-    "--op-id",
-    "route-case",
-    "--digest",
-    "digest-1",
-  ];
+  const args = bridgeConfirm("route-case", "digest-1");
   const first = run(args, ctx.env(TIMEOUT));
   assert.equal(first.status, 1, first.stdout);
   assert.equal(first.json.state, "Unknown");
@@ -758,15 +699,7 @@ test("unsafe values are carried, file inputs are staged, and staging needs both 
 test("missing bridge settings and bad transport flags fail closed before any job", (t) => {
   const ctx = setup(t);
   const missing = run(
-    [
-      "--mode",
-      "bridge",
-      "read-fields",
-      "--issue",
-      "LEL-1",
-      "--fields",
-      "summary",
-    ],
+    readArgs("bridge", "LEL-1"),
     ctx.env(found(READ_RECEIPT), {
       T_JIRA_BRIDGE_CONFIG: join(ctx.dir, "absent.json"),
     })
@@ -783,15 +716,7 @@ test("missing bridge settings and bad transport flags fail closed before any job
   assert.equal(badMode.json.error.code, "invalid_transport_flag");
 
   const jobIdInLocal = run(
-    [
-      "read-fields",
-      "--issue",
-      "LEL-1",
-      "--fields",
-      "summary",
-      "--job-id",
-      "c".repeat(32),
-    ],
+    [...readArgs("local", "LEL-1").slice(2), "--job-id", "c".repeat(32)],
     ctx.env(found(READ_RECEIPT))
   );
   assert.equal(jobIdInLocal.status, 2);

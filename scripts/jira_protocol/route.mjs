@@ -28,8 +28,6 @@ function observedStatus(result) {
 function observingTransport(transport, statuses) {
   return {
     origin: transport.origin,
-    executor: transport.executor,
-    atlToken: transport.atlToken,
     request: async (request) => {
       const result = await transport.request(request);
       const key = `${String(request.method ?? "GET").toUpperCase()} ${String(request.path ?? "")}`;

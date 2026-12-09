@@ -116,7 +116,7 @@ function finish(
         .map(([category, value]) => ({ category, ...value })),
     },
     provenance: {
-      issueResource: receipt.executor === "spirit" ? "dp jira issue --jira-instance jira3 --raw" : "/rest/api/2/issue/{key}?fields=*all&expand=names,schema",
+      issueResource: "/rest/api/2/issue/{key}?fields=*all&expand=names,schema",
       childReads:
         "one issue-resource read per listed parent subtask, caller-visible fields only",
       linkBase: "{origin}/browse/{key}",
@@ -146,7 +146,6 @@ export async function findSiblingIssues(
   const receipt = {
     schema: "jira-protocol-result/2",
     operation: "siblings",
-    ...(transport.executor === "spirit" ? { executor: "spirit" } : {}),
     dataContract: {
       kind: "sibling-search-by-exact-assignee",
       comprehensive: false,

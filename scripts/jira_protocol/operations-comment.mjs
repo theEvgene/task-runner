@@ -104,14 +104,6 @@ export async function dispatchComment(
       mutation: true,
     });
     id = payload?.id;
-    // Spirit comment returns an acknowledgement, not a JSON comment id.
-    // Accept only one new exact body after that acknowledgement; on loss
-    // of the acknowledgement the original operation remains Unknown.
-    if (transport.executor === "spirit" && !/^\d+$/.test(String(id ?? ""))) {
-      const after = await comments(transport, plan.issueKey);
-      const matches = after.filter(c => !prepared.beforeIds.includes(String(c.id)) && c.body === plan.body);
-      if (matches.length === 1) id = matches[0].id;
-    }
     if (/^\d+$/.test(String(id ?? ""))) await observeId(String(id));
   } catch (error) {
     if (!(error instanceof JiraAmbiguousOutcome)) throw error;

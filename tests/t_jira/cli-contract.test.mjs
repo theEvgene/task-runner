@@ -11,7 +11,7 @@ const cli = "scripts/t-jira.mjs";
 function makeEnv(dir, extra = {}) {
   return {
     ...process.env,
-    JIRA_SESSION_COOKIE: "",
+    JIRA_TEST_TOKEN: "",
     T_JIRA_STATE_DIR: join(dir, "state"),
     T_JIRA_CHUNK_DIR: join(dir, "chunks"),
     T_JIRA_LOG_FILE: join(dir, "logs", "t-jira.jsonl"),
@@ -617,11 +617,11 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const secretCookie = "secret-cookie-value-999";
+  const secretToken = "secret-token-value-999";
   const env = makeEnv(dir, {
     JIRA_PROTOCOL_TEST_MODE: "1",
     JIRA_BASE_URL: `http://127.0.0.1:${server.address().port}`,
-    JIRA_SESSION_COOKIE: secretCookie,
+    JIRA_TEST_TOKEN: secretToken,
   });
 
   const missingReq = await runCliAsync(
@@ -760,7 +760,7 @@ test("create-subtask --issue-type-id, --fields, --allow-duplicate, MissingRequir
   assert.equal(unkConfirm.json.state, "Unknown");
 
   const logRaw = readFileSync(env.T_JIRA_LOG_FILE, "utf8");
-  assert.ok(!logRaw.includes(secretCookie));
+  assert.ok(!logRaw.includes(secretToken));
   assert.ok(!logRaw.includes(secretFieldVal));
   assert.ok(!logRaw.includes("Sensitive Summary Text"));
   assert.ok(!logRaw.includes(batchPath));

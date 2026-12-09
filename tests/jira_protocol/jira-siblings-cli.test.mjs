@@ -14,7 +14,7 @@ function runSiblings(origin, args) {
           ...process.env,
           JIRA_BASE_URL: origin,
           JIRA_PROTOCOL_TEST_MODE: "1",
-          JIRA_SESSION_COOKIE: "loopback-session",
+          JIRA_TEST_TOKEN: "loopback-token",
         },
         stdio: ["ignore", "pipe", "pipe"],
       }
@@ -150,7 +150,7 @@ test("siblings CLI returns matches with links and preserves the exit-6 contract"
     assert.equal(receipt.matches[0].status, "In Progress");
     assert.equal(receipt.matches[0].link, `${origin}/browse/LEL-43`);
     assert.deepEqual(receipt.unassigned, ["LEL-44"]);
-    assert.doesNotMatch(complete.stdout, /loopback-session/);
+    assert.doesNotMatch(complete.stdout, /loopback-token/);
   });
 });
 
