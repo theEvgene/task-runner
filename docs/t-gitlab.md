@@ -225,5 +225,4 @@ Run standalone offline agent evals on demand (not part of CI or `test:affected`)
 & $py -X utf8 $cli eval --metrics-out <path>/eval-metrics.jsonl --baseline <path>/eval-metrics.jsonl
 ```
 
-
-Paired completion: explicit `merge-mr --pair-state-sha256` rechecks strict readiness and the pinned MR snapshot on Lenovo before PUT. Ordinary merge-mr is unchanged. See [paired merge](t-git-pair.md#merge-evidence-and-retention) for limits and recovery.
+See [paired merge](t-git-pair.md#merge-evidence-and-retention) for `--pair-state-sha256` safeguards and recovery.
