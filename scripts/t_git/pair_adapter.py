@@ -253,9 +253,11 @@ class PairAdapter:
         same_child = child_result.get("operationId") == child
         state = child_result.get("dispatchState")
         if (same_child and state == "not_started" and result.get("exit") == 1
-                and child_result.get("outcome") == "refused" and child_result.get("jobId") is None
-                and child_result.get("candidates") == [] and child_result.get("resubmit") is None
-                and isinstance(child_result.get("reason"), str)):
+                and child_result.get("outcome") == "refused"
+                and "jobId" in child_result and child_result["jobId"] is None
+                and child_result.get("candidates") == []
+                and "resubmit" in child_result and child_result["resubmit"] is None
+                and isinstance(child_result.get("reason"), str) and child_result["reason"]):
             mark_attempted("not_started")
             raise PairError(child_result["reason"], 1)
         if same_child and state == "attempted":

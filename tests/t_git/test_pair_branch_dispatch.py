@@ -21,7 +21,7 @@ import branch_push
 import dell_managed_submit
 from dell_lan_common import Stop
 from t_git.pair_adapter import PairAdapter
-from t_git.pair_core import GitEvidence, sync
+from t_git.pair_core import GitEvidence, child_operation_id, sync
 from t_gitlab.state import StateStore
 from test_pair_core import GitFixture
 
@@ -54,6 +54,7 @@ class PairBranchDispatchTests(unittest.TestCase):
         self.update_remote = True
         self.managed_refusal = False
         self.wrong_refusal = False
+        self.incomplete_refusal = False
 
         def row(sha):
             return {"state": "open", "head_sha": sha, "source_sha": sha,
@@ -135,6 +136,10 @@ class PairBranchDispatchTests(unittest.TestCase):
     def runner(self, argv):
         if Path(argv[1]).name == "branch_push.py":
             self.driver_calls += 1
+            if self.incomplete_refusal:
+                return 1, json.dumps({"outcome": "refused", "reason": "worktree-dirty",
+                    "candidates": [], "operationId": child_operation_id("pair-branch"),
+                    "dispatchState": "not_started"}), ""
             if self.wrong_refusal:
                 return 1, json.dumps({"outcome": "refused", "reason": "worktree-dirty",
                     "jobId": None, "candidates": [], "resubmit": None,
@@ -225,6 +230,17 @@ class PairBranchDispatchTests(unittest.TestCase):
         self.assertEqual(first["outcome"], "unknown")
         self.assertTrue(first["dispatch_pending"])
         self.wrong_refusal = False
+        self.assertEqual(self.invoke(pin=pin)["outcome"], "unknown")
+        self.assertEqual(self.driver_calls, 1)
+        self.assertEqual(self.sends, [])
+
+    def test_incomplete_no_dispatch_receipt_is_not_proof(self):
+        self.incomplete_refusal = True
+        pin = self.invoke(plan=True)["plan_sha256"]
+        first = self.invoke(pin=pin)
+        self.assertEqual(first["outcome"], "unknown")
+        self.assertTrue(first["dispatch_pending"])
+        self.incomplete_refusal = False
         self.assertEqual(self.invoke(pin=pin)["outcome"], "unknown")
         self.assertEqual(self.driver_calls, 1)
         self.assertEqual(self.sends, [])
