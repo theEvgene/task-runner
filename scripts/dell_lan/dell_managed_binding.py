@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 from pathlib import Path
 
 from dell_lan_common import DETAIL_MAX, PUBLISH_REQUEST_SCHEMA, Stop
+from dell_lan_queue import windows_command_argv
 from publish_receipt_gate import _wrapped_powershell_command_argv
 from dell_standalone_common import (
     PUBLISH_EXISTING_REQUEST_SCHEMA, TRANSFER_REQUEST_SCHEMA,
@@ -56,10 +56,11 @@ def same_path(left: object, right: object) -> bool:
 
 
 def _split(command: str) -> list[str]:
-    try:
-        return shlex.split(command, posix=True)
-    except ValueError as error:
-        raise Stop("command-unbound", detail=str(error)[:DETAIL_MAX]) from error
+    # POSIX splitting collapses the leading backslashes of quoted UNC paths.
+    argv = windows_command_argv(command)
+    if argv is None:
+        raise _refuse("expected one literal cmd driver invocation")
+    return argv
 
 
 def _refuse(detail: str) -> Stop:

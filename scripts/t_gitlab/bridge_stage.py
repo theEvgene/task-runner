@@ -185,7 +185,8 @@ def _stage_text_file(
     dell_path = dell_dir / stage_name
     dell_path.write_text(content, encoding="utf-8", newline="\n")
     sep = "\\" if "\\" in str(lenovo_root) else "/"
-    lenovo_path = f"{str(lenovo_root).rstrip('/\\')}{sep}t-gitlab-staging{sep}{stage_name}"
+    lenovo_prefix = str(lenovo_root).rstrip("/\\")
+    lenovo_path = f"{lenovo_prefix}{sep}t-gitlab-staging{sep}{stage_name}"
     return dell_path, lenovo_path
 
 
@@ -213,7 +214,8 @@ def stage_binary_file(
     dell_path = dell_dir / stage_name
     shutil.copy2(local_file, dell_path)
     sep = "\\" if "\\" in str(lenovo_root) else "/"
-    lenovo_path = f"{str(lenovo_root).rstrip('/\\')}{sep}t-gitlab-staging{sep}{stage_name}"
+    lenovo_prefix = str(lenovo_root).rstrip("/\\")
+    lenovo_path = f"{lenovo_prefix}{sep}t-gitlab-staging{sep}{stage_name}"
     return dell_path, lenovo_path
 
 

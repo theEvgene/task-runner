@@ -5,43 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from . import SCHEMA_VERSION
+from .common_spec import BRIDGE_TARGET_CONTRACT, COMMON_OPTIONS  # noqa: F401
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 28
-
-BRIDGE_TARGET_CONTRACT: dict[str, Any] = {
-    "selection": "--target selects one declared t-lan profile as a complete signed bridge route",
-    "configuration": "--config, then T_LAN_CONFIG, then t-lan's default config path",
-    "overrides": "Explicit route overrides must match the profile; --wait/--poll only adjust observation",
-    "paths": "Route paths must be absolute and contain no parent-directory traversal (..)",
-    "recovery": "status/resume restore the saved route by op-id, before any key read or cached return",
-    "identity": "A saved route cannot switch target, queue, key, format, working directory or Lenovo parameters",
-    "output": "Named calls report target/op_id/job_id when known; key paths and key contents stay private",
-    "legacy": "Without --target or a saved named route, the previous manual configuration contract applies",
-}
-
-COMMON_OPTIONS: list[dict[str, Any]] = [
-    {"name": "--mode", "type": "string", "choices": ["auto", "bridge", "lenovo-local"], "default": "auto", "help": "Host mode"},
-    {"name": "--op-id", "type": "string", "help": "Operation ID for idempotent resume"},
-    {"name": "--plan", "type": "boolean", "help": "Dry-run plan (read/write commands only)"},
-    {"name": "--dry-run", "type": "boolean", "help": "Alias for --plan (read/write commands only)"},
-    {"name": "--target", "type": "string",
-     "help": "Declared t-lan profile; select the whole route and retain it for same-op recovery"},
-    {"name": "--queue", "type": "string", "help": "Signed LAN bridge queue dir"},
-    {"name": "--key-file", "type": "string", "help": "32-byte HMAC key path"},
-    {"name": "--key-format", "type": "string", "choices": ["raw", "base64"], "default": None, "help": "Key encoding"},
-    {"name": "--lenovo-python", "type": "string", "help": "Lenovo Python path"},
-    {"name": "--lenovo-checkout", "type": "string", "help": "Lenovo repo path"},
-    {"name": "--shared-dell-dir", "type": "string", "help": "Dell SMB share path"},
-    {"name": "--shared-lenovo-dir", "type": "string", "help": "Lenovo SMB share path"},
-    {"name": "--chunk-dir", "type": "string", "help": "Chunk dir override"},
-    {"name": "--state-dir", "type": "string", "help": "State dir override"},
-    {"name": "--log-file", "type": "string", "help": "JSONL log path override"},
-    {"name": "--config", "type": "string", "help": "Legacy lan-bridge.json, or t-lan targets config when --target is used"},
-    {"name": "--wait", "type": "float", "help": "Wait timeout (s)"},
-    {"name": "--poll", "type": "float", "help": "Poll interval (s)"},
-    {"name": "--job-timeout", "type": "integer", "help": "Worker timeout (1..600s)"},
-]
+MAX_COMMANDS_THRESHOLD = 29
 
 from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
 
@@ -220,6 +187,18 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         ],
     },
     {
+        "name": "job-artifacts",
+        "kind": "read",
+        "supports_plan": True,
+        "summary": "Export verified Playwright snapshot PNGs and manifest outside checkout",
+        "constraints": ["MR URL, exact SHA and job ID required; Dell needs shared directories; no baseline writes"],
+        "options": [
+            {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+            {"name": "--expected-sha", "type": "string", "required": True, "help": "Exact MR head SHA"},
+            {"name": "--job-id", "type": "integer", "required": True, "help": "GitLab job ID"},
+        ],
+    },
+    {
         "name": "job-log",
         "kind": "read",
         "supports_plan": True,
@@ -296,11 +275,11 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "name": "merge-mr",
         "kind": "write",
         "supports_plan": True,
-        "summary": "Guarded merge pinned to the reviewed head SHA with approvals, required CI, discussions, and native mergeability",
+        "summary": "Explicit merge pinned to the reviewed head SHA; GitLab decides merge policy",
         "constraints": [
             "mutually_exclusive: --squash | --no-squash (default: --squash)",
             "mutually_exclusive: --remove-source-branch | --keep-source-branch (default: keep)",
-            "never approves, resolves, retries, or bypasses a failing gate",
+            "GitLab enforces approvals, CI, discussions and mergeability; no implicit local readiness gate",
         ],
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
@@ -309,7 +288,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--no-squash", "type": "boolean", "help": "Preserve commits on merge"},
             {"name": "--remove-source-branch", "type": "boolean", "help": "Delete the source branch after merge"},
             {"name": "--keep-source-branch", "type": "boolean", "help": "Keep the source branch (default)"},
-            {"name": "--profile-file", "type": "string", "help": "Optional required-check profile JSON (pipeline-observer-checks/1)"},
+            {"name": "--profile-file", "type": "string", "help": "Explicit opt-in CI gate (pipeline-observer-checks/1); omit for a normal merge"},
             {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
         ],
     },
