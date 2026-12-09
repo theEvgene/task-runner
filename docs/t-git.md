@@ -331,6 +331,8 @@ file (last line) and compares **only the scenario IDs present on both sides**:
   `success-rate-dropped` and `call-count-increased`. A covered scenario
   with evidence on both sides can flag `manual-inputs-increased`,
   `cli-calls-increased` or `recovery-dropped`.
+  The top-level verdict reports the first applicable reason in that order,
+  after checking the aggregate success rate and call count.
 - `baseline.aggregates` keeps the whole-run summaries as context only. They
   cover different scenario sets as journeys are added, so they never decide a
   regression.

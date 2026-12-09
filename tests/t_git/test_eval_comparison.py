@@ -151,6 +151,23 @@ class BaselineComparisonTests(unittest.TestCase):
             comparison.load_baseline(_baseline_file(self.root, old)))
         self.assertEqual(compared["regression"], "manual-inputs-increased")
 
+    def test_cli_call_increase_and_recovery_drop_have_distinct_verdicts(self) -> None:
+        old = {"schema": "t-git-eval/1", "successRate": 1.0, "calls": 1,
+               "results": [{"name": "pair_recovery", "ok": True, "calls": 1,
+                            "cliCalls": 2, "recovered": True}]}
+        baseline = comparison.load_baseline(_baseline_file(self.root, old))
+        for cli_calls, recovered, expected in (
+            (3, True, "cli-calls-increased"),
+            (2, False, "recovery-dropped"),
+            (3, False, "cli-calls-increased"),
+        ):
+            with self.subTest(cli_calls=cli_calls, recovered=recovered):
+                current = [{"name": "pair_recovery", "ok": True, "calls": 1,
+                            "cliCalls": cli_calls, "recovered": recovered}]
+                compared = comparison.compare(
+                    current, {"successRate": 1.0, "calls": 1}, baseline)
+                self.assertEqual(compared["regression"], expected)
+
     def test_legacy_aggregate_only_baseline_is_unavailable_not_proof(self) -> None:
         old = {"schema": "t-git-eval/1", "scenarios": 4, "succeeded": 4,
                "calls": 12, "successRate": 1.0, "recovery": True}
