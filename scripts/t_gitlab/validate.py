@@ -341,6 +341,10 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             out.update(profile_file=str(profile_path), profile_sha256=digest)
         return out
 
+    if command == "job-artifacts":
+        return {"url": parse_mr_url(args.url or "")["url"], "expected_sha": validate_sha(args.expected_sha or ""),
+                "job_id": validate_job_id(args.job_id), "plan": bool(args.plan)}
+
     if command in ("job-log", "job-retry"):
         jid = validate_job_id(args.job_id)
         out: dict[str, Any] = {"job_id": jid, "plan": bool(args.plan)}
