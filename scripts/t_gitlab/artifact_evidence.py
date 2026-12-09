@@ -5,7 +5,7 @@ import json
 import re
 from collections import defaultdict
 
-from .artifact_archive import MAX_REPORT, archive_match
+from .artifact_archive import MAX_REPORT, archive_match, archive_name_match
 from .attempt_summary import DETAIL_RETRY, HEADING, IDENTITY, UNNAMED
 
 VISUAL = re.compile(r"toHaveScreenshot|toMatchSnapshot", re.I)
@@ -80,6 +80,40 @@ def _items(value):
     return value if isinstance(value, list) else []
 
 
+def repo_relative(path, root_dir):
+    """Derive an explicit repo-relative path from a reporter absolute path.
+
+    Only a path below the report's own `config.rootDir` is accepted; content
+    identity is still proven separately against the pinned SHA.
+    """
+    if not isinstance(path, str) or not isinstance(root_dir, str):
+        return None
+    normalized = path.replace("\\", "/")
+    root = root_dir.replace("\\", "/").rstrip("/")
+    if not root or not normalized.startswith(root + "/"):
+        return None
+    relative = normalized[len(root) + 1:]
+    parts = relative.split("/")
+    if (not relative.lower().endswith(".png") or len(relative) > 1024
+            or any(p in ("", ".", "..") or re.search(r'[\x00-\x1f<>:"|?*]', p) for p in parts)):
+        return None
+    return relative
+
+
+def _attachment_entries(result):
+    rows = defaultdict(list)
+    for attachment in _items(result.get("attachments")):
+        if not isinstance(attachment, dict):
+            continue
+        name = attachment.get("name") or ""
+        if not isinstance(name, str):
+            continue
+        role = ROLE_SUFFIX.search(name)
+        if role and isinstance(attachment.get("path"), str):
+            rows[role.group(1).lower()].append({"name": name, "path": attachment["path"]})
+    return rows
+
+
 def reporter_rows(archive):
     """Read only JSON reports with the Playwright suites/specs/tests/results shape."""
     for info in archive.infolist():
@@ -91,6 +125,8 @@ def reporter_rows(archive):
             continue
         if not isinstance(report, dict) or not isinstance(report.get("suites"), list) or not isinstance(report.get("stats"), dict):
             continue
+        config = report.get("config")
+        root_dir = config.get("rootDir") if isinstance(config, dict) else None
         stack = list(report["suites"])
         while stack:
             suite = stack.pop()
@@ -118,19 +154,14 @@ def reporter_rows(archive):
                         message = errors[0].get("message") or ""
                         if not isinstance(message, str) or not is_visual_mismatch(message):
                             continue
-                        roles = defaultdict(list)
-                        for attachment in _items(result.get("attachments")):
-                            if not isinstance(attachment, dict):
-                                continue
-                            name = attachment.get("name") or ""
-                            if not isinstance(name, str):
-                                continue
-                            role = ROLE_SUFFIX.search(name)
-                            if role and isinstance(attachment.get("path"), str):
-                                roles[role.group(1).lower()].append(attachment["path"])
+                        roles = _attachment_entries(result)
+                        expected = roles.get("expected") or []
+                        # Prefer the explicitly reported repository snapshot path
+                        # over the display-only `Snapshot:` message name.
+                        hint = repo_relative(expected[0]["path"], root_dir) if len(expected) == 1 else None
                         yield {"test_id": identity, "test_file": spec.get("file"),
                                "attempt": result["retry"], "roles": dict(roles),
-                               "snapshot_hint": snapshot_hint(message), "source": "json_reporter"}
+                               "snapshot_hint": hint or snapshot_hint(message), "source": "json_reporter"}
 
 
 def matched_rows(archive, trace):
@@ -148,7 +179,12 @@ def matched_rows(archive, trace):
         for role in ("actual", "expected", "diff"):
             values = roles.get(role) or []
             if len(values) == 1:
-                path = archive_match(values[0], names)
+                entry = values[0]
+                if isinstance(entry, dict):
+                    path = (archive_match(entry.get("path"), names)
+                            or archive_name_match(entry.get("name"), names))
+                else:
+                    path = archive_match(entry, names)
                 if path and path.lower().endswith(".png"):
                     matched[role] = path
         reason = None

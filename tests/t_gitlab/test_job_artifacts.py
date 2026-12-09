@@ -15,7 +15,7 @@ from bridge_target_fixtures import TargetFixture, parser_double, bridge
 from gitlab_fakes import FakeGitLab, COMPLETE, KEY1, SHA1, SHA2, URL1
 from t_gitlab.artifact_archive import checked_zip
 from t_gitlab.job_artifacts import export_job_artifacts, verify_shared_manifest
-from t_gitlab.models import TGitlabError, EXIT_OK, EXIT_BLOCKED, EXIT_UNKNOWN
+from t_gitlab.models import TGitlabError, EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN
 
 BASELINE = "tests/example.spec.ts-snapshots/shot.png"
 PARAMS = {"url": URL1, "expected_sha": SHA1, "job_id": 24}
@@ -201,6 +201,31 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(result["error"]["code"], "artifact_transfer_unverified")
         self.assertEqual(len(fx.job_files("secondary")), 1)
 
+    def test_completed_replay_requires_shared_directory(self):
+        fx = TargetFixture(self.root)
+        op = "artifact-replay-shared-dir"
+        with parser_double():
+            code, _ = fx.cli("job-artifacts", "--url", URL1, "--expected-sha", SHA1,
+                             "--job-id", "24", "--op-id", op, *fx.named_args())
+        self.assertEqual(code, EXIT_UNKNOWN)
+        share = Path(fx.config["targets"]["secondary"]["shared_dell_dir"]) / "t-gitlab-chunks"
+        receipt, _ = self.export(share)
+        receipt["op_id"] = op
+        job_id = fx.store.get_operation(op)["job_id"]
+        result = bridge.build_result_payload(job_id, "completed", exit_code=0, stdout=json.dumps(receipt))
+        bridge.publish(str(fx.queues["secondary"] / "results"), job_id,
+                       bridge.seal(result, fx.keys["secondary"]))
+        self.assertEqual(fx.cli("resume", "--op-id", op, *fx.named_args())[0], EXIT_OK)
+        # A replay that cannot re-verify the manifest fails closed before success,
+        # even though the completed receipt is already stored.
+        from t_gitlab.bridge_runner import execute_via_bridge
+        with self.assertRaises(TGitlabError) as err:
+            execute_via_bridge(command="job-artifacts", params=PARAMS, cfg={},
+                               store=fx.store, op_id=op)
+        self.assertEqual(err.exception.code, "shared_dir_required")
+        self.assertEqual((err.exception.exit_code, EXIT_INVALID), (EXIT_INVALID, 2))
+        self.assertEqual(len(fx.job_files("secondary")), 1)
+
     def test_ci_wait_reports_verified_failed_child_job(self):
         from gitlab_fakes import run_cli
         code, result = run_cli(["ci-wait", "--url", URL1, "--expected-sha", SHA1,
@@ -209,6 +234,78 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(code, EXIT_BLOCKED)
         self.assertEqual(result["job_diagnostics"]["sha_verified_job_ids"], [24])
         self.assertIn("24", json.dumps(result["next_actions"]))
+
+
+UPSTREAM_BASELINE = "tests/example.spec.ts-snapshots/shot-chromium-linux.png"
+UPSTREAM_ROOT = "/builds/group/project"
+UPSTREAM_PREFIX = "test-results/example-chromium-0/shot-chromium-linux"
+
+
+def upstream_zip(root_dir=UPSTREAM_ROOT, expected_path=None):
+    expected_path = expected_path or f"{root_dir}/{UPSTREAM_BASELINE}"
+    attachments = [
+        {"name": "shot-chromium-linux-expected", "path": expected_path, "contentType": "image/png"},
+        {"name": "shot-chromium-linux-actual", "path": f"{UPSTREAM_ROOT}/{UPSTREAM_PREFIX}-actual.png"},
+        {"name": "shot-chromium-linux-diff", "path": f"{UPSTREAM_ROOT}/{UPSTREAM_PREFIX}-diff.png"},
+    ]
+    entries = [
+        (f"{UPSTREAM_PREFIX}-expected.png", EXPECTED),
+        (f"{UPSTREAM_PREFIX}-actual.png", ACTUAL),
+        (f"{UPSTREAM_PREFIX}-diff.png", DIFF),
+        ("report.json", json.dumps({"config": {"rootDir": root_dir}, "stats": {}, "suites": [{
+            "specs": [{"id": "example.spec.ts:7", "file": "tests/example.spec.ts", "tests": [{
+                "projectName": "chromium", "results": [{"retry": 0, "status": "failed",
+                "errors": [{"message": "Error: expect(page).toHaveScreenshot()\n1 pixels are different."}],
+                "attachments": attachments}]}]}]}]})),
+    ]
+    return zip_bytes(entries)
+
+
+class UpstreamArtifactFake(ArtifactFake):
+    """Reporter shape from upstream Playwright; expected path is the repo file."""
+
+    def get(self, host, path):
+        if "/repository/files/" in path:
+            from urllib.parse import unquote
+            relative = unquote(path.split("/repository/files/", 1)[1].split("?")[0])
+            return {"file_path": relative, "ref": SHA1,
+                    "content_sha256": hashlib.sha256(EXPECTED).hexdigest()}
+        return super().get(host, path)
+
+
+class UpstreamReporterTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.fake = UpstreamArtifactFake()
+
+    def export(self):
+        return export_job_artifacts(self.fake, mr_url=URL1, expected_sha=SHA1,
+                                    job_id=24, chunk_dir=self.root)
+
+    def test_expected_attachment_pairs_with_legacy_archive_copy(self):
+        self.fake.raw = upstream_zip()
+        receipt, code = self.export()
+        self.assertEqual(code, EXIT_OK)
+        self.assertEqual((receipt["pair_count"], receipt["unresolved_count"]), (1, 0))
+        manifest = json.loads(Path(receipt["manifest"]["path"]).read_text(encoding="utf-8"))
+        pair = manifest["pairs"][0]
+        self.assertEqual(pair["images"]["expected"]["archive_path"], f"{UPSTREAM_PREFIX}-expected.png")
+        self.assertEqual(pair["images"]["actual"]["archive_path"], f"{UPSTREAM_PREFIX}-actual.png")
+        self.assertEqual(pair["baseline_path"], UPSTREAM_BASELINE)
+        self.assertEqual(pair["baseline_mapping"], "verified")
+        self.assertEqual(pair["images"]["expected"]["sha256"], hashlib.sha256(EXPECTED).hexdigest())
+
+    def test_absolute_snapshot_outside_root_dir_stays_unresolved(self):
+        self.fake.raw = upstream_zip(expected_path="/elsewhere/tests/example.spec.ts-snapshots/shot-chromium-linux.png")
+        receipt, code = self.export()
+        self.assertEqual(code, EXIT_OK)
+        self.assertEqual(receipt["pair_count"], 1)
+        self.assertEqual(receipt["unresolved_count"], 1)
+        manifest = json.loads(Path(receipt["manifest"]["path"]).read_text(encoding="utf-8"))
+        self.assertIsNone(manifest["pairs"][0]["baseline_path"])
+        self.assertEqual(manifest["pairs"][0]["baseline_mapping"], "unresolved")
 
 
 if __name__ == "__main__":

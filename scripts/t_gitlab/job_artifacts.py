@@ -15,7 +15,7 @@ from .artifact_evidence import matched_rows
 from .chunks import default_chunk_dir
 from .ci_provenance import prove_job
 from .core_ci_wait import latest_pipeline_for_sha, _read_head
-from .models import EXIT_OK, TGitlabError, parse_mr_url, redact_secrets, strip_ansi, validate_job_id, validate_sha
+from .models import EXIT_INVALID, EXIT_OK, TGitlabError, parse_mr_url, redact_secrets, strip_ansi, validate_job_id, validate_sha
 
 ARTIFACT_SCHEMA = "t-gitlab-job-artifacts/1"
 HANDLE = re.compile(r"artifacts-[a-zA-Z0-9_-]{6,80}")
@@ -137,6 +137,32 @@ def export_job_artifacts(client, *, mr_url, expected_sha, job_id, chunk_dir=None
             "manifest": {"handle": out.name, "sha256": digest(data), "size_bytes": len(data),
                          "path": str(out / "manifest.json")},
             "next_actions": []}, EXIT_OK
+
+
+def _shared_chunks(cfg):
+    return Path(cfg["shared_dell_dir"]) / "t-gitlab-chunks"
+
+
+def require_shared_dirs(params, cfg):
+    """Fail closed before artifact transport without configured shared directories."""
+    if not params.get("plan") and not (cfg.get("shared_dell_dir") and cfg.get("shared_lenovo_dir")):
+        raise TGitlabError("shared_dir_required", "Binary artifact export requires the configured shared LAN directory",
+                           exit_code=EXIT_INVALID)
+
+
+def replay_completed(result, params, cfg):
+    result = verify_shared_manifest(result, params, _shared_chunks(cfg))
+    result["historical_receipt"] = True
+    return result
+
+
+def verify_fetched(receipt, params, cfg, exit_code):
+    if exit_code != EXIT_OK:
+        return receipt, exit_code
+    try:
+        return verify_shared_manifest(receipt, params, _shared_chunks(cfg)), exit_code
+    except TGitlabError as exc:
+        return {"command": "job-artifacts", **exc.to_dict()}, exc.exit_code
 
 
 def verify_shared_manifest(receipt, params, root):

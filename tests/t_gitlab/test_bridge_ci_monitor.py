@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from t_gitlab.bridge_ci_monitor import monitor_bridge_ci
-from t_gitlab.models import EXIT_BLOCKED, EXIT_OK, EXIT_UNKNOWN, TGitlabError
+from t_gitlab.models import EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN, TGitlabError
 from t_gitlab.state import StateStore, compute_op_request_digest
 
 
@@ -45,6 +45,15 @@ class BridgeMonitorTest(unittest.TestCase):
             if outcome == "worker_timeout":
                 store.upsert_operation(op_id, {"status": "failed", "terminal_outcome": "worker_timeout"})
                 raise TGitlabError("bridge_job_timed_out", "fixture worker timeout", exit_code=5)
+            if outcome == "refused":
+                store.upsert_operation(op_id, {"status": "failed", "terminal_outcome": "refused"})
+                raise TGitlabError("bridge_job_refused", "fixture refused", exit_code=EXIT_INVALID)
+            if outcome == "unverified":
+                result = {"command": command, "mr_url": URL, "expected_sha": SHA,
+                          "observed_head_sha": SHA, "outcome": "pending", "ok": False,
+                          "pipeline": {"id": 8, "sha": "c" * 40, "status": "running"}}
+                store.upsert_operation(op_id, {"result": result, "result_summary": {"exit_code": EXIT_UNKNOWN}})
+                return result, EXIT_UNKNOWN
             if outcome == "timeout":
                 raise TGitlabError("bridge_fetch_timeout", "fixture timeout", exit_code=EXIT_UNKNOWN,
                                    details={"job_id": job_id})
@@ -100,6 +109,47 @@ class BridgeMonitorTest(unittest.TestCase):
         result, code = self.run_monitor()
         self.assertEqual(code, EXIT_OK)
         self.assertEqual(len(set(self.calls)), 3)
+
+    def test_cached_terminal_refusal_consumes_parent_budget(self):
+        self.responses = ["refused", "refused", "refused"]
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_UNKNOWN)
+        self.assertEqual(result["polls"]["used"], 1)
+        self.assertEqual(result["transport"]["status"], "worker_error")
+        result, code = self.run_monitor()
+        self.assertEqual(result["polls"]["used"], 2)
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_UNKNOWN)
+        self.assertEqual(result["polls"]["used"], 3)
+        self.assertEqual(result["polls"]["max"], 3)
+        self.assertEqual(self.run_monitor()[0]["historical_receipt"], True)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_unverifiable_terminal_receipt_consumes_parent_budget(self):
+        self.params["max_polls"] = 2
+        self.responses = ["unverified", "unverified"]
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_UNKNOWN)
+        self.assertEqual(result["transport"]["reason"], "ci_observation_unverified")
+        self.assertEqual(result["polls"]["used"], 1)
+        result, code = self.run_monitor()
+        self.assertEqual(code, EXIT_UNKNOWN)
+        self.assertEqual(result["polls"]["used"], 2)
+        self.assertFalse(result["ok"])
+        self.assertEqual(self.run_monitor()[0]["historical_receipt"], True)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_observation_is_lean_and_keeps_parent_budget(self):
+        result, code = self.run_monitor()
+        observation = result["last_ci_observation"]
+        self.assertEqual(observation["pipeline"]["id"], 8)
+        self.assertEqual(observation["outcome"], "passed")
+        self.assertNotIn("polls", observation)
+        self.assertNotIn("next_actions", observation)
+        self.assertEqual(result["polls"], {"used": 2, "max": 3, "interval_seconds": 7})
+        second = self.store.get_operation("monitor-test")
+        self.assertEqual(second["result"]["polls"]["max"], 3)
+        self.assertEqual(second["ci_monitor"]["used"], 2)
 
     def test_head_drift_stops(self):
         self.responses = ["pending", "head_drift", "passed"]

@@ -12,6 +12,11 @@ from .state import compute_op_request_digest, operation_matches_request
 
 PENDING = {"absent", "pending"}
 OUTCOMES = PENDING | {"passed", "failed", "head_drift", "unknown"}
+# A child in one of these states cannot yield a new observation by re-fetching,
+# so resume consumes one parent attempt instead of looping on the same child.
+TERMINAL_CHILD = {"worker_timeout", "worker_failure", "truncated", "unknown_status", "refused"}
+# Only a timeout keeps the pending child for original-ID recovery.
+TIMEOUT_ERRORS = {"bridge_fetch_timeout"}
 
 
 def _child_id(op_id, index):
@@ -102,6 +107,21 @@ def monitor_bridge_ci(*, params, cfg, store, op_id, run_once,
                         transport={"status": status, "reason": reason, "job_id": job_id, "details": detail,
                                    "signed_jobs": len(monitor["job_ids"])})
 
+        def consume_attempt():
+            monitor["used"] += 1
+            monitor["pending_child"] = None
+            monitor["next_at"] = clock() + interval
+
+        def observation_record(receipt, job_id):
+            """Parent-facing observation carries no child poll budget or child actions."""
+            return {"observed_at": receipt.get("observed_at") or
+                                  datetime.fromtimestamp(clock(), timezone.utc).isoformat(),
+                    "observed_head_sha": receipt.get("observed_head_sha"),
+                    "outcome": receipt.get("outcome"), "pipeline": receipt.get("pipeline"),
+                    "failed_jobs": receipt.get("failed_jobs") or [],
+                    "job_diagnostics": receipt.get("job_diagnostics") or {},
+                    "observation_job_id": job_id}
+
         while monitor["used"] < maximum:
             if not monitor["pending_child"]:
                 if monitor["next_at"] is not None:
@@ -127,35 +147,37 @@ def monitor_bridge_ci(*, params, cfg, store, op_id, run_once,
             except TGitlabError as exc:
                 child = store.get_operation(child_id)
                 job_id = note_job(child)
-                # A verified terminal worker failure consumes this attempt, but is not a CI failure.
-                if (child and child.get("status") == "failed" and child.get("terminal_outcome") in
-                        {"worker_timeout", "worker_failure", "truncated"}):
-                    monitor["used"] += 1
-                    monitor["pending_child"] = None
-                    monitor["next_at"] = clock() + interval
+                # A terminal child consumes this attempt, but is not a CI failure.
+                if child and child.get("status") == "failed":
+                    consume_attempt()
                     return interrupted(exc.code, exc.details or {}, job_id, status="worker_error")
+                if exc.code in TERMINAL_CHILD:
+                    consume_attempt()
+                    return interrupted(exc.code, exc.details or {}, job_id, status="confirmed")
+                if exc.code in TIMEOUT_ERRORS:
+                    # Transient: keep pending_child so resume re-reads this original job ID.
+                    return interrupted(exc.code, exc.details or {}, job_id)
+                # Any other transport error is bounded by the parent budget.
+                consume_attempt()
                 return interrupted(exc.code, exc.details or {}, job_id)
             job_id = note_job(store.get_operation(child_id))
             if not _identity(receipt, params) or (receipt.get("outcome") == "passed" and code != EXIT_OK):
                 if (receipt.get("command") == "ci-wait" and receipt.get("ok") is False
                         and receipt.get("error")):
-                    monitor["used"] += 1
-                    monitor["pending_child"] = None
-                    monitor["next_at"] = clock() + interval
+                    consume_attempt()
                     return interrupted("ci_observation_failed", receipt["error"], job_id, status="confirmed")
+                consume_attempt()
                 return interrupted("ci_observation_unverified", {}, job_id)
-            monitor["used"] += 1
-            monitor["pending_child"] = None
-            monitor["next_at"] = clock() + interval
-            observation = {**receipt, "observed_at": receipt.get("observed_at") or datetime.fromtimestamp(clock(), timezone.utc).isoformat(),
-                           "observation_job_id": job_id}
+            consume_attempt()
+            observation = observation_record(receipt, job_id)
             if receipt["outcome"] != "unknown":
                 last = observation
             terminal = receipt["outcome"] not in PENDING or monitor["used"] == maximum
             if terminal:
                 actual = EXIT_OK if receipt["outcome"] == "passed" else (
                     EXIT_BLOCKED if receipt["outcome"] in {"failed", "head_drift"} else EXIT_UNKNOWN)
-                return save({**observation, "ok": actual == EXIT_OK}, actual, finished=True,
+                return save({**receipt, "observed_at": observation["observed_at"], "ok": actual == EXIT_OK},
+                            actual, finished=True,
                             transport={"status": "confirmed", "job_id": job_id,
                                        "signed_jobs": len(monitor["job_ids"])})
             # For nonterminal receipts, commit the observation and clear its child atomically.
@@ -165,6 +187,7 @@ def monitor_bridge_ci(*, params, cfg, store, op_id, run_once,
             return interrupted("ci_observation_unverified", {}, None)
         code = EXIT_OK if last["outcome"] == "passed" else (
             EXIT_BLOCKED if last["outcome"] in {"failed", "head_drift"} else EXIT_UNKNOWN)
-        return save({**last, "ok": code == EXIT_OK}, code, finished=True,
+        return save({**last, "schema": SCHEMA_VERSION, "command": "ci-wait", "mr_url": params["url"],
+                     "expected_sha": params["expected_sha"], "ok": code == EXIT_OK}, code, finished=True,
                     transport={"status": "confirmed", "job_id": last.get("observation_job_id"),
                                "signed_jobs": len(monitor["job_ids"])})

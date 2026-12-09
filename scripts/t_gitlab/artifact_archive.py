@@ -126,3 +126,24 @@ def archive_match(path, names):
         return normalized
     hits = [n for n in names if "/" in n and normalized.endswith("/" + n)]
     return hits[0] if len(hits) == 1 else None
+
+
+def archive_name_match(name, names):
+    """Match one explicit relative attachment name, never a basename guess.
+
+    Playwright names its expected attachment after the relative output path but
+    points `path` at the repository snapshot, which an artifacts ZIP usually
+    omits. The legacy `-expected.png` copy under the output directory carries
+    the same explicit relative name.
+    """
+    if not isinstance(name, str):
+        return None
+    normalized = name.replace("\\", "/").strip("/")
+    parts = normalized.split("/")
+    if not normalized or any(p in ("", ".", "..") for p in parts):
+        return None
+    candidate = normalized if normalized.lower().endswith(".png") else normalized + ".png"
+    if candidate in names:
+        return candidate
+    hits = [n for n in names if "/" in n and n.endswith("/" + candidate)]
+    return hits[0] if len(hits) == 1 else None
