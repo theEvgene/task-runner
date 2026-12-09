@@ -87,6 +87,11 @@ def pipeline_verify(
         except TGitlabError as exc:
             approvals = None
             approval_error = exc.code
+        except Exception:
+            # Approval evidence is optional to the strict SHA/CI verdict.
+            # Keep failures unknown; never substitute an empty approval list.
+            approvals = None
+            approval_error = "approval_read_unavailable"
         rules = safe_get("/approval_state")
         if isinstance(rules, dict) and isinstance(rules.get("rules"), list) and any(
             isinstance(rule, dict) and type(rule.get("approvals_required")) is int
@@ -109,7 +114,8 @@ def pipeline_verify(
                 approval["request_id"] = (approvals or {}).get("request_id")
                 if approval_error:
                     approval["reason"] = approval_error
-                    approval["read_error"] = approval_error
+            if approval_error:
+                approval["read_error"] = approval_error
             return {"approval_evidence": approval, "discussions": discussions, "mergeability": mergeability}
         return finish
 
