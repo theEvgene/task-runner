@@ -1,0 +1,255 @@
+// Local Windows integration. Only an explicitly trusted, pinned provider may log in.
+import { createHash } from "node:crypto";
+import { fork, spawnSync } from "node:child_process";
+import { readFileSync, realpathSync, statSync, writeFileSync, unlinkSync } from "node:fs";
+import { dirname, join, relative, isAbsolute, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runProvider } from "./t-jira-auth-provider.mjs";
+import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
+import { JiraTransport } from "./jira_protocol/protocol.mjs";
+import { brokerCall, callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
+
+const fail = (code, message) => { throw new ManagedAuthError(code, message); };
+const configFail = () => fail("JIRA_AUTH_CONFIG", "Configure the approved local Lenovo authentication profile");
+const digest = data => createHash("sha256").update(data).digest("hex");
+const inside = (root, path) => { const r = relative(root, path); return r === "" || (!isAbsolute(r) && r !== ".." && !r.startsWith(".." + sep)); };
+const localPath = value => {
+  if (typeof value !== "string" || !/^[A-Za-z]:[\\/]/.test(value)) configFail();
+  const real = realpathSync(value);
+  if (!/^[A-Za-z]:[\\/]/.test(real)) configFail();
+  return real;
+};
+function bounded(path, limit) {
+  const stat = statSync(path);
+  if (!stat.isFile() || stat.size > limit) configFail();
+  const bytes = readFileSync(path);
+  if (bytes.length > limit) configFail();
+  return bytes;
+}
+// All request data travels on stdin. The script is fixed, never interpolated.
+const NATIVE = String.raw`
+$ErrorActionPreference = 'Stop'
+$x = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+function Assert-Private([string]$path) {
+  $d = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
+  if ($d.DriveType -ne [IO.DriveType]::Fixed) { exit 2 }
+  $acl = Get-Acl -LiteralPath $path
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) { exit 2 }
+  $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+  if ($null -eq $descriptor.DiscretionaryAcl -or
+      -not ($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) { exit 2 }
+  foreach ($rule in $acl.Access) {
+    if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) {
+      $allowed = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+      if ($allowed -notin @($sid,'S-1-5-18','S-1-5-32-544')) { exit 2 }
+    }
+  }
+}
+if ($x.action -eq 'private') {
+  Assert-Private ([string]$x.path)
+  [Console]::Out.Write($x.action)
+} elseif ($x.action -eq 'worker') {
+  foreach ($path in $x.privatePaths) { Assert-Private ([string]$path) }
+  $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$x.pid)
+  if (!$p -or !$p.CommandLine -or !$p.CreationDate) { exit 2 }
+  $owner = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid
+  if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $sid) { exit 2 }
+  $marker = [regex]::Escape([string]$x.worker)
+  if ($p.CommandLine -notmatch ('(?i)(?:^|\s)(?:"' + $marker + '"|' + $marker + ')(?=\s|$)')) { exit 2 }
+  [Console]::Out.Write($p.CreationDate.ToUniversalTime().Ticks.ToString())
+} else { exit 2 }
+`;
+function native(input) {
+  const exe = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = spawnSync(exe, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(NATIVE, "utf16le").toString("base64")], {
+    input: Buffer.from(JSON.stringify(input), "utf8").toString("base64"), encoding: "utf8", timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true, env: helperEnv(),
+  });
+  if (result.status !== 0 || result.error) fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Local Windows session or worker proof unavailable");
+  return result.stdout.trim();
+}
+function privatePath(path) { if (native({ action: "private", path }) !== "private") configFail(); }
+function privateFile(root, path) {
+  const real = localPath(path);
+  if (dirname(real).toLowerCase() !== root.toLowerCase()) configFail();
+  privatePath(real);
+  return real;
+}
+function readConfig(env) {
+  if (process.platform !== "win32" || env.JIRA_PROTOCOL_TEST_MODE === "1" || env.NODE_TLS_REJECT_UNAUTHORIZED === "0") configFail();
+  const local = localPath(env.LOCALAPPDATA);
+  const root = localPath(join(local, "task-runner", "jira-auth"));
+  const repo = realpathSync(fileURLToPath(new URL("../", import.meta.url)));
+  if (!inside(local, root) || inside(repo, root) || inside(root, repo)) configFail();
+  privatePath(root);
+  const path = privateFile(root, env.T_JIRA_AUTH_CONFIG);
+  const raw = bounded(path, 16384), c = JSON.parse(raw.toString("utf8"));
+  if (!c || Object.keys(c).sort().join(",") !== "account,brokerKeyFile,brokerPort,loginPages,passwordFile,providerFile,providerSha256,schema,workerPidFile" || c.schema !== "t-jira-auth-config/1" || typeof c.account !== "string" || !/^[a-z0-9._@-]+$/i.test(c.account) ||
+      !/^[0-9a-f]{64}$/.test(c.providerSha256 ?? "") || !Number.isInteger(c.brokerPort) || c.brokerPort < 1024 || c.brokerPort > 65535 || !Array.isArray(c.loginPages) || !c.loginPages.length || c.loginPages.length > 16) configFail();
+  for (const page of c.loginPages) {
+    if (typeof page !== "string") configFail();
+    const url = new URL(page);
+    if (url.protocol !== "https:" || url.username || url.password || page !== url.origin + url.pathname) configFail();
+  }
+  const workerPidFile = localPath(c.workerPidFile);
+  if (!/[\\/]worker\.pid$/i.test(workerPidFile)) configFail();
+  privatePath(workerPidFile);
+  const keyPath = privateFile(root, c.brokerKeyFile);
+  const key = bounded(keyPath, 32);
+  if (key.length !== 32) configFail();
+  return { root, c, binding: digest(raw), workerPidFile, configPath: path, keyPath, key };
+}
+function workerEpoch(profile) {
+  const { root, workerPidFile } = profile;
+  if (digest(bounded(profile.configPath, 16384)) !== profile.binding || !bounded(profile.keyPath, 32).equals(profile.key)) configFail();
+  const raw = bounded(workerPidFile, 65536), p = JSON.parse(raw.toString("utf8"));
+  if (!Number.isSafeInteger(p.pid) || p.pid <= 0 || p.marker !== "worker.py" || !Array.isArray(p.command) ||
+      typeof p.command[1] !== "string" || !/^[A-Za-z]:[\\/].*[\\/]worker\.py$/i.test(p.command[1]) || !p.binding?.queue) configFail();
+  const shared = p.command[p.command.indexOf("--shared") + 1];
+  if (!p.command.includes("--shared") || !shared) configFail();
+  for (const other of [p.binding.queue, shared, p.binding.cwd].filter(Boolean)) {
+    const resolved = realpathSync(other);
+    if (inside(resolved, root) || inside(root, resolved) || inside(resolved, workerPidFile)) configFail();
+  }
+  const started = native({ action: "worker", pid: p.pid, worker: p.command[1],
+    privatePaths: [root, profile.configPath, profile.keyPath, workerPidFile] });
+  if (!/^\d{10,20}$/.test(started)) configFail();
+  if (digest(bounded(workerPidFile, 65536)) !== digest(raw)) configFail();
+  return digest(JSON.stringify([p.pid, started, digest(raw)]));
+}
+function launchBroker(profile, record) {
+  return new Promise((resolve, reject) => {
+    let child, timer, done = false, ready = false;
+    function finish(ok) {
+      if (done) return;
+      done = true; clearTimeout(timer);
+      try { if (child?.connected) child.disconnect(); } catch {}
+      if (ok) { child.unref(); resolve(); }
+      else {
+        try { child?.kill(); } catch {}
+        reject(new ManagedAuthError("JIRA_AUTH_LOCAL_UNAVAILABLE", "Memory broker could not be started"));
+      }
+    }
+    try {
+      child = fork(fileURLToPath(import.meta.url), ["--broker-child"], {
+        detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], execArgv: [], windowsHide: true,
+        env: { ...helperEnv(), T_JIRA_AUTH_CONFIG: profile.configPath },
+      });
+      child.once("error", () => finish(false)); child.once("exit", () => finish(false));
+      child.on("message", msg => {
+        if (msg?.type === "ready" && !ready) {
+          ready = true; child.send({ type: "commit" }, err => { if (err) finish(false); });
+        } else if (msg?.type === "committed" && ready) finish(true);
+        else finish(false);
+      });
+      timer = setTimeout(() => finish(false), 35000);
+      child.send({ type: "start", record }, err => { if (err) finish(false); });
+    } catch { finish(false); }
+  });
+}
+function vault(profile) {
+  const { root, key, c } = profile, lock = join(root, "login.lock");
+  const call = request => callSync(key, c.brokerPort, request);
+  const ignoreMissing = error => { if (error?.code !== "JIRA_AUTH_REQUIRED") throw error; };
+  return {
+    load() { try { return call({ action: "load" }).record; } catch (e) { ignoreMissing(e); return null; } },
+    async save(record) {
+      try {
+        const result = await brokerCall({ key, port: c.brokerPort, request: { action: "replace", record } });
+        if (result?.ok === true) return;
+        if (result?.code !== "JIRA_AUTH_REQUIRED") fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Memory broker refused replacement");
+      } catch (e) { ignoreMissing(e); }
+      await launchBroker(profile, record);
+    },
+    clear() { try { call({ action: "clear" }); } catch (e) { ignoreMissing(e); } },
+    invalidate(id) { try { call({ action: "invalidate", id }); } catch (e) { ignoreMissing(e); } },
+    async exclusive(fn) {
+      try { writeFileSync(lock, "locked\n", { flag: "wx", mode: 0o600 }); }
+      catch { fail("JIRA_AUTH_BUSY", "Local authentication operation is locked; inspect before retrying"); }
+      try { return await fn(); } finally { unlinkSync(lock); }
+    },
+  };
+}
+async function brokerChild() {
+  let broker, committed = false;
+  process.once("disconnect", () => { if (!committed) { broker?.close(); process.exit(1); } });
+  process.once("message", async msg => {
+    try {
+      if (msg?.type !== "start") throw Error();
+      const profile = readConfig(process.env);
+      broker = await startBroker({ key: profile.key, port: profile.c.brokerPort, record: msg.record,
+        binding: profile.binding, epoch: () => workerEpoch(profile) });
+      process.once("message", ack => {
+        if (ack?.type !== "commit") { broker.close(); process.exit(1); }
+        committed = true;
+        process.send({ type: "committed" });
+      });
+      process.send({ type: "ready" });
+    } catch { broker?.close(); process.exit(1); }
+  });
+}
+if (process.argv[2] === "--broker-child" && process.send &&
+    realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await brokerChild();
+// No echo, no command-line or environment transfer of OTP values.
+export function requestOtp(signal, input = process.stdin, output = process.stderr) {
+  if (!input.isTTY || !output.isTTY || typeof input.setRawMode !== "function") configFail();
+  return new Promise((resolve, reject) => {
+    let value = "";
+    const prior = input.isRaw;
+    let done = false;
+    const finish = (error) => {
+      if (done) return;
+      done = true;
+      signal?.removeEventListener("abort", onEnd);
+      input.off("data", onData); input.off("end", onEnd); input.off("error", onEnd);
+      try { input.setRawMode(!!prior); } catch { error = true; }
+      input.pause(); output.write("\n");
+      if (error) reject(new ManagedAuthError("JIRA_AUTH_LOGIN_FAILED", "OTP entry cancelled"));
+      else resolve(value);
+    };
+    const onEnd = () => finish(true);
+    const onData = chunk => {
+      for (const char of String(chunk)) {
+        if (char === "\r" || char === "\n") { finish(!/^\d{6,10}$/.test(value)); return; }
+        if (char === "\u0003" || char === "\u001b") { finish(true); return; }
+        if (char === "\b" || char === "\u007f") value = value.slice(0, -1);
+        else if (/\d/.test(char) && value.length < 10) value += char;
+        else { finish(true); return; }
+      }
+    };
+    if (signal?.aborted) { finish(true); return; }
+    output.write("ID Hub one-time code (not echoed): "); input.setRawMode(true);
+    signal?.addEventListener("abort", onEnd, { once: true });
+    input.on("data", onData); input.once("end", onEnd); input.once("error", onEnd); input.resume();
+  });
+}
+export function managedManager(env = process.env) {
+  try {
+    const profile = readConfig(env), { root, c, binding } = profile;
+    const manager = createSessionManager({ vault: vault(profile), epoch: () => workerEpoch(profile), binding,
+      account: c.account, loginPages: c.loginPages,
+      provider: async () => {
+        if (!process.stdin.isTTY || !process.stderr.isTTY) configFail();
+        const adapter = privateFile(root, c.providerFile), password = privateFile(root, c.passwordFile);
+        if (!adapter.toLowerCase().endsWith(".mjs") ||
+            digest(bounded(adapter, 1024 * 1024)) !== c.providerSha256) configFail();
+        return runProvider({ account: c.account, adapter, password, sha: c.providerSha256 }, requestOtp);
+      },
+      verify: async (options, account) => {
+        const { payload } = await new JiraTransport(options).request({ path: "/rest/api/2/myself" });
+        return payload?.active === true && typeof payload.name === "string" && payload.name.toLowerCase() === account.toLowerCase();
+      },
+    });
+    const safe = (error) => { if (error instanceof ManagedAuthError) throw error; fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Local managed session unavailable"); };
+    return {
+      options() { try { return manager.options(); } catch (e) { return safe(e); } },
+      async login() { try { return await manager.login(); } catch (e) { return safe(e); } },
+      async check() { try { return await manager.check(); } catch (e) { return safe(e); } },
+      async close() { try { return await manager.close(); } catch (e) { return safe(e); } },
+    };
+  } catch (error) { if (error instanceof ManagedAuthError) throw error; configFail(); }
+}
+export function managedOptions(env) {
+  try { return managedManager(env).options(); }
+  catch (error) { if (error instanceof ManagedAuthError) throw error; fail("JIRA_AUTH_REQUIRED", "Local managed session unavailable"); }
+}

@@ -81,7 +81,8 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
             link: entry.link ?? `${CONTRACT.origin}/browse/${entry.key}`,
             ...(pendingEntry ? { resolvedFromUnknown: true } : {}),
           });
-        } catch {
+        } catch (error) {
+          if (error instanceof JiraSessionError) throw error;
           /* An unverifiable key remains unknown. */
         }
       }

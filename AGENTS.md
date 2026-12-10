@@ -17,7 +17,7 @@ Externally invoked agents start here explicitly; this repo assumes no global aut
 - Roll out one published revision to Dell and Lenovo and verify both hosts -> `docs/two-host-rollout.md` (separate authorization required for any live run).
 - Use raw signed queue transport when a dedicated flow requires it -> `docs/lan-bridge.md`.
 - Run generic signed short jobs and caller-owned pipelines, diagnose queues, recover original IDs, or verify workers -> `skills/t-lan/SKILL.md` + `docs/t-lan.md` (`--help --json`, `workflows`; Jira stays `t-jira`, Git/GitLab stays `t-git`/`t-gitlab`).
-- Corporate Jira reads, writes, and recovery -> `skills/t-jira/SKILL.md` + `docs/t-jira.md`. Use the installed `t-jira` launcher from Dell via the signed queue or directly on Lenovo.
+- Corporate Jira reads, writes, and recovery -> `skills/t-jira/SKILL.md` + `docs/t-jira.md`. Use the installed `t-jira` launcher from Dell via the signed queue or directly on Lenovo. For explicit managed HTTP login and recovery -> `docs/t-jira-auth.md`.
 - Run Lenovo-hosted DCO scripts or diagnose raw Jira queue results -> `docs/lenovo-hosted-scripts.md` (`lan_bridge` submit/fetch/observe; credentials and DCO state stay on Lenovo).
 - Mute or read the default Windows playback mute state on Lenovo through the signed queue -> `docs/lenovo-audio.md`.
 - Diagnose a generic stuck/failed signed LAN queue job -> `skills/t-lan/SKILL.md`; raw transport diagnosis remains in `docs/lan-queue-diagnosis.md`.
