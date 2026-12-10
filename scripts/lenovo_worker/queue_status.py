@@ -30,8 +30,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import wait as _wait
+
 SNAPSHOT_SCHEMA = "lenovo-queue-status/1"
-CONFIRMED_OK_STATUSES = ("completed", "ok")
 _JOB_ID_CHARS = set("0123456789abcdef")
 
 
@@ -83,35 +84,18 @@ def _read_verified(subdir: Path, job_id: str, key: bytes,
         return None, "unverifiable"
 
 
-def _deadline_s(job: dict | None) -> dict | None:
-    """Enforced execution budget from the signed request (capped at 600 s)."""
-    if job is None:
-        return None
-    seconds = job.get("timeout_seconds")
-    if (isinstance(seconds, int) and not isinstance(seconds, bool)
-            and 1 <= seconds <= 3600):
-        effective = min(seconds, 600)
-        return {"seconds": effective, "requested_seconds": seconds}
-    return None
+def _deadline_s(job: dict | None) -> int | None:
+    """Project the observer's signed execution budget into the screen."""
+    deadline = _wait._signed_deadline(job)
+    return deadline["seconds"] if deadline else None
 
 
 def _result_terminal(payload: dict) -> dict:
-    timed_out = bool(payload.get("timed_out"))
-    truncated = bool(payload.get("output_truncated"))
-    status = payload.get("status")
-    exit_code = payload.get("exit_code")
-    if timed_out:
-        outcome = "worker_timeout"
-    elif truncated:
-        outcome = "truncated"
-    elif status not in CONFIRMED_OK_STATUSES:
-        outcome = "unknown_status"
-    elif isinstance(exit_code, bool) or exit_code != 0:
-        outcome = "worker_failure"
-    else:
-        outcome = "success"
-    return {"outcome": outcome, "status": status, "exitCode": exit_code,
-            "timedOut": timed_out, "truncated": truncated}
+    """Project only display fields from the observer's classification."""
+    info = _wait.classify_result(payload)
+    return {"outcome": info["outcome"], "status": info["status"],
+            "exitCode": info["exit_code"], "timedOut": info["timed_out"],
+            "truncated": info["output_truncated"]}
 
 
 def _age_s(claimed_at: object, now_epoch: float) -> float | None:
@@ -223,7 +207,7 @@ def _classify_job(queue: Path, job_id: str, key: bytes,
              "proof": {"result": "absent", "job": "signed",
                        "lease": ("signed" if waiting
                                  else lease_proof)},
-             "deadlineS": (deadline["seconds"] if deadline else None)}
+             "deadlineS": deadline}
     if not waiting:
         entry.update({
             "outcome": "unknown",

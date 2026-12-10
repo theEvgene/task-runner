@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lan_bridge"))
@@ -26,6 +27,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lenovo_worker"))
 
 import lan_bridge  # noqa: E402
 import queue_status as screen  # noqa: E402
+import wait  # noqa: E402
 
 SCREEN_CLI = ROOT / "scripts/lenovo_worker/queue_screen.py"
 SECRET_COMMAND = "fixture-secret-command-proof-9z"
@@ -184,6 +186,37 @@ class QueueScreenTests(unittest.TestCase):
         self.assertTrue(all(entry["confirmed"] for entry in by_id.values()))
         text = screen.render_text(snapshot)
         self.assert_private(snapshot, text)
+
+    def test_display_reuses_observer_classification_and_deadline(self) -> None:
+        for fields in ({"status": "ok", "exit_code": 0},
+                       {"status": "completed", "exit_code": 1},
+                       {"status": "ok", "exit_code": False},
+                       {"status": "error", "exit_code": 0},
+                       {"status": "ok", "output_truncated": True},
+                       {"status": "error", "timed_out": True,
+                        "output_truncated": True}):
+            with self.subTest(result=fields):
+                info = wait.classify_result(fields)
+                with mock.patch.object(wait, "classify_result",
+                                       wraps=wait.classify_result) as classify:
+                    self.assertEqual(screen._result_terminal(fields), {
+                        "outcome": info["outcome"], "status": info["status"],
+                        "exitCode": info["exit_code"],
+                        "timedOut": info["timed_out"],
+                        "truncated": info["output_truncated"]})
+                    classify.assert_called_once_with(fields)
+        for job in (None, {}, {"timeout_seconds": True},
+                    {"timeout_seconds": 0}, {"timeout_seconds": 1},
+                    {"timeout_seconds": 600}, {"timeout_seconds": 601},
+                    {"timeout_seconds": 3600}, {"timeout_seconds": 3601},
+                    {"timeout_seconds": 1.5}):
+            with self.subTest(job=job):
+                deadline = wait._signed_deadline(job)
+                with mock.patch.object(wait, "_signed_deadline",
+                                       wraps=wait._signed_deadline) as compute:
+                    self.assertEqual(screen._deadline_s(job),
+                                     deadline["seconds"] if deadline else None)
+                    compute.assert_called_once_with(job)
 
     def test_unverifiable_result_is_refused_not_finished(self) -> None:
         job_id = seal_job(self.queue, self.key, command=SECRET_COMMAND)

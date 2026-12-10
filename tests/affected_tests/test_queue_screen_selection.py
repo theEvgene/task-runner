@@ -19,6 +19,7 @@ class QueueScreenSelectionTests(unittest.TestCase):
         cases = {
             "scripts/lenovo_worker/queue_screen.py": {runtime},
             "scripts/lenovo_worker/queue_status.py": {runtime},
+            "scripts/lan_bridge/wait.py": {runtime},
             "scripts/lenovo_worker/Show-Queue.bat": {entry},
             "docs/lenovo-queue-screen.md": {entry},
             "AGENTS.md": {entry},
