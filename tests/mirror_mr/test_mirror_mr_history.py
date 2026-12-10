@@ -19,7 +19,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS_DIR))
 
 from mirror_fixture import (BASE_BRANCH, FEATURE_BRANCH, MR_IID, MR_URL,
-                            Workspace, git, run)
+                            Workspace, fixture_worker_cwd, git, run)
 
 SCRIPTS = TESTS_DIR.parents[1] / "scripts" / "mirror_mr"
 
@@ -30,9 +30,9 @@ def history_request(ws: Workspace, token: str = "0123456789abcdef") -> dict:
                 "--mr-url", MR_URL, "--mapping-file", str(ws.mapping),
                 "--mode", "merged",
                 "--token", token, "--shared", str(ws.shared),
-                "--lenovo-checkout", str(ws.lenovo),
+                "--lenovo-checkout", fixture_worker_cwd(ws.lenovo),
                 "--lenovo-driver-dir", str(SCRIPTS),
-                "--python", sys.executable,
+                "--python", ws.python,
                 "--request-name", f"mirror-request-{token}.json",
                 "--command-file", str(command_file)], env=ws.env())
     if proc.returncode != 0:
