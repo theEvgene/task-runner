@@ -371,3 +371,7 @@ intervention telemetry is not available here and is not invented.
   entry.
 - Repository pairing is configuration, never a title or commit-subject match.
 - A fixture result is never live evidence; `provenance` is recorded as given.
+
+## Synchronize the main mirror branch
+
+For an explicitly selected base branch, use [t-git sync-base](t-git-sync-base.md). It uses fresh signed GitLab remote first-export evidence; the ordinary deliver/compare contracts are unchanged.

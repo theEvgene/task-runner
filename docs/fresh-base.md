@@ -141,3 +141,7 @@ refusals, explicit receipt-out, and preservation of copy, sibling
 worktree, key, and sealed slots.
 Fixtures use a local bare remote plus fixture Lenovo checkouts (a stale
 one included); they never reach Lenovo, Jira, or the network.
+
+## Refresh an existing mirror base
+
+Use [t-git sync-base](t-git-sync-base.md) when refreshing existing mapped refs from the actual GitLab remote rather than preparing a task worktree from a Lenovo-local ref. The first-import proof and exact target leases are mandatory.

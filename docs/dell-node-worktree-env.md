@@ -81,3 +81,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dell_env\check-playw
 - Exits `2` when any listener belongs to another directory or cannot be
   verified, printing the PID, process name, and command line.
 - Never kills processes automatically.
+
+## Checked Playwright execution
+
+For a selected test filter, use the existing selected-check entrypoint with its [Playwright descriptor](dell-playwright-check.md). The local CLI probe resolves Node before profile isolation, preserves the absolute browser cache, and checks the port before running; no installation or foreign process termination is performed.

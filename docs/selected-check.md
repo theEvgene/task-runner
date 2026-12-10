@@ -227,3 +227,7 @@ that a genuinely old signed job carrying 601..660 is read by exact id and
 resumed without a second submit, and that any other timeout or a different
 command, cwd or output bound is `job-unbound`. It performs no network, SMB, or
 corporate access.
+
+## Isolated Playwright on Dell
+
+Use the Playwright descriptor mode of this same entrypoint (not a second runner). See [Dell isolated Playwright](dell-playwright-check.md) for descriptor, terminal receipts, and offline verification.
