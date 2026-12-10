@@ -289,5 +289,130 @@ class StopReceiptTests(unittest.TestCase):
         self.assertIs(receipt["terminationConfirmed"], True)
 
 
+class SetupReceiptTests(unittest.TestCase):
+    """The actual selected CLI must distinguish pre-spawn and post-spawn I/O."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.worktree = self.root / "worktree"
+        self.worktree.mkdir()
+        self.run_dir = self.root / "run"
+        self.descriptor = self.root / "descriptor.json"
+        self.raw = {"schema": pw.SCHEMA, "worktree": str(self.worktree),
+                    "config": str(self.worktree / "playwright.config.ts"),
+                    "filter": ["test.spec.ts"], "revision": "a" * 40,
+                    "runDir": str(self.run_dir), "browsers": ["chromium"]}
+
+    def invoke(self):
+        import contextlib
+        import io
+        import selected
+
+        # Write the descriptor before fault injection at the selected runner's
+        # filesystem boundary; invoke the same CLI main used in production.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = selected.main(["--playwright", str(self.descriptor)])
+        return json.loads(out.getvalue()), code
+
+    def write_descriptor(self):
+        self.descriptor.write_text(json.dumps(self.raw), encoding="utf-8")
+
+    def assert_not_started(self, reason):
+        with patch.object(pw, "prepare") as prepare, \
+                patch.object(pw.subprocess, "Popen") as spawn:
+            receipt, code = self.invoke()
+        self.assertEqual((receipt["state"], code), ("not-started", 2))
+        reasons = (reason,) if isinstance(reason, str) else reason
+        self.assertIn(receipt["reason"], reasons)
+        for field in ("command", "exitCode", "logPath", "receiptPath"):
+            self.assertIsNone(receipt[field])
+        prepare.assert_not_called()
+        spawn.assert_not_called()
+
+    def test_existing_run_directory_never_reuses_previous_receipt(self):
+        self.run_dir.mkdir()
+        stale = b'{"state":"passed","exitCode":0}\n'
+        (self.run_dir / "receipt.json").write_bytes(stale)
+        (self.run_dir / "playwright.log").write_bytes(b"previous log")
+        before = {p.name: p.read_bytes() for p in self.run_dir.iterdir()}
+        self.write_descriptor()
+        self.assert_not_started("run-directory-exists")
+        self.assertEqual({p.name: p.read_bytes() for p in self.run_dir.iterdir()}, before)
+
+    def test_unavailable_directory_with_regular_file_parent(self):
+        parent = self.root / "not-a-directory"
+        parent.write_bytes(b"keep")
+        self.raw["runDir"] = str(parent / "run")
+        self.write_descriptor()
+        # Windows and POSIX may reject a regular-file ancestor at different
+        # filesystem boundaries. Neither is evidence that a child started.
+        self.assert_not_started(("run-directory-unavailable", "descriptor-path-unavailable",
+                                 "run-directory-exists"))
+        self.assertEqual(parent.read_bytes(), b"keep")
+
+    def test_permission_denied_creating_run_directory(self):
+        self.write_descriptor()
+        original = Path.mkdir
+
+        def mkdir(path, *args, **kwargs):
+            if path == self.run_dir:
+                raise PermissionError("private directory detail")
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", mkdir):
+            self.assert_not_started("run-directory-unavailable")
+        self.assertFalse(self.run_dir.exists())
+
+    def test_log_open_failure_is_not_started(self):
+        self.write_descriptor()
+        original = Path.open
+
+        def open_path(path, *args, **kwargs):
+            if path == self.run_dir / "playwright.log":
+                raise PermissionError("private log detail")
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "open", open_path):
+            self.assert_not_started("run-log-unavailable")
+        self.assertFalse((self.run_dir / "receipt.json").exists())
+
+    def test_profile_creation_failure_is_not_started(self):
+        self.write_descriptor()
+        with patch.object(pw.tempfile, "mkdtemp", side_effect=PermissionError("private profile detail")):
+            self.assert_not_started("run-profile-unavailable")
+        self.assertFalse((self.run_dir / "receipt.json").exists())
+        # The log must be closed, including on Windows.
+        (self.run_dir / "playwright.log").unlink()
+
+    def test_refused_preflight_receipt_io_failure_remains_not_started(self):
+        self.write_descriptor()
+        with patch.object(pw, "prepare", side_effect=pw.NotStarted("cli-missing")), \
+                patch.object(pw, "write_receipt", side_effect=PermissionError("private receipt detail")), \
+                patch.object(pw.subprocess, "Popen") as spawn:
+            receipt, code = self.invoke()
+        self.assertEqual((receipt["state"], receipt["reason"], code),
+                         ("not-started", "run-preflight-io-unavailable", 2))
+        self.assertIsNone(receipt["receiptPath"])
+        spawn.assert_not_called()
+
+    def test_post_spawn_receipt_io_failure_remains_unknown(self):
+        self.write_descriptor()
+        child = Mock(pid=12345)
+        child.wait.return_value = -9
+        prepared = ([sys.executable, "fixture-cli"], {}, "cache", "1.50.0", "a" * 40)
+        with patch.object(pw, "prepare", return_value=prepared), \
+                patch.object(pw.subprocess, "Popen", return_value=child) as spawn, \
+                patch.object(pw, "write_receipt", side_effect=PermissionError("private receipt detail")):
+            receipt, code = self.invoke()
+        self.assertEqual((receipt["state"], receipt["reason"], code),
+                         ("unknown", "run-or-receipt-io-unavailable", 3))
+        self.assertIsNone(receipt["exitCode"])
+        spawn.assert_called_once()
+        child.kill.assert_called_once_with()
+
+
 if __name__ == "__main__":
     unittest.main()

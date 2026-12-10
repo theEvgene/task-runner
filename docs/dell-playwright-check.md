@@ -19,8 +19,14 @@ Put the descriptor outside every checkout. Example (replace paths and the exact
 ~~~
 
 Run `python scripts/readiness/selected.py --playwright <absolute-descriptor.json>`.
-Choose a new run directory outside all checkouts for each attempt. Name every
-browser required by the selected config. Optional `cache` is an absolute
+Choose a new run directory outside all checkouts for each attempt. The runner
+claims it exclusively before launching anything. An existing or inaccessible
+directory, or failure creating its new log or isolated profile, is a
+`not-started` refusal (CLI exit 2). The refusal is printed to stdout; its
+logPath and receiptPath are null, and no existing receipt is read, reused or
+overwritten. A partially prepared new directory may remain for diagnosis;
+choose a fresh path for the next authorized attempt. Name every browser
+required by the selected config. Optional `cache` is an absolute
 owner-approved installed browser cache; otherwise use the original
 PLAYWRIGHT_BROWSERS_PATH or original LOCALAPPDATA/ms-playwright.
 A relative cache (including Playwright's special "0") refuses.
@@ -35,7 +41,8 @@ and immediately before the test child. Nothing installs browsers or kills
 foreign listeners. Package engines outside the supported >=version form
 refuse rather than assuming compatibility.
 
-Read runDir/receipt.json and its logPath. A running receipt is not a result;
+Read the receipt printed by this invocation and follow its non-null receiptPath
+and logPath; never infer completion from an old file at runDir/receipt.json. A running receipt is not a result;
 only a terminal passed/failed receipt with terminationConfirmed=true, a
 child exit code and accessible log proves completion. not-started is a
 refusal, not a failed test run. The actual child exit is preserved; revision

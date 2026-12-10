@@ -211,57 +211,87 @@ def wait_child(child, timeout):
 
 
 def run_playwright(raw, *, preflight, git_head, protected=()):
-    config = descriptor(raw)
-    run_dir = Path(config["runDir"])
-    require(not any(run_dir.is_relative_to(Path(p).resolve()) or Path(p).resolve().is_relative_to(run_dir)
-                    for p in protected if p), "run-dir-protected")
-    run_dir.mkdir(parents=True, exist_ok=False)
+    # Only a newly claimed directory belongs to this invocation. In particular,
+    # never inspect or overwrite a receipt left by an earlier invocation.
+    try:
+        config = descriptor(raw)
+        run_dir = Path(config["runDir"])
+        require(not any(run_dir.is_relative_to(Path(p).resolve()) or Path(p).resolve().is_relative_to(run_dir)
+                        for p in protected if p), "run-dir-protected")
+    except OSError as error:
+        raise NotStarted("descriptor-path-unavailable") from error
+    try:
+        run_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as error:
+        raise NotStarted("run-directory-exists") from error
+    except OSError as error:
+        raise NotStarted("run-directory-unavailable") from error
     log_path, receipt_path = run_dir / "playwright.log", run_dir / "receipt.json"
     receipt = {"schema": RECEIPT, "state": "not-started", "reason": None, "command": None,
                "revision": {"expected": config["revision"], "observed": None}, "exitCode": None,
                "logPath": str(log_path), "receiptPath": str(receipt_path), "counts": None,
                "cachePath": None, "version": None, "childPid": None,
                "terminationConfirmed": None, "stop": None}
-    with log_path.open("xb") as log:
+    try:
+        log = log_path.open("xb")
+    except OSError as error:
+        raise NotStarted("run-log-unavailable") from error
+    try:
         profile = Path(tempfile.mkdtemp(prefix="localappdata-", dir=run_dir))
+    except OSError as error:
         try:
-            argv, env, cache, version, revision = prepare(config, dict(os.environ), profile, preflight)
-            receipt.update(command=argv, cachePath=cache, version=version)
-            receipt["revision"]["observed"] = revision
+            log.close()
+        except OSError:
+            # No child was started; a close failure cannot make its exit unknown.
+            pass
+        raise NotStarted("run-profile-unavailable") from error
+    try:
+        with log:
             try:
-                child = subprocess.Popen(argv, cwd=config["worktree"], env=env,
-                                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-            except OSError as error:
-                raise NotStarted("test-spawn-failed") from error
-            receipt.update(state="running", reason="child-started", childPid=child.pid,
-                           terminationConfirmed=False)
-            try:
-                write_receipt(receipt_path, receipt)
-            except BaseException:
-                # Do not abandon the owned child if the initial receipt write fails.
-                receipt.update(stop_child(child))
-                receipt.update(state="unknown", reason="running-receipt-write-failed")
-                write_receipt(receipt_path, receipt)
-                raise
-            receipt.update(wait_child(child, config["timeoutSeconds"]))
-            if receipt["terminationConfirmed"]:
-                observed = git_head("git", config["worktree"])
-                receipt["revision"]["observed"] = observed
-                if observed != config["revision"] and receipt["stop"] is None:
-                    receipt.update(state="failed", reason="revision-changed")
-                receipt["counts"] = counts(run_dir / "report.json")
-            else:
-                # The child may still use the isolated profile and write its report.
-                # Preserve both; do not treat a partial report as final evidence.
-                receipt["revision"]["observed"] = None
-        except NotStarted as error:
-            receipt["reason"] = error.reason
-            log.write((error.reason + "\n").encode("utf-8"))
-        finally:
-            # Keep the profile when the direct child's termination is unproven.
-            if receipt["terminationConfirmed"] is not False:
-                shutil.rmtree(profile, ignore_errors=True)
-        write_receipt(receipt_path, receipt)
+                argv, env, cache, version, revision = prepare(config, dict(os.environ), profile, preflight)
+                receipt.update(command=argv, cachePath=cache, version=version)
+                receipt["revision"]["observed"] = revision
+                try:
+                    child = subprocess.Popen(argv, cwd=config["worktree"], env=env,
+                                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                except OSError as error:
+                    raise NotStarted("test-spawn-failed") from error
+                receipt.update(state="running", reason="child-started", childPid=child.pid,
+                               terminationConfirmed=False)
+                try:
+                    write_receipt(receipt_path, receipt)
+                except BaseException:
+                    # Do not abandon the owned child if the initial receipt write fails.
+                    receipt.update(stop_child(child))
+                    receipt.update(state="unknown", reason="running-receipt-write-failed")
+                    write_receipt(receipt_path, receipt)
+                    raise
+                receipt.update(wait_child(child, config["timeoutSeconds"]))
+                if receipt["terminationConfirmed"]:
+                    observed = git_head("git", config["worktree"])
+                    receipt["revision"]["observed"] = observed
+                    if observed != config["revision"] and receipt["stop"] is None:
+                        receipt.update(state="failed", reason="revision-changed")
+                    receipt["counts"] = counts(run_dir / "report.json")
+                else:
+                    # The child may still use the isolated profile and write its report.
+                    # Preserve both; do not treat a partial report as final evidence.
+                    receipt["revision"]["observed"] = None
+            except NotStarted as error:
+                receipt["reason"] = error.reason
+                log.write((error.reason + "\n").encode("utf-8"))
+            finally:
+                # Keep the profile when the direct child's termination is unproven.
+                if receipt["terminationConfirmed"] is not False:
+                    shutil.rmtree(profile, ignore_errors=True)
+            write_receipt(receipt_path, receipt)
+    except OSError as error:
+        # Receipt/log I/O can also fail while recording a preflight refusal.
+        # The state is changed to running immediately after Popen succeeds;
+        # never turn an ambiguous post-spawn result into a not-started one.
+        if receipt["state"] == "not-started":
+            raise NotStarted("run-preflight-io-unavailable") from error
+        raise
     code = receipt["exitCode"]
     if receipt["state"] == "unknown":
         return receipt, 3
