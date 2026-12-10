@@ -1,6 +1,14 @@
 // Session lifecycle, independent of the CLI, browser automation and host storage.
 import { randomUUID } from "node:crypto";
 const HINT = "Run auth-login locally on Lenovo with the approved ID Hub provider; never send credentials through Dell. For unknown writes, status/resume the original op-id.";
+const OPERATOR_GUIDANCE = {
+  JIRA_AUTH_CONFIG: "Check the Lenovo managed-auth profile and local file setup in docs/t-jira-auth.md.",
+  JIRA_AUTH_BUSY: "Wait for the Lenovo operator's active auth command. If the lock was abandoned, inspect it locally before retrying.",
+  JIRA_AUTH_LOCAL_UNAVAILABLE: "Verify the Lenovo worker identity and local memory broker before retrying auth-check.",
+  JIRA_AUTH_LOGIN_FAILED: "Inspect the approved login flow with the Lenovo operator before retrying auth-login.",
+  JIRA_AUTH_PROVIDER_RESULT: "Have the Lenovo operator verify the approved provider's result contract.",
+  JIRA_AUTH_WORKER_CHANGED: "Verify the Lenovo worker is stable, then run auth-login locally.",
+};
 const ORIGIN = "https://jira3.tcsbank.ru";
 export const MAX_SESSION_MS = 8 * 60 * 60 * 1000;
 const LEGACY_HINT = "On Lenovo, restore the explicitly provisioned legacy Jira session for unmigrated operations. Never relay credentials through Dell or the queue. Recover existing writes with the original --op-id.";
@@ -12,7 +20,7 @@ export class JiraSessionError extends Error {
 }
 export class ManagedAuthError extends JiraSessionError {
   constructor(code = "JIRA_AUTH_REQUIRED", message = "Managed Jira login required") {
-    super(code, message, HINT);
+    super(code, message, OPERATOR_GUIDANCE[code] ?? HINT);
   }
 }
 const fail = (code, message) => { throw new ManagedAuthError(code, message); };
@@ -101,6 +109,12 @@ export function createSessionManager({ vault, epoch, binding, account, provider,
 }
 
 // Next actions never contain a password, OTP, session value or replay command.
+export function managedAuthActions(error, opId) {
+  if (error.code === "JIRA_AUTH_REQUIRED") return loginActions(opId);
+  const operator = { kind: "operator", reason: error.hint };
+  return opId ? [{ kind: "status", argv: ["status", "--op-id", opId] }, operator] : [operator];
+}
+
 export function loginActions(opId) {
   const login = { kind: "operator", argv: ["auth-login", "--mode", "lenovo-local"] };
   return opId ? [{ kind: "status", argv: ["status", "--op-id", opId] }, login,

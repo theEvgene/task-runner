@@ -40,6 +40,11 @@ test("Dell bridge refuses login/close before queue discovery; missing local prof
   }
   const check=f.call(["auth-check","--mode","lenovo-local"]);
   assert.notEqual(check.code,0);assert.equal(check.body.error.code,"JIRA_AUTH_CONFIG");
+  assert.deepEqual(check.body.next_actions, [{
+    kind: "operator",
+    reason: check.body.hint,
+  }]);
+  assert.match(check.body.hint, /managed-auth profile/);
   assert.ok(!readFileSync(f.log,"utf8").includes("synthetic-secret"));
   assert.equal(existsSync(join(f.dir,"state")),false);
 });

@@ -42,6 +42,10 @@ owner-protected worker.pid from the normal launcher is required and must be
 outside the shared folder/queue. No copying secrets into a checkout, queue,
 SMB share or Dell profile. The adapter does not change Windows ACLs.
 
+Keep the config, provider, password and broker key as direct children of
+`%LOCALAPPDATA%\task-runner\jira-auth`. The config accepts exactly the keys
+shown in the example below.
+
 Generate an independent 32-byte random local broker key **once**, after the
 owner has created the private folder. For example, from that folder:
 node -e "require('node:fs').writeFileSync('broker.key',require('node:crypto').randomBytes(32),{flag:'wx'})".

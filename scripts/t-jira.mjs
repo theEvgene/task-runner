@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractIssue } from "./jira_protocol/extract.mjs";
 import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
-import { ManagedAuthError, loginActions, managedWriteReceipt } from "./t-jira-auth-core.mjs";
+import { ManagedAuthError, managedAuthActions, managedWriteReceipt } from "./t-jira-auth-core.mjs";
 import { managedManager } from "./t-jira-auth-local.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
 import { readCompactFields } from "./jira_protocol/read-fields.mjs";
@@ -530,10 +530,10 @@ try {
     code = error.code;
     exitCode = 1;
     bridgeHint = error.hint;
-    if (error instanceof ManagedAuthError && error.code === "JIRA_AUTH_REQUIRED") {
+    if (error instanceof ManagedAuthError) {
       let opId;
       try { opId = validateOpId(rawArgs[rawArgs.indexOf("--op-id") + 1]); } catch {}
-      next_actions = loginActions(["confirm", "resume"].includes(cmd) ? opId : null);
+      next_actions = managedAuthActions(error, ["confirm", "resume"].includes(cmd) ? opId : null);
     }
   } else if (missingOperation) {
     code = "OPERATION_NOT_FOUND";
