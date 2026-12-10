@@ -74,7 +74,7 @@ every descendant stopped. Use a different directory for another explicitly
 authorized run only after reconciling the old one.
 
 Offline pass/fail recipe (no GitLab):
-`python -m unittest discover -s tests/readiness -p test_selected_playwright.py -v`.
+`python -m unittest discover -s tests/readiness -p "test_selected_playwright*.py" -v`.
 The fixture uses real Node child processes and fake installed browser packages,
 checks exit 0 and 7, missing CLI/browser, stale revision, incompatible packages
 and the Windows port-guard response. Child-process doubles also cover a
