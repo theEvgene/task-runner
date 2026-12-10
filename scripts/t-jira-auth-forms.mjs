@@ -181,6 +181,81 @@ export function handoffTarget(response, base, origin, callbacks) {
     fail("redirect");
   return next;
 }
+// The second (post-reentry) bridge answer. Its exact wire shape has not been
+// observed, so it is accepted only when it repeats the authorize request that
+// was already validated on the modern side: an absolute HTTPS URL or the
+// root-relative authorize path explicitly bound to that modern origin, the same
+// state, nonce, client_id and pinned redirect_uri, no key outside the observed
+// return set, and `acr_values` only when it repeats the authenticated reentry
+// value. Absent, boundary, query and context refusals stay distinct fixed
+// codes; no URL, parameter or value ever reaches them.
+export function secondHandoffTarget(response, origin, expected, callbacks) {
+  if (response.status !== 302) fail("http-status", response.status);
+  const value = response.headers.get("location");
+  if (!value) fail("handoff-missing");
+  if (
+    !(expected instanceof URL) ||
+    expected.origin !== origin ||
+    expected.pathname !== AUTHORIZE_CALLBACK
+  )
+    fail("handoff-context");
+  if (
+    typeof value !== "string" ||
+    value.length > 2048 ||
+    value.includes("\\") ||
+    (!/^\/(?!\/)/.test(value) && !/^https:\/\//i.test(value))
+  )
+    fail("handoff-boundary");
+  let next;
+  try {
+    // The root-relative form is resolved against the modern origin only
+    // because `expected` already proved that origin in this transaction.
+    next = new URL(value, origin);
+  } catch {
+    fail("handoff-boundary");
+  }
+  if (
+    next.protocol !== "https:" ||
+    next.username ||
+    next.password ||
+    next.hash ||
+    next.origin !== origin ||
+    next.pathname !== AUTHORIZE_CALLBACK
+  )
+    fail("handoff-boundary");
+  const seen = new Map();
+  for (const [key, item] of next.searchParams) {
+    if (!RETURN_PARAMS.has(key) || seen.has(key) || !item || item.length > 2048)
+      fail("handoff-query");
+    seen.set(key, item);
+  }
+  if (!seen.has("state") || !seen.has("redirect_uri")) fail("handoff-query");
+  for (const key of ["state", "nonce", "client_id", "redirect_uri"]) {
+    if (seen.get(key) !== (expected.searchParams.get(key) ?? undefined))
+      fail("handoff-context");
+  }
+  if (
+    seen.has("acr_values") &&
+    seen.get("acr_values") !==
+      (expected.searchParams.get("acr_values") ?? undefined)
+  )
+    fail("handoff-context");
+  let callback;
+  try {
+    callback = new URL(seen.get("redirect_uri"));
+  } catch {
+    fail("handoff-context");
+  }
+  if (
+    callback.protocol !== "https:" ||
+    callback.username ||
+    callback.password ||
+    callback.hash ||
+    !callbacks.includes(callback.origin + callback.pathname)
+  )
+    fail("handoff-context");
+  return next;
+}
 // The observed login re-entry returnUrl is the same authorize callback the
 // handoff produced, either as an absolute HTTPS URL or as the root-relative
 // path the server actually returned. Network-path (`//host`), a backslash,

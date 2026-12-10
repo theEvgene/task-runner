@@ -29,6 +29,11 @@ export const AUTHORIZE2 = `${IDP}/auth/connect/authorize/callback?${AUTH_QUERY(
 // the same origin with the same state, nonce and pinned redirect_uri, plus
 // `acr_values` (the one observed extra key).
 export const AUTHORIZE_PATH = `${AUTHORIZE.slice(IDP.length)}&acr_values=urn%3Afixture`;
+// The unobserved post-reentry second bridge answer repeats the authorize
+// request already validated for the re-entry, in the absolute or the
+// root-relative form, with the observed extra `acr_values` key.
+export const SECOND_ABSOLUTE = `${IDP}${AUTHORIZE_PATH}`;
+export const SECOND_RELATIVE = AUTHORIZE_PATH;
 export const REENTRY = `${IDP}/spa/login?returnUrl=${encodeURIComponent(
   AUTHORIZE
 )}`;
@@ -215,6 +220,30 @@ export function fixture(over = {}) {
       : routes[key];
   };
   return { log, counts, fetchImpl };
+}
+// The full two-handoff flow: the first bridge answer is the observed 7-key
+// absolute authorize URL; after the re-entry TOTP the server serves the handoff
+// form once more and answers with `second`, the unobserved post-reentry bridge
+// Location. Identity values stay those of the first handoff, so a conforming
+// second answer repeats the same state, nonce, client_id and redirect_uri.
+export function twoHandoff(second, { reentry = REENTRY, ...over } = {}) {
+  let authorize = 0;
+  let legacy = 0;
+  return fixture({
+    totp: () => json({ currentStep: "Complete", redirectUrl: AUTHORIZE }),
+    legacy: () => {
+      legacy += 1;
+      if (legacy === 1) return redirect(AUTHORIZE, LEGACY_COOKIES);
+      return typeof second === "function" ? second() : second;
+    },
+    authorize: () => {
+      authorize += 1;
+      if (authorize === 1) return redirect(reentry);
+      if (authorize === 2) return page(HANDOFF_FORM);
+      return redirect(`${CALLBACK}?code=code-1&state=state-1`);
+    },
+    ...over,
+  });
 }
 export const idpPost = (fx) =>
   fx.log.filter((entry) => entry.origin === IDP && entry.method === "POST");

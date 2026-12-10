@@ -180,7 +180,16 @@ in-memory scopes, and no cookie is written to disk by the provider.
    `Complete`, SMS, FIDO, cooldown or an unknown step), a second login redirect,
    an extra query key, a foreign `returnUrl`, or a third handoff stops the
    login. After the re-entry OTP a fresh server response may serve the handoff
-   form once more or continue to the Jira callback.
+   form once more or continue to the Jira callback. That second bridge form is
+   posted exactly as in point 5, and its answer must repeat the authorize
+   request already validated for the re-entry: the same configured modern
+   origin, the exact `/auth/connect/authorize/callback` path (absolute HTTPS or
+   the root-relative form, which is resolved against that modern origin only
+   because the re-entry proved it), and the same `state`, `nonce`, `client_id`
+   and pinned `redirect_uri`. No key outside the return set is accepted, and
+   `acr_values` is accepted only when it repeats the authenticated re-entry
+   value. A mismatch, an unknown or repeated query key, a foreign origin or path
+   and an absent `Location` each stop the login under a distinct fixed reason.
 7. Jira completion accepts exactly one pinned target shape: the direct callback
    (configured `https` origin and pathname, query supplied by the server) or the
    OIDC `form_post` to that callback with `code` and `state`. Any other form
@@ -205,8 +214,12 @@ A `JIRA_AUTH_LOGIN_FAILED` receipt also names the stage it stopped at in
 `error.stage`, an allowlisted `error.reason`, and the observed `error.httpStatus`
 when a response had one. Stages are `provider-startup`, `jira-redirect`,
 `idhub-state`, `idhub-password`, `otp-request`, `otp-action`, `form-post`,
-`handoff`, `reentry`, `jira-callback`, `jira-landing`, `cookies`, and `proof`
-for the account verification that follows a provider login. They are fixed
+`handoff` for the first bridge answer, `handoff-reentry` for the second bridge
+answer after the re-entry OTP, `handoff-follow` for the redirects that follow an
+accepted second answer, `reentry`, `jira-callback`, `jira-landing`, `cookies`,
+and `proof` for the account verification that follows a provider login. The
+second-handoff refusals use the distinct fixed reasons `handoff-missing`,
+`handoff-boundary`, `handoff-query` and `handoff-context`. They are fixed
 codes validated against that exact list at both ends of the provider IPC: a
 child may send only one of them, the core re-validates it, and the CLI emits
 only those fields.
@@ -277,7 +290,11 @@ observed bridge success path, the exact single-field bridge POST without modern
 cookies, the bounded login re-entry with a confirmed Totp state and no password
 repeat, authoritative per-host cookie scoping, and refusals for hostile forms,
 duplicate fields, foreign bridge targets, unexpected statuses or cookie counts,
-a third bridge, and the legacy host as a login/API origin.
+a third bridge, and the legacy host as a login/API origin. The two-handoff
+fixture runs the legacy bridge twice: the observed seven-key absolute first
+answer, then the post-re-entry answer as an absolute or root-relative repeat of
+the same authorize context, and refusals for an absent, foreign, extra-key or
+mismatched second answer, each under its own stage and reason.
 Run node scripts/t-jira-auth-eval.mjs [prior-eval.json] explicitly for
 a synthetic five-step lifecycle/recovery comparison. It counts calls,
 verified steps and writes without contacting corporate endpoints.
@@ -308,7 +325,11 @@ modern authorize callback path `/auth/connect/authorize/callback`, and the
 login re-entry `/auth/spa/login?returnUrl=...` whose decoded `returnUrl` was a
 root-relative same-origin authorize path were observed with sanitized signed
 receipts; the per-install values still come from the Lenovo observation,
-never from this document. If the real server requires a browser fingerprint
+never from this document. The first bridge answer was observed as an absolute
+seven-key authorize URL; the re-entry `returnUrl` was observed root-relative
+with the same identity plus `acr_values`. A second, post-re-entry bridge
+`Location` has not been observed, so it is accepted only under the strict
+repeat contract above. If the real server requires a browser fingerprint
 identifier, returns a step other than `LoginPassword`, `Totp` or `Complete`, or
 answers the handoff or re-entry with any shape outside the above, the login
 stops and must be reviewed live.

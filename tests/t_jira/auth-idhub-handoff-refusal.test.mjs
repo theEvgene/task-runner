@@ -6,10 +6,15 @@ import assert from "node:assert/strict";
 import { runLogin } from "../../scripts/t-jira-auth-idhub.mjs";
 import {
   AUTHORIZE,
+  AUTHORIZE_PATH,
+  CALLBACK,
   HANDOFF_FORM,
   IDP,
   LEGACY_COOKIES,
   LEGACY_SET,
+  REENTRY,
+  REENTRY_RELATIVE,
+  SECOND_RELATIVE,
   bodies,
   fixture,
   json,
@@ -18,6 +23,7 @@ import {
   redirect,
   respond,
   settings,
+  twoHandoff,
 } from "./fixtures/idhub-handoff.mjs";
 
 const call = (fx, extra = {}) =>
@@ -215,5 +221,200 @@ test("the legacy host is never a login or API origin", async () => {
       !fx.log.some((entry) => entry.origin === "https://twork.tinkoff.ru"),
       item.name
     );
+  }
+});
+
+// The second bridge answer after the re-entry TOTP is the last unobserved wire
+// shape. It is accepted only as a repeat of the same authorize context already
+// validated, and each refusal class stays a distinct fixed code.
+test("the post-reentry second handoff refuses absent, boundary, query and context", async () => {
+  const q = AUTHORIZE_PATH.slice(AUTHORIZE_PATH.indexOf("?") + 1);
+  const absolute = (extra = "") =>
+    `${IDP}/auth/connect/authorize/callback?${q}${extra}`;
+  const replace = (from, to) => AUTHORIZE_PATH.replace(from, to);
+  const cases = [
+    {
+      name: "missing Location",
+      second: () => respond("", "text/html", 302, LEGACY_COOKIES),
+      reason: "handoff-missing",
+    },
+    {
+      name: "foreign absolute origin",
+      second: () =>
+        redirect(
+          `https://evil.example.test/auth/connect/authorize/callback?${q}`,
+          LEGACY_COOKIES
+        ),
+      reason: "handoff-boundary",
+    },
+    {
+      name: "plain http absolute",
+      second: () =>
+        redirect(
+          `http://idhub.example.test/auth/connect/authorize/callback?${q}`,
+          LEGACY_COOKIES
+        ),
+      reason: "handoff-boundary",
+    },
+    {
+      name: "network-path",
+      second: () =>
+        redirect(`//evil.example.test${AUTHORIZE_PATH}`, LEGACY_COOKIES),
+      reason: "handoff-boundary",
+    },
+    {
+      name: "backslash",
+      second: () =>
+        redirect(AUTHORIZE_PATH.replace("/auth/", "/auth\\"), LEGACY_COOKIES),
+      reason: "handoff-boundary",
+    },
+    {
+      name: "another authorize path",
+      second: () =>
+        redirect(
+          replace("/authorize/callback", "/authorize/x"),
+          LEGACY_COOKIES
+        ),
+      reason: "handoff-boundary",
+    },
+    {
+      name: "fragment",
+      second: () => redirect(`${AUTHORIZE_PATH}#fragment`, LEGACY_COOKIES),
+      reason: "handoff-boundary",
+    },
+    {
+      name: "unknown query key",
+      second: () => redirect(absolute("&prompt=login"), LEGACY_COOKIES),
+      reason: "handoff-query",
+    },
+    {
+      name: "duplicate query key",
+      second: () => redirect(absolute("&state=state-1"), LEGACY_COOKIES),
+      reason: "handoff-query",
+    },
+    {
+      name: "empty query value",
+      second: () =>
+        redirect(replace("nonce=nonce-1", "nonce="), LEGACY_COOKIES),
+      reason: "handoff-query",
+    },
+    {
+      name: "missing state",
+      second: () => redirect(replace("&state=state-1", ""), LEGACY_COOKIES),
+      reason: "handoff-query",
+    },
+    {
+      name: "altered state",
+      second: () =>
+        redirect(replace("state=state-1", "state=state-9"), LEGACY_COOKIES),
+      reason: "handoff-context",
+    },
+    {
+      name: "altered nonce",
+      second: () =>
+        redirect(replace("nonce=nonce-1", "nonce=nonce-9"), LEGACY_COOKIES),
+      reason: "handoff-context",
+    },
+    {
+      name: "altered client_id",
+      second: () =>
+        redirect(replace("client_id=jira", "client_id=other"), LEGACY_COOKIES),
+      reason: "handoff-context",
+    },
+    {
+      name: "altered redirect_uri",
+      second: () =>
+        redirect(
+          replace(
+            encodeURIComponent(CALLBACK),
+            encodeURIComponent("https://jira3.tcsbank.ru/other")
+          ),
+          LEGACY_COOKIES
+        ),
+      reason: "handoff-context",
+    },
+    {
+      name: "different acr_values",
+      second: () =>
+        redirect(replace("urn%3Afixture", "urn%3Aother"), LEGACY_COOKIES),
+      reason: "handoff-context",
+    },
+    {
+      name: "unexpected acr_values",
+      second: () => redirect(AUTHORIZE_PATH, LEGACY_COOKIES),
+      reentry: REENTRY,
+      reason: "handoff-context",
+    },
+    {
+      name: "wrong second status",
+      second: () =>
+        new Response(null, {
+          status: 303,
+          headers: [
+            ["location", SECOND_RELATIVE],
+            ...LEGACY_COOKIES.map((cookie) => ["set-cookie", cookie]),
+          ],
+        }),
+      reason: "http-status",
+      status: 303,
+    },
+  ];
+  const contextLeakProof = (error) => {
+    const text = JSON.stringify({ ...error, message: error.message });
+    for (const secret of [
+      "state-1",
+      "nonce-1",
+      "urn:fixture",
+      "urn%3Afixture",
+      "urn:other",
+      "authorize/callback",
+      "client_id",
+      "redirect_uri",
+      "acr_values",
+      "evil.example.test",
+      "synthetic-password",
+      "654321",
+      "synthetic-model",
+      "synthetic-saml",
+    ])
+      assert.ok(!text.includes(secret), secret);
+  };
+  for (const item of cases) {
+    const fx = twoHandoff(item.second, {
+      reentry: item.reentry ?? REENTRY_RELATIVE,
+    });
+    let prompts = 0;
+    const error = await call(fx, {
+      requestOtp: async () => {
+        prompts += 1;
+        return "654321";
+      },
+    }).then(
+      () => assert.fail(`expected refusal: ${item.name}`),
+      (failure) => failure
+    );
+    assert.ok(refused(error), item.name);
+    assert.equal(error.detail?.stage, "handoff-reentry", item.name);
+    assert.equal(error.detail?.reason, item.reason, item.name);
+    assert.equal(error.detail?.status, item.status, item.name);
+    assert.equal(prompts, 1, item.name);
+    assert.equal(fx.counts.password, 1, item.name);
+    assert.equal(fx.counts.legacy, 2, item.name);
+    assert.equal(fx.counts.authorize, 2, item.name);
+    assert.equal(fx.counts.callback, 0, item.name);
+    assert.ok(
+      !fx.log.some((entry) => entry.origin === "https://evil.example.test"),
+      item.name
+    );
+    for (const entry of legacyPost(fx)) {
+      assert.equal(entry.headers["x-xsrf-token"], undefined, item.name);
+      assert.ok(
+        !/idp_session|XSRF-TOKEN|JSESSIONID|JiraSDSamlsso|atlassian\.xsrf/.test(
+          entry.headers.cookie ?? ""
+        ),
+        item.name
+      );
+    }
+    contextLeakProof(error);
   }
 });

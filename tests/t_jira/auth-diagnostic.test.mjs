@@ -226,6 +226,8 @@ test("the shipped provider only names allowlisted stages", () => {
     "cookies",
     "form-post",
     "handoff",
+    "handoff-follow",
+    "handoff-reentry",
     "idhub-password",
     "idhub-state",
     "jira-callback",

@@ -18,6 +18,7 @@ import {
   authorizeReturn,
   handoffTarget,
   parsePageForm,
+  secondHandoffTarget,
 } from "./t-jira-auth-forms.mjs";
 // Kept exported for the reviewed cookie-header contract test.
 export { cookieHeader };
@@ -416,11 +417,14 @@ async function reenter(ctx, next, prior) {
     prior.pathname !== AUTHORIZE_CALLBACK
   )
     loginFail(undefined, "step");
+  let returned;
   try {
-    authorizeReturn(returnUrl, next, ctx.origin, prior);
+    returned = authorizeReturn(returnUrl, next, ctx.origin, prior);
   } catch (error) {
     formError(error);
   }
+  // The latest authorize context the server returned binds the second handoff.
+  ctx.authorize = returned;
   const page = await request(ctx, next, { scope: "idhub" });
   must200(page.response);
   if (
@@ -482,6 +486,10 @@ async function tail(ctx, link) {
   phase("handoff");
   if (ctx.handoffs >= MAX_HANDOFFS) loginFail(undefined, "form-count");
   ctx.handoffs += 1;
+  // The observed flow may serve the bridge once more after the re-entry TOTP.
+  // Its answer is a separate boundary with its own stage so a receipt names it.
+  const second = ctx.handoffs === MAX_HANDOFFS;
+  if (second) phase("handoff-reentry");
   const sent = await request(ctx, COOKIE_SET_URL, {
     scope: "legacy",
     method: "POST",
@@ -494,15 +502,19 @@ async function tail(ctx, link) {
     loginFail("The legacy cookie bridge did not set a session", "cookies");
   let next;
   try {
-    next = handoffTarget(
-      sent.response,
-      sent.url,
-      ctx.origin,
-      ctx.spec.callbacks
-    );
+    next = second
+      ? secondHandoffTarget(
+          sent.response,
+          ctx.origin,
+          ctx.authorize,
+          ctx.spec.callbacks
+        )
+      : handoffTarget(sent.response, sent.url, ctx.origin, ctx.spec.callbacks);
   } catch (error) {
     formError(error);
   }
+  if (second) phase("handoff-follow");
+  else ctx.authorize = next;
   return tail(ctx, next.href);
 }
 async function finishJira(ctx, callback) {
@@ -573,6 +585,7 @@ export async function runLogin({
     jar: { jira: new Map(), idhub: new Map(), legacy: new Map() },
     tail: 0,
     handoffs: 0,
+    authorize: undefined,
     reentered: false,
     prompts: 0,
   };

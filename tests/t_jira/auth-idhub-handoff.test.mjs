@@ -8,18 +8,24 @@ import {
   AUTHORIZE2,
   AUTHORIZE_PATH,
   CALLBACK,
+  HANDOFF_FORM,
   IDP,
   JIRA,
+  LEGACY_COOKIES,
   LEGACY_SET,
   OIDC,
   REENTRY,
   REENTRY_RELATIVE,
+  SECOND_ABSOLUTE,
+  SECOND_RELATIVE,
   bodies,
   fixture,
   json,
   legacyPost,
+  page,
   redirect,
   settings,
+  twoHandoff,
 } from "./fixtures/idhub-handoff.mjs";
 
 const call = (fx, extra = {}) =>
@@ -334,6 +340,128 @@ test("completion must stay on the pinned ID Hub origin", async () => {
   await assert.rejects(call(fx), refused);
   assert.equal(fx.counts.legacy, 0);
   assert.equal(fx.counts.authorize, 0);
+  assert.ok(
+    !fx.log.some((entry) => entry.origin === "https://evil.example.test")
+  );
+});
+
+// The live 19:02:44 UTC receipt stopped after the re-entry TOTP at the second
+// bridge answer. Only a repeat of the authorize context already validated for
+// the re-entry may continue; the wire query is forwarded, never rebuilt.
+test("the post-reentry second handoff completes only as a bound repeat", async () => {
+  const cases = [
+    {
+      name: "absolute seven-key repeat",
+      reentry: REENTRY,
+      second: () => redirect(AUTHORIZE, LEGACY_COOKIES),
+    },
+    {
+      name: "root-relative repeat with the reentry acr_values",
+      reentry: REENTRY_RELATIVE,
+      second: () => redirect(SECOND_RELATIVE, LEGACY_COOKIES),
+    },
+    {
+      name: "absolute repeat with the reentry acr_values",
+      reentry: REENTRY_RELATIVE,
+      second: () => redirect(SECOND_ABSOLUTE, LEGACY_COOKIES),
+    },
+    {
+      name: "absolute repeat without the optional acr_values",
+      reentry: REENTRY_RELATIVE,
+      second: () => redirect(AUTHORIZE, LEGACY_COOKIES),
+    },
+  ];
+  for (const item of cases) {
+    const fx = twoHandoff(item.second, { reentry: item.reentry });
+    let prompts = 0;
+    const result = await call(fx, {
+      requestOtp: async () => {
+        prompts += 1;
+        return "654321";
+      },
+    });
+    assert.deepEqual(
+      result,
+      {
+        cookie:
+          "JSESSIONID=callback-session; JiraSDSamlssoLoginV2=synthetic-saml; atlassian.xsrf.token=final-xsrf",
+      },
+      item.name
+    );
+    assert.equal(prompts, 1, item.name);
+    assert.deepEqual(
+      fx.counts,
+      {
+        getState: 2,
+        authorize: 3,
+        legacy: 2,
+        password: 1,
+        totp: 1,
+        callback: 1,
+      },
+      item.name
+    );
+    // The bridge is posted twice with its single field, never a modern cookie
+    // or XSRF token. The second POST may present only the legacy-scope cookies
+    // the first bridge answer set, which never leave the legacy host.
+    const posts = legacyPost(fx);
+    assert.equal(posts.length, 2, item.name);
+    assert.equal(posts[0].headers.cookie, undefined, item.name);
+    for (const entry of posts) {
+      assert.equal(entry.body, "SetCookieModel=synthetic-model", item.name);
+      assert.equal(entry.headers["x-xsrf-token"], undefined, item.name);
+      assert.ok(
+        !/idp_session|XSRF-TOKEN|JSESSIONID|JiraSDSamlsso|atlassian\.xsrf/.test(
+          entry.headers.cookie ?? ""
+        ),
+        item.name
+      );
+    }
+    assert.equal(
+      bodies(fx).filter((body) => "password" in body).length,
+      1,
+      item.name
+    );
+    // The returned root-relative answer is requested on the modern origin with
+    // its exact wire query, and no legacy cookie ever leaves the legacy host.
+    if (item.name.startsWith("root-relative")) {
+      assert.ok(
+        fx.log.some(
+          (entry) => entry.origin === IDP && entry.url === SECOND_ABSOLUTE
+        ),
+        item.name
+      );
+    }
+    for (const entry of fx.log) {
+      assert.ok([IDP, JIRA, LEGACY_ORIGIN].includes(entry.origin), item.name);
+      if (entry.origin === LEGACY_ORIGIN) continue;
+      assert.ok(!/legacy_/.test(cookieOf(entry)), item.name);
+    }
+  }
+});
+
+test("a redirect after the accepted second handoff names its own stage", async () => {
+  let authorize = 0;
+  const fx = twoHandoff(() => redirect(SECOND_RELATIVE, LEGACY_COOKIES), {
+    reentry: REENTRY_RELATIVE,
+    authorize: () => {
+      authorize += 1;
+      if (authorize === 1) return redirect(REENTRY_RELATIVE);
+      if (authorize === 2) return page(HANDOFF_FORM);
+      return redirect("https://evil.example.test/auth/connect/authorize/x");
+    },
+  });
+  const error = await call(fx).then(
+    () => assert.fail("the synthetic follow was expected to refuse"),
+    (failure) => failure
+  );
+  assert.ok(refused(error));
+  // The accepted second boundary is not blamed for the later redirect.
+  assert.equal(error.detail?.stage, "handoff-follow");
+  assert.equal(error.detail?.reason, "redirect");
+  assert.equal(fx.counts.legacy, 2);
+  assert.equal(fx.counts.authorize, 3);
+  assert.equal(fx.counts.callback, 0);
   assert.ok(
     !fx.log.some((entry) => entry.origin === "https://evil.example.test")
   );
