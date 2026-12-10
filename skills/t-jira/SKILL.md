@@ -26,4 +26,4 @@ Read operations run directly. For writes, create a plan with `--op-id`, inspect 
 
 Bridge receipts keep the Lenovo result and add `mode`, `job_id`, the original `op_id`, and canonical `links.issue`/`links.parent` URLs. File inputs are staged to the shared LAN folder; if the shared folders are not configured the call refuses with `input_staging_required`. Never put a cookie, token, or secret in arguments, staged files, or logs.
 
-Managed HTTP (opt-in): use `auth-login` interactively on Lenovo, `auth-check` for a safe check, and `auth-close` locally. See `docs/t-jira-auth.md`; never forward the login inputs through the queue. For uncertain writes, status/resume the original operation after restoring access.
+Managed HTTP (opt-in): use `auth-login` interactively on Lenovo, `auth-check` for a safe check, and `auth-close` locally. See `docs/t-jira-auth.md`; never forward the login inputs through the queue. The shipped direct-HTTP provider performs the observed single-field legacy cookie handoff and a bounded login re-entry that only re-prompts for Totp; it never repeats the password. For uncertain writes, status/resume the original operation after restoring access.

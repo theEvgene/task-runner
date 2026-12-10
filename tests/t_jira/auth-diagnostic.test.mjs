@@ -44,11 +44,7 @@ const settings = (extra = {}) => ({
   loginPath: "/spa/login",
   callbacks: [CALLBACK],
   landingPaths: ["https://jira3.tcsbank.ru/secure/RapidBoard.jspa"],
-  cookieNames: [
-    "JSESSIONID",
-    "JiraSDSamlssoLoginV2",
-    "atlassian.xsrf.token",
-  ],
+  cookieNames: ["JSESSIONID", "JiraSDSamlssoLoginV2", "atlassian.xsrf.token"],
   ...extra,
 });
 const respond = (body, type, status, cookies = []) =>
@@ -61,10 +57,7 @@ const page = (html) => respond(html, "text/html", 200);
 const redirect = (location, cookies = []) =>
   new Response(null, {
     status: 302,
-    headers: [
-      ["location", location],
-      ...cookies.map((c) => ["set-cookie", c]),
-    ],
+    headers: [["location", location], ...cookies.map((c) => ["set-cookie", c])],
   });
 const SIGNED_IN = [
   "JSESSIONID=final-session; Path=/",
@@ -112,7 +105,11 @@ function fixture(over = {}) {
     const url = new URL(String(input));
     const method = init.method ?? "GET";
     calls.push({ url: url.href, method });
-    const key = route(method, url, init.body === undefined ? undefined : String(init.body));
+    const key = route(
+      method,
+      url,
+      init.body === undefined ? undefined : String(init.body)
+    );
     if (!key) return respond("not found", "text/plain", 404);
     return typeof routes[key] === "function"
       ? routes[key](url, init)
@@ -158,7 +155,10 @@ test("a synthetic early failure names its stage and never leaks its inputs", asy
     },
     {
       name: "refused password step",
-      options: { password: () => json({ currentStep: "LoginPassword", errorCode: "wrong" }) },
+      options: {
+        password: () =>
+          json({ currentStep: "LoginPassword", errorCode: "wrong" }),
+      },
       detail: { stage: "idhub-password", reason: "step" },
     },
     {
@@ -188,7 +188,9 @@ test("a synthetic early failure names its stage and never leaks its inputs", asy
     },
     {
       name: "missing Jira cookies",
-      options: { callback: () => redirect(LANDING, ["JSESSIONID=only; Path=/"]) },
+      options: {
+        callback: () => redirect(LANDING, ["JSESSIONID=only; Path=/"]),
+      },
       detail: { stage: "cookies", reason: "cookies" },
     },
   ];
@@ -200,7 +202,14 @@ test("a synthetic early failure names its stage and never leaks its inputs", asy
     // the core normalize it: only allowlisted keys and values survive.
     assert.deepEqual(authDiagnostic(error.detail), item.detail, item.name);
     const text = JSON.stringify({ ...error.detail, message: error.message });
-    for (const leaked of [PASSWORD, OTP, "final-session", "query-marker", "evil.example.test", START])
+    for (const leaked of [
+      PASSWORD,
+      OTP,
+      "final-session",
+      "query-marker",
+      "evil.example.test",
+      START,
+    ])
       assert.ok(!text.includes(leaked), `${item.name} leaked ${leaked}`);
   }
 });
@@ -216,6 +225,7 @@ test("the shipped provider only names allowlisted stages", () => {
   assert.deepEqual([...new Set(named)].sort(), [
     "cookies",
     "form-post",
+    "handoff",
     "idhub-password",
     "idhub-state",
     "jira-callback",
@@ -223,6 +233,7 @@ test("the shipped provider only names allowlisted stages", () => {
     "jira-redirect",
     "otp-action",
     "otp-request",
+    "reentry",
   ]);
   // A sendable detail is always stage + allowlisted reason.
   for (const stage of AUTH_STAGES)
@@ -249,23 +260,71 @@ test("a failure message is accepted only in the exact bounded shape", () => {
     "failure",
     { type: "failure" },
     { type: "result", diagnostic: { stage: "form-post", reason: "form" } },
-    { type: "failure", diagnostic: { stage: "form-post", reason: "form" }, url: START },
-    { type: "failure", diagnostic: { stage: "form-post", reason: "form", cookie: "JSESSIONID=x" } },
-    { type: "failure", diagnostic: { stage: "form-post", reason: "form", account: "fixture" } },
-    { type: "failure", diagnostic: { stage: "form-post", reason: "form", message: "server said no" } },
+    {
+      type: "failure",
+      diagnostic: { stage: "form-post", reason: "form" },
+      url: START,
+    },
+    {
+      type: "failure",
+      diagnostic: {
+        stage: "form-post",
+        reason: "form",
+        cookie: "JSESSIONID=x",
+      },
+    },
+    {
+      type: "failure",
+      diagnostic: { stage: "form-post", reason: "form", account: "fixture" },
+    },
+    {
+      type: "failure",
+      diagnostic: {
+        stage: "form-post",
+        reason: "form",
+        message: "server said no",
+      },
+    },
     { type: "failure", diagnostic: { stage: START, reason: "redirect" } },
     { type: "failure", diagnostic: { stage: "post", reason: "redirect" } },
-    { type: "failure", diagnostic: { stage: "constructor", reason: "redirect" } },
+    {
+      type: "failure",
+      diagnostic: { stage: "constructor", reason: "redirect" },
+    },
     { type: "failure", diagnostic: { stage: "form-post", reason: "boom" } },
-    { type: "failure", diagnostic: { stage: "form-post", reason: "redirect", status: "403" } },
-    { type: "failure", diagnostic: { stage: "form-post", reason: "redirect", status: 200.5 } },
-    { type: "failure", diagnostic: { stage: "form-post", reason: "redirect", status: 99 } },
-    { type: "failure", diagnostic: { stage: "form-post", reason: "redirect", status: 600 } },
-    { type: "failure", diagnostic: { stage: "form-post", reason: "redirect", status: -1 } },
-    { type: "failure", diagnostic: [{ stage: "form-post", reason: "redirect" }] },
+    {
+      type: "failure",
+      diagnostic: { stage: "form-post", reason: "redirect", status: "403" },
+    },
+    {
+      type: "failure",
+      diagnostic: { stage: "form-post", reason: "redirect", status: 200.5 },
+    },
+    {
+      type: "failure",
+      diagnostic: { stage: "form-post", reason: "redirect", status: 99 },
+    },
+    {
+      type: "failure",
+      diagnostic: { stage: "form-post", reason: "redirect", status: 600 },
+    },
+    {
+      type: "failure",
+      diagnostic: { stage: "form-post", reason: "redirect", status: -1 },
+    },
+    {
+      type: "failure",
+      diagnostic: [{ stage: "form-post", reason: "redirect" }],
+    },
     { type: "failure", diagnostic: { stage: "form-post" } },
-    { type: "failure", diagnostic: { stage: " form-post", reason: "redirect" } },
-    { type: "failure", diagnostic: { stage: "form-post", reason: "redirect", stage2: "x" } },
+    {
+      type: "failure",
+      diagnostic: { stage: " form-post", reason: "redirect" },
+    },
+    {
+      type: "failure",
+      diagnostic: { stage: "form-post", reason: "redirect", stage2: "x" },
+    },
   ];
   for (const message of hostile)
     assert.equal(failureDetail(message), null, JSON.stringify(message));
@@ -290,7 +349,9 @@ test("malformed or foreign diagnostics stay generic across the real child IPC", 
     error.detail = { stage: "otp-request", reason: "otp" };
     throw error;
   }`);
-  const reported = await refused(runProvider(config(), async () => OTP, { timeoutMs: 5000 }));
+  const reported = await refused(
+    runProvider(config(), async () => OTP, { timeoutMs: 5000 })
+  );
   assert.equal(reported.code, "JIRA_AUTH_LOGIN_FAILED");
   assert.equal(reported.stage, "otp-request");
   assert.equal(reported.reason, "otp");
@@ -309,15 +370,21 @@ test("malformed or foreign diagnostics stay generic across the real child IPC", 
       error.detail = ${detail};
       throw error;
     }`);
-    const generic = await refused(runProvider(config(), async () => OTP, { timeoutMs: 5000 }));
+    const generic = await refused(
+      runProvider(config(), async () => OTP, { timeoutMs: 5000 })
+    );
     assert.equal(generic.code, "JIRA_AUTH_LOGIN_FAILED");
     assert.equal(generic.stage, undefined, detail);
     assert.deepEqual(authErrorFields(generic), {}, detail);
     assert.ok(!JSON.stringify(generic).includes("secret"), detail);
   }
 
-  install('export async function login() { throw new Error("server said secret"); }');
-  const bare = await refused(runProvider(config(), async () => OTP, { timeoutMs: 5000 }));
+  install(
+    'export async function login() { throw new Error("server said secret"); }'
+  );
+  const bare = await refused(
+    runProvider(config(), async () => OTP, { timeoutMs: 5000 })
+  );
   assert.deepEqual(authErrorFields(bare), {});
   assert.ok(!JSON.stringify(bare).includes("secret"));
 });
@@ -348,10 +415,17 @@ test("the core keeps a validated provider stage and drops any extra field", asyn
     }).login()
   );
   assert.equal(kept.code, "JIRA_AUTH_LOGIN_FAILED");
-  assert.deepEqual(authErrorFields(kept), { stage: "otp-action", reason: "step" });
+  assert.deepEqual(authErrorFields(kept), {
+    stage: "otp-action",
+    reason: "step",
+  });
 
   for (const detail of [
-    { stage: "otp-action", reason: "step", cookie: "JSESSIONID=synthetic-secret" },
+    {
+      stage: "otp-action",
+      reason: "step",
+      cookie: "JSESSIONID=synthetic-secret",
+    },
     { stage: "otp-action", reason: "step", body: "synthetic-secret" },
     { stage: "otp-action", reason: "synthetic-secret" },
     { stage: "synthetic-secret", reason: "step" },
@@ -378,5 +452,8 @@ test("the core keeps a validated provider stage and drops any extra field", asyn
     }).login()
   );
   assert.equal(unproved.code, "JIRA_AUTH_REQUIRED");
-  assert.deepEqual(authErrorFields(unproved), { stage: "proof", reason: "verify" });
+  assert.deepEqual(authErrorFields(unproved), {
+    stage: "proof",
+    reason: "verify",
+  });
 });

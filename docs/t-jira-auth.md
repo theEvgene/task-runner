@@ -2,11 +2,11 @@
 
 Status: opt-in slice for #211/#212. The session lifecycle, memory broker and a
 shipped direct-HTTP ID Hub provider are implemented and covered by offline
-fixtures. No real login, credential use or corporate request has happened in
-this change: the per-install login-page pathname below is not observed here and
-is never guessed. Until the reviewed provider copy, the observed profile and the
-Lenovo acceptance below pass, the existing manual mode stays the supported route
-and the only default.
+fixtures, including the observed first-party legacy cookie handoff and the
+bounded login re-entry. No real login, credential use or corporate request has
+happened in this change. Until the reviewed provider copy, the observed profile
+and the Lenovo acceptance below pass, the existing manual mode stays the
+supported route and the only default.
 
 ## One route
 
@@ -98,24 +98,30 @@ may not need it. The shipped provider requires it and refuses with
 `JIRA_AUTH_CONFIG` when it is missing or invalid. The shipped provider accepts
 one profile schema; a previous selector-based `t-jira-idhub/1` block refuses
 and must be replaced, not translated. It supports only the password step, the
-TOTP step and completion; every other step stops the login without a retry.
+TOTP step, the observed legacy cookie handoff, the confirmed-Totp login
+re-entry and completion; every other step stops the login without a retry.
 
 ## Direct HTTP client (no browser)
 
 The shipped provider (`scripts/t-jira-auth-idhub.mjs`) uses Node's built-in
 HTTPS/fetch only. It needs no `playwright-core`, no installed browser and no
-browser profile. Copy it beside the profile, then pin the copy's digest. A later
-provider update requires a new copy and a new digest; changing only one of the
-two refuses:
+browser profile. It imports the reviewed `t-jira-auth-cookies.mjs` and
+`t-jira-auth-forms.mjs` siblings by name, so copy all three beside the profile,
+then pin the entry copy's digest. A later provider update requires new copies
+and a new digest; changing only the digest refuses:
 
 ```powershell
 $auth = Join-Path $env:LOCALAPPDATA 'task-runner\jira-auth'
 Copy-Item -LiteralPath <checkout>\scripts\t-jira-auth-idhub.mjs -Destination (Join-Path $auth 'provider.mjs')
+Copy-Item -LiteralPath <checkout>\scripts\t-jira-auth-cookies.mjs -Destination $auth
+Copy-Item -LiteralPath <checkout>\scripts\t-jira-auth-forms.mjs -Destination $auth
 (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $auth 'provider.mjs')).Hash.ToLower()
 ```
 
 The pin identifies the reviewed entry file; it is not a sandbox and does not
-attest the local Node runtime. The provider runs in a bounded child process with
+attest the local Node runtime or the two sibling modules. Keep the private
+folder owner-protected: sibling code is trusted local code with the same
+custody as the entry. The provider runs in a bounded child process with
 discarded stdout/stderr; password and OTP are never command-line arguments and
 never reach Dell.
 
@@ -123,8 +129,8 @@ never reach Dell.
 
 The provider makes only direct HTTPS requests. There is no browser process, no
 installed profile, no storage export, no fingerprint identifier and no
-cookie/credential file. Jira and ID Hub cookies are separate in-memory scopes,
-and no cookie is written to disk by the provider.
+cookie/credential file. Jira, ID Hub and legacy-SSO cookies are separate
+in-memory scopes, and no cookie is written to disk by the provider.
 
 1. It requests only the configured Jira `startUrl`, then follows first-party
    `https` redirects to the configured ID Hub origin. It requires the exact
@@ -141,33 +147,63 @@ and no cookie is written to disk by the provider.
    digits from the existing hidden `requestOtp` prompt become `totpCode`. The
    observed control auto-submits on the sixth digit. SMS, FIDO, cooldown,
    device-proof, enrollment and unknown steps stop before another request.
-4. Success requires the `Complete` step with a server-provided `redirectUrl` on
-   a configured ID Hub origin, then exactly one POST OIDC `form_post` whose
-   action is a configured Jira callback. Any other form count, method, action,
-   input or body shape refuses.
-5. Only cookies for the canonical `jira3.tcsbank.ru` host whose names are in
+4. A password/TOTP success is the `Complete` step with a server `redirectUrl` on
+   the configured ID Hub origin. The following response chooses the proven
+   completion: either the pinned Jira OIDC `form_post` described in point 6, or
+   the observed first-party legacy cookie handoff. The handoff page must carry
+   exactly one POST form whose action is exactly
+   `https://twork.tinkoff.ru/auth/cookie/set` with no query or fragment, and
+   exactly one hidden `SetCookieModel` field. Extra forms, fields, duplicates,
+   another action, a script or a non-hidden control refuse. The provider sends
+   only that field (no cookie, no XSRF header) to that exact HTTPS URL with
+   method POST. The legacy host is never a password, OTP or API origin.
+5. The handoff response must be exactly 302 with 1..32 `Set-Cookie` lines and a
+   `Location` of exactly the configured modern origin plus
+   `/auth/connect/authorize/callback`. Its query keys must be the observed OIDC
+   set (`response_type`, `scope`, `client_id`, `state`, `redirect_uri`,
+   `response_mode`, `nonce`), each once; `state` and a `redirect_uri` pinned to a
+   configured Jira callback are required. Values are forwarded, never rebuilt;
+   legacy cookies stay in their own jar and are sent only to the legacy host.
+6. The authorize callback is requested with modern cookies only. The observed
+   answer is 302 to the exact configured login path with only a `returnUrl`
+   query key. That re-entry happens at most once per login and only after the
+   handoff. On re-entry the provider calls get-state with modern cookies and
+   XSRF and accepts only the confirmed `Totp` step with `EnterTotp`: it prompts
+   the operator through the existing hidden `requestOtp` and submits `totpCode`.
+   It never repeats the password. Any other state (including `LoginPassword`,
+   `Complete`, SMS, FIDO, cooldown or an unknown step), a second login redirect,
+   an extra query key, a foreign `returnUrl`, or a third handoff stops the
+   login. After the re-entry OTP a fresh server response may serve the handoff
+   form once more or continue to the Jira callback.
+7. Jira completion accepts exactly one pinned target shape: the direct callback
+   (configured `https` origin and pathname, query supplied by the server) or the
+   OIDC `form_post` to that callback with `code` and `state`. Any other form
+   count, method, action, input or body shape refuses.
+8. Only cookies for the canonical `jira3.tcsbank.ru` host whose names are in
    `cookieNames` are serialized, in the configured order, with `JSESSIONID`
    required. Only the resulting header leaves the provider. Jira cookies are
-   never sent to ID Hub and ID Hub cookies are never sent to Jira.
-   `atlToken`/XSRF token mapping is deliberately not inferred: the observed
-   cookie names are the only known contract.
-6. The core then performs GET /rest/api/2/myself on the same transport, checks
+   never sent to ID Hub or the legacy host, and ID Hub/legacy cookies are never
+   sent to Jira. `atlToken`/XSRF token mapping is deliberately not inferred: the
+   observed cookie names are the only known contract.
+9. The core then performs GET /rest/api/2/myself on the same transport, checks
    the active account, and stores the session only in the local memory broker.
 
 Stable failures: invalid or missing settings refuse before any request
 (`JIRA_AUTH_CONFIG`); origin/path mismatch, unknown step or redirect, invalid
-code, malformed form_post and missing/foreign cookies refuse without returning
-a partial session (`JIRA_AUTH_LOGIN_FAILED`). Error messages contain no
-credential, OTP, cookie, response body or query state.
+code, malformed form or handoff, a foreign bridge target, an unexpected
+handoff status or cookie count, and missing/foreign cookies refuse without
+returning a partial session (`JIRA_AUTH_LOGIN_FAILED`). Error messages contain
+no credential, OTP, cookie, form value, response body or query state.
 
 A `JIRA_AUTH_LOGIN_FAILED` receipt also names the stage it stopped at in
 `error.stage`, an allowlisted `error.reason`, and the observed `error.httpStatus`
 when a response had one. Stages are `provider-startup`, `jira-redirect`,
 `idhub-state`, `idhub-password`, `otp-request`, `otp-action`, `form-post`,
-`jira-callback`, `jira-landing`, `cookies`, and `proof` for the account
-verification that follows a provider login. They are fixed codes validated
-against that exact list at both ends of the provider IPC: a child may send only
-one of them, the core re-validates it, and the CLI emits only those fields.
+`handoff`, `reentry`, `jira-callback`, `jira-landing`, `cookies`, and `proof`
+for the account verification that follows a provider login. They are fixed
+codes validated against that exact list at both ends of the provider IPC: a
+child may send only one of them, the core re-validates it, and the CLI emits
+only those fields.
 Server text, error message, URL or query, body, account, profile value, cookie
 and secret never travel in them, and a provider that reports nothing
 recognizable (or sends a malformed message) still fails generic with no stage.
@@ -223,12 +259,19 @@ dumps of the trusted host.
 Offline (no browser, network, credentials or corporate endpoint):
 node --test tests/t_jira/auth-idhub.test.mjs tests/t_jira/auth-lifecycle.test.mjs
 tests/t_jira/auth-broker.test.mjs tests/t_jira/auth-cli.test.mjs
-tests/t_jira/auth-recovery-store.test.mjs. The ID Hub fixture drives the full
-synthetic HTTP happy path (Jira redirect, login page query, get-state,
+tests/t_jira/auth-recovery-store.test.mjs
+tests/t_jira/auth-idhub-handoff.test.mjs
+tests/t_jira/auth-idhub-handoff-refusal.test.mjs. The ID Hub fixture drives the
+full synthetic HTTP happy path (Jira redirect, login page query, get-state,
 EnterPassword, EnterTotp, server redirectUrl, OIDC form_post, callback, landing,
 cookie header) and the refusal boundaries (wrong origin/path, unknown step,
 invalid code, foreign form_post action/shape, missing callback/landing/cookie,
-invalid settings, unexpected response shapes).
+invalid settings, unexpected response shapes). The handoff fixtures add the
+observed bridge success path, the exact single-field bridge POST without modern
+cookies, the bounded login re-entry with a confirmed Totp state and no password
+repeat, authoritative per-host cookie scoping, and refusals for hostile forms,
+duplicate fields, foreign bridge targets, unexpected statuses or cookie counts,
+a third bridge, and the legacy host as a login/API origin.
 Run node scripts/t-jira-auth-eval.mjs [prior-eval.json] explicitly for
 a synthetic five-step lifecycle/recovery comparison. It counts calls,
 verified steps and writes without contacting corporate endpoints.
@@ -252,8 +295,13 @@ Required Lenovo acceptance before enabling the mode as default:
 Remaining live inputs are exactly: the observed ID Hub login-page pathname, the
 Jira start/callback/landing pathnames, the configured account, the
 operator-owned password file, broker port/key, worker PID file, and the recorded
-provider digest. The ID Hub origin `https://twork.tbank.ru` and its SPA
-`apiBasePath` `/auth` are confirmed for the current deployment; the login-page
-pathname still has to be observed on Lenovo. If the real server requires a
-browser fingerprint identifier, or returns a step other than `LoginPassword`,
-`Totp` or `Complete`, the login stops and must be reviewed live.
+provider digest. For the current deployment, `https://twork.tbank.ru` with SPA
+`apiBasePath` `/auth`, the legacy bridge action
+`https://twork.tinkoff.ru/auth/cookie/set` with one `SetCookieModel` field, the
+modern authorize callback path `/auth/connect/authorize/callback`, and the
+login re-entry `/auth/spa/login?returnUrl=...` were observed with sanitized
+signed receipts; the per-install values still come from the Lenovo observation,
+never from this document. If the real server requires a browser fingerprint
+identifier, returns a step other than `LoginPassword`, `Totp` or `Complete`, or
+answers the handoff or re-entry with any shape outside the above, the login
+stops and must be reviewed live.
