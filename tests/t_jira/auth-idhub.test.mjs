@@ -11,157 +11,168 @@ import {
 } from "../../scripts/t-jira-auth-idhub.mjs";
 import { runProvider } from "../../scripts/t-jira-auth-provider.mjs";
 
+const IDP = "https://idhub.example.test";
 const START =
   "https://jira3.tcsbank.ru/secure/RapidBoard.jspa?rapidView=42&selectedIssue=LEL-1";
-const LOGIN =
-  "https://idhub.example.test/Auth/Login?state=fixture&client_id=fixture";
-const CHALLENGE = "https://idhub.example.test/Auth/Otp?state=fixture";
 const CALLBACK = "https://jira3.tcsbank.ru/plugins/servlet/samlsso/oidc";
 const LANDING =
   "https://jira3.tcsbank.ru/secure/RapidBoard.jspa?rapidView=42&selectedIssue=LEL-1";
+const OIDC = `${IDP}/auth/oidc/authorize?x=fixture`;
+const LOGIN =
+  `${IDP}/spa/login?returnUrl=${encodeURIComponent(OIDC)}` +
+  `&registration_uri=${encodeURIComponent(`${IDP}/spa/registration`)}` +
+  "&acr_values=urn:fixture&max_age=600";
+const FORM =
+  `<html><body><form method="post" action="${CALLBACK}">` +
+  '<input type="hidden" name="code" value="code-1"/>' +
+  '<input type="hidden" name="state" value="a&amp;b"/>' +
+  "</form></body></html>";
 const COOKIES = [
   {
     name: "JSESSIONID",
     value: "synthetic-jsession",
     domain: "jira3.tcsbank.ru",
-    path: "/",
   },
   {
     name: "JiraSDSamlssoLoginV2",
     value: "synthetic-saml",
     domain: "jira3.tcsbank.ru",
-    path: "/",
   },
   {
     name: "atlassian.xsrf.token",
     value: "synthetic-xsrf",
     domain: ".tcsbank.ru",
-    path: "/",
   },
-  {
-    name: "unlisted",
-    value: "must-not-appear",
-    domain: "jira3.tcsbank.ru",
-    path: "/",
-  },
+  { name: "unlisted", value: "must-not-appear", domain: "jira3.tcsbank.ru" },
 ];
 const settings = (extra = {}) => ({
-  schema: "t-jira-idhub/1",
+  schema: "t-jira-idhub/2",
   startUrl: START,
-  idHubOrigins: ["https://idhub.example.test"],
-  loginPage: {
-    pathname: "/Auth/Login",
-    account: { selector: "#username" },
-    password: { selector: "#password" },
-    submit: { selector: "#login" },
-  },
-  challengePage: {
-    pathname: "/Auth/Otp",
-    code: { selector: "#code" },
-    submit: { selector: "#otp" },
-  },
+  idHubOrigins: [IDP],
+  apiBasePath: "/auth",
+  loginPath: "/spa/login",
   callbacks: [CALLBACK],
   landingPaths: ["https://jira3.tcsbank.ru/secure/RapidBoard.jspa"],
   cookieNames: ["JSESSIONID", "JiraSDSamlssoLoginV2", "atlassian.xsrf.token"],
   ...extra,
 });
-// Scripted local browser interface: no real Edge, Playwright, network or files.
-function browser({
-  afterLogin = "challenge",
-  landingUrl = LANDING,
-  callback = true,
-  cookies = COOKIES,
-  loginUrl = LOGIN,
-  loginFields = ["#username", "#password", "#login"],
-  loginCounts = {},
-  challengeUrl = CHALLENGE,
-} = {}) {
-  const state = {
-    now: 0,
-    url: "",
-    fills: [],
-    clicks: [],
-    gotos: [],
-    closed: 0,
-    listeners: new Map(),
-    fields: new Map(),
+const respond = (body, type = "text/html", status = 200, cookies = []) =>
+  new Response(body, {
+    status,
+    headers: [
+      ["content-type", type],
+      ...cookies.map((cookie) => ["set-cookie", cookie]),
+    ],
+  });
+const json = (value, cookies = []) =>
+  respond(JSON.stringify(value), "application/json", 200, cookies);
+const page = (html, cookies = []) => respond(html, "text/html", 200, cookies);
+const redirect = (location, cookies = []) =>
+  new Response(null, {
+    status: 302,
+    headers: [
+      ["location", location],
+      ...cookies.map((cookie) => ["set-cookie", cookie]),
+    ],
+  });
+const DB = {
+  currentStep: "LoginPassword",
+  actions: ["EnterPassword"],
+  loginStateId: "state-1",
+};
+const CHALLENGE = {
+  currentStep: "Totp",
+  actions: ["EnterTotp", "ChangeToSms", "Prev"],
+  loginStateId: "state-2",
+};
+// Scripted first-party HTTP server: no network, browser, files or credentials.
+function fixture(options = {}) {
+  const log = [];
+  let started = false;
+  const pick = (name, fallback) => options[name] ?? fallback;
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(String(input));
+    const method = init.method ?? "GET";
+    const body = init.body === undefined ? undefined : String(init.body);
+    log.push({
+      url: url.href,
+      origin: url.origin,
+      method,
+      headers: { ...init.headers },
+      body,
+    });
+    if (method === "GET" && url.href === START && !started) {
+      started = true;
+      return pick(
+        "start",
+        redirect(LOGIN, [
+          "JSESSIONID=start-session; Path=/; Secure; HttpOnly",
+          "atlassian.xsrf.token=pre-xsrf; Path=/",
+        ])
+      );
+    }
+    if (method === "GET" && url.href === LOGIN)
+      return pick("login", page("<html>login</html>"));
+    if (method === "POST" && url.href === `${IDP}/auth/api/login/get-state`)
+      return pick(
+        "getState",
+        json(DB, ["idp_session=idp-one; Path=/auth; HttpOnly"])
+      );
+    if (method === "POST" && url.href === `${IDP}/auth/api/login/request`) {
+      const payload = JSON.parse(body);
+      if (payload.action === "EnterPassword")
+        return pick(
+          "password",
+          json({
+            currentStep: "Complete",
+            redirectUrl: OIDC,
+          })
+        );
+      if (payload.action === "EnterTotp")
+        return pick(
+          "totp",
+          json({ currentStep: "Complete", redirectUrl: OIDC })
+        );
+    }
+    if (method === "GET" && url.href === OIDC) return pick("oidc", page(FORM));
+    if (method === "POST" && url.href === CALLBACK)
+      return pick(
+        "callback",
+        redirect(LANDING, [
+          "JSESSIONID=callback-session; Path=/; Secure; HttpOnly",
+          "JiraSDSamlssoLoginV2=synthetic-saml; Path=/",
+        ])
+      );
+    if (method === "GET" && url.href === LANDING)
+      return pick(
+        "landing",
+        page("<html>board</html>", ["atlassian.xsrf.token=final-xsrf; Path=/"])
+      );
+    return respond("not found", "text/plain", 404);
   };
-  const set = (url, fields, counts = {}) => {
-    state.url = url;
-    state.fields = new Map(fields.map((item) => [item, counts[item] ?? 1]));
-  };
-  const emit = (url) => {
-    for (const fn of state.listeners.get("request") ?? []) fn({ url });
-  };
-  const page = {
-    async goto(url) {
-      state.gotos.push(url);
-      set(loginUrl, loginFields, loginCounts);
-    },
-    url: () => state.url,
-    on(event, fn) {
-      if (!state.listeners.has(event)) state.listeners.set(event, []);
-      state.listeners.get(event).push(fn);
-    },
-    async waitForTimeout(ms) {
-      state.now += ms;
-    },
-    locator(item) {
-      return {
-        async count() {
-          return state.fields.get(item) ?? 0;
-        },
-        async isVisible() {
-          return (state.fields.get(item) ?? 0) === 1;
-        },
-        async fill(value) {
-          state.fills.push([item, value]);
-        },
-        async click() {
-          state.clicks.push(item);
-          if (item === "#login") {
-            if (afterLogin === "challenge")
-              set(challengeUrl, ["#code", "#otp"]);
-            else {
-              if (callback) emit(CALLBACK);
-              set(landingUrl, []);
-            }
-          } else if (item === "#otp") {
-            if (callback) emit(CALLBACK);
-            set(landingUrl, []);
-          }
-        },
-      };
-    },
-  };
-  return {
-    state,
-    createSession: async () => ({
-      page,
-      cookies: async () => cookies,
-      close: async () => {
-        state.closed++;
-      },
-    }),
-  };
+  return { log, fetchImpl };
 }
-const call = (h, extra = {}) =>
+const call = (fx, extra = {}) =>
   runLogin({
     account: "fixture",
     password: "synthetic-password",
-    requestOtp: extra.requestOtp ?? (async () => "123456"),
+    requestOtp: extra.requestOtp ?? (async () => "654321"),
     settings: settings(extra.settings),
-    createSession: h.createSession,
+    fetchImpl: fx.fetchImpl,
     timeoutMs: 1000,
-    pollMs: 250,
-    now: () => h.state.now,
+    now: () => 0,
   });
 const refused = (code) => (error) => error?.code === code;
+const bodies = (fx) => idpPost(fx).map((entry) => JSON.parse(entry.body));
+const idpPost = (fx) =>
+  fx.log.filter((entry) => entry.origin === IDP && entry.method === "POST");
+const callbackPost = (fx) =>
+  fx.log.filter((entry) => entry.method === "POST" && entry.url === CALLBACK);
 
-test("full happy path: descriptors verified, hidden code used, only Jira cookies returned", async () => {
-  const h = browser();
+test("direct HTTP happy path preserves server state and prompts once for TOTP", async () => {
+  const fx = fixture({ password: json(CHALLENGE) });
   let prompts = 0;
-  const result = await call(h, {
+  const result = await call(fx, {
     requestOtp: async () => {
       prompts++;
       return "654321";
@@ -169,131 +180,246 @@ test("full happy path: descriptors verified, hidden code used, only Jira cookies
   });
   assert.deepEqual(result, {
     cookie:
-      "JSESSIONID=synthetic-jsession; JiraSDSamlssoLoginV2=synthetic-saml; atlassian.xsrf.token=synthetic-xsrf",
+      "JSESSIONID=callback-session; JiraSDSamlssoLoginV2=synthetic-saml; atlassian.xsrf.token=final-xsrf",
   });
-  assert.deepEqual(h.state.fills, [
-    ["#username", "fixture"],
-    ["#password", "synthetic-password"],
-    ["#code", "654321"],
-  ]);
-  assert.deepEqual(h.state.gotos, [START]);
   assert.equal(prompts, 1);
-  assert.equal(h.state.closed, 1);
+  const [state, password, totp] = bodies(fx);
+  assert.deepEqual(state, {
+    returnUrl: OIDC,
+    registrationUrl: `${IDP}/spa/registration`,
+    acrValues: "urn:fixture",
+    maxAge: "600",
+  });
+  assert.equal(password.action, "EnterPassword");
+  assert.equal(password.login, "fixture");
+  assert.equal(password.password, "synthetic-password");
+  assert.equal(password.currentStep, "LoginPassword");
+  assert.equal(password.loginStateId, "state-1");
+  assert.equal(totp.action, "EnterTotp");
+  assert.equal(totp.totpCode, "654321");
+  assert.equal(totp.currentStep, "Totp");
+  assert.equal(totp.loginStateId, "state-2");
+  assert.ok(!bodies(fx).some((body) => "visitorId" in body));
+  assert.equal(callbackPost(fx).length, 1);
+  assert.equal(callbackPost(fx)[0].body, "code=code-1&state=a%26b");
   assert.ok(!JSON.stringify(result).includes("synthetic-password"));
   assert.ok(!JSON.stringify(result).includes("654321"));
-});
-
-test("code-free flow needs no OTP prompt", async () => {
-  const h = browser({ afterLogin: "callback" });
-  let prompts = 0;
-  const result = await call(h, {
-    requestOtp: async () => {
-      prompts++;
-      return "123456";
-    },
-  });
-  assert.equal(prompts, 0);
-  assert.ok(result.cookie.startsWith("JSESSIONID=synthetic-jsession"));
-});
-
-test("profile without a challenge descriptor never prompts and still requires callback plus landing", async () => {
-  const { challengePage, ...noChallenge } = settings();
-  const h = browser({ afterLogin: "callback" });
-  let prompts = 0;
-  const result = await runLogin({
-    account: "fixture",
-    password: "synthetic-password",
-    requestOtp: async () => {
-      prompts++;
-      return "123456";
-    },
-    settings: noChallenge,
-    createSession: h.createSession,
-    timeoutMs: 1000,
-    pollMs: 250,
-    now: () => h.state.now,
-  });
-  assert.equal(prompts, 0);
-  assert.ok(result.cookie.includes("JSESSIONID=synthetic-jsession"));
-});
-
-test("unverified origin, path or field descriptor never receives account, password or code", async () => {
-  for (const options of [
-    { loginUrl: "https://evil.example.test/Auth/Login" },
-    { loginUrl: "https://idhub.example.test/Auth/Other" },
-    { loginFields: ["#username", "#login"] },
-    { loginCounts: { "#password": 2 } },
-  ]) {
-    const h = browser(options);
-    await assert.rejects(call(h), refused("JIRA_AUTH_LOGIN_FAILED"));
-    assert.deepEqual(h.state.fills, [], JSON.stringify(options));
-    assert.equal(h.state.closed, 1);
+  // Jira and ID Hub cookies never cross scopes.
+  for (const entry of fx.log) {
+    const cookie = entry.headers.cookie ?? "";
+    if (entry.origin === IDP)
+      assert.ok(!/JSESSIONID|JiraSDSamlsso|atlassian\.xsrf/.test(cookie));
+    else assert.ok(!/idp_session/.test(cookie));
   }
 });
 
-test("challenge page mismatch never prompts for or types the one-time code", async () => {
-  const h = browser({ challengeUrl: "https://evil.example.test/Auth/Otp" });
+test("a server-complete password step needs no OTP prompt", async () => {
+  const fx = fixture();
   let prompts = 0;
-  await assert.rejects(
-    call(h, {
-      requestOtp: async () => {
-        prompts++;
-        return "123456";
-      },
-    }),
-    refused("JIRA_AUTH_LOGIN_FAILED")
-  );
+  const result = await call(fx, {
+    requestOtp: async () => {
+      prompts++;
+      return "654321";
+    },
+  });
   assert.equal(prompts, 0);
-  assert.deepEqual(
-    h.state.fills.map(([selector]) => selector),
-    ["#username", "#password"]
-  );
+  assert.ok(result.cookie.startsWith("JSESSIONID=callback-session"));
 });
 
-test("invalid one-time code is never typed", async () => {
-  const h = browser();
-  await assert.rejects(
-    call(h, { requestOtp: async () => "12ab" }),
-    refused("JIRA_AUTH_LOGIN_FAILED")
-  );
-  assert.deepEqual(
-    h.state.fills.map(([selector]) => selector),
-    ["#username", "#password"]
-  );
-  assert.equal(h.state.closed, 1);
-});
-
-test("callback and landing are both required; the callback is never constructed", async () => {
-  for (const options of [
-    { callback: false },
-    { landingUrl: "https://jira3.tcsbank.ru/secure/Other.jspa" },
-    { landingUrl: "https://other.example.test/secure/RapidBoard.jspa" },
-  ]) {
-    const h = browser(options);
-    await assert.rejects(call(h), refused("JIRA_AUTH_LOGIN_FAILED"));
-    assert.deepEqual(h.state.gotos, [START]);
-    assert.equal(h.state.closed, 1);
+test("unknown, refused, cooldown and enrollment states stop without an OTP prompt", async () => {
+  const states = [
+    { currentStep: "Sms", actions: ["EnterSms"] },
+    { currentStep: "Fido2Attestated" },
+    { currentStep: "LoginPassword", errorCode: "wrong_password" },
+    { currentStep: "LoginPassword", hasValidationFailed: true },
+    { currentStep: "Totp", actions: ["ChangeToSms"] },
+    {
+      currentStep: "Totp",
+      actions: ["EnterTotp"],
+      loginStepCooldown: { state: "Cooldown" },
+    },
+    { currentStep: "Complete", redirectUrl: OIDC, createTotpAfterLogin: true },
+  ];
+  for (const password of states) {
+    const fx = fixture({ password: json(password) });
+    let prompts = 0;
+    await assert.rejects(
+      call(fx, {
+        requestOtp: async () => {
+          prompts++;
+          return "654321";
+        },
+      }),
+      refused("JIRA_AUTH_LOGIN_FAILED")
+    );
+    assert.equal(prompts, 0, JSON.stringify(password));
+    assert.ok(!fx.log.some((entry) => /totpCode/.test(entry.body ?? "")));
+    assert.equal(callbackPost(fx).length, 0);
   }
 });
 
-test("missing or foreign Jira cookies refuse instead of returning a partial header", async () => {
-  for (const cookies of [
-    COOKIES.filter((cookie) => cookie.name !== "JSESSIONID"),
-    COOKIES.filter((cookie) => cookie.name !== "JiraSDSamlssoLoginV2"),
-    COOKIES.map((cookie) =>
-      cookie.name === "JSESSIONID"
-        ? { ...cookie, domain: "evil.example.test" }
-        : cookie
-    ),
-    COOKIES.map((cookie) =>
-      cookie.name === "JSESSIONID"
-        ? { ...cookie, value: "bad value;inject" }
-        : cookie
-    ),
-  ]) {
-    const h = browser({ cookies });
-    await assert.rejects(call(h), refused("JIRA_AUTH_LOGIN_FAILED"));
-    assert.equal(h.state.closed, 1);
+test("an invalid one-time code is never sent", async () => {
+  for (const code of ["12ab", "12345", "1234567", ""]) {
+    const fx = fixture({ password: json(CHALLENGE) });
+    let prompts = 0;
+    await assert.rejects(
+      call(fx, {
+        requestOtp: async () => {
+          prompts++;
+          return code;
+        },
+      }),
+      refused("JIRA_AUTH_LOGIN_FAILED")
+    );
+    assert.equal(prompts, 1);
+    assert.ok(!fx.log.some((entry) => /totpCode/.test(entry.body ?? "")));
+  }
+});
+
+test("unverified login origin, path or redirect chain never receives credentials", async () => {
+  const cases = [
+    { start: redirect("https://evil.example.test/spa/login?returnUrl=x") },
+    { start: redirect("http://idhub.example.test/spa/login?returnUrl=x") },
+    { start: redirect(`${IDP}/spa/other?returnUrl=x`) },
+    { start: redirect("https://jira3.tcsbank.ru/login.jsp") },
+    { login: respond("<html>moved</html>", "text/html", 500) },
+    {
+      start: redirect(LOGIN),
+      login: respond("<html>error</html>", "application/json", 200),
+    },
+  ];
+  for (const options of cases) {
+    const fx = fixture(options);
+    await assert.rejects(call(fx), refused("JIRA_AUTH_LOGIN_FAILED"));
+    assert.equal(idpPost(fx).length, 0, JSON.stringify(options));
+    assert.ok(
+      !fx.log.some((entry) => entry.body?.includes("synthetic-password"))
+    );
+  }
+});
+
+test("only the expected OIDC form_post reaches the pinned callback", async () => {
+  const forms = [
+    `<form method="post" action="https://evil.example.test/x"><input type="hidden" name="code" value="c"/></form>`,
+    `<form method="get" action="${CALLBACK}"><input type="hidden" name="code" value="c"/></form>`,
+    `<form method="post" action="${CALLBACK}"></form>`,
+    `<form method="post" action="${CALLBACK}"><input type="text" name="code" value="c"/></form>`,
+    `<form method="post" action="/plugins/servlet/samlsso/oidc"><input type="hidden" name="code" value="c"/></form>`,
+    `${FORM}<form method="post" action="${CALLBACK}"><input type="hidden" name="code" value="c"/></form>`,
+    `<form method="post" action="${CALLBACK}"><script>x</script><input type="hidden" name="code" value="c"/></form>`,
+    `<form method="post" action="${CALLBACK}"><input type="hidden" name="code" value="c"/><input type="hidden" name="code" value="d"/></form>`,
+  ];
+  for (const html of forms) {
+    const fx = fixture({ oidc: page(html) });
+    await assert.rejects(call(fx), refused("JIRA_AUTH_LOGIN_FAILED"));
+    assert.equal(callbackPost(fx).length, 0, html);
+  }
+  const notHtml = fixture({
+    oidc: respond(JSON.stringify({ ok: true }), "application/json"),
+  });
+  await assert.rejects(call(notHtml), refused("JIRA_AUTH_LOGIN_FAILED"));
+  const evilRedirect = fixture({
+    oidc: redirect("https://evil.example.test/x"),
+  });
+  await assert.rejects(call(evilRedirect), refused("JIRA_AUTH_LOGIN_FAILED"));
+});
+
+test("missing or unlisted Jira cookies refuse instead of returning a partial header", async () => {
+  const cases = [
+    { callback: redirect(LANDING, ["JSESSIONID=only; Path=/"]) },
+    {
+      callback: redirect(LANDING, [
+        "JSESSIONID=only; Path=/",
+        "JiraSDSamlssoLoginV2=synthetic-saml; Path=/",
+      ]),
+      landing: page("<html>board</html>"),
+      start: redirect(LOGIN),
+    },
+    {
+      callback: redirect(LANDING, [
+        "JSESSIONID=bad value; Path=/",
+        "JiraSDSamlssoLoginV2=synthetic-saml; Path=/",
+      ]),
+      landing: page("<html>board</html>", [
+        "atlassian.xsrf.token=final-xsrf; Path=/",
+      ]),
+      start: redirect(LOGIN),
+    },
+  ];
+  for (const [index, options] of cases.entries()) {
+    const fx = fixture(options);
+    await assert.rejects(
+      call(fx),
+      refused("JIRA_AUTH_LOGIN_FAILED"),
+      String(index)
+    );
+  }
+});
+
+test("invalid settings refuse before any request is made", async () => {
+  const variants = [
+    { startUrl: "http://jira3.tcsbank.ru/secure/Dashboard.jspa" },
+    { startUrl: "https://other.example.test/secure/Dashboard.jspa" },
+    { startUrl: `${START}#fragment` },
+    { idHubOrigins: ["http://idhub.example.test"] },
+    { idHubOrigins: [`${IDP}/spa`] },
+    { idHubOrigins: ["https://jira3.tcsbank.ru"] },
+    { idHubOrigins: [IDP, IDP] },
+    { idHubOrigins: [] },
+    { apiBasePath: "auth" },
+    { apiBasePath: "/auth/" },
+    { apiBasePath: "/auth?x" },
+    { apiBasePath: "/" },
+    { loginPath: "spa/login" },
+    { loginPath: "/spa/login?x=1" },
+    { callbacks: ["https://idhub.example.test/plugins/servlet/samlsso/oidc"] },
+    { landingPaths: ["https://other.example.test/secure/RapidBoard.jspa"] },
+    { cookieNames: ["JSESSIONID", "unlisted"] },
+    { cookieNames: ["JiraSDSamlssoLoginV2"] },
+    { cookieNames: ["JSESSIONID", "JSESSIONID"] },
+    { unknown: true },
+    { schema: "t-jira-idhub/1" },
+  ];
+  for (const variant of variants) {
+    let calls = 0;
+    await assert.rejects(
+      runLogin({
+        account: "fixture",
+        password: "synthetic-password",
+        requestOtp: async () => "123456",
+        settings: settings(variant),
+        fetchImpl: async () => {
+          calls++;
+          throw Error("must not call");
+        },
+      }),
+      refused("JIRA_AUTH_CONFIG")
+    );
+    assert.equal(calls, 0, JSON.stringify(variant));
+  }
+  assert.equal(parseIdHubSettings(settings()).schema, "t-jira-idhub/2");
+  assert.ok(Object.isFrozen(parseIdHubSettings(settings())));
+});
+
+test("unexpected ID Hub response shapes refuse without leaking inputs", async () => {
+  const cases = [
+    { getState: respond("[]", "application/json") },
+    { getState: respond("not json", "application/json") },
+    { getState: respond("x".repeat(70000), "application/json") },
+    { getState: json({ currentStep: 7 }) },
+    { password: respond("unexpected", "text/plain", 500) },
+    { password: respond("{", "application/json") },
+    { totp: respond("[]", "application/json") },
+  ];
+  for (const options of cases) {
+    const fx = fixture({ password: json(CHALLENGE), ...options });
+    await assert.rejects(
+      call(fx, { requestOtp: async () => "654321" }),
+      (error) =>
+        error.code === "JIRA_AUTH_LOGIN_FAILED" &&
+        !error.message.includes("synthetic-password") &&
+        !error.message.includes("654321")
+    );
   }
 });
 
@@ -312,122 +438,6 @@ test("cookie header keeps configured order and drops every unlisted cookie", () 
   );
   assert.equal(cookieHeader([], ["JSESSIONID"]), null);
   assert.equal(cookieHeader(COOKIES, ["JSESSIONID", "unlisted"]), null);
-});
-
-test("invalid settings refuse before any browser session is created", async () => {
-  const variants = [
-    {
-      ...settings(),
-      startUrl: "http://jira3.tcsbank.ru/secure/Dashboard.jspa",
-    },
-    {
-      ...settings(),
-      startUrl: "https://other.example.test/secure/Dashboard.jspa",
-    },
-    { ...settings(), startUrl: START + "#fragment" },
-    { ...settings(), idHubOrigins: ["http://idhub.example.test"] },
-    { ...settings(), idHubOrigins: ["https://idhub.example.test/Auth/Login"] },
-    { ...settings(), idHubOrigins: ["https://jira3.tcsbank.ru"] },
-    {
-      ...settings(),
-      idHubOrigins: [
-        "https://idhub.example.test",
-        "https://idhub.example.test",
-      ],
-    },
-    {
-      ...settings(),
-      loginPage: { ...settings().loginPage, account: { selector: "" } },
-    },
-    {
-      ...settings(),
-      loginPage: { ...settings().loginPage, submit: { selector: "#a\u0000b" } },
-    },
-    {
-      ...settings(),
-      loginPage: { ...settings().loginPage, extra: { selector: "#x" } },
-    },
-    {
-      ...settings(),
-      challengePage: {
-        pathname: "/Auth/Otp",
-        code: { selector: "#code" },
-        submit: { selector: "#otp" },
-        extra: 1,
-      },
-    },
-    {
-      ...settings(),
-      callbacks: ["https://idhub.example.test/plugins/servlet/samlsso/oidc"],
-    },
-    {
-      ...settings(),
-      landingPaths: ["https://other.example.test/secure/RapidBoard.jspa"],
-    },
-    { ...settings(), cookieNames: ["JSESSIONID", "unlisted"] },
-    { ...settings(), cookieNames: ["JiraSDSamlssoLoginV2"] },
-    { ...settings(), cookieNames: ["JSESSIONID", "JSESSIONID"] },
-    { ...settings(), unknown: true },
-    { ...settings(), schema: "t-jira-idhub/0" },
-  ];
-  for (const variant of variants) {
-    let launched = 0;
-    await assert.rejects(
-      runLogin({
-        account: "fixture",
-        password: "synthetic-password",
-        requestOtp: async () => "123456",
-        settings: variant,
-        createSession: async () => {
-          launched++;
-          throw Error("must not launch");
-        },
-      }),
-      refused("JIRA_AUTH_CONFIG")
-    );
-    assert.equal(launched, 0);
-  }
-  assert.equal(parseIdHubSettings(settings()).schema, "t-jira-idhub/1");
-  assert.ok(Object.isFrozen(parseIdHubSettings(settings())));
-});
-
-test("browser failure closes the session and never leaks inputs in the error", async () => {
-  const h = browser();
-  const broken = async () => ({
-    page: {
-      ...h.state,
-      url: () => LOGIN,
-      on() {},
-      goto: async () => {
-        throw Error("synthetic-password 654321");
-      },
-      waitForTimeout: async (ms) => {
-        h.state.now += ms;
-      },
-      locator: () => ({ count: async () => 0, isVisible: async () => false }),
-    },
-    cookies: async () => COOKIES,
-    close: async () => {
-      h.state.closed++;
-    },
-  });
-  await assert.rejects(
-    runLogin({
-      account: "fixture",
-      password: "synthetic-password",
-      requestOtp: async () => "654321",
-      settings: settings(),
-      createSession: broken,
-      timeoutMs: 1000,
-      pollMs: 250,
-      now: () => h.state.now,
-    }),
-    (error) =>
-      error.code === "JIRA_AUTH_LOGIN_FAILED" &&
-      !error.message.includes("synthetic-password") &&
-      !error.message.includes("654321")
-  );
-  assert.equal(h.state.closed, 1);
 });
 
 test("provider child delivers descriptors and refuses oversized settings", async (t) => {

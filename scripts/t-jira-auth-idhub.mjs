@@ -1,11 +1,13 @@
-// Reviewed local ID Hub provider for the opt-in managed Jira login.
-// Copy this single file into the owner-protected local profile, pin its SHA-256
-// there, and install the pinned playwright-core beside the copy. It drives the
-// installed Microsoft Edge channel only: no existing browser profile, no
-// persistent context, no storage export, no trace/video/screenshot/download and
-// no credential, OTP or cookie output. Values not observed during the approved
-// Lenovo flow are required per-install inputs and are never guessed here.
-const SCHEMA = "t-jira-idhub/1";
+// Direct Node HTTP provider for the opt-in managed Jira login.
+// It speaks the same first-party protocol a browser would: the Jira start URL,
+// the ID Hub login page (returnUrl/acr_values/max_age preserved from its query),
+// POST <apiBasePath>/api/login/get-state, POST .../request for EnterPassword and
+// EnterTotp only for a genuine TOTP challenge, then the server-provided
+// redirectUrl, the expected OIDC form_post and the pinned Jira callback and
+// landing. No browser, installed profile, fingerprint field or cookie file is
+// used. Jira and ID Hub cookies live in separate in-memory scopes; only the
+// configured Jira cookie header leaves this module.
+const SCHEMA = "t-jira-idhub/2";
 const JIRA_ORIGIN = "https://jira3.tcsbank.ru";
 // Only cookie names observed for the Jira context may cross the provider boundary.
 const COOKIE_NAMES = new Set([
@@ -13,9 +15,13 @@ const COOKIE_NAMES = new Set([
   "JiraSDSamlssoLoginV2",
   "atlassian.xsrf.token",
 ]);
-const SELECTOR = /^[^\u0000-\u001f\u007f]{1,400}$/;
 const ACCOUNT = /^[a-z0-9._@-]{1,200}$/i;
-const CODE = /^\d{6,10}$/;
+// The observed TOTP control auto-submits exactly six digits.
+const CODE = /^\d{6}$/;
+const BASE_PATH = /^\/[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*$/;
+const JSON_LIMIT = 64 * 1024;
+const HTML_LIMIT = 1024 * 1024;
+const MAX_HOPS = 8;
 
 export class IdHubError extends Error {
   constructor(code, message) {
@@ -62,42 +68,25 @@ function pathname(value) {
     configFail();
   return value;
 }
-function selector(value) {
-  if (typeof value !== "string" || !SELECTOR.test(value)) configFail();
-  return value;
-}
-function field(value, key) {
-  if (!exactKeys(value, [key])) configFail();
-  return { selector: selector(value[key]) };
-}
-function pageSpec(value, keys) {
-  if (!exactKeys(value, ["pathname", ...keys])) configFail();
-  const spec = { pathname: pathname(value.pathname) };
-  for (const key of keys) spec[key] = field(value[key], "selector");
-  return Object.freeze(spec);
-}
 function exactJiraUrl(value) {
   const url = absoluteUrl(value);
   if (url.origin !== JIRA_ORIGIN || url.search || url.hash) configFail();
   return url.origin + url.pathname;
 }
 // The profile is an explicit per-install contract. Unknown keys, foreign
-// origins, guessed-looking loose values and non-observed cookie names refuse.
+// origins and loose values refuse; no wire field is defaulted or guessed.
 export function parseIdHubSettings(value) {
   if (
-    !exactKeys(
-      value,
-      [
-        "schema",
-        "startUrl",
-        "idHubOrigins",
-        "loginPage",
-        "callbacks",
-        "landingPaths",
-        "cookieNames",
-      ],
-      ["challengePage"]
-    ) ||
+    !exactKeys(value, [
+      "schema",
+      "startUrl",
+      "idHubOrigins",
+      "apiBasePath",
+      "loginPath",
+      "callbacks",
+      "landingPaths",
+      "cookieNames",
+    ]) ||
     value.schema !== SCHEMA
   )
     configFail();
@@ -115,15 +104,12 @@ export function parseIdHubSettings(value) {
     return url.origin;
   });
   if (new Set(origins).size !== origins.length) configFail();
-  const loginPage = pageSpec(value.loginPage, [
-    "account",
-    "password",
-    "submit",
-  ]);
-  const challengePage =
-    value.challengePage === undefined
-      ? undefined
-      : pageSpec(value.challengePage, ["code", "submit"]);
+  if (
+    typeof value.apiBasePath !== "string" ||
+    value.apiBasePath.length > 200 ||
+    !BASE_PATH.test(value.apiBasePath)
+  )
+    configFail();
   for (const [list, limit] of [
     [value.callbacks, 4],
     [value.landingPaths, 8],
@@ -154,37 +140,12 @@ export function parseIdHubSettings(value) {
     schema: SCHEMA,
     startUrl: start.href,
     idHubOrigins: Object.freeze(origins),
-    loginPage,
-    ...(challengePage ? { challengePage } : {}),
+    apiBasePath: value.apiBasePath,
+    loginPath: pathname(value.loginPath),
     callbacks: Object.freeze(callbacks),
     landingPaths: Object.freeze(landingPaths),
     cookieNames: Object.freeze([...names]),
   });
-}
-// Exact https origin+pathname only. Query and state are preserved by the
-// browser and never rebuilt, compared or replayed by this module.
-export function pageMatch(url, spec, origins) {
-  try {
-    const parsed = new URL(url);
-    return (
-      parsed.protocol === "https:" &&
-      origins.includes(parsed.origin) &&
-      parsed.pathname === spec.pathname
-    );
-  } catch {
-    return false;
-  }
-}
-export function urlMatch(url, exact) {
-  try {
-    const parsed = new URL(url);
-    return (
-      parsed.protocol === "https:" &&
-      exact.includes(parsed.origin + parsed.pathname)
-    );
-  } catch {
-    return false;
-  }
 }
 function cookieApplies(domain, host) {
   if (typeof domain !== "string") return false;
@@ -216,92 +177,332 @@ export function cookieHeader(cookies, names, origin = JIRA_ORIGIN) {
   if (!names.every((name) => picked.has(name))) return null;
   return names.map((name) => `${name}=${picked.get(name)}`).join("; ");
 }
-async function playwrightSession(timeoutMs) {
-  let chromium;
-  try {
-    ({ chromium } = await import("playwright-core"));
-  } catch {
-    configFail();
+function scopeOf(url, spec) {
+  if (url.origin === JIRA_ORIGIN) return "jira";
+  return spec.idHubOrigins.includes(url.origin) ? "idhub" : null;
+}
+function defaultPath(pathname) {
+  const index = pathname.lastIndexOf("/");
+  return index <= 0 ? "/" : pathname.slice(0, index);
+}
+function storeCookies(jar, url, list) {
+  const host = url.hostname.toLowerCase();
+  for (const text of list) {
+    const pieces = String(text).split(";");
+    const pair = pieces.shift();
+    const equals = pair.indexOf("=");
+    if (equals <= 0) continue;
+    const name = pair.slice(0, equals).trim();
+    const value = pair.slice(equals + 1).trim();
+    if (
+      !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,256}$/.test(name) ||
+      !/^[\x21-\x7e]{0,4096}$/.test(value)
+    )
+      continue;
+    let domain = host,
+      domainSet = false,
+      path = defaultPath(url.pathname),
+      expires = Infinity;
+    for (const attribute of pieces) {
+      const at = attribute.indexOf("=");
+      const key = (at < 0 ? attribute : attribute.slice(0, at))
+        .trim()
+        .toLowerCase();
+      const val = at < 0 ? "" : attribute.slice(at + 1).trim();
+      if (key === "domain") {
+        domainSet = true;
+        domain = val.toLowerCase().replace(/^\./, "");
+      } else if (key === "path") {
+        if (val.startsWith("/")) path = val;
+      } else if (key === "max-age") {
+        const seconds = Number(val);
+        if (Number.isFinite(seconds))
+          expires = seconds <= 0 ? 0 : Date.now() + seconds * 1000;
+      } else if (key === "expires") {
+        const at2 = Date.parse(val);
+        if (!Number.isNaN(at2)) expires = at2;
+      }
+    }
+    if (domainSet && domain !== host && !host.endsWith(`.${domain}`)) continue;
+    const key = `${name}|${domain}|${path}`;
+    if (expires !== Infinity && expires <= Date.now()) jar.delete(key);
+    else
+      jar.set(key, {
+        name,
+        value,
+        domain,
+        hostOnly: !domainSet,
+        path,
+        expires,
+      });
   }
-  let browser;
+}
+function pathMatches(requestPath, cookiePath) {
+  if (requestPath === cookiePath) return true;
+  if (!requestPath.startsWith(cookiePath)) return false;
+  return cookiePath.endsWith("/") || requestPath[cookiePath.length] === "/";
+}
+function liveCookies(jar, url) {
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname || "/";
+  const list = [];
+  for (const cookie of jar.values()) {
+    if (cookie.expires !== Infinity && cookie.expires <= Date.now()) continue;
+    if (
+      cookie.hostOnly
+        ? host !== cookie.domain
+        : !(host === cookie.domain || host.endsWith(`.${cookie.domain}`))
+    )
+      continue;
+    if (!pathMatches(path, cookie.path)) continue;
+    const shadow = list.findIndex((item) => item.name === cookie.name);
+    if (shadow >= 0) {
+      if (list[shadow].path.length >= cookie.path.length) continue;
+      list.splice(shadow, 1);
+    }
+    list.push(cookie);
+  }
+  return list;
+}
+function sortedHeader(cookies) {
+  return cookies
+    .sort(
+      (a, b) =>
+        b.path.length - a.path.length ||
+        (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    )
+    .map((cookie) => `${cookie.name}=${cookie.value}`)
+    .join("; ");
+}
+async function readText(response, limit) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    let chunk;
+    try {
+      chunk = await reader.read();
+    } catch {
+      loginFail();
+    }
+    if (chunk.done) break;
+    size += chunk.value.byteLength;
+    if (size > limit) {
+      try {
+        await reader.cancel();
+      } catch {}
+      loginFail("The local ID Hub login response was too large");
+    }
+    chunks.push(Buffer.from(chunk.value));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+async function request(
+  ctx,
+  url,
+  { scope, method = "GET", headers = {}, body } = {}
+) {
+  const target = new URL(url);
+  if (
+    target.protocol !== "https:" ||
+    target.username ||
+    target.password ||
+    scopeOf(target, ctx.spec) !== scope
+  )
+    loginFail();
+  const cookies = liveCookies(ctx.jar[scope], target);
+  let response;
   try {
-    // launch() + newContext() is nonpersistent: no user data dir, no installed
-    // profile, no storage state and no download/trace/video option is enabled.
-    browser = await chromium.launch({
-      channel: "msedge",
-      headless: false,
-      timeout: timeoutMs,
-      args: [
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-sync",
-        "--disable-extensions",
-      ],
+    response = await ctx.fetchImpl(target.href, {
+      method,
+      redirect: "manual",
+      signal: AbortSignal.timeout(Math.max(1, ctx.deadline - ctx.now())),
+      headers: {
+        ...headers,
+        ...(cookies.length ? { cookie: sortedHeader(cookies) } : {}),
+      },
+      ...(body === undefined ? {} : { body }),
     });
   } catch {
-    configFail();
+    loginFail("The local ID Hub login request failed");
   }
-  try {
-    const context = await browser.newContext({ acceptDownloads: false });
-    const page = await context.newPage();
-    page.setDefaultTimeout(timeoutMs);
-    page.setDefaultNavigationTimeout(timeoutMs);
-    return {
-      page,
-      cookies: () => context.cookies(),
-      close: () => browser.close(),
-    };
-  } catch {
-    try {
-      await browser.close();
-    } catch {}
-    loginFail("Open a clean local browser context");
+  if (!response || typeof response.status !== "number" || !response.headers)
+    loginFail();
+  const set =
+    typeof response.headers.getSetCookie === "function"
+      ? response.headers.getSetCookie()
+      : [];
+  storeCookies(ctx.jar[scope], target, set);
+  return { response, url: target };
+}
+async function follow(ctx, started, allowed) {
+  let current = started;
+  for (let hops = 0; ; hops += 1) {
+    if (![301, 302, 303, 307, 308].includes(current.response.status))
+      return current;
+    if (hops >= MAX_HOPS) loginFail();
+    const location = current.response.headers.get("location");
+    if (!location) loginFail();
+    const next = new URL(location, current.url);
+    const scope = scopeOf(next, ctx.spec);
+    if (!scope || !allowed.includes(scope)) loginFail();
+    current = await request(ctx, next, { scope });
   }
 }
-async function visible(page, selectors) {
+async function api(ctx, action, payload) {
+  const target = `${ctx.origin}${ctx.spec.apiBasePath}/api/login/${action}`;
+  const { response } = await request(ctx, target, {
+    scope: "idhub",
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (response.status !== 200) loginFail("ID Hub rejected the login request");
+  const bodyText = await readText(response, JSON_LIMIT);
+  let value;
   try {
-    for (const item of selectors) {
-      const locator = page.locator(item);
-      if ((await locator.count()) !== 1 || !(await locator.isVisible()))
-        return false;
+    value = JSON.parse(bodyText);
+  } catch {
+    loginFail("ID Hub returned an unexpected response");
+  }
+  if (!isRecord(value)) loginFail("ID Hub returned an unexpected response");
+  return value;
+}
+// Every step must be one the approved flow proves. Unknown steps, error codes,
+// cooldowns, device proofs and enrollment redirects stop before any secret use.
+function stateStep(value) {
+  if (value.errorCode !== undefined && value.errorCode !== null)
+    loginFail("ID Hub refused the login step");
+  if (value.hasValidationFailed === true)
+    loginFail("ID Hub refused the login step");
+  if (
+    value.createTotpAfterLogin === true ||
+    value.updateTotpAfterLogin === true
+  )
+    loginFail("ID Hub requested an unproven TOTP enrollment step");
+  const cooldown = value.loginStepCooldown;
+  if (cooldown !== undefined && cooldown !== null) {
+    if (
+      !isRecord(cooldown) ||
+      (cooldown.state !== undefined && typeof cooldown.state !== "string")
+    )
+      loginFail();
+    if (cooldown.state === "Cooldown")
+      loginFail("ID Hub login is temporarily blocked");
+  }
+  if (typeof value.currentStep !== "string" || value.currentStep.length > 32)
+    loginFail("ID Hub returned an unexpected response");
+  return value.currentStep;
+}
+function stateId(value) {
+  const id = value.loginStateId;
+  if (id === undefined || id === null) return undefined;
+  if (typeof id !== "string" || !id || id.length > 512) loginFail();
+  return id;
+}
+// Server returnUrl/session state is forwarded verbatim; nothing is rebuilt.
+function requestBody(base, value, extra) {
+  return {
+    ...extra,
+    currentStep: value.currentStep,
+    loginStateId: stateId(value),
+    returnUrl: base.returnUrl,
+    registrationUrl: base.registrationUrl,
+    acrValues: base.acrValues,
+    maxAge: base.maxAge,
+  };
+}
+function decode(text) {
+  return text.replace(
+    /&(#x?[0-9a-f]+|amp|lt|gt|quot|apos);/gi,
+    (all, entity) => {
+      const lower = entity.toLowerCase();
+      if (lower === "amp") return "&";
+      if (lower === "lt") return "<";
+      if (lower === "gt") return ">";
+      if (lower === "quot") return '"';
+      if (lower === "apos") return "'";
+      const code = lower.startsWith("#x")
+        ? parseInt(lower.slice(2), 16)
+        : parseInt(lower.slice(1), 10);
+      if (!Number.isSafeInteger(code) || code < 1 || code > 0x10ffff)
+        return all;
+      return String.fromCodePoint(code);
     }
-    return true;
-  } catch {
-    return false;
-  }
+  );
 }
-async function type(page, item, value) {
+function attributes(source) {
+  const found = new Map();
+  const pattern =
+    /([A-Za-z_:][-A-Za-z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let match;
+  while ((match = pattern.exec(source))) {
+    const name = match[1].toLowerCase();
+    if (found.has(name)) loginFail();
+    found.set(name, decode(match[2] ?? match[3] ?? match[4] ?? ""));
+  }
+  return found;
+}
+// Accepts only the expected OIDC form_post: one form, POST, pinned Jira
+// callback action and hidden fields. Values are forwarded, never interpreted.
+function formPost(html, callbacks) {
+  if (/<(script|iframe|object|embed)\b/i.test(html)) loginFail();
+  const forms = html.match(/<form\b[\s\S]*?<\/form\s*>/gi) ?? [];
+  if (forms.length !== 1) loginFail();
+  const raw = forms[0];
+  const open = /^<form\b([^>]*)>/i.exec(raw);
+  if (!open) loginFail();
+  const form = attributes(open[1]);
+  if ((form.get("method") ?? "").toLowerCase() !== "post") loginFail();
+  const action = form.get("action");
+  if (!action || action.length > 2048 || !/^https:\/\//i.test(action))
+    loginFail();
+  let target;
   try {
-    await page.locator(item).fill(value);
+    target = new URL(action);
   } catch {
     loginFail();
   }
-}
-async function press(page, item) {
-  try {
-    await page.locator(item).click();
-  } catch {
+  if (
+    target.protocol !== "https:" ||
+    target.username ||
+    target.password ||
+    !callbacks.includes(target.origin + target.pathname)
+  )
     loginFail();
+  const inputs = raw.match(/<input\b[^>]*>/gi) ?? [];
+  if (!inputs.length || inputs.length > 32) loginFail();
+  const fields = [];
+  const names = new Set();
+  let total = 0;
+  for (const tag of inputs) {
+    const item = attributes(tag.replace(/^<input\b/i, "").replace(/>$/, ""));
+    if ((item.get("type") ?? "").toLowerCase() !== "hidden") loginFail();
+    const name = item.get("name");
+    const value = item.get("value");
+    if (
+      !name ||
+      value === undefined ||
+      !/^[A-Za-z0-9._~-]{1,200}$/.test(name) ||
+      names.has(name) ||
+      value.length > 16384
+    )
+      loginFail();
+    names.add(name);
+    fields.push([name, value]);
+    total += name.length + value.length;
   }
+  if (total > 64 * 1024) loginFail();
+  return { action: target.href, body: new URLSearchParams(fields).toString() };
 }
-async function waitFor(page, predicate, { now, deadline, pollMs }) {
-  for (;;) {
-    if (await predicate()) return true;
-    if (now() >= deadline) return false;
-    await page.waitForTimeout(pollMs);
-  }
-}
-const challengeReady = (page, spec, origins) => async () =>
-  pageMatch(page.url(), spec, origins) &&
-  visible(page, [spec.code.selector, spec.submit.selector]);
 export async function runLogin({
   account,
   password,
   requestOtp,
   settings,
-  createSession = playwrightSession,
+  fetchImpl = globalThis.fetch,
   timeoutMs = 180000,
-  pollMs = 250,
   now = Date.now,
 } = {}) {
   if (
@@ -312,102 +513,118 @@ export async function runLogin({
     password.length > 16384 ||
     /[\r\n\0]/.test(password) ||
     typeof requestOtp !== "function" ||
+    typeof fetchImpl !== "function" ||
     !Number.isSafeInteger(timeoutMs) ||
     timeoutMs < 1000
   )
     configFail();
   const spec = parseIdHubSettings(settings);
-  let session;
+  const ctx = {
+    spec,
+    fetchImpl,
+    now,
+    deadline: now() + timeoutMs,
+    origin: undefined,
+    jar: { jira: new Map(), idhub: new Map() },
+  };
   try {
-    session = await createSession(timeoutMs);
-    const { page } = session;
-    let callbackSeen = false,
-      otpUsed = false;
-    page.on("request", (request) => {
-      let target;
-      try {
-        target =
-          typeof request?.url === "function" ? request.url() : request?.url;
-      } catch {
-        return;
-      }
-      if (urlMatch(target, spec.callbacks)) callbackSeen = true;
-    });
-    const deadline = now() + timeoutMs;
-    try {
-      await page.goto(spec.startUrl, {
-        waitUntil: "domcontentloaded",
-        timeout: timeoutMs,
-      });
-    } catch {
-      /* Intermediate SSO navigations can abort; the observed URL decides. */
-    }
-    const login = spec.loginPage;
-    const reached = await waitFor(
-      page,
-      async () =>
-        pageMatch(page.url(), login, spec.idHubOrigins) &&
-        visible(page, [
-          login.account.selector,
-          login.password.selector,
-          login.submit.selector,
-        ]),
-      { now, deadline, pollMs }
+    const page = await follow(
+      ctx,
+      await request(ctx, spec.startUrl, { scope: "jira" }),
+      ["jira", "idhub"]
     );
-    if (!reached)
-      loginFail("The configured ID Hub login page was not observed");
-    // Re-check everything immediately before typing: account and password are
-    // never sent to an unverified origin, path or descriptor set.
+    if (page.response.status !== 200) loginFail();
     if (
-      !pageMatch(page.url(), login, spec.idHubOrigins) ||
-      !visible(page, [login.account.selector, login.password.selector])
+      !spec.idHubOrigins.includes(page.url.origin) ||
+      page.url.pathname !== spec.loginPath ||
+      !/^text\/html\b/i.test(page.response.headers.get("content-type") ?? "")
     )
-      loginFail();
-    await type(page, login.account.selector, account);
-    await type(page, login.password.selector, password);
-    await press(page, login.submit.selector);
-    const landed = await waitFor(
-      page,
-      async () => {
-        if (callbackSeen && urlMatch(page.url(), spec.landingPaths))
-          return true;
-        if (
-          !otpUsed &&
-          spec.challengePage &&
-          (await challengeReady(page, spec.challengePage, spec.idHubOrigins)())
-        ) {
-          const code = await requestOtp();
-          if (
-            typeof code !== "string" ||
-            !CODE.test(code) ||
-            !pageMatch(page.url(), spec.challengePage, spec.idHubOrigins) ||
-            !visible(page, [
-              spec.challengePage.code.selector,
-              spec.challengePage.submit.selector,
-            ])
-          ) {
-            loginFail("ID Hub one-time code was not provided");
-          }
-          await type(page, spec.challengePage.code.selector, code);
-          await press(page, spec.challengePage.submit.selector);
-          otpUsed = true;
-        }
-        return false;
-      },
-      { now, deadline, pollMs }
+      loginFail("The configured ID Hub login page was not observed");
+    ctx.origin = page.url.origin;
+    const base = {
+      returnUrl: page.url.searchParams.get("returnUrl") ?? undefined,
+      registrationUrl:
+        page.url.searchParams.get("registration_uri") ?? undefined,
+      acrValues: page.url.searchParams.get("acr_values") ?? undefined,
+      maxAge: page.url.searchParams.get("max_age") ?? undefined,
+    };
+    // get-state carries no action and no fingerprint: the identifier field is
+    // produced by browser fingerprinting and is never synthesized here.
+    let value = await api(ctx, "get-state", { ...base });
+    if (stateStep(value) !== "LoginPassword")
+      loginFail("ID Hub did not present the password step");
+    value = await api(
+      ctx,
+      "request",
+      requestBody(base, value, {
+        login: account,
+        password,
+        action: "EnterPassword",
+      })
     );
-    if (!landed)
-      loginFail("The observed Jira callback and landing page did not complete");
-    const cookie = cookieHeader(await session.cookies(), spec.cookieNames);
+    let step = stateStep(value);
+    if (step === "Totp") {
+      if (!Array.isArray(value.actions) || !value.actions.includes("EnterTotp"))
+        loginFail("ID Hub presented an unknown challenge");
+      let code;
+      try {
+        code = await requestOtp();
+      } catch {
+        loginFail("ID Hub one-time code was not provided");
+      }
+      if (typeof code !== "string" || !CODE.test(code))
+        loginFail("ID Hub one-time code was not provided");
+      value = await api(
+        ctx,
+        "request",
+        requestBody(base, value, { totpCode: code, action: "EnterTotp" })
+      );
+      step = stateStep(value);
+    }
+    if (step !== "Complete") loginFail("ID Hub did not complete the login");
+    const redirect = value.redirectUrl;
+    if (typeof redirect !== "string" || redirect.length > 2048) loginFail();
+    let next;
+    try {
+      next = new URL(redirect, page.url);
+    } catch {
+      loginFail();
+    }
+    const oidc = await follow(
+      ctx,
+      await request(ctx, next, { scope: "idhub" }),
+      ["idhub"]
+    );
+    if (oidc.response.status !== 200) loginFail();
+    if (!/^text\/html\b/i.test(oidc.response.headers.get("content-type") ?? ""))
+      loginFail();
+    const form = formPost(
+      await readText(oidc.response, HTML_LIMIT),
+      spec.callbacks
+    );
+    const sent = await request(ctx, form.action, {
+      scope: "jira",
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: form.body,
+    });
+    const landing = await follow(ctx, sent, ["jira"]);
+    if (landing.response.status !== 200) loginFail();
+    if (!spec.landingPaths.includes(landing.url.origin + landing.url.pathname))
+      loginFail("The Jira landing page did not complete");
+    const cookie = cookieHeader(
+      liveCookies(ctx.jar.jira, landing.url).map((item) => ({
+        name: item.name,
+        value: item.value,
+        domain: item.hostOnly ? item.domain : `.${item.domain}`,
+      })),
+      spec.cookieNames
+    );
     if (!cookie) loginFail("Required Jira session cookies were not observed");
     return { cookie };
   } catch (error) {
     if (error instanceof IdHubError) throw error;
     loginFail();
-  } finally {
-    try {
-      await session?.close();
-    } catch {}
   }
 }
 export async function login({ account, password, requestOtp, settings } = {}) {

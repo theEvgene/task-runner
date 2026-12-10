@@ -1,12 +1,12 @@
 # Managed HTTP login on Lenovo (opt-in)
 
 Status: opt-in slice for #211/#212. The session lifecycle, memory broker and a
-shipped ID Hub provider are implemented and covered by offline fixtures. No
-real login, browser-profile inspection or credential use has happened in this
-change: the per-install ID Hub descriptors below were not observed here and are
-never guessed. Until the reviewed provider copy, the observed descriptors and
-the Lenovo acceptance below pass, the existing manual mode stays the supported
-route and the only default.
+shipped direct-HTTP ID Hub provider are implemented and covered by offline
+fixtures. No real login, credential use or corporate request has happened in
+this change: the per-install login-page pathname below is not observed here and
+is never guessed. Until the reviewed provider copy, the observed profile and the
+Lenovo acceptance below pass, the existing manual mode stays the supported route
+and the only default.
 
 ## One route
 
@@ -72,21 +72,12 @@ during the approved login, not guessed):
   "workerPidFile": "C:/Users/OWNER/AppData/Local/task-runner/worker-state/worker.pid",
   "loginPages": ["https://id.example.invalid/observed-login-path"],
   "idHub": {
-    "schema": "t-jira-idhub/1",
+    "schema": "t-jira-idhub/2",
     "startUrl": "https://jira3.tcsbank.ru/<observed Jira start path>",
-    "idHubOrigins": ["https://id.example.invalid"],
-    "loginPage": {
-      "pathname": "/<observed login pathname>",
-      "account": { "selector": "<observed account field>" },
-      "password": { "selector": "<observed password field>" },
-      "submit": { "selector": "<observed submit control>" }
-    },
-    "challengePage": {
-      "pathname": "/<observed code challenge pathname>",
-      "code": { "selector": "<observed code field>" },
-      "submit": { "selector": "<observed challenge submit>" }
-    },
-    "callbacks": ["https://jira3.tcsbank.ru/<observed callback path>"],
+    "idHubOrigins": ["https://twork.tbank.ru"],
+    "apiBasePath": "/auth",
+    "loginPath": "/<observed ID Hub login page pathname>",
+    "callbacks": ["https://jira3.tcsbank.ru/plugins/servlet/samlsso/oidc"],
     "landingPaths": ["https://jira3.tcsbank.ru/<observed landing path>"],
     "cookieNames": [
       "JSESSIONID",
@@ -104,81 +95,70 @@ launcher and restart it normally before the first managed login.
 
 `idHub` is optional in the profile because a different owner-reviewed provider
 may not need it. The shipped provider requires it and refuses with
-`JIRA_AUTH_CONFIG` when it is missing or invalid. Omit `challengePage` only if
-the approved flow never presents a separate code page; other MFA is completed
-by the operator in the visible browser window.
+`JIRA_AUTH_CONFIG` when it is missing or invalid. The shipped provider accepts
+one profile schema; a previous selector-based `t-jira-idhub/1` block refuses
+and must be replaced, not translated. It supports only the password step, the
+TOTP step and completion; every other step stops the login without a retry.
 
-## Local browser client (reproducible, installed Edge only)
+## Direct HTTP client (no browser)
 
-The shipped provider (`scripts/t-jira-auth-idhub.mjs`) drives the installed
-Microsoft Edge through `playwright-core`. `playwright-core` never downloads a
-browser; it launches the installed `msedge` channel. Pin exactly this reviewed
-client and install it beside the copied provider so its module resolution stays
-inside the private folder:
-
-```powershell
-$auth = Join-Path $env:LOCALAPPDATA 'task-runner\jira-auth'
-npm.cmd install --prefix $auth --no-fund --no-audit --save-exact playwright-core@1.65.2
-npm.cmd --prefix $auth ls playwright-core --depth=0
-# expected: `-- playwright-core@1.65.2`
-npm.cmd view playwright-core@1.65.2 dist.integrity
-# expected: sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA==
-Test-Path 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-# expected: True
-Set-Location $auth
-node -e "import('playwright-core').then(m => console.log(typeof m.chromium.launch))"
-# expected: function
-```
-
-Copy the provider, then pin the copy's digest. A later provider update requires
-a new copy, a new digest and the same synthetic gate; changing only one of the
+The shipped provider (`scripts/t-jira-auth-idhub.mjs`) uses Node's built-in
+HTTPS/fetch only. It needs no `playwright-core`, no installed browser and no
+browser profile. Copy it beside the profile, then pin the copy's digest. A later
+provider update requires a new copy and a new digest; changing only one of the
 two refuses:
 
 ```powershell
+$auth = Join-Path $env:LOCALAPPDATA 'task-runner\jira-auth'
 Copy-Item -LiteralPath <checkout>\scripts\t-jira-auth-idhub.mjs -Destination (Join-Path $auth 'provider.mjs')
 (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $auth 'provider.mjs')).Hash.ToLower()
 ```
 
 The pin identifies the reviewed entry file; it is not a sandbox and does not
-attest its dependencies. The provider runs in a bounded child process with
+attest the local Node runtime. The provider runs in a bounded child process with
 discarded stdout/stderr; password and OTP are never command-line arguments and
 never reach Dell.
 
 ## Shipped provider behavior and refusal boundaries
 
-The provider starts a fresh, headed Edge through `chromium.launch({channel:
-"msedge"})` plus `browser.newContext()`. That is nonpersistent by construction:
-no user data directory, no existing profile, no `storageState`, no trace,
-video, screenshot, download or credential/cookie file. The browser is closed
-in a `finally` block.
+The provider makes only direct HTTPS requests. There is no browser process, no
+installed profile, no storage export, no fingerprint identifier and no
+cookie/credential file. Jira and ID Hub cookies are separate in-memory scopes,
+and no cookie is written to disk by the provider.
 
-1. It navigates only to the configured Jira `startUrl`. Jira performs its own
-   redirect to ID Hub with its intact query/state. The provider never builds,
-   rewrites or replays the ID Hub URL or the Jira callback.
-2. Before typing anything, it requires the current page to be an exact
-   configured ID Hub `https` origin plus exact pathname, with exactly one
-   visible element for each account/password/submit descriptor. Any mismatch
-   sends no account or password and ends in a timeout failure.
-3. A code challenge is handled only when the configured `challengePage`
-   origin/pathname and code/submit descriptors match; the code comes from the
-   existing hidden `requestOtp` prompt and is typed only after a fresh
-   descriptor check. Codes outside 6–10 digits are refused.
-4. Success requires having observed a request to a configured Jira callback
-   URL and holding a configured Jira landing origin+pathname. Query strings are
-   preserved and ignored for matching; nothing is replayed.
+1. It requests only the configured Jira `startUrl`, then follows first-party
+   `https` redirects to the configured ID Hub origin. It requires the exact
+   configured login page pathname with an HTML body. Jira's redirect query
+   (including `returnUrl`, `acr_values`, `max_age`) is preserved and never
+   rebuilt.
+2. It calls POST `<apiBasePath>/api/login/get-state` and POST
+   `<apiBasePath>/api/login/request` with `application/json`, forwarding the
+   captured `returnUrl`, `registration_uri`, `acr_values` and `max_age` plus the
+   server `loginStateId` and `currentStep`. It does not synthesize the browser
+   fingerprint identifier; a server that requires one stops the login.
+3. The password action is `EnterPassword`. An OTP prompt happens only when the
+   server returns the `Totp` step with the `EnterTotp` action; exactly six
+   digits from the existing hidden `requestOtp` prompt become `totpCode`. The
+   observed control auto-submits on the sixth digit. SMS, FIDO, cooldown,
+   device-proof, enrollment and unknown steps stop before another request.
+4. Success requires the `Complete` step with a server-provided `redirectUrl` on
+   a configured ID Hub origin, then exactly one POST OIDC `form_post` whose
+   action is a configured Jira callback. Any other form count, method, action,
+   input or body shape refuses.
 5. Only cookies for the canonical `jira3.tcsbank.ru` host whose names are in
    `cookieNames` are serialized, in the configured order, with `JSESSIONID`
-   required. Only the resulting header leaves the provider. `atlToken`/XSRF
-   token mapping is deliberately not inferred: the observed cookie names are
-   the only known contract.
+   required. Only the resulting header leaves the provider. Jira cookies are
+   never sent to ID Hub and ID Hub cookies are never sent to Jira.
+   `atlToken`/XSRF token mapping is deliberately not inferred: the observed
+   cookie names are the only known contract.
 6. The core then performs GET /rest/api/2/myself on the same transport, checks
    the active account, and stores the session only in the local memory broker.
 
-Stable failures: invalid or missing descriptors refuse before any browser
-launch (`JIRA_AUTH_CONFIG`); origin/path/descriptor mismatch, missing callback
-or landing, invalid code and missing/foreign cookies refuse without returning
+Stable failures: invalid or missing settings refuse before any request
+(`JIRA_AUTH_CONFIG`); origin/path mismatch, unknown step or redirect, invalid
+code, malformed form_post and missing/foreign cookies refuse without returning
 a partial session (`JIRA_AUTH_LOGIN_FAILED`). Error messages contain no
-credential, OTP, cookie, page HTML or query state.
+credential, OTP, cookie, response body or query state.
 
 ## Provider contract (owner-approved implementation required)
 
@@ -188,14 +168,14 @@ validated `idHub` block; a provider that does not need it ignores it. It must
 use the authorized ID Hub login flow and return the session for the canonical
 Jira HTTPS origin as {cookie, atlToken?, expiresAt?}, with expiry in Unix
 milliseconds. It calls await requestOtp() only for an actual challenge. Do not
-copy browser cookies from an existing profile, automate another account,
-circumvent MFA or disable TLS validation. Do not implement from speculative
-browser traces. Provider module and all of its dependencies are trusted local
-code. A pinned SHA-256 identifies the reviewed entry file; it is not a sandbox
-or proof of its dependencies.
+copy cookies from an existing browser profile, synthesize device/fingerprint
+fields, automate another account, circumvent MFA or disable TLS validation. Do
+not implement from speculative traces. Provider module and all of its
+dependencies are trusted local code. A pinned SHA-256 identifies the reviewed
+entry file; it is not a sandbox or proof of its dependencies.
 
 The approved provider must itself avoid saving or logging credentials and
-cookies, and clean up its own browser/process resources on cancellation.
+cookies, and clean up its own sockets and process resources on cancellation.
 
 ## Volatile session and recovery
 
@@ -226,13 +206,15 @@ dumps of the trusted host.
 
 ## Verification and handoff
 
-Offline (no Edge, Playwright, network, credentials or browser profile):
+Offline (no browser, network, credentials or corporate endpoint):
 node --test tests/t_jira/auth-idhub.test.mjs tests/t_jira/auth-lifecycle.test.mjs
 tests/t_jira/auth-broker.test.mjs tests/t_jira/auth-cli.test.mjs
 tests/t_jira/auth-recovery-store.test.mjs. The ID Hub fixture drives the full
-synthetic happy path (login page, code challenge, callback, landing, cookie
-header) and the refusal boundaries (wrong origin/path/field, foreign challenge,
-invalid code, missing callback/landing/cookie, invalid settings).
+synthetic HTTP happy path (Jira redirect, login page query, get-state,
+EnterPassword, EnterTotp, server redirectUrl, OIDC form_post, callback, landing,
+cookie header) and the refusal boundaries (wrong origin/path, unknown step,
+invalid code, foreign form_post action/shape, missing callback/landing/cookie,
+invalid settings, unexpected response shapes).
 Run node scripts/t-jira-auth-eval.mjs [prior-eval.json] explicitly for
 a synthetic five-step lifecycle/recovery comparison. It counts calls,
 verified steps and writes without contacting corporate endpoints.
@@ -240,9 +222,9 @@ verified steps and writes without contacting corporate endpoints.
 Required Lenovo acceptance before enabling the mode as default:
 
 1. With the operator, confirm the sanctioned ID Hub flow and record only the
-   exact origins, pathnames and field descriptors needed by `idHub` (never
-   passwords, OTPs, cookies, HTML or raw logs). Copy/pin the provider and
-   verify the pinned `playwright-core` install above.
+   exact origins, `apiBasePath`, login-page pathname, start/callback/landing
+   pathnames and cookie names needed by `idHub` (never passwords, OTPs,
+   cookies, HTML or raw logs). Copy and pin the provider as above.
 2. On the exact PR revision, verify Windows ACL/CIM, broker start and local
    child IPC under the actual worker account, actual login/check and reuse
    across separate CLI calls from Lenovo and Dell. Record only revision,
@@ -253,7 +235,11 @@ Required Lenovo acceptance before enabling the mode as default:
    affected selector, repository tests, and independent review. The live
    criterion and the approved provider remain open until this evidence exists.
 
-Remaining live inputs are exactly: the observed ID Hub origin/pathnames and
-field descriptors, the Jira start/callback/landing pathnames, the configured
-account, the operator-owned password file, broker port/key, worker PID file,
-and the recorded provider/`playwright-core` digests.
+Remaining live inputs are exactly: the observed ID Hub login-page pathname, the
+Jira start/callback/landing pathnames, the configured account, the
+operator-owned password file, broker port/key, worker PID file, and the recorded
+provider digest. The ID Hub origin `https://twork.tbank.ru` and its SPA
+`apiBasePath` `/auth` are confirmed for the current deployment; the login-page
+pathname still has to be observed on Lenovo. If the real server requires a
+browser fingerprint identifier, or returns a step other than `LoginPassword`,
+`Totp` or `Complete`, the login stops and must be reviewed live.
