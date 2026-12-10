@@ -352,6 +352,7 @@ def merge_mr(
     profile_sha256: str | None = None,
     plan_only: bool = False,
     on_attempt: Any | None = None,
+    pre_submit=None,
 ) -> tuple[dict[str, Any], int]:
     """Submit the requested SHA to GitLab and verify the result; no implicit policy gate."""
     ident = parse_mr_url(mr_url)
@@ -413,6 +414,8 @@ def merge_mr(
         if blockers:
             return _blocked_payload(canonical, expected, mr, blockers, evidence), EXIT_BLOCKED
 
+    if pre_submit:
+        pre_submit()
     body = {
         "sha": expected,
         "squash": bool(squash),

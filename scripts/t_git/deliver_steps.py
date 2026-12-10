@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .deliver_config import resolve_selection
+from .deliver_inputs import base_branch, read_json
 from .errors import EXIT_INVALID, TGitError
 from .proc import Runner, last_json_object, run_json
 
@@ -64,19 +65,6 @@ def _submit_argv(config: dict[str, Any], facts: dict[str, Any],
     return argv
 
 
-def _base_branch(prep: dict[str, Any]) -> str:
-    """The full branch name the proven base ref advertises.
-
-    ``refs/heads/team/main`` names the branch ``team/main``: only the
-    ``refs/heads/`` prefix is stripped, so a nested branch keeps every path
-    segment. A top-level or ``base_prepare.target_branch`` that names a
-    different branch is contradictory input and is refused by
-    ``validate_config`` before any ref is touched.
-    """
-
-    return str(prep["ref_full"])[len("refs/heads/"):]
-
-
 def _base_submit_argv(config: dict[str, Any], facts: dict[str, Any]) -> list[str]:
     """The standard bridge client that owns base submissions.
 
@@ -101,14 +89,6 @@ def _base_submit_argv(config: dict[str, Any], facts: dict[str, Any]) -> list[str
     return argv
 
 
-def _read_json(path: Path) -> dict | None:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
 def _run_managed_submit(config: dict[str, Any], runner: Runner,
                         facts: dict[str, Any], receipt: Path,
                         repos: Sequence[str]) -> dict[str, Any]:
@@ -124,7 +104,7 @@ def _run_managed_submit(config: dict[str, Any], runner: Runner,
     code, out, err = runner(argv)
     match = JOBID_RE.search(out or "")
     announced = match.group(1) if match else None
-    disk = _read_json(receipt)
+    disk = read_json(receipt)
     detail = (err or out or "").strip()[:300]
     if code == 0:
         bound = (
@@ -170,7 +150,7 @@ def _run_managed_submit(config: dict[str, Any], runner: Runner,
 
 def execute_base(config: dict[str, Any], runner: Runner, token: str) -> dict[str, Any]:
     prep = config["base_prepare"]
-    branch = _base_branch(prep)
+    branch = base_branch(prep)
     receipt_dir = Path(str(config["receipt_dir"]))
     stages: list[dict[str, Any]] = []
     request: dict[str, Any] = {}
@@ -377,7 +357,7 @@ def execute_branch(config: dict[str, Any], runner: Runner, token: str, *, before
         "lenovo_worktree": str(config["lenovo_worktree"]),
     }
     for key in ("lenovo_driver_dir", "expected_previous", "expected_remote_sha",
-                "bridge_dir", "operation_id"):
+                "bridge_dir", "operation_id", "history", "rewrite"):
         if config.get(key):
             branch_config[key] = config[key]
     if config.get("isolated_push"):

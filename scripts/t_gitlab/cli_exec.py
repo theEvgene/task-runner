@@ -368,7 +368,9 @@ def _mutate(
             plan_only=plan_only, pre_write=pre if not plan_only else None, op_id=op_id,
         )
     if command == "merge-mr":
-        return merge_mr(
+        from .pair_merge_guard import pair_guard
+        guard = pair_guard(client, params)
+        result, code = merge_mr(
             client,
             mr_url=params["url"],
             expected_sha=params["expected_sha"],
@@ -378,6 +380,11 @@ def _mutate(
             profile_sha256=params.get("profile_sha256"),
             plan_only=plan_only,
             on_attempt=on_before,
+            pre_submit=guard,
         )
+        if plan_only and guard:
+            result["guards"].append("explicit paired snapshot and fresh strict readiness")
+            result["pair_state_sha256"] = params["pair_state_sha256"]
+        return result, code
     raise TGitlabError("unknown_command", f"Unsupported command: {command}", exit_code=EXIT_INVALID)
 from .cli_resume import execute_resume

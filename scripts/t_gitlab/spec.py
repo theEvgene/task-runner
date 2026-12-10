@@ -280,6 +280,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             "mutually_exclusive: --squash | --no-squash (default: --squash)",
             "mutually_exclusive: --remove-source-branch | --keep-source-branch (default: keep)",
             "GitLab enforces approvals, CI, discussions and mergeability; no implicit local readiness gate",
+            "explicit --pair-state-sha256 requires strict profile and fresh paired readiness on Lenovo",
         ],
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
@@ -288,6 +289,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--no-squash", "type": "boolean", "help": "Preserve commits on merge"},
             {"name": "--remove-source-branch", "type": "boolean", "help": "Delete the source branch after merge"},
             {"name": "--keep-source-branch", "type": "boolean", "help": "Keep the source branch (default)"},
+            {"name": "--pair-state-sha256", "type": "string", "help": "Explicit paired merge: SHA256 of exact source-identity --pair-state snapshot; requires profile"},
             {"name": "--profile-file", "type": "string", "help": "Explicit opt-in CI gate (pipeline-observer-checks/1); omit for a normal merge"},
             {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
         ],

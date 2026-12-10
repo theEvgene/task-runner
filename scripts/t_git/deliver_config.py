@@ -112,11 +112,18 @@ def resolve_selection(config: dict[str, Any], runner: Runner) -> dict[str, str]:
     if not base:
         raise TGitError("selection-invalid", "base is required to pin the delivery target")
     _git(runner, worktree, ["merge-base", "--is-ancestor", base, commit])
-    head_branch = _git(runner, worktree, ["symbolic-ref", "--short", "HEAD"])
-    if head_branch != branch:
-        raise TGitError("branch-mismatch",
-                        f"worktree HEAD is {head_branch!r}, not {branch!r}",
-                        hint="Check out the selected branch in the task worktree first.")
+    if config.get("history") == "rewritten":
+        head_branch = _git(runner, worktree, ["rev-parse", "--abbrev-ref", "HEAD"])
+        if head_branch != "HEAD":
+            raise TGitError("branch-mismatch",
+                            f"worktree HEAD is {head_branch!r}, not the detached prepared artifact",
+                            hint="Use the verified artifact worktree that holds the rewritten commits.")
+    else:
+        head_branch = _git(runner, worktree, ["symbolic-ref", "--short", "HEAD"])
+        if head_branch != branch:
+            raise TGitError("branch-mismatch",
+                            f"worktree HEAD is {head_branch!r}, not {branch!r}",
+                            hint="Check out the selected branch in the task worktree first.")
     return {"mode": mode, "base": base, "commit": commit, "branch": branch}
 
 
@@ -195,6 +202,37 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
             raise TGitError("mutation-not-authorized",
                             "branch intent requires 'push' in authorize",
                             hint="Add \"push\" only when the user authorized publication.")
+        history = config.get("history") or "fast-forward"
+        if history not in ("fast-forward", "rewritten"):
+            raise TGitError("config-invalid", "history must be fast-forward or rewritten")
+        if history == "rewritten":
+            if intent != "branch" or "publish-rewrite" not in authorize:
+                raise TGitError("mutation-not-authorized",
+                                "rewritten history requires branch intent and "
+                                "'publish-rewrite' in authorize")
+            rewrite = config.get("rewrite")
+            keys = {"artifact_sha256", "plan_sha256", "expected_old_sha",
+                    "expected_base_sha", "tree_sha"}
+            if (not isinstance(rewrite, dict) or set(rewrite) != keys
+                    or any(not isinstance(rewrite[key], str) for key in keys)):
+                raise TGitError("config-invalid",
+                                "rewritten history requires exact artifact and lease proof")
+            for name, size in (("artifact_sha256", 64), ("plan_sha256", 64),
+                               ("expected_old_sha", 40), ("expected_base_sha", 40),
+                               ("tree_sha", 40)):
+                value = rewrite[name]
+                if len(value) != size or any(char not in "0123456789abcdef" for char in value):
+                    raise TGitError("config-invalid", f"rewrite.{name} has the wrong shape")
+            if (str(config.get("base") or "").lower() != rewrite["expected_base_sha"]
+                    or str(config.get("expected_remote_sha") or "").lower()
+                    != rewrite["expected_old_sha"]
+                    or str(config.get("expected_previous") or "").lower()
+                    != rewrite["expected_old_sha"]):
+                raise TGitError("config-invalid",
+                                "rewrite proof must match the configured base and old head")
+        elif "publish-rewrite" in authorize:
+            raise TGitError("config-invalid",
+                            "publish-rewrite authorization needs history=rewritten")
         if intent == "transfer":
             if "push" in authorize:
                 raise TGitError("mutation-not-authorized",

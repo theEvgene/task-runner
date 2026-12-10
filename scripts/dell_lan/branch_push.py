@@ -13,7 +13,7 @@ from pathlib import Path
 import dell_request
 import stage_bundle
 from branch_operation import locked, write_record, intent_of
-from dell_lan_common import (Stop, default_bridge_dir, git, load_bridge, read_key,
+from dell_lan_common import (Stop, default_bridge_dir, git, git_ok, load_bridge, read_key,
                              sha256_bytes, PUBLISH_REQUEST_SCHEMA)
 from dell_managed_submit import (Unproven, submit_managed, bind_command, driver_argv,
                                  extra_argv, is_legacy_flow_tail, same_path)
@@ -24,6 +24,18 @@ from publish_receipt_gate import _wrapped_powershell_command_argv, _command_argv
 def validate_tree(config):
     repo = Path(config['worktree'])
     commit = config['commit'].lower()
+    history = config.get('history') or 'fast-forward'
+    if history == 'rewritten':
+        proof = config.get('rewrite') or {}
+        git(repo, 'rev-parse', '--verify', f'{commit}^{{commit}}')
+        if git(repo, 'status', '--porcelain'):
+            raise Stop('worktree-dirty', detail='prepared artifact worktree must be clean')
+        if git(repo, 'rev-parse', f'{commit}^{{tree}}').lower() != proof.get('tree_sha'):
+            raise Stop('reviewed-tree-mismatch', detail='prepared tip tree differs from the rewrite proof')
+        ok, _ = git_ok(repo, 'merge-base', '--is-ancestor', config['base'], commit)
+        if not ok:
+            raise Stop('base-mismatch', detail='prepared history does not descend from the selected base')
+        return
     if git(repo, 'rev-parse', '--verify', 'HEAD').lower() != commit:
         raise Stop('commit-mismatch', detail='HEAD differs from the selected commit')
     if git(repo, 'symbolic-ref', '--short', 'HEAD') != config['branch']:
@@ -140,20 +152,34 @@ def main():
                     manifest = f'branch-{token}.manifest.json'
                     receipt = Path(c['receipt_dir']) / f'branch-stage-{token}.json'
                     stage_args = stage_bundle.parse(['--worktree', c['worktree'], '--shared', c['shared'],
-                        '--bundle-name', bundle, '--manifest-name', manifest, '--expected-tip', c['commit'], '--receipt', str(receipt)])
+                        '--bundle-name', bundle, '--manifest-name', manifest, '--expected-tip', c['commit'],
+                        '--receipt', str(receipt)]
+                        + (['--ref', f"refs/heads/{c['branch']}"]
+                           if c.get('history') == 'rewritten' else []))
                     stage_bundle.stage(stage_args)
                     command_file = Path(c['receipt_dir']) / f'branch-command-{token}.txt'
                     request_path = shared / f'publish-request-{token}.json'
+                    history = c.get('history') or 'fast-forward'
+                    authorize = ('import,push,reconcile,publish-rewrite'
+                                 if history == 'rewritten' else 'import,push,reconcile')
                     argv = ['publish', '--shared', c['shared'], '--token', token, '--dialect', c['dialect'],
                         '--lenovo-skill-dir', c['lenovo_skill_dir'], '--python', c['lenovo_python'],
                         '--manifest', str(shared / manifest), '--bundle', str(shared / bundle),
                         '--expected-base', c['base'], '--expected-commit', c['commit'], '--branch', c['branch'],
                         '--target-branch', c['target_branch'], '--host', c['host'], '--project', c['project'],
-                        '--state', 'branch', '--authorize', 'import,push,reconcile', '--lenovo-checkout', c['lenovo_checkout'],
+                        '--state', 'branch', '--authorize', authorize, '--lenovo-checkout', c['lenovo_checkout'],
                         '--lenovo-worktree', c['lenovo_worktree'], '--request-name', request_path.name,
                         '--command-file', str(command_file), '--repo', c['worktree']]
                     for key_name, flag in [('lenovo_driver_dir', '--lenovo-driver-dir'), ('expected_previous', '--expected-previous'), ('expected_remote_sha', '--expected-remote-sha')]:
                         if c.get(key_name): argv += [flag, c[key_name]]
+                    if history == 'rewritten':
+                        proof = c['rewrite']
+                        argv += ['--history', 'rewritten',
+                                 '--rewrite-artifact-sha256', proof['artifact_sha256'],
+                                 '--rewrite-plan-sha256', proof['plan_sha256'],
+                                 '--rewrite-old-sha', proof['expected_old_sha'],
+                                 '--rewrite-base-sha', proof['expected_base_sha'],
+                                 '--rewrite-tree-sha', proof['tree_sha']]
                     if c.get('isolated_push'): argv.append('--isolated-push')
                     # Retired: lenovo_flow_dir is ignored when present and never
                     # forwarded. The binding excludes it (branch_operation), so

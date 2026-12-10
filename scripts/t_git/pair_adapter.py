@@ -21,6 +21,8 @@ from .github_source import GitHubSource
 from .pair_core import (DIRECTIONS, GitEvidence, PairError, check_pair, digest,
                         child_operation_id, github_push_args, sync)
 from .pair_merge import merge as _merge
+from .pair_refusal import merge_refusal
+from .pair_rewrite import branch_delivery, delivery_settings, github_remote, import_objects, owned_delivery
 from .proc import last_json_object
 from .readers import verify_github_repo
 from .stack_git import Git
@@ -55,7 +57,9 @@ def _config(path, command):
     required = {"schema", "github_pr", "gitlab_mr", "mapping_file", "repo",
                 "source_branch", "target_branch", "bridge_config", "bridge_target"}
     optional = ({"direction", "authorize", "github_remote", "delivery"} if command == "sync-pair"
-                else {"authorize", "profile_file", "profile_sha256"})
+                else {"authorize", "profile_file", "profile_sha256", "completion"})
+    if command in ("stack-inspect", "stack-publish"):
+        optional = {"authorize", "github_remote", "delivery"}
     if (not isinstance(config, dict) or config.get("schema") != SCHEMA
             or not required <= set(config) or set(config) - required - optional
             or any(not isinstance(config[key], str) or not config[key] for key in required)):
@@ -69,10 +73,20 @@ def _config(path, command):
         raise PairError("pair_local_repo_required", 2)
     if command == "sync-pair" and config.get("direction") not in DIRECTIONS:
         raise PairError("pair_direction_required", 2)
-    if command == "merge-pair" and config.get("authorize", []) not in ([], ["restore-source"]):
-        raise PairError("pair_merge_authorization_invalid", 2)
+    if command == "merge-pair":
+        completion = config.get("completion", False)
+        allowed = ([], ["complete-merge"], ["complete-merge", "restore-source"]) if completion else ([], ["restore-source"])
+        if type(completion) is not bool or config.get("authorize", []) not in allowed:
+            raise PairError("pair_merge_authorization_invalid", 2)
     if command == "sync-pair" and config.get("authorize", []) not in ([], ["sync-source"]):
         raise PairError("pair_sync_authorization_invalid", 2)
+    if command == "stack-inspect" and config.get("authorize", []) != []:
+        raise PairError("stack_pair_read_only_authorization", 2)
+    if command == "stack-publish":
+        if config.get("authorize", []) != []:
+            raise PairError("stack_pair_read_only_authorization", 2)
+        github_remote(config)
+        delivery_settings(config)
     return config
 
 
@@ -130,6 +144,8 @@ class PairAdapter:
         self.bridge_digest = _sha_file(c["bridge_config"])
         self.route = self._route()
         self.repo = Path(c["repo"]).resolve()
+        if command == "stack-publish":
+            owned_delivery(c, self.route, self.repo)
         self.local_git = Git(self.repo)
         self.git = GitEvidence(self.local_git)
         self.binding = {"schema": SCHEMA, "github_pr": self.pair["github"]["url"],
@@ -152,13 +168,17 @@ class PairAdapter:
                 or (c.get("profile_file") and _sha_file(c["profile_file"]) != c.get("profile_sha256"))):
             raise PairError("pair_input_changed")
 
-    def gitlab(self, command, extra=()):
+    def gitlab(self, command, extra=(), *, refusal=None):
         self.check_inputs()
         code, stdout, _ = self.runner([sys.executable, str(SCRIPTS / "t-gitlab.py"), command,
                                       "--mode", "bridge", "--target", self.config["bridge_target"],
                                       "--config", self.config["bridge_config"], "--url", self.pair["gitlab"]["url"], *extra])
         self.check_inputs()
         result = last_json_object(stdout)
+        if refusal is not None and merge_refusal(result, **refusal) is not None:
+            # The owner's pre-submit refusal is a definitive not-started receipt,
+            # not an unreadable provider: never collapse it into an unknown write.
+            return code, result
         if not isinstance(result, dict) or result.get("mr_url") != self.pair["gitlab"]["url"]:
             raise PairError("gitlab_pair_read_unavailable", 3)
         return code, result
@@ -184,10 +204,17 @@ class PairAdapter:
             return self.push_github(action, before, mark_attempted)
         return self.push_gitlab(action, before, op_id, mark_attempted)
 
-    def push_github(self, action, before, mark_attempted):
-        remote = self.config.get("github_remote")
-        if not isinstance(remote, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", remote):
-            raise PairError("github_remote_required", 2)
+    def publish_rewrite(self, action, before, op_id, mark_attempted):
+        """Publish one verified rewritten history under an exact old-SHA lease."""
+        self.check_inputs()
+        if action.get("rewrite_proved") is not True:
+            raise PairError("stack_rewrite_unproved", 2)
+        if action["destination"] == "github":
+            return self.push_github(action, before, mark_attempted, rewrite=True)
+        return self.push_gitlab(action, before, op_id, mark_attempted, rewrite=True)
+
+    def push_github(self, action, before, mark_attempted, rewrite=False):
+        remote = github_remote(self.config)
         identity = self.pair["github"]
         expected_url = f"https://{identity['host']}/{identity['repo']}.git"
         git = ["git", "-C", str(self.repo)]
@@ -200,8 +227,10 @@ class PairAdapter:
         verify_github_repo(identity["host"], identity["repo"], self.runner)
         branch = self.config["source_branch"]
         old, new = action["expected_old_sha"], action["desired_sha"]
-        if not self.git.ancestor(old, new):
+        if not rewrite and not self.git.ancestor(old, new):
             raise PairError("pair_history_conflict")
+        if rewrite:
+            import_objects(self.repo, self.runner, action, branch, new)
         if self.observe() != before:
             raise PairError("pair_plan_stale")
         code, out, _ = self.runner(git + ["remote", "get-url", "--push", "--all", remote])
@@ -213,40 +242,21 @@ class PairAdapter:
         code, _, _ = self.runner(argv)
         return {"outcome": "sent" if code == 0 else "unknown", "git_exit": code}
 
-    def push_gitlab(self, action, before, op_id, mark_attempted):
+    def push_gitlab(self, action, before, op_id, mark_attempted, rewrite=False):
         from .deliver_config import validate_config
         from .deliver_steps import execute_branch
 
-        owned = self.config.get("delivery")
-        required = {"lenovo_checkout", "lenovo_worktree", "receipt_dir", "dialect"}
-        if (not isinstance(owned, dict) or set(owned) != required
-                or any(not isinstance(owned[key], str) or not owned[key] for key in required)
-                or not self.route.get("shared_dell_dir")):
-            raise PairError("gitlab_owned_delivery_required", 2)
-        receipt = Path(owned["receipt_dir"])
-        shared = Path(self.route["shared_dell_dir"])
-        if (not receipt.is_absolute() or receipt.resolve().is_relative_to(self.repo)
-                or receipt.resolve().is_relative_to(shared.resolve())):
-            raise PairError("pair_receipt_path_unproven", 2)
+        owned = owned_delivery(self.config, self.route, self.repo)
         old, new = action["expected_old_sha"], action["desired_sha"]
-        if not self.git.ancestor(old, new):
+        if not rewrite and not self.git.ancestor(old, new):
             raise PairError("pair_history_conflict")
-        identity, gl = self.pair["gitlab"], before["gitlab"]
         child = child_operation_id(op_id)
         if self.observe() != before:
             raise PairError("pair_plan_stale")
         # The existing branch publisher enforces target SHA, exact remote lease,
         # ancestry, ownership of the Lenovo worktree and same-operation journal.
-        config = validate_config({**owned, "intent": "branch", "authorize": ["import", "push"],
-                                  "worktree": str(self.repo), "branch": gl["source_branch"],
-                                  "target_branch": gl["target_branch"], "host": identity["host"],
-                                  "project": identity["project"], "base": gl["target_sha"], "commit": new,
-                                  "selection": {"commit": new}, "expected_previous": old,
-                                  "expected_remote_sha": old, "operation_id": child,
-                                  "shared": self.route["shared_dell_dir"], "queue": self.route["queue_dir"],
-                                  "key_file": self.route["key_file"], "key_format": self.route["key_format"],
-                                  "lenovo_python": self.route["lenovo_python"],
-                                  "lenovo_skill_dir": self.route["lenovo_checkout"]})
+        config = validate_config(branch_delivery(self.route, self.pair, self.repo, owned,
+                                                 action, before, child, rewrite))
         result = execute_branch(config, self.runner, hashlib.sha256(child.encode("utf-8")).hexdigest()[:16],
                                 before_dispatch=lambda: mark_attempted("delegated"))
         child_result = result.get("result") or {}
@@ -286,6 +296,10 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
         if command == "sync-pair":
             result = sync(binding=adapter.binding, op_id=op_id, plan_sha256=plan_sha256, plan_only=plan_only,
                           observe=adapter.observe, git=adapter.git, publish=adapter.publish, store=store)
+        elif adapter.config.get("completion") is True:
+            from .pair_complete import complete
+            from .pair_complete_io import CompletionAdapter
+            result = complete(CompletionAdapter(adapter), op_id, plan_only, plan_sha256, store)
         else:
             result = _merge(adapter, op_id, plan_only, plan_sha256, store)
     except (PairError, EvidenceError, TGitlabError, TGitError) as error:
@@ -298,11 +312,16 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
     pinned = isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin) is not None
     args = {**followup, "plan_sha256": pin} if pinned else {**followup, "plan": True}
     action = result.get("action") or {}
-    reason = (result.get("error") or {}).get("code") or action.get("reason") or result["outcome"]
+    blockers = action.get("blockers", [])
+    reason = ((result.get("error") or {}).get("code") or action.get("reason")
+              or ("pair_history_unavailable" if action.get("relation") == "unavailable" else None)
+              or (blockers[0] if blockers else None) or result["outcome"])
     required = None
     if result.get("planned") and (result["ok"] or action.get("restore_source")):
         if command == "sync-pair":
             required = ["sync-source"]
+        elif action.get("candidate"):
+            required = action["required_authorize"]
         elif action.get("restore_source"):
             required = ["restore-source"]
         if required and adapter.binding.get("authorize") != required:
@@ -311,6 +330,15 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
         else:
             required = None
             kind = "apply" if pinned else "plan"
+    elif (command == "sync-pair" and action.get("relation") == "unavailable"
+          and result.get("mutation_attempted") is False):
+        # Acquiring local Git evidence changes the plan; never apply its old pin.
+        kind, args = "plan", {**followup, "plan": True}
+    elif pinned and result.get("merge_not_started") is True:
+        # A signed child proved its guarded merge never reached the PUT. The
+        # reservation is released; resolve the live gates, then resume this
+        # same operation with the original reviewed pin.
+        kind, args = "resume", {**followup, "plan_sha256": pin}
     elif result["exit_code"] == 3:
         # Without a reviewed digest (or in read-only plan mode), retry
         # observation; never offer an apply-shaped resume with a null pin.
@@ -319,17 +347,30 @@ def run_pair(command, *, config, op_id, state_dir, plan_sha256, plan_only, runne
             args = {**followup, "plan": True}
     else:
         kind = "input"
+        if command == "sync-pair" and blockers and result.get("mutation_attempted") is False:
+            # Resolving a conflict changes the pinned state. Offer a new plan,
+            # never an apply command for the rejected digest.
+            args = {**followup, "plan": True}
+    if kind == "input" and reason == "pair_plan_stale" and command == "merge-pair":
+        args = {"config": config, "state_dir": state_dir, "plan": True}
     if kind == "input" and (not result["ok"] or required):
-        snapshot = result.get("snapshot") or (result.get("error") or {}).get("details", {}).get("observed") or {}
-        result["input"] = {"reason_code": reason, "context": snapshot, "blockers": action.get("blockers", []),
+        snapshot = result.get("snapshot") or (result.get("error") or {}).get("details", {}).get("observed") or result.get("planned_snapshot") or {}
+        result["input"] = {"reason_code": reason, "context": snapshot,
+                           "blockers": (result.get("gate") or action.get("gate") or {}).get("codes", blockers),
                            "choices": (["authorize_and_replan", "cancel"] if required else
                                        ["obtain_required_approval", "inspect_source_name_conflict"]
                                        if reason == "required_approval_missing" else
+                                       ["resolve_metadata_on_providers", "prepare_new_authorized_plan", "cancel"]
+                                       if reason == "pair_metadata_conflict" else
                                        ["inspect_current_pair", "prepare_new_authorized_plan", "cancel"]),
                            "constraints": ["no overwrite or approval without proof", "never replay unknown mutation"],
                            "continuation": args}
         if required:
             result["input"].update(required_authorize=required, requires_new_plan=True)
+        if command == "merge-pair" and reason == "pair_plan_stale":
+            result["input"].update(requires_new_plan=True, requires_new_op_id=True)
+        elif action.get("candidate") and not required:
+            result["input"]["constraints"].append("resolve live gates, then resume with the original pin and op-id")
     result["next_actions"] = [] if result["ok"] and not result.get("planned") else [
         {"kind": kind, "command": f"t-git {command}", "reason": reason, "args": args}]
     return result, result["exit_code"]

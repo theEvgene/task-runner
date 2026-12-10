@@ -73,11 +73,13 @@ expand to the full worker suite.
 
 The static entry fixture verifies launcher and index wiring without starting a
 worker. The selector regression verifies exact selection of the static and
-runtime test files, with no unrelated neighboring tests.
+runtime test files, with no unrelated neighboring tests. The screen
+fixture depends only on signed queue inputs, not on worker launch or
+cleaner fixtures; launcher-only edits do not select the screen tests.
 
 Covers (in `tests/lenovo_worker/test_queue_screen.py`): pending-as-unknown,
 active-as-waiting with unconfirmed start, two active jobs with confirmed
-starts, dead owner staying unknown, verified success/failure/timeout
+starts bound to the exact job/claim, dead owner staying unknown, verified success/failure/timeout
 outcomes, unverifiable-result refusal, connection loss on a missing queue,
 stale pid as stopped, CLI `--once` output with privacy, and bad-key refusal.
 

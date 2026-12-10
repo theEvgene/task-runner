@@ -16,21 +16,29 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-from launch_fixtures import (  # noqa: E402
-    BRIDGE, SCRIPTS, TempRoot, make_key, make_queue, seal_job)
-sys.path.insert(0, str(BRIDGE))
-sys.path.insert(0, str(SCRIPTS))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "lan_bridge"))
+sys.path.insert(0, str(ROOT / "scripts" / "lenovo_worker"))
 
 import lan_bridge  # noqa: E402
 import queue_status as screen  # noqa: E402
 
-SCREEN_CLI = HERE.parents[1] / "scripts/lenovo_worker/queue_screen.py"
+SCREEN_CLI = ROOT / "scripts/lenovo_worker/queue_screen.py"
 SECRET_COMMAND = "fixture-secret-command-proof-9z"
+
+
+def seal_job(queue: Path, key: bytes, command: str = "echo hi") -> str:
+    # Only signed-queue inputs are needed; never import the launcher fixture,
+    # whose worker/cleaner/launch paths would introduce unrelated test edges.
+    job_id = os.urandom(16).hex()
+    payload = lan_bridge.build_job_payload(
+        job_id=job_id, command=command, working_directory=os.fspath(queue.parent))
+    lan_bridge.publish(str(queue / "jobs"), job_id, lan_bridge.seal(payload, key))
+    return job_id
 
 
 def job_digest(queue: Path, job_id: str) -> str:
@@ -51,11 +59,12 @@ def publish_claim(queue: Path, key: bytes, job_id: str, pid: int,
 
 
 def publish_start(queue: Path, key: bytes, job_id: str, claim: dict,
-                  child_pid: int = 424242) -> dict:
+                  child_pid: int = 424242, **overrides) -> dict:
     record = {"schema": "lenovo-job-start/1", "kind": "start", "id": job_id,
               "owner": dict(claim["owner"]), "generation": claim["generation"],
               "child_pid": child_pid, "started_at": "2026-11-22T00:00:00+00:00",
               "resources": [], "job_envelope_sha256": claim["job_envelope_sha256"]}
+    record.update(overrides)
     lan_bridge.publish(str(queue / "starts"), job_id,
                        lan_bridge.seal(record, key))
     return record
@@ -69,12 +78,16 @@ def publish_result(queue: Path, key: bytes, job_id: str, **fields) -> None:
 
 class QueueScreenTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = TempRoot()
-        self.addCleanup(self.root.cleanup)
-        self.key_file = self.root.root / "key.bin"
-        self.key = make_key(self.key_file)
-        self.queue = make_queue(self.root.root)
-        self.state = self.root.root / "state"
+        temp = tempfile.TemporaryDirectory(prefix="lenovo-screen-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.key_file = self.root / "key.bin"
+        self.key = os.urandom(32)
+        self.key_file.write_bytes(self.key)
+        self.queue = self.root / "queue"
+        (self.queue / "jobs").mkdir(parents=True)
+        (self.queue / "results").mkdir()
+        self.state = self.root / "state"
         self.state.mkdir()
 
     def snapshot(self, **kwargs) -> dict:
@@ -130,6 +143,20 @@ class QueueScreenTests(unittest.TestCase):
         for job_id in ids:
             self.assertIn(job_id, text)
         self.assert_private(snapshot, text)
+
+    def test_signed_start_must_bind_the_same_job_and_claim(self) -> None:
+        for overrides in ({"schema": "wrong-start-schema"},
+                          {"job_envelope_sha256": "0" * 64},
+                          {"resources": ["different-resource"]}):
+            with self.subTest(overrides=overrides):
+                job_id = seal_job(self.queue, self.key)
+                claim = publish_claim(self.queue, self.key, job_id, pid=os.getpid())
+                publish_start(self.queue, self.key, job_id, claim, **overrides)
+                snapshot = self.snapshot()
+                entry = next(item for item in snapshot["active"] if item["id"] == job_id)
+                self.assertEqual(entry["outcome"], "waiting")
+                self.assertFalse(entry["startConfirmed"])
+                self.assertFalse(entry["confirmed"])
 
     def test_dead_owner_stays_unknown_never_success(self) -> None:
         job_id = seal_job(self.queue, self.key, command=SECRET_COMMAND)
@@ -202,7 +229,7 @@ class QueueScreenTests(unittest.TestCase):
                     self.assertEqual(text.count(job_id), 1)
 
     def test_missing_queue_is_connection_lost(self) -> None:
-        gone = self.root.root / "no-queue"
+        gone = self.root / "no-queue"
         snapshot = screen.build_snapshot(gone, self.key, self.state)
         self.assertEqual(snapshot["connection"]["state"], "lost")
         self.assertEqual(snapshot["counts"]["active"], 0)
@@ -228,7 +255,7 @@ class QueueScreenTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn(job_id, run.stdout)
         self.assertNotIn(SECRET_COMMAND, run.stdout)
-        bad = self.root.root / "bad.bin"
+        bad = self.root / "bad.bin"
         bad.write_bytes(b"short")
         refused = subprocess.run(
             [sys.executable, os.fspath(SCREEN_CLI), "--queue",

@@ -93,6 +93,61 @@ class PairActionTests(unittest.TestCase):
         self.assertEqual(self.writes, 0)
         self.assertFalse(Path(self.state).exists())
 
+    def test_unavailable_history_offers_new_plan_even_with_a_rejected_pin(self):
+        self.auth = ["sync-source"]
+        actual = self.make_adapter
+
+        def missing(*args):
+            adapter = actual(*args)
+            def unavailable(*unused):
+                raise PairError("pair_commit_unavailable", 3)
+            adapter.git.ancestor = unavailable
+            return adapter
+
+        self.make_adapter = missing
+        code, first = self.invoke("--plan")
+        self.assertEqual(code, 3)
+        self.assertEqual(first["action"]["relation"], "unavailable")
+        self.assertEqual(first["next_actions"][0]["kind"], "plan")
+        code, rejected = self.invoke("--plan-sha256", first["plan_sha256"])
+        self.assertEqual(code, 3)
+        action = rejected["next_actions"][0]
+        self.assertEqual(action["kind"], "plan")
+        self.assertEqual(action["reason"], "pair_history_unavailable")
+        self.assertNotIn("plan_sha256", action["args"])
+        self.make_adapter = actual
+        code, available = self.follow(action)
+        self.assertEqual(code, 0)
+        self.assertEqual(available["next_actions"][0]["kind"], "apply")
+        self.assertNotEqual(first["plan_sha256"], available["plan_sha256"])
+        self.assertEqual(self.writes, 0)
+
+    def test_metadata_conflict_has_directional_digests_and_no_apply_action(self):
+        self.auth = ["sync-source"]
+        actual = self.snapshot
+
+        def differing():
+            snapshot = actual()
+            snapshot["gitlab"]["body_sha256"] = "c" * 64
+            return snapshot
+
+        self.snapshot = differing
+        code, plan = self.invoke("--plan")
+        self.assertEqual(code, 4)
+        self.assertEqual(plan["input"]["reason_code"], "pair_metadata_conflict")
+        self.assertIn("resolve_metadata_on_providers", plan["input"]["choices"])
+        self.assertEqual(plan["action"]["metadata_plan"]["fields"],
+                         [{"field": "body_sha256", "expected_destination": "c" * 64,
+                           "desired_source": "b" * 64}])
+        action = plan["next_actions"][0]
+        self.assertEqual(action["kind"], "input")
+        self.assertTrue(action["args"]["plan"])
+        self.assertNotIn("plan_sha256", action["args"])
+        code, result = self.invoke("--plan-sha256", plan["plan_sha256"])
+        self.assertEqual(code, 4)
+        self.assertEqual(result["next_actions"][0]["kind"], "input")
+        self.assertEqual(self.writes, 0)
+
     def test_observation_failure_without_pin_offers_read_only_plan(self):
         for command, auth in (("sync-pair", ["sync-source"]), ("merge-pair", ["restore-source"])):
             with self.subTest(command=command):

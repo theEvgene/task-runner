@@ -35,7 +35,7 @@ class CliTests(unittest.TestCase):
         code, payload = call(["--help", "--json"])
         self.assertEqual(code, 0)
         self.assertEqual(payload["schema"], "t-git/1")
-        self.assertEqual(payload["command_count"], 11)
+        self.assertEqual(payload["command_count"], 12)
         self.assertIn("log_file", payload)
 
     def test_command_help_reports_options(self) -> None:
@@ -45,6 +45,20 @@ class CliTests(unittest.TestCase):
         self.assertIn("--github-pr", names)
         self.assertIn("--gitlab-mr", names)
         self.assertIn("--mapping-file", names)
+
+    def test_sync_base_help_and_invalid_config_contract(self) -> None:
+        code, payload = call(["sync-base", "--help", "--json"])
+        self.assertEqual(code, 0)
+        names = {opt["name"] for opt in payload["command"]["options"]}
+        self.assertTrue({"--config", "--op-id", "--state-dir", "--plan-sha256", "--source-job-id"} <= names)
+        def forbidden(argv):
+            self.fail(f"invalid config must not execute a child: {argv}")
+        code, payload = call(["sync-base", "--config", str(self.root / "missing.json"),
+                              "--op-id", "base-test", "--source-job-id", "a" * 32,
+                              "--state-dir", str(self.root / "state"), "--plan"], forbidden)
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["error"]["code"], "config-unreadable")
+        self.assertFalse((self.root / "state").exists())
 
     def test_pair_help_and_apply_contract(self) -> None:
         for command in ("sync-pair", "merge-pair"):

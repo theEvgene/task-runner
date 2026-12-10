@@ -224,3 +224,5 @@ Run standalone offline agent evals on demand (not part of CI or `test:affected`)
 ```powershell
 & $py -X utf8 $cli eval --metrics-out <path>/eval-metrics.jsonl --baseline <path>/eval-metrics.jsonl
 ```
+
+See [paired merge](t-git-pair.md#merge-evidence-and-retention) for `--pair-state-sha256` safeguards and recovery.

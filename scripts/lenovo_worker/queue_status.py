@@ -236,10 +236,15 @@ def _classify_job(queue: Path, job_id: str, key: bytes,
     start, _ = _read_verified(queue / "starts", job_id, key, "start")
     start_ok = (
         isinstance(start, dict)
+        and start.get("schema") == "lenovo-job-start/1"
+        and start.get("job_envelope_sha256") == digest
+        and isinstance(claim.get("resources"), list)
+        and start.get("resources") == claim["resources"]
         and start.get("generation") == generation
         and isinstance(start.get("owner"), dict)
         and start["owner"].get("instance") == owner["instance"]
-        and start["owner"].get("pid") == owner["pid"]
+        and type(start["owner"].get("pid")) is int
+        and start["owner"]["pid"] == owner["pid"]
         and isinstance(start.get("child_pid"), int)
         and not isinstance(start.get("child_pid"), bool)
         and start["child_pid"] > 0)
