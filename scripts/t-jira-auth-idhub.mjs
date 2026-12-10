@@ -40,7 +40,7 @@ const loginFail = (
   why = "response",
   status
 ) => fail("JIRA_AUTH_LOGIN_FAILED", message, { stage, reason: why, status });
-const formFail = () => loginFail(undefined, "form");
+const formFail = (reason = "form") => loginFail(undefined, reason);
 const phase = (name) => (stage = name);
 const must200 = (r) => {
   if (r.status !== 200) loginFail(undefined, "http-status", r.status);
@@ -469,7 +469,7 @@ function formPost(html, callbacks) {
   html = html.replace(/<(script|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   if (/<(script|noscript|iframe|object|embed)\b/i.test(html)) formFail();
   const forms = html.match(/<form\b[\s\S]*?<\/form\s*>/gi) ?? [];
-  if (forms.length !== 1) formFail();
+  if (forms.length !== 1) formFail("form-count");
   const raw = forms[0];
   const open = /^<form\b([^>]*)>/i.exec(raw);
   if (!open) formFail();
@@ -492,7 +492,7 @@ function formPost(html, callbacks) {
     target.hash ||
     !callbacks.includes(target.href)
   )
-    formFail();
+    formFail("form-action");
   const inputs = raw.match(/<input\b[^>]*>/gi) ?? [];
   if (!inputs.length || inputs.length > 32) formFail();
   const fields = [];
@@ -515,7 +515,8 @@ function formPost(html, callbacks) {
     fields.push([name, value]);
     total += name.length + value.length;
   }
-  if (total > 64 * 1024 || !names.has("code") || !names.has("state")) formFail();
+  if (total > 64 * 1024 || !names.has("code") || !names.has("state"))
+    formFail("form-fields");
   return { action: target.href, body: new URLSearchParams(fields).toString() };
 }
 export async function runLogin({
@@ -625,7 +626,7 @@ export async function runLogin({
     );
     must200(oidc.response);
     if (!/^text\/html\b/i.test(oidc.response.headers.get("content-type") ?? ""))
-      loginFail();
+      formFail("form-content");
     const form = formPost(
       await readText(oidc.response, HTML_LIMIT),
       spec.callbacks
