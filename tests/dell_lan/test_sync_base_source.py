@@ -10,6 +10,7 @@ from first_fixture import (BRANCH, ROOT, FirstWorkspace, bridge_digest, common_d
                            dell_digest, git, lan_bridge, lenovo_digest, now_iso)
 
 sys.path.insert(0, str(ROOT / "scripts"))
+from t_git import sync_base_source
 from t_git.sync_base_source import (INIT_DEFAULT_BRANCH, SyncError, acquire,
                                     transient_branch)
 
@@ -76,19 +77,36 @@ class SyncSourceTests(unittest.TestCase):
         checked out in a worktree, even an unborn one, so an
         ``init.defaultBranch`` equal to the source branch used to fail before
         any proof ran. Only process-local Git configuration is used here: no
-        global or system Git config is read or written.
+        global or system Git config is read or written. The assertion captures
+        the environment after this test's forced entry, so a runner-provided
+        ``GIT_CONFIG_KEY_1``/``GIT_CONFIG_VALUE_1`` must be restored to its
+        original value, not required to be absent.
         """
         job_id = self.export("1111222233334444")
         scratch = self.ws.root / "scratch"
         scratch.mkdir()
         forced = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "init.defaultBranch",
                   "GIT_CONFIG_VALUE_0": BRANCH}
-        with mock.patch.dict(os.environ, forced):
+        names = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+                 "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1")
+        seen = {}
+        real_import = sync_base_source.import_once
+
+        def capture(*args, **kwargs):
+            seen["count"] = os.environ.get("GIT_CONFIG_COUNT")
+            seen["value"] = os.environ.get("GIT_CONFIG_VALUE_1")
+            return real_import(*args, **kwargs)
+
+        with mock.patch.dict(os.environ, forced), \
+                mock.patch.object(sync_base_source, "import_once", capture):
+            before = {name: os.environ.get(name) for name in names}
             source = acquire(self.config(), job_id, scratch)
-            # The caller's own process-local entry survives the import.
-            self.assertEqual(os.environ["GIT_CONFIG_COUNT"], "1")
-            self.assertEqual(os.environ["GIT_CONFIG_VALUE_0"], BRANCH)
-            self.assertNotIn("GIT_CONFIG_KEY_1", os.environ)
+            # The import ran with the transient branch pinned at the appended
+            # index, and exactly the pre-call environment survived afterwards.
+            self.assertEqual(seen["count"], "2")
+            self.assertEqual(seen["value"], transient_branch(BRANCH))
+            self.assertNotEqual(seen["value"], BRANCH)
+            self.assertEqual({name: os.environ.get(name) for name in names}, before)
         self.assertEqual(source.tip, git("rev-parse", "HEAD", cwd=source.repo))
         self.assertEqual(git("symbolic-ref", "HEAD", cwd=source.repo),
                          f"refs/heads/{BRANCH}")
