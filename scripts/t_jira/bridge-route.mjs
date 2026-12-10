@@ -93,6 +93,8 @@ function classify(command, receipt, payload) {
       errorReason: "Lenovo receipt is not a JSON object",
     };
   const state = typeof receipt.state === "string" ? receipt.state : null;
+  if (receipt.error?.code === "JIRA_AUTH_REQUIRED")
+    return { exitCode: 1, state, errorCode: "JIRA_AUTH_REQUIRED", errorReason: "Managed Jira login required" };
   if (state) {
     const okStates = command === "confirm" ? ["Completed"] : [...OK_STATES];
     if (okStates.includes(state))

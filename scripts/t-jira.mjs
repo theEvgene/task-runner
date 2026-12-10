@@ -4,6 +4,9 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractIssue } from "./jira_protocol/extract.mjs";
 import { jiraTransportOptions, JiraSessionError } from "./t-jira-session.mjs";
+import { selectJiraExecutor } from "./t-jira-executor.mjs";
+import { ManagedAuthError, authErrorFields, managedAuthActions, managedWriteReceipt } from "./t-jira-auth-core.mjs";
+import { managedManager, managedOptions } from "./t-jira-auth-local.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
 import { readCompactFields } from "./jira_protocol/read-fields.mjs";
 import { searchIssues } from "./jira_protocol/search.mjs";
@@ -48,6 +51,8 @@ function classifyStateOutcome(command, result) {
     };
   }
   const state = typeof result.state === "string" ? result.state : null;
+  if (result.error?.code === "JIRA_AUTH_REQUIRED")
+    return { exitCode: 1, state, errorCode: "JIRA_AUTH_REQUIRED", errorReason: "Managed Jira login required" };
   if (state) {
     const okStates =
       command === "confirm"
@@ -130,7 +135,7 @@ function classifyStateOutcome(command, result) {
 }
 
 function makeTransport() {
-  return new JiraTransport(jiraTransportOptions());
+  return new JiraTransport(jiraTransportOptions({ managed: managedOptions }));
 }
 
 function preScanTargetCommand(tokens) {
@@ -253,6 +258,7 @@ let loggedJobId = null;
 let errorCode = null;
 let errorReason = null;
 let loggedState = null;
+let skipLog = false;
 
 try {
   const transport = parseTransportFlags(rawArgs);
@@ -266,11 +272,16 @@ try {
   loggedCommand = command ?? null;
   if (options.help || !command) {
     if (!command && !options.help) throw new Error("Command required");
+    skipLog = true;
     const h = buildHelp(command);
     if (options.json) emit(h);
     else console.log(formatHumanHelp(h));
   } else {
     const validated = await validateCommandRequest(command, options);
+    if (activeMode === "bridge" && ["auth-login", "auth-close"].includes(command))
+      throw transportError("JIRA_AUTH_LOCAL_ONLY", "Authentication changes require the Lenovo operator", {
+        nextActions: [{ kind: "operator", argv: [command, "--mode", "lenovo-local"] }],
+      });
     const relay =
       activeMode === "bridge" && !["workflows", "validate"].includes(command);
     let bridgeCfg = null;
@@ -299,6 +310,15 @@ try {
         errorCode = routed.errorCode;
         errorReason = routed.errorReason;
       }
+    } else if (["auth-login", "auth-check", "auth-close"].includes(command)) {
+      requestValidated = true;
+      if (selectJiraExecutor() !== "managed")
+        throw new ManagedAuthError("JIRA_AUTH_CONFIG", "Explicit managed HTTP mode is required");
+      const manager = managedManager();
+      const action = { "auth-login": "login", "auth-check": "check", "auth-close": "close" }[command];
+      const receipt = await manager[action]();
+      loggedState = receipt.outcome;
+      emit(receipt);
     } else if (command === "read-chunk") {
       requestValidated = true;
       const chunkDir =
@@ -353,7 +373,8 @@ try {
       ) {
         const store = operationStore(
           process.env.T_JIRA_STATE_DIR ??
-            join(homedir(), ".t-jira", "operations")
+            join(homedir(), ".t-jira", "operations"),
+          { executor: selectJiraExecutor }
         );
         if (command === "comment") {
           result = await store.planComment(validated.opId, {
@@ -365,7 +386,12 @@ try {
         } else if (command === "resume") {
           result = await store.resume(validated.opId, makeTransport);
         } else if (command === "confirm") {
-          result = await store.confirm(validated.opId, validated.digest, makeTransport);
+          let transport;
+          result = await store.confirm(validated.opId, validated.digest, () => {
+            transport = makeTransport();
+            return transport;
+          });
+          if (transport) result = managedWriteReceipt(result, transport, validated.opId);
         } else {
           const transport = makeTransport();
           if (command === "create-subtask") {
@@ -428,6 +454,7 @@ try {
               comment: validated.comment,
             });
           }
+          if (transport.authRequired) throw new ManagedAuthError();
         }
         emit(result);
       } else if (command === "extract" || command === "siblings") {
@@ -442,6 +469,7 @@ try {
                 issueKey: validated.issueKey,
                 assignee: validated.assignee,
               });
+        if (transport.authRequired) throw new ManagedAuthError();
         emit(
           command === "extract"
             ? await saveLargeResult(
@@ -454,6 +482,7 @@ try {
       } else if (command === "search") {
         const transport = makeTransport();
         result = await searchIssues(transport, validated);
+        if (transport.authRequired) throw new ManagedAuthError();
         emit(
           await saveLargeResult(
             process.env.T_JIRA_CHUNK_DIR ??
@@ -467,6 +496,7 @@ try {
           issueKey: validated.issueKey,
           fields: validated.fields.join(","),
         });
+        if (transport.authRequired) throw new ManagedAuthError();
         emit(result);
       }
       const outcome = classifyStateOutcome(command, result);
@@ -503,6 +533,11 @@ try {
     code = error.code;
     exitCode = 1;
     bridgeHint = error.hint;
+    if (error instanceof ManagedAuthError) {
+      let opId;
+      try { opId = validateOpId(rawArgs[rawArgs.indexOf("--op-id") + 1]); } catch {}
+      next_actions = managedAuthActions(error, ["confirm", "resume"].includes(cmd) ? opId : null);
+    }
   } else if (missingOperation) {
     code = "OPERATION_NOT_FOUND";
     exitCode = 1;
@@ -534,7 +569,7 @@ try {
     error: {
       code,
       message,
-      ...(Number.isInteger(error.status) ? { httpStatus: error.status } : {}),
+      ...authErrorFields(error),
       ...(bridgeDetails ? { details: bridgeDetails } : {}),
       ...((["transition", "transition-to-status"].includes(cmd) ||
       (error instanceof JiraSessionError && ["create-subtask", "create-backlog-issue", "comment", "assign", "flag"].includes(cmd))) &&
@@ -547,7 +582,7 @@ try {
   });
   process.exitCode = exitCode;
 } finally {
-  try {
+  if (!skipLog) try {
     const known = new Set([
       "help",
       "json",

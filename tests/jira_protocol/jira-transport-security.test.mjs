@@ -127,3 +127,16 @@ test("token provider failure happens before any dispatch and stays unambiguous",
   );
   assert.equal(called, false);
 });
+
+
+test("explicit session writes are not replayed by redirect", async () => {
+  for (const status of [301,302,307,308]) {
+    let calls=0;
+    const client=new JiraTransport({cookie:"JSESSIONID=fixture",fetchImpl:async()=>{
+      calls++;
+      return new Response(null,{status,headers:{location:"/next"}});
+    }});
+    await assert.rejects(client.request({method:"PUT",path:"/write",mutation:true}),JiraAmbiguousOutcome);
+    assert.equal(calls,1);
+  }
+});

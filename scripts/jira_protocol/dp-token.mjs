@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { JiraSessionError } from "../t-jira-session.mjs";
+import { JiraSessionError } from "../t-jira-auth-core.mjs";
 
 // DevPlatform access token source. The Spirit CLI only prints the token; every
 // Jira HTTP request is made by this client with an explicit Bearer header.

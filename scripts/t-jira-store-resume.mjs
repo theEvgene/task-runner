@@ -11,7 +11,7 @@ import {
 import { reconcileComment } from "./jira_protocol/operations-comment.mjs";
 import { verifyCreatedEpic } from "./jira_protocol/operations-epic.mjs";
 import { verifyCreatedSubtask } from "./jira_protocol/operations-subtask.mjs";
-import { JiraSessionError } from "./t-jira-session.mjs";
+import { JiraSessionError } from "./t-jira-auth-core.mjs";
 
 export async function resumeOperation(id, makeTransport, read, publishResult, checkExecutor = () => {}) {
   const local = await this.status(id);
@@ -82,7 +82,8 @@ export async function resumeOperation(id, makeTransport, read, publishResult, ch
             link: entry.link ?? `${CONTRACT.origin}/browse/${entry.key}`,
             ...(pendingEntry ? { resolvedFromUnknown: true } : {}),
           });
-        } catch {
+        } catch (error) {
+          if (error instanceof JiraSessionError) throw error;
           /* An unverifiable key remains unknown. */
         }
       }

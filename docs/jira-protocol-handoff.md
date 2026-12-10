@@ -81,17 +81,14 @@ Rules:
   commands resolve relative to the installed skill directory, never to the
   caller's checkout.
 - Carry only plans, digests, and non-credential file paths across the boundary
-  (signed queue or LAN share). By default, planning, submission and recovery
-  use one Bearer executor: Spirit only supplies a DevPlatform access token
-  (`dp auth print-token`), and the CLI makes every Jira HTTP request directly
-  against the pinned `https://jira3.tcsbank.ru` origin. The create metadata and
+  (signed queue or LAN share). All planning, submission and recovery use the
+  same HTTP transport and the explicit Lenovo authorization mode (Bearer by
+  default, managed ID Hub or manual compatibility). The create metadata and
   subtask commands must satisfy the same live-model and key-specific readback
-  checks. The ledger paths above denote logical operation contracts; a
-  transport failure stays unknown rather than an observed status. Historical
-  cookie plans (no executor marker) and retired `spirit` plugin plans are
-  refused with `JIRA_EXECUTOR_MISMATCH` before mutation and are never replayed.
-  Follow [session inputs](jira-protocol.md#session-inputs). No credential
-  files are read, and credentials never enter output, queue payloads or Git.
+  contract. A transport failure stays unknown rather than an observed status.
+  Historical unbound and retired plugin plans refuse before mutation. Follow
+  [session inputs](jira-protocol.md#session-inputs); no credential enters
+  output, queue payloads or Git.
   No executor switch or retry after an uncertain write.
 - Multiline or non-ASCII free text travels as UTF-8 files
   (`--summary-file`, `--description-file`, `--comment-file`, batch

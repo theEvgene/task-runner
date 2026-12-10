@@ -1,6 +1,6 @@
 import { planTransitionRoute } from "./jira_protocol/route.mjs";
 import { resumeOperation } from "./t-jira-store-resume.mjs";
-import { assertPlanExecutor, bindExecutorPlan, JIRA_EXECUTOR } from "./t-jira-executor.mjs";
+import { assertPlanExecutor, bindExecutorPlan, JIRA_EXECUTOR, knownExecutor } from "./t-jira-executor.mjs";
 import { executeOrderedRoute } from "./jira_protocol/ordered-route.mjs";
 import { createSubtaskBatch } from "./jira_protocol/batch-execute.mjs";
 import { randomUUID, createHash } from "node:crypto";
@@ -33,7 +33,8 @@ export function validateOpId(id) {
 const STALE_PRE_DISPATCH =
   /(?:status changed|changed before step|changed during planning|issue state did not report a status id|requires a direct transition|no direct transition to status|no transition is currently available|several transitions reach status|no live status named|not currently available|workflow form|target column|transition was not verified|already has requested flag state|comment marker already exists|no longer matches live metadata|ambiguous subtask matches|parent issue is a subtask|absent from the live|not a live LEL subtask|multiple subtask issue types|parent issue is not in the LEL project)/i;
 
-export function operationStore(root) {
+export function operationStore(root, { executor = JIRA_EXECUTOR } = {}) {
+  const currentExecutor = () => typeof executor === "function" ? executor() : executor;
   const path = (id, suffix) => join(root, `${validateOpId(id)}.${suffix}.json`);
   const read = async (id, suffix) =>
     JSON.parse(await readFile(path(id, suffix), "utf8"));
@@ -78,10 +79,10 @@ export function operationStore(root) {
   }
   async function publishPlan(id, record) {
     await assertUnusedOp(id, "result");
-    return await publish(id, "plan", bindExecutorPlan(id, record));
+    return await publish(id, "plan", bindExecutorPlan(id, record, currentExecutor()));
   }
   function checkExecutor(plan) {
-    assertPlanExecutor(plan);
+    assertPlanExecutor(plan, currentExecutor());
   }
   function bindingReceipt(plan) {
     return {
@@ -497,18 +498,18 @@ export function operationStore(root) {
       }
       const plan = await read(id, "plan");
       if (plan.kind === "noop") return plan.receipt;
-      // Local status must stay readable for a retired plan, but it must not
-      // advertise resume: the Bearer transport refuses that plan before any
-      // request, so an offered resume would only mislead.
-      const retired = plan.executor !== JIRA_EXECUTOR;
+      // Local status is independent of credentials. Unknown historical plans
+      // cannot advertise resume under a different or unrecorded executor.
+      const retired = !knownExecutor(plan.executor);
       const unknownReceipt = (extra = {}) => ({
         op_id: id,
         state: "Unknown",
+        ...(plan.executor ? { executor: plan.executor } : {}),
         ...extra,
         ...(retired
           ? {
               message:
-                "Planned under a retired Jira executor; this is local status only. Reconcile the original outcome read-only; the Bearer transport never replays it.",
+                "Planned under a retired Jira executor; local status only. Reconcile the original outcome read-only; never replay it.",
             }
           : {
               next_actions: [
@@ -531,7 +532,7 @@ export function operationStore(root) {
           return unknownReceipt({ steps });
         } catch (error) {
           if (error.code !== "ENOENT") throw error;
-          return { op_id: id, state: "AwaitingConfirmation", steps };
+          return { op_id: id, state: "AwaitingConfirmation", executor: plan.executor, steps };
         }
       }
       try {
@@ -548,7 +549,7 @@ export function operationStore(root) {
         return unknownReceipt(observation ? { observation } : {});
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
-        return { op_id: id, state: "AwaitingConfirmation" };
+        return { op_id: id, state: "AwaitingConfirmation", executor: plan.executor };
       }
     },
   };

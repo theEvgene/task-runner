@@ -9,6 +9,19 @@ export const EXIT_CODES = Object.freeze({
 
 export const WORKFLOWS = Object.freeze([
   {
+    name: "managed-http-login",
+    summary: "Explicit operator login on Lenovo for the managed HTTP transport",
+    steps: [
+      "Configure T_JIRA_HTTP_AUTH=managed and the approved local profile on Lenovo",
+      "t-jira auth-login --mode lenovo-local",
+      "t-jira auth-check --mode bridge",
+      "On JIRA_AUTH_REQUIRED, restore login locally; for uncertain writes inspect status then resume the same op-id",
+      "t-jira auth-close --mode lenovo-local",
+    ],
+    verification: "Login/check return verified=true only after a same-transport account read",
+    recovery: "No background login or mutation replay; inspect a retained login lock before another attempt",
+  },
+  {
     name: "discover-and-validate",
     summary:
       "Discover command schemas and validate inputs offline before JiraTransport or auth",
@@ -18,7 +31,7 @@ export const WORKFLOWS = Object.freeze([
       "t-jira validate --target-command <command> [options]",
     ],
     verification:
-      "validate exits 0 with ok=true offline without JiraTransport or cookie",
+      "validate exits 0 with ok=true offline without JiraTransport or credentials",
     recovery:
       "On exit 2 (INVALID_REQUEST), follow next_actions[0].argv for command help",
   },
@@ -43,7 +56,7 @@ export const WORKFLOWS = Object.freeze([
       "Plan a write with --op-id, inspect AwaitingConfirmation + digest, then confirm once",
     steps: [
       "t-jira <comment|create-backlog-issue|create-subtask|transition|transition-to-status|assign|flag> --op-id <OP_ID> ...",
-      "Inspect state (AwaitingConfirmation) and digest; on MissingRequiredFields (exit 1), replan with a new --op-id",
+      "Inspect state, digest and executor; confirm under the same Lenovo HTTP auth mode. On MissingRequiredFields (exit 1), replan with a new --op-id",
       "t-jira confirm --op-id <OP_ID> --digest <CONFIRMATION>",
     ],
     verification:
@@ -118,6 +131,17 @@ function cmd(
 }
 
 export const REGISTRY = Object.freeze({
+  "auth-login": cmd("Verify and save a managed HTTP login locally on Lenovo", "local", {}, {
+    constraints: ["Explicit interactive Lenovo command, approved local provider, no bridge or credential arguments"],
+    workflows: ["managed-http-login"],
+  }),
+  "auth-check": cmd("Verify the current managed HTTP session using a safe read", "read", {}, {
+    workflows: ["managed-http-login"],
+  }),
+  "auth-close": cmd("Remove the local managed HTTP session", "local", {}, {
+    constraints: ["Lenovo-local only; no server-side logout claim"],
+    workflows: ["managed-http-login"],
+  }),
   extract: cmd(
     "Extract issue and immediate parent",
     "read",

@@ -117,3 +117,50 @@ test("routing does not use credential presence; signed explicit local wins", () 
   const parsed = parseTransportFlags(["read-fields", "--issue", "LEL-9", "--fields", "parent", "--mode", "lenovo-local"]);
   assert.equal(effectiveMode(parsed.mode, {}), "lenovo-local");
 });
+
+
+test("all credential sources are explicit, mutually exclusive, and do not fall back", async () => {
+  const dp = fakeDp();
+  const fail = Object.assign(new Error("managed unavailable"), { code: "JIRA_AUTH_REQUIRED" });
+  let calls = 0;
+  const managed = () => { calls++; throw fail; };
+  const env = {
+    T_JIRA_HTTP_AUTH: "managed",
+    T_JIRA_LEGACY_SESSION_COOKIE: "JSESSIONID=manual-fixture",
+  };
+  assert.throws(() => jiraTransportOptions({ env, ...dp, managed }), e => e === fail);
+  assert.equal(calls, 1);
+  assert.equal(dp.calls.length, 0);
+  const managedOptions = jiraTransportOptions({
+    env, ...dp,
+    managed: () => ({ origin: "https://jira3.tcsbank.ru", cookie: "JSESSIONID=managed-fixture" }),
+  });
+  const manual = jiraTransportOptions({ env: {...env, T_JIRA_HTTP_AUTH: "manual"}, ...dp, managed });
+  assert.equal(manual.cookie, "JSESSIONID=manual-fixture");
+  assert.equal(managedOptions.cookie, "JSESSIONID=managed-fixture");
+  for (const options of [manual, managedOptions]) {
+    const transport = new JiraTransport({...options, fetchImpl: async (_url, req) => {
+      assert.equal(req.headers.cookie, options.cookie);
+      assert.equal(req.headers.authorization, undefined);
+      return new Response("{}");
+    }});
+    await transport.request({path:"/rest/api/2/myself"});
+  }
+  assert.equal(dp.calls.length, 0);
+  assertSessionError(() => jiraTransportOptions({ env: {...env, T_JIRA_HTTP_AUTH:"invalid"}, ...dp }), "JIRA_EXECUTOR_INVALID");
+  assertSessionError(() => jiraTransportOptions({ env: {...env, T_JIRA_READ_EXECUTOR:"spirit"}, ...dp, managed }), "JIRA_EXECUTOR_MISMATCH");
+  assertSessionError(() => jiraTransportOptions({ env, ...dp }), "JIRA_AUTH_CONFIG");
+  assert.throws(() => new JiraTransport({ cookie: manual.cookie, token: SECRET }), /Exactly one/);
+});
+
+test("loopback fixture mode ignores inherited production auth settings", () => {
+  const options = jiraTransportOptions({
+    env: { T_JIRA_HTTP_AUTH:"managed", T_JIRA_READ_EXECUTOR:"spirit",
+      JIRA_PROTOCOL_TEST_MODE:"1", JIRA_BASE_URL:"http://127.0.0.1:1",
+      JIRA_TEST_TOKEN:"fixture-token", T_JIRA_LEGACY_SESSION_COOKIE:"JSESSIONID=unused" },
+    resolveExecutable: () => { throw Error("must not resolve dp"); },
+    managed: () => { throw Error("must not access broker"); },
+  });
+  assert.equal(options.token,"fixture-token");
+  assert.equal(options.cookie,undefined);
+});

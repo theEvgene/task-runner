@@ -152,8 +152,35 @@ def build_receipt(desc: dict, preflight: dict,
 
 
 def run(args: argparse.Namespace) -> int:
-    descriptor_path = Path(args.descriptor).resolve()
     repo_root = bridge.find_repo_root()
+    if getattr(args, "playwright", None) is not None:
+        from selected_hosts import _git_head
+        from selected_playwright import NotStarted, run_playwright
+
+        if any(value is not None for value in (args.receipt_out, args.wait, args.poll, args.job_id)):
+            raise Refusal("--playwright owns its run directory and does not accept generic check overrides")
+        path = Path(args.playwright).resolve()
+        if repo_root is not None and inside(path, repo_root):
+            raise Refusal("descriptor must stay outside the checkout")
+        try:
+            raw = read_object(path)
+            if isinstance(raw.get("worktree"), str) and inside(path, Path(raw["worktree"])):
+                raise NotStarted("descriptor-inside-worktree")
+            receipt, code = run_playwright(raw, preflight=preflight_dell, git_head=_git_head,
+                                           protected=(repo_root,))
+        except (NotStarted, Refusal) as error:
+            receipt = {"schema": "dell-playwright-receipt/1", "state": "not-started",
+                       "reason": getattr(error, "reason", "descriptor-invalid"),
+                       "command": None, "exitCode": None, "logPath": None, "receiptPath": None}
+            code = 2
+        except OSError:
+            # I/O can fail after a child has started. Do not claim NOT_RUN.
+            receipt = {"schema": "dell-playwright-receipt/1", "state": "unknown",
+                       "reason": "run-or-receipt-io-unavailable", "exitCode": None}
+            code = 3
+        print(json.dumps(receipt, ensure_ascii=False, separators=(",", ":")))
+        return code
+    descriptor_path = Path(args.descriptor).resolve()
     if repo_root is not None and inside(descriptor_path, repo_root):
         raise Refusal("descriptor must stay outside the checkout")
     out = None
@@ -204,8 +231,9 @@ def run(args: argparse.Namespace) -> int:
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
         description="Run one bounded host-bound selected check")
-    result.add_argument("--descriptor", required=True,
-                        help="owner-provided JSON outside the checkout")
+    mode = result.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--descriptor", help="owner-provided JSON outside the checkout")
+    mode.add_argument("--playwright", help="Dell isolated Playwright descriptor outside the checkout")
     result.add_argument("--receipt-out", default=None,
                         help="optional receipt path outside the checkout")
     result.add_argument("--wait", type=float, default=None,

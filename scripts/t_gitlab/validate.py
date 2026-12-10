@@ -342,6 +342,11 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             except GateInputError as exc:
                 raise TGitlabError("invalid_profile", str(exc)[:300], exit_code=EXIT_INVALID) from exc
             out.update(profile_file=str(profile_path), profile_sha256=digest)
+        pair_pin = getattr(args, "pair_state_sha256", None)
+        if pair_pin is not None:
+            if not re.fullmatch(r"[0-9a-f]{64}", pair_pin) or not out.get("profile_file"):
+                raise TGitlabError("pair_merge_pin_invalid", "Paired merge requires an exact snapshot digest and strict profile", exit_code=EXIT_INVALID)
+            out["pair_state_sha256"] = pair_pin
         return out
 
     if command == "job-artifacts":

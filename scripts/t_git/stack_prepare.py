@@ -229,4 +229,13 @@ def verify_artifact(path: str | Path, expected_digest: str) -> dict[str, Any]:
         if git.commit(update["new_sha"])["tree"] != update["tree_after"]:
             fail("stack-artifact-tree-mismatch", "A prepared commit has the wrong tree.",
                  exit_code=EXIT_CONFLICT, ref=update["ref"])
+    from .pair_contract import PairError
+    from .stack_proof import verify_prepared
+    try:
+        verify_prepared(manifest, request, git)
+    except PairError as error:
+        fail(error.code, "Prepared history proof differs from actual Git objects.",
+             exit_code=EXIT_CONFLICT, **error.details)
+    except (KeyError, TypeError, ValueError):
+        fail("stack-artifact-invalid", "Prepared history proof has invalid shape.", exit_code=EXIT_CONFLICT)
     return manifest

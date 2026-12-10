@@ -304,3 +304,31 @@ test("unknown Bearer operation stays read-only on resume", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+
+test("managed, manual and Bearer plans cannot cross authentication modes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "t-jira-mode-binding-"));
+  try {
+    const managed = operationStore(dir, {executor:"managed"});
+    const bearer = operationStore(dir, {executor:"bearer"});
+    const manual = operationStore(dir, {executor:"manual"});
+    const args = { issueKey:"LEL-1", assignee:"alice" };
+    const plan = await managed.planWrite("managed-plan", assignTransport(), "assign", args);
+    assert.equal(plan.executor, "managed");
+    for (const store of [bearer, manual]) {
+      await assert.rejects(store.confirm("managed-plan",plan.confirmation,
+        () => { throw Error("must not resolve credentials"); }),code("JIRA_EXECUTOR_MISMATCH"));
+    }
+    const io = assignTransport();
+    assert.equal((await managed.confirm("managed-plan",plan.confirmation,io)).state,"Completed");
+    assert.equal(io.writes(),1);
+    assert.equal((await managed.confirm("managed-plan",plan.confirmation,
+      () => { throw Error("cached confirmation must stay offline"); })).state,"Completed");
+    const unknown = await managed.planWrite("unknown",assignTransport(),"assign",args);
+    const lost = assignTransport({loseWrite:true});
+    assert.equal((await managed.confirm("unknown",unknown.confirmation,lost)).state,"Unknown");
+    assert.equal((await bearer.status("unknown")).executor,"managed");
+    await assert.rejects(bearer.resume("unknown",() => { throw Error("no cross-mode readback"); }),code("JIRA_EXECUTOR_MISMATCH"));
+    assert.equal(lost.writes(),1);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});

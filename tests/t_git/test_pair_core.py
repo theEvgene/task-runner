@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from t_git.errors import TGitError
 from t_git.pair_core import (GitEvidence, PairError, assess, check_pair, digest,
                              github_push_args, merge_assessment, prove_merged, sync)
 
@@ -144,13 +146,15 @@ class PairCoreTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
     def test_divergence_and_reverse_direction_do_not_authorize(self):
-        for head, relation in ((self.other, "diverged"), (self.squash, "diverged"), (self.new, "reverse-fast-forward")):
+        for head, relation in ((self.other, "diverged"), (self.squash, "patch-equivalent"), (self.new, "reverse-fast-forward")):
             with self.subTest(relation=relation, head=head):
                 self.snapshot["github"] = self.row(self.old if head == self.new else self.new)
                 self.snapshot["gitlab"] = self.row(head)
                 plan = self.invoke(plan=True)
                 self.assertEqual(plan["action"]["relation"], relation)
                 self.assertIn("pair_history_conflict", plan["action"]["blockers"])
+                if relation == "patch-equivalent":
+                    self.assertEqual(plan["action"]["history_evidence"]["patch_equivalence"], "proven")
                 self.assertFalse(self.invoke(pin=plan["plan_sha256"])["ok"])
                 self.assertEqual(self.writes, [])
 
@@ -162,8 +166,35 @@ class PairCoreTests(unittest.TestCase):
                 plan = self.invoke(plan=True)
                 self.assertEqual(plan["action"]["changed_fields"], [key])
                 self.assertIn("pair_metadata_conflict", plan["action"]["blockers"])
+                self.assertEqual(plan["action"]["metadata_plan"], {
+                    "status": "blocked", "reason_code": "pair_metadata_write_unproven",
+                    "fields": [{"field": key, "expected_destination": value,
+                                "desired_source": self.snapshot["github"][key]}]})
                 self.assertFalse(self.invoke(pin=plan["plan_sha256"])["ok"])
                 self.assertEqual(self.writes, [])
+
+    def test_unavailable_history_preserves_snapshots_and_requires_new_plan(self):
+        real_git = self.git
+        for error in (PairError("pair_shallow_history", 3),
+                      TGitError("stack-git-refused", "local object missing", exit_code=1)):
+            with self.subTest(reason=error.code):
+                def unavailable(*args):
+                    raise error
+                self.git = SimpleNamespace(ancestor=unavailable)
+                plan = self.invoke(plan=True)
+                self.assertEqual(plan["exit_code"], 3)
+                self.assertEqual(plan["action"]["relation"], "unavailable")
+                self.assertEqual(plan["action"]["history_evidence"]["reason_code"], error.code)
+                self.assertEqual(plan["snapshot"], self.snapshot)
+                self.assertEqual(self.invoke(pin=plan["plan_sha256"])["exit_code"], 3)
+                self.assertEqual(self.store.records, {})
+                self.assertEqual(self.writes, [])
+                self.git = real_git
+                with self.assertRaisesRegex(PairError, "pair_plan_stale"):
+                    self.invoke(pin=plan["plan_sha256"])
+                self.assertEqual(self.writes, [])
+        self.assertTrue(self.invoke(pin=self.invoke(plan=True)["plan_sha256"])["ok"])
+        self.assertEqual(len(self.writes), 1)
 
     def test_stale_plan_refuses_before_mutation(self):
         pin = self.invoke(plan=True)["plan_sha256"]
