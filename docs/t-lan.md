@@ -18,6 +18,8 @@ All existing standalone scripts and tests remain unchanged and supported.
 
 ### 2. Multi-Queue Independence & Host-Bound Authority (AC3)
 
+For live Dell-to-Lenovo operations, select the named target `primary` explicitly. Use `secondary` for fallback and remote worker diagnostics. For dedicated tools taking queue and key paths, use both paths from the same named target. An in-flight job keeps its original route and ID until its outcome is reconciled.
+
 - Multi-target config (`schema: "task-runner/lan-targets/1"`) binds each `--target` to its own `queue_dir`, `key_file`, `worker_config`, `worker_state_dir`, `execution_host` (default `lenovo`), and target-isolated operation log (`<state_dir>/targets/<target>/t-lan-state.json`).
 - `t-lan diagnose --all-targets` inspects queues read-only (`isolation_verified`, queue dirs, key custody, retained claims). Isolation conflicts (`shared_queue_dir`, `shared_op_state_file`, `shared_worker_state_dir`) fail with exit `2`.
 - Dell never assumes local PID authority over Lenovo workers (`caller_host=dell` != `execution_host=lenovo`). Pass `t-lan diagnose --target <primary> --via <secondary>` to relay strictly read-only Lenovo host PID diagnostics through a healthy secondary target without transmitting keys or credentials.
@@ -75,14 +77,14 @@ Every command execution (including CLI parse/validation failures, refusals, and 
 
 ## Exit Codes
 
-| Exit | Meaning |
-| ---- | ------- |
-| `0`  | Success (verified job, clean plan/validation, recovered result/crash settlement, or healthy diagnostic) |
-| `1`  | Verified worker failure (`status == error` or `exit_code != 0`) or pipeline halted on dependency failure |
+| Exit | Meaning                                                                                                                                        |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Success (verified job, clean plan/validation, recovered result/crash settlement, or healthy diagnostic)                                        |
+| `1`  | Verified worker failure (`status == error` or `exit_code != 0`) or pipeline halted on dependency failure                                       |
 | `2`  | Invalid CLI args, packed operation refused, Jira/Git boundary violation, target/host-authority mismatch, isolation conflict, or missing config |
-| `3`  | Bridge wait timeout, unknown state (`op_id_unknown_in_flight`), or active lock preventing recovery (**never blindly replay**) |
-| `4`  | State/file lock contention or conflict (`locked`) |
-| `5`  | Tampered/unverifiable queue envelope or failed MAC verification (`refused`) |
+| `3`  | Bridge wait timeout, unknown state (`op_id_unknown_in_flight`), or active lock preventing recovery (**never blindly replay**)                  |
+| `4`  | State/file lock contention or conflict (`locked`)                                                                                              |
+| `5`  | Tampered/unverifiable queue envelope or failed MAC verification (`refused`)                                                                    |
 
 ## Standalone Offline Fixture Evals
 
