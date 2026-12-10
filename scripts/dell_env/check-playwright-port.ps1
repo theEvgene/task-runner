@@ -11,6 +11,24 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+function ConvertTo-AsciiJson {
+    # powershell.exe 5.1 writes redirected stdout in the active OEM code page,
+    # so non-ASCII path/listener text would not round-trip to a UTF-8 reader.
+    # Escape every non-ASCII UTF-16 code unit to keep this JSON pure ASCII;
+    # \uXXXX escapes are valid JSON and decode identically in any code page.
+    param([Parameter(Mandatory)][string]$Json)
+    $ascii = New-Object System.Text.StringBuilder
+    foreach ($character in $Json.ToCharArray()) {
+        $code = [int]$character
+        if ($code -lt 128) {
+            [void]$ascii.Append($character)
+        } else {
+            [void]$ascii.Append(('\u{0:x4}' -f $code))
+        }
+    }
+    return $ascii.ToString()
+}
+
 function Test-CommandLineMatchesWorktree {
     param(
         [string]$Text,
@@ -57,12 +75,12 @@ $connections = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorActio
 
 if ($connections.Count -eq 0) {
     if ($Json) {
-        [ordered]@{
+        ConvertTo-AsciiJson -Json ([ordered]@{
             status       = 'free'
             port         = $Port
             worktreePath = $resolvedWorktree
             listeners    = @()
-        } | ConvertTo-Json -Depth 5
+        } | ConvertTo-Json -Depth 5)
     } else {
         Write-Output "OK: port $Port is free"
     }
@@ -123,12 +141,12 @@ foreach ($procId in $pids) {
 
 if (-not $hasForeign) {
     if ($Json) {
-        [ordered]@{
+        ConvertTo-AsciiJson -Json ([ordered]@{
             status       = 'owned'
             port         = $Port
             worktreePath = $resolvedWorktree
             listeners    = $listeners
-        } | ConvertTo-Json -Depth 5
+        } | ConvertTo-Json -Depth 5)
     } else {
         $pidList = ($listeners | ForEach-Object { $_.pid }) -join ', '
         Write-Output "OK: port $Port is owned by current worktree '$resolvedWorktree' (PIDs: $pidList)"
@@ -137,12 +155,12 @@ if (-not $hasForeign) {
 }
 
 if ($Json) {
-    [ordered]@{
+    ConvertTo-AsciiJson -Json ([ordered]@{
         status       = 'blocked'
         port         = $Port
         worktreePath = $resolvedWorktree
         listeners    = $listeners
-    } | ConvertTo-Json -Depth 5
+    } | ConvertTo-Json -Depth 5)
 } else {
     Write-Output "BLOCKED: port $Port is occupied by foreign/unverified process (expected worktree: $resolvedWorktree):"
     foreach ($entry in $listeners) {

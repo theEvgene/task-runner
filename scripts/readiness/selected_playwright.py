@@ -101,6 +101,16 @@ def selected_descriptor(config, argv):
             "dell": {"revisionRepository": config["worktree"], "git": "git"}}
 
 
+def test_argv(node, cli, config, run_dir):
+    # Filters stay direct positionals after the known options: descriptor
+    # validation already refuses a filter starting with '-', so no option
+    # terminator is needed. Playwright 1.61 removes every argument after '--'
+    # from its test filters (playwright/lib/program.js), so a separator there
+    # silently ran the whole testDir.
+    return [node, cli, "test", "--config", config["config"], "--reporter=line,json",
+            "--output", str(run_dir / "results"), *config["filter"]]
+
+
 def prepare(config, env, profile, preflight):
     worktree = config["worktree"]
     require(Path(config["config"]).is_file(), "config-missing")
@@ -135,8 +145,7 @@ def prepare(config, env, profile, preflight):
     version = probe([node, cli, "--version"], worktree, isolated)
     require(version.returncode == 0 and version.stdout.strip() == "Version " + str(found.get("version")), "version-mismatch")
     run_dir = Path(config["runDir"])
-    argv = [node, cli, "test", "--config", config["config"], "--reporter=line,json",
-            "--output", str(run_dir / "results"), "--", *config["filter"]]
+    argv = test_argv(node, cli, config, run_dir)
     isolated["PLAYWRIGHT_JSON_OUTPUT_FILE"] = str(run_dir / "report.json")
     # Both guards again immediately before the test child is spawned.
     status = preflight(selected_descriptor(config, argv))

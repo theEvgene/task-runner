@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -58,14 +59,37 @@ module.exports = {chromium: {
   }
 }};
 ''')
+        # Mirror Playwright 1.61.1's own rule (playwright/lib/program.js):
+        # positional arguments after '--' are not test filters, so a separator
+        # placed before the filter silently selects the whole testDir.
         (self.modules / "@playwright/test/cli.cjs").write_text('''
+const fs = require('fs'), path = require('path');
 if (process.argv[2] === '--version') {console.log('Version 1.50.0'); process.exit(0);}
 if (process.argv[2] !== 'test' || process.env.LOCALAPPDATA === process.env.FIXTURE_PROFILE) process.exit(99);
-if (!require('fs').existsSync(require('path').join(process.env.PLAYWRIGHT_BROWSERS_PATH,'browser'))) process.exit(98);
-console.log(JSON.stringify(process.argv.slice(2)));
-require('fs').writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, JSON.stringify({stats:{expected:1,unexpected:0,flaky:0,skipped:0}}));
-process.exit(Number(process.env.FIXTURE_EXIT || 0));
+if (!fs.existsSync(path.join(process.env.PLAYWRIGHT_BROWSERS_PATH,'browser'))) process.exit(98);
+const argv = process.argv.slice(3);
+const dash = argv.indexOf('--');
+const visible = dash < 0 ? argv : argv.slice(0, dash);
+const valueOptions = new Set(['--config','-c','--output','--reporter','--workers','-j','--project','--grep','-g','--grep-invert','--timeout','--retries','--max-failures','--repeat-each','--shard']);
+const filters = [];
+for (let index = 0; index < visible.length; index += 1) {
+  const item = visible[index];
+  if (item.startsWith('-')) { if (valueOptions.has(item)) index += 1; continue; }
+  filters.push(item);
+}
+// The fixture testDir holds tests/a.spec.ts and tests/b.spec.ts. Only an
+// exact single-file filter selects one test; no filter selects both.
+const selected = filters.length ? filters : ['tests/a.spec.ts', 'tests/b.spec.ts'];
+const requested = selected.length === 1 && selected[0] === 'tests/a.spec.ts';
+const stats = requested ? {expected:1,unexpected:0,flaky:0,skipped:0} : {expected:1,unexpected:1,flaky:0,skipped:0};
+fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, JSON.stringify({stats}));
+console.log(JSON.stringify({filters, selected}));
+process.exit(requested ? Number(process.env.FIXTURE_EXIT || 0) : 1);
 ''')
+        specs = self.worktree / "tests"
+        specs.mkdir()
+        (specs / "a.spec.ts").write_text("// requested fixture spec")
+        (specs / "b.spec.ts").write_text("// must not be selected")
         self.config = self.worktree / "playwright.config.ts"
         self.config.write_text("// fixture")
         self.raw = {"schema": pw.SCHEMA, "worktree": str(self.worktree), "config": str(self.config),
@@ -108,10 +132,18 @@ process.exit(Number(process.env.FIXTURE_EXIT || 0));
         self.assertEqual(result["cachePath"], str(self.cache))
         self.assertEqual(Path(result["command"][0]).resolve(), self.node)
         self.assertEqual(result["command"][1], str(self.modules / "@playwright/test/cli.cjs"))
-        self.assertEqual(result["command"][-2:], ["--", "tests/a.spec.ts"])
+        self.assertNotIn("--", result["command"])
+        self.assertEqual(result["command"][-1], "tests/a.spec.ts")
         self.assertEqual(result["counts"]["expected"], 1)
         self.assertIs(result["terminationConfirmed"], True)
         self.assertIsNone(result["stop"])
+
+    def test_filter_selects_only_the_requested_spec(self):
+        # The fixture CLI applies Playwright's real '--' rule; a reintroduced
+        # separator selects both fixture specs and fails this behavioural test.
+        result, code, _ = self.run_fixture()
+        self.assertEqual((result["state"], code), ("passed", 0))
+        self.assertEqual(result["counts"], {"expected": 1, "unexpected": 0, "flaky": 0, "skipped": 0})
 
     def test_profile_dependent_node_shim_is_not_used_after_resolution(self):
         # A shim on PATH becomes unusable once the original profile is gone.
@@ -175,6 +207,62 @@ process.exit(Number(process.env.FIXTURE_EXIT || 0));
                     else:
                         with self.assertRaisesRegex(pw.NotStarted, expected):
                             pw.guard(config, {})
+
+
+@unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"),
+                     "native Windows PowerShell guard required")
+class RealPowerShellPortGuardTests(unittest.TestCase):
+    """The -Json guard output must survive a non-ASCII worktree path."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.worktree = Path(temp.name).resolve() / "ворктри-испытание"
+        self.worktree.mkdir()
+
+    @staticmethod
+    def free_port():
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def test_non_ascii_worktree_path_round_trips_through_real_guard(self):
+        config = {"worktree": str(self.worktree), "port": self.free_port()}
+        try:
+            # Before ASCII-safe serialization the OEM-encoded stdout replaced
+            # every Cyrillic code point with '?', so guard() refused a free port
+            # with port-guard-unverified. A refusal here is a real regression.
+            self.assertIsNone(pw.guard(config, dict(os.environ)))
+        except pw.NotStarted as error:
+            if error.reason == "port-guard-unavailable":
+                self.skipTest("native guard blocked by the local execution policy")
+            raise
+
+
+class DescriptorFilterTests(unittest.TestCase):
+    """Option-like filters are refused before any argv exists."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.worktree = self.root / "worktree"
+        self.worktree.mkdir()
+        self.raw = {"schema": pw.SCHEMA, "worktree": str(self.worktree),
+                    "config": str(self.worktree / "playwright.config.ts"),
+                    "filter": ["tests/a.spec.ts"], "revision": "a" * 40,
+                    "runDir": str(self.root / "run"), "browsers": ["chromium"]}
+
+    def test_leading_dash_filters_are_refused(self):
+        for filters in (["-g"], ["--"], ["--config=other"], ["tests/a.spec.ts", "--project=x"]):
+            self.raw["filter"] = filters
+            with self.assertRaisesRegex(pw.NotStarted, "filter-invalid"):
+                pw.descriptor(self.raw)
+
+    def test_valid_filter_is_a_direct_positional_without_separator(self):
+        argv = pw.test_argv("node", "cli", pw.descriptor(self.raw), self.root / "run")
+        self.assertNotIn("--", argv)
+        self.assertEqual(argv[argv.index("--output") + 2:], ["tests/a.spec.ts"])
 
 
 class StopReceiptTests(unittest.TestCase):

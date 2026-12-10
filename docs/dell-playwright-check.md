@@ -20,14 +20,25 @@ Put the descriptor outside every checkout. Example (replace paths and the exact
 
 Run `python scripts/readiness/selected.py --playwright <absolute-descriptor.json>`.
 Choose a new run directory outside all checkouts for each attempt. The runner
-claims it exclusively before launching anything. An existing or inaccessible
-directory, or failure creating its new log or isolated profile, is a
-`not-started` refusal (CLI exit 2). The refusal is printed to stdout; its
-logPath and receiptPath are null, and no existing receipt is read, reused or
-overwritten. A partially prepared new directory may remain for diagnosis;
-choose a fresh path for the next authorized attempt. Name every browser
-required by the selected config. Optional `cache` is an absolute
-owner-approved installed browser cache; otherwise use the original
+claims it exclusively before launching anything.
+
+A setup refusal - invalid descriptor or revision, a protected, existing or
+inaccessible run directory, or failure creating the new log or isolated profile -
+happens before any receipt is written. It prints a `not-started` receipt to
+stdout with CLI exit 2, null logPath and receiptPath, and nothing is written; no
+existing receipt is read, reused or overwritten. A partially prepared new
+directory may remain for diagnosis; choose a fresh path for the next authorized
+attempt.
+
+A preflight refusal after setup, once the claimed run directory and its log
+exist - missing config, Node, CLI or browser, a version mismatch, a stale
+revision, or a blocked/unverified port guard - writes `state: not-started` with
+its reason, non-null logPath and receiptPath inside the claimed run directory,
+and exits 1. Exit 1 therefore does not distinguish a refusal from a failed test;
+read `receipt.state` from the receipt printed by the current invocation.
+
+Name every browser required by the selected config. Optional `cache` is an
+absolute owner-approved installed browser cache; otherwise use the original
 PLAYWRIGHT_BROWSERS_PATH or original LOCALAPPDATA/ms-playwright.
 A relative cache (including Playwright's special "0") refuses.
 
