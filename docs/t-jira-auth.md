@@ -1,16 +1,19 @@
 # Managed HTTP login on Lenovo (opt-in)
 
-Status: integration slice for #211. The actual ID Hub sign-in and approved
-HTTP-session acquisition procedure must first be verified with the operator on
-Lenovo. This repository does **not** guess an ID Hub endpoint, browser selector,
-cookie extraction method, or 2FA protocol. Until a reviewed provider is
-supplied and the acceptance below passes, use the existing manual mode.
+Status: opt-in slice for #211/#212. The session lifecycle, memory broker and a
+shipped ID Hub provider are implemented and covered by offline fixtures. No
+real login, browser-profile inspection or credential use has happened in this
+change: the per-install ID Hub descriptors below were not observed here and are
+never guessed. Until the reviewed provider copy, the observed descriptors and
+the Lenovo acceptance below pass, the existing manual mode stays the supported
+route and the only default.
 
 ## One route
 
 - Explicitly set T_JIRA_HTTP_AUTH=managed in the local Lenovo environment used
   both by the worker and the interactive operator, with T_JIRA_AUTH_CONFIG
-  pointing at the local JSON profile below.
+  pointing at the local JSON profile below. Manual mode remains unchanged and
+  keeps working while this route is evaluated.
 - Run t-jira auth-login --mode lenovo-local at an interactive Lenovo terminal.
   The trusted provider performs the approved login. The operator enters an OTP
   only when requested, using hidden terminal input. Login requires successful
@@ -44,7 +47,7 @@ SMB share or Dell profile. The adapter does not change Windows ACLs.
 
 Keep the config, provider, password and broker key as direct children of
 `%LOCALAPPDATA%\task-runner\jira-auth`. The config accepts exactly the keys
-shown in the example below.
+shown below; `idHub` is optional.
 
 Generate an independent 32-byte random local broker key **once**, after the
 owner has created the private folder. For example, from that folder:
@@ -57,7 +60,7 @@ Example (all paths and identity placeholders must be replaced with actual
 Lenovo facts; loginPages are exact HTTPS origin+pathname values observed
 during the approved login, not guessed):
 
-~~~json
+```json
 {
   "schema": "t-jira-auth-config/1",
   "account": "<observed Jira login>",
@@ -67,31 +70,130 @@ during the approved login, not guessed):
   "brokerKeyFile": "C:/Users/OWNER/AppData/Local/task-runner/jira-auth/broker.key",
   "brokerPort": 47193,
   "workerPidFile": "C:/Users/OWNER/AppData/Local/task-runner/worker-state/worker.pid",
-  "loginPages": ["https://id.example.invalid/observed-login-path"]
+  "loginPages": ["https://id.example.invalid/observed-login-path"],
+  "idHub": {
+    "schema": "t-jira-idhub/1",
+    "startUrl": "https://jira3.tcsbank.ru/<observed Jira start path>",
+    "idHubOrigins": ["https://id.example.invalid"],
+    "loginPage": {
+      "pathname": "/<observed login pathname>",
+      "account": { "selector": "<observed account field>" },
+      "password": { "selector": "<observed password field>" },
+      "submit": { "selector": "<observed submit control>" }
+    },
+    "challengePage": {
+      "pathname": "/<observed code challenge pathname>",
+      "code": { "selector": "<observed code field>" },
+      "submit": { "selector": "<observed challenge submit>" }
+    },
+    "callbacks": ["https://jira3.tcsbank.ru/<observed callback path>"],
+    "landingPaths": ["https://jira3.tcsbank.ru/<observed landing path>"],
+    "cookieNames": [
+      "JSESSIONID",
+      "JiraSDSamlssoLoginV2",
+      "atlassian.xsrf.token"
+    ]
+  }
 }
-~~~
+```
 
 Pick an unused local port. An occupied port or incorrect key refuses; no
 foreign process is stopped. Keep normal corporate CA validation enabled.
 If the worker already runs, provision its environment through the documented
 launcher and restart it normally before the first managed login.
 
+`idHub` is optional in the profile because a different owner-reviewed provider
+may not need it. The shipped provider requires it and refuses with
+`JIRA_AUTH_CONFIG` when it is missing or invalid. Omit `challengePage` only if
+the approved flow never presents a separate code page; other MFA is completed
+by the operator in the visible browser window.
+
+## Local browser client (reproducible, installed Edge only)
+
+The shipped provider (`scripts/t-jira-auth-idhub.mjs`) drives the installed
+Microsoft Edge through `playwright-core`. `playwright-core` never downloads a
+browser; it launches the installed `msedge` channel. Pin exactly this reviewed
+client and install it beside the copied provider so its module resolution stays
+inside the private folder:
+
+```powershell
+$auth = Join-Path $env:LOCALAPPDATA 'task-runner\jira-auth'
+npm.cmd install --prefix $auth --no-fund --no-audit --save-exact playwright-core@1.65.2
+npm.cmd --prefix $auth ls playwright-core --depth=0
+# expected: `-- playwright-core@1.65.2`
+npm.cmd view playwright-core@1.65.2 dist.integrity
+# expected: sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA==
+Test-Path 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+# expected: True
+Set-Location $auth
+node -e "import('playwright-core').then(m => console.log(typeof m.chromium.launch))"
+# expected: function
+```
+
+Copy the provider, then pin the copy's digest. A later provider update requires
+a new copy, a new digest and the same synthetic gate; changing only one of the
+two refuses:
+
+```powershell
+Copy-Item -LiteralPath <checkout>\scripts\t-jira-auth-idhub.mjs -Destination (Join-Path $auth 'provider.mjs')
+(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $auth 'provider.mjs')).Hash.ToLower()
+```
+
+The pin identifies the reviewed entry file; it is not a sandbox and does not
+attest its dependencies. The provider runs in a bounded child process with
+discarded stdout/stderr; password and OTP are never command-line arguments and
+never reach Dell.
+
+## Shipped provider behavior and refusal boundaries
+
+The provider starts a fresh, headed Edge through `chromium.launch({channel:
+"msedge"})` plus `browser.newContext()`. That is nonpersistent by construction:
+no user data directory, no existing profile, no `storageState`, no trace,
+video, screenshot, download or credential/cookie file. The browser is closed
+in a `finally` block.
+
+1. It navigates only to the configured Jira `startUrl`. Jira performs its own
+   redirect to ID Hub with its intact query/state. The provider never builds,
+   rewrites or replays the ID Hub URL or the Jira callback.
+2. Before typing anything, it requires the current page to be an exact
+   configured ID Hub `https` origin plus exact pathname, with exactly one
+   visible element for each account/password/submit descriptor. Any mismatch
+   sends no account or password and ends in a timeout failure.
+3. A code challenge is handled only when the configured `challengePage`
+   origin/pathname and code/submit descriptors match; the code comes from the
+   existing hidden `requestOtp` prompt and is typed only after a fresh
+   descriptor check. Codes outside 6–10 digits are refused.
+4. Success requires having observed a request to a configured Jira callback
+   URL and holding a configured Jira landing origin+pathname. Query strings are
+   preserved and ignored for matching; nothing is replayed.
+5. Only cookies for the canonical `jira3.tcsbank.ru` host whose names are in
+   `cookieNames` are serialized, in the configured order, with `JSESSIONID`
+   required. Only the resulting header leaves the provider. `atlToken`/XSRF
+   token mapping is deliberately not inferred: the observed cookie names are
+   the only known contract.
+6. The core then performs GET /rest/api/2/myself on the same transport, checks
+   the active account, and stores the session only in the local memory broker.
+
+Stable failures: invalid or missing descriptors refuse before any browser
+launch (`JIRA_AUTH_CONFIG`); origin/path/descriptor mismatch, missing callback
+or landing, invalid code and missing/foreign cookies refuse without returning
+a partial session (`JIRA_AUTH_LOGIN_FAILED`). Error messages contain no
+credential, OTP, cookie, page HTML or query state.
+
 ## Provider contract (owner-approved implementation required)
 
 The provider is a separately reviewed local ES module exporting an async
-login({account, password, requestOtp}) function. It must use the authorized
-ID Hub login flow and return the session for the canonical Jira HTTPS origin
-as {cookie, atlToken?, expiresAt?}, with expiry in Unix milliseconds. It
-calls await requestOtp() only for an actual challenge. Do not copy browser
-cookies from an existing profile, automate another account, circumvent MFA
-or disable TLS validation. Do not implement from speculative browser traces.
-Provider module and all of its dependencies are trusted local code. A pinned
-SHA-256 identifies the reviewed entry file; it is not a sandbox or proof of
-its dependencies.
+login({account, password, requestOtp, settings}) function. `settings` is the
+validated `idHub` block; a provider that does not need it ignores it. It must
+use the authorized ID Hub login flow and return the session for the canonical
+Jira HTTPS origin as {cookie, atlToken?, expiresAt?}, with expiry in Unix
+milliseconds. It calls await requestOtp() only for an actual challenge. Do not
+copy browser cookies from an existing profile, automate another account,
+circumvent MFA or disable TLS validation. Do not implement from speculative
+browser traces. Provider module and all of its dependencies are trusted local
+code. A pinned SHA-256 identifies the reviewed entry file; it is not a sandbox
+or proof of its dependencies.
 
-The provider runs in a bounded child process with discarded stdout/stderr;
-password and OTP are never command-line arguments. Only the provider's
-successful terminal result is eligible for the safe HTTP verification.
 The approved provider must itself avoid saving or logging credentials and
 cookies, and clean up its own browser/process resources on cancellation.
 
@@ -124,16 +226,23 @@ dumps of the trusted host.
 
 ## Verification and handoff
 
-Offline: node --test tests/t_jira/auth-lifecycle.test.mjs tests/t_jira/auth-broker.test.mjs
-plus the auth-cli, auth-recovery-store and affected existing fixtures.
+Offline (no Edge, Playwright, network, credentials or browser profile):
+node --test tests/t_jira/auth-idhub.test.mjs tests/t_jira/auth-lifecycle.test.mjs
+tests/t_jira/auth-broker.test.mjs tests/t_jira/auth-cli.test.mjs
+tests/t_jira/auth-recovery-store.test.mjs. The ID Hub fixture drives the full
+synthetic happy path (login page, code challenge, callback, landing, cookie
+header) and the refusal boundaries (wrong origin/path/field, foreign challenge,
+invalid code, missing callback/landing/cookie, invalid settings).
 Run node scripts/t-jira-auth-eval.mjs [prior-eval.json] explicitly for
 a synthetic five-step lifecycle/recovery comparison. It counts calls,
 verified steps and writes without contacting corporate endpoints.
 
 Required Lenovo acceptance before enabling the mode as default:
-1. With the operator, confirm the sanctioned ID Hub flow, exact login return
-   signature and session handoff. Implement/review/pin the provider. Do not
-   collect or attach passwords, OTPs, cookies, full HTML or raw login logs.
+
+1. With the operator, confirm the sanctioned ID Hub flow and record only the
+   exact origins, pathnames and field descriptors needed by `idHub` (never
+   passwords, OTPs, cookies, HTML or raw logs). Copy/pin the provider and
+   verify the pinned `playwright-core` install above.
 2. On the exact PR revision, verify Windows ACL/CIM, broker start and local
    child IPC under the actual worker account, actual login/check and reuse
    across separate CLI calls from Lenovo and Dell. Record only revision,
@@ -143,3 +252,8 @@ Required Lenovo acceptance before enabling the mode as default:
    with the original operation ID and no second dispatch. Verify the complete
    affected selector, repository tests, and independent review. The live
    criterion and the approved provider remain open until this evidence exists.
+
+Remaining live inputs are exactly: the observed ID Hub origin/pathnames and
+field descriptors, the Jira start/callback/landing pathnames, the configured
+account, the operator-owned password file, broker port/key, worker PID file,
+and the recorded provider/`playwright-core` digests.

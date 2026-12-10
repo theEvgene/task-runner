@@ -65,8 +65,9 @@ async function providerChild() {
   process.once("message", async msg => {
     try {
       if (msg?.type !== "start") throw error();
-      const { account, adapter, password, sha } = msg.config;
+      const { account, adapter, password, sha, settings } = msg.config;
       if (statSync(adapter).size > 1024 * 1024 || statSync(password).size > 16384) throw error();
+      if (settings !== undefined && JSON.stringify(settings).length > 16384) throw error();
       const bytes = readFileSync(adapter);
       if (bytes.length > 1024 * 1024 || createHash("sha256").update(bytes).digest("hex") !== sha) throw error();
       const secretBytes = readFileSync(password);
@@ -74,7 +75,7 @@ async function providerChild() {
       const secret = new TextDecoder("utf-8", { fatal: true }).decode(secretBytes).replace(/\r?\n$/, "");
       if (!secret || /[\r\n\0]/.test(secret)) throw error();
       const mod = await import(pathToFileURL(adapter).href);
-      const result = await mod.login({ account, password: secret, requestOtp });
+      const result = await mod.login({ account, password: secret, requestOtp, settings });
       if (result?.expiresAt !== undefined && !Number.isSafeInteger(result.expiresAt)) throw error();
       process.send({ type: "result", value: { ...sessionValues(result), expiresAt: result.expiresAt } }, () => process.exit(0));
     } catch { process.exit(1); }

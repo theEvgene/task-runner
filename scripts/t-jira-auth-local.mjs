@@ -5,6 +5,7 @@ import { readFileSync, realpathSync, statSync, writeFileSync, unlinkSync } from 
 import { dirname, join, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runProvider } from "./t-jira-auth-provider.mjs";
+import { parseIdHubSettings } from "./t-jira-auth-idhub.mjs";
 import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 import { brokerCall, callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
@@ -75,6 +76,7 @@ function privateFile(root, path) {
   privatePath(real);
   return real;
 }
+const BASE_KEYS = ["account", "brokerKeyFile", "brokerPort", "loginPages", "passwordFile", "providerFile", "providerSha256", "schema", "workerPidFile"];
 function readConfig(env) {
   if (process.platform !== "win32" || env.JIRA_PROTOCOL_TEST_MODE === "1" || env.NODE_TLS_REJECT_UNAUTHORIZED === "0") configFail();
   const local = localPath(env.LOCALAPPDATA);
@@ -84,20 +86,28 @@ function readConfig(env) {
   privatePath(root);
   const path = privateFile(root, env.T_JIRA_AUTH_CONFIG);
   const raw = bounded(path, 16384), c = JSON.parse(raw.toString("utf8"));
-  if (!c || Object.keys(c).sort().join(",") !== "account,brokerKeyFile,brokerPort,loginPages,passwordFile,providerFile,providerSha256,schema,workerPidFile" || c.schema !== "t-jira-auth-config/1" || typeof c.account !== "string" || !/^[a-z0-9._@-]+$/i.test(c.account) ||
+  const keys = Object.keys(c ?? {}).sort();
+  if (!c || typeof c !== "object" || c.schema !== "t-jira-auth-config/1" ||
+      !BASE_KEYS.every(key => keys.includes(key)) ||
+      !keys.every(key => BASE_KEYS.includes(key) || key === "idHub") ||
+      typeof c.account !== "string" || !/^[a-z0-9._@-]+$/i.test(c.account) ||
       !/^[0-9a-f]{64}$/.test(c.providerSha256 ?? "") || !Number.isInteger(c.brokerPort) || c.brokerPort < 1024 || c.brokerPort > 65535 || !Array.isArray(c.loginPages) || !c.loginPages.length || c.loginPages.length > 16) configFail();
   for (const page of c.loginPages) {
     if (typeof page !== "string") configFail();
     const url = new URL(page);
     if (url.protocol !== "https:" || url.username || url.password || page !== url.origin + url.pathname) configFail();
   }
+  // Optional explicit ID Hub descriptors. They are validated here and again by
+  // the pinned provider; missing values are never guessed or defaulted.
+  let idHub;
+  if (keys.includes("idHub")) { try { idHub = parseIdHubSettings(c.idHub); } catch { configFail(); } }
   const workerPidFile = localPath(c.workerPidFile);
   if (!/[\\/]worker\.pid$/i.test(workerPidFile)) configFail();
   privatePath(workerPidFile);
   const keyPath = privateFile(root, c.brokerKeyFile);
   const key = bounded(keyPath, 32);
   if (key.length !== 32) configFail();
-  return { root, c, binding: digest(raw), workerPidFile, configPath: path, keyPath, key };
+  return { root, c, idHub, binding: digest(raw), workerPidFile, configPath: path, keyPath, key };
 }
 function workerEpoch(profile) {
   const { root, workerPidFile } = profile;
@@ -233,7 +243,7 @@ export function managedManager(env = process.env) {
         const adapter = privateFile(root, c.providerFile), password = privateFile(root, c.passwordFile);
         if (!adapter.toLowerCase().endsWith(".mjs") ||
             digest(bounded(adapter, 1024 * 1024)) !== c.providerSha256) configFail();
-        return runProvider({ account: c.account, adapter, password, sha: c.providerSha256 }, requestOtp);
+        return runProvider({ account: c.account, adapter, password, sha: c.providerSha256, settings: profile.idHub }, requestOtp);
       },
       verify: async (options, account) => {
         const { payload } = await new JiraTransport(options).request({ path: "/rest/api/2/myself" });
