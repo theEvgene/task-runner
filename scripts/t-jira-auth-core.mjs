@@ -11,6 +11,61 @@ const OPERATOR_GUIDANCE = {
 };
 const ORIGIN = "https://jira3.tcsbank.ru";
 export const MAX_SESSION_MS = 8 * 60 * 60 * 1000;
+// The only diagnostic vocabulary a managed login failure may carry. Every
+// value is a fixed code: no server text, URL, query, body, account, config,
+// credential or cookie value is ever accepted or emitted.
+export const AUTH_STAGES = Object.freeze([
+  "provider-startup",
+  "jira-redirect",
+  "idhub-state",
+  "idhub-password",
+  "otp-request",
+  "otp-action",
+  "form-post",
+  "jira-callback",
+  "jira-landing",
+  "cookies",
+  "proof",
+]);
+export const AUTH_REASONS = Object.freeze([
+  "startup",
+  "integrity",
+  "config",
+  "request",
+  "redirect",
+  "http-status",
+  "response",
+  "step",
+  "enrollment",
+  "cooldown",
+  "page",
+  "otp",
+  "form",
+  "landing",
+  "cookies",
+  "verify",
+  "timeout",
+]);
+// Exact keys and exact allowlisted values. Anything else (extra fields, foreign
+// strings, loose types) is not a diagnostic and the generic failure is used.
+export function authDiagnostic(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const keys = Object.keys(value).sort();
+  if (keys.join() !== "reason,stage" && keys.join() !== "reason,stage,status")
+    return null;
+  if (!AUTH_STAGES.includes(value.stage) || !AUTH_REASONS.includes(value.reason))
+    return null;
+  if (
+    value.status !== undefined &&
+    (!Number.isInteger(value.status) || value.status < 100 || value.status > 599)
+  )
+    return null;
+  return Object.freeze(
+    value.status === undefined
+      ? { stage: value.stage, reason: value.reason }
+      : { stage: value.stage, reason: value.reason, status: value.status }
+  );
+}
 const LEGACY_HINT = "On Lenovo, restore the explicitly provisioned legacy Jira session for unmigrated operations. Never relay credentials through Dell or the queue. Recover existing writes with the original --op-id.";
 export class JiraSessionError extends Error {
   constructor(code, message, hint = LEGACY_HINT, status) {
@@ -19,11 +74,32 @@ export class JiraSessionError extends Error {
   }
 }
 export class ManagedAuthError extends JiraSessionError {
-  constructor(code = "JIRA_AUTH_REQUIRED", message = "Managed Jira login required") {
-    super(code, message, OPERATOR_GUIDANCE[code] ?? HINT);
+  constructor(
+    code = "JIRA_AUTH_REQUIRED",
+    message = "Managed Jira login required",
+    diagnostic
+  ) {
+    const detail = authDiagnostic(diagnostic);
+    super(code, message, OPERATOR_GUIDANCE[code] ?? HINT, detail?.status);
+    if (detail) {
+      this.stage = detail.stage;
+      this.reason = detail.reason;
+      this.detail = detail;
+    }
   }
 }
-const fail = (code, message) => { throw new ManagedAuthError(code, message); };
+const fail = (code, message, diagnostic) => {
+  throw new ManagedAuthError(code, message, diagnostic);
+};
+// The CLI serializes only these fields, so no other part of a failure escapes.
+export function authErrorFields(error) {
+  return {
+    ...(Number.isInteger(error?.status) ? { httpStatus: error.status } : {}),
+    ...(error instanceof ManagedAuthError && error.stage
+      ? { stage: error.stage, reason: error.reason }
+      : {}),
+  };
+}
 export function sessionValues(value) {
   if (!value || typeof value.cookie !== "string" || value.cookie.length > 65536 ||
       !/^[\x20-\x7e]+$/.test(value.cookie) || !/^[^=;\s]+\s*=/.test(value.cookie) ||
@@ -71,7 +147,13 @@ export function createSessionManager({ vault, epoch, binding, account, provider,
   async function prove(value) {
     try {
       if (await verify(options(value), account) !== true) fail();
-    } catch { fail("JIRA_AUTH_REQUIRED", "Jira account/session verification failed"); }
+    } catch {
+      fail(
+        "JIRA_AUTH_REQUIRED",
+        "Jira account/session verification failed",
+        { stage: "proof", reason: "verify" }
+      );
+    }
   }
   return {
     options() { return options(record()); },
@@ -80,7 +162,9 @@ export function createSessionManager({ vault, epoch, binding, account, provider,
         const initial = epoch();
         let received;
         try { received = await provider(); }
-        catch { fail("JIRA_AUTH_LOGIN_FAILED", "Local login did not complete"); }
+        catch (cause) {
+          fail("JIRA_AUTH_LOGIN_FAILED", "Local login did not complete", cause?.detail);
+        }
         const value = sessionValues(received);
         await prove(value);
         if (epoch() !== initial) fail("JIRA_AUTH_WORKER_CHANGED", "Worker changed during login");

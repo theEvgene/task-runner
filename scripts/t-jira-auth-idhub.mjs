@@ -1,15 +1,10 @@
-// Direct Node HTTP provider for the opt-in managed Jira login.
-// It speaks the same first-party protocol a browser would: the Jira start URL,
-// the ID Hub login page (returnUrl/acr_values/max_age preserved from its query),
-// POST <apiBasePath>/api/login/get-state, POST .../request for EnterPassword and
-// EnterTotp only for a genuine TOTP challenge, then the server-provided
-// redirectUrl, the expected OIDC form_post and the pinned Jira callback and
-// landing. No browser, installed profile, fingerprint field or cookie file is
-// used. Jira and ID Hub cookies live in separate in-memory scopes; only the
-// configured Jira cookie header leaves this module.
+// Direct HTTP provider for the opt-in managed Jira login; the flow and refusal
+// boundaries are in docs/t-jira-auth.md. No browser, profile or fingerprint
+// field; Jira and ID Hub cookies stay in separate in-memory scopes, and only
+// the configured Jira cookie header leaves this module (one login per process).
 const SCHEMA = "t-jira-idhub/2";
 const JIRA_ORIGIN = "https://jira3.tcsbank.ru";
-// Only cookie names observed for the Jira context may cross the provider boundary.
+// Only observed Jira-context names may cross the provider boundary.
 const COOKIE_NAMES = new Set([
   "JSESSIONID",
   "JiraSDSamlssoLoginV2",
@@ -24,19 +19,32 @@ const HTML_LIMIT = 1024 * 1024;
 const MAX_HOPS = 8;
 
 export class IdHubError extends Error {
-  constructor(code, message) {
+  constructor(code, message, detail) {
     super(message);
     this.name = "IdHubError";
     this.code = code;
+    this.detail = detail;
   }
 }
-const fail = (code, message) => {
-  throw new IdHubError(code, message);
+const fail = (code, message, detail) => {
+  throw new IdHubError(code, message, detail);
 };
 const configFail = () =>
   fail("JIRA_AUTH_CONFIG", "Configure explicit ID Hub login descriptors");
-const loginFail = (message = "Local ID Hub login did not complete") =>
-  fail("JIRA_AUTH_LOGIN_FAILED", message);
+// Every login failure names the approved stage it stopped at, plus an
+// allowlisted reason and observed status. No server text, URL, query, body,
+// credential or cookie value is ever placed here.
+let stage = "provider-startup";
+const loginFail = (
+  message = "Local ID Hub login did not complete",
+  why = "response",
+  status
+) => fail("JIRA_AUTH_LOGIN_FAILED", message, { stage, reason: why, status });
+const formFail = () => loginFail(undefined, "form");
+const phase = (name) => (stage = name);
+const must200 = (r) => {
+  if (r.status !== 200) loginFail(undefined, "http-status", r.status);
+};
 const isRecord = (value) =>
   !!value && typeof value === "object" && !Array.isArray(value);
 function exactKeys(value, required, optional = []) {
@@ -153,8 +161,8 @@ function cookieApplies(domain, host) {
   return lower === host || (lower.startsWith(".") && host.endsWith(lower));
 }
 // Only the canonical Jira host context, only the configured observed names,
-// all of them required. XSRF token/header mapping is intentionally not guessed:
-// callers receive the cookie header and nothing else.
+// all required. XSRF token/header mapping is not guessed: the caller receives
+// the cookie header and nothing else.
 export function cookieHeader(cookies, names, origin = JIRA_ORIGIN) {
   const host = new URL(origin).hostname.toLowerCase();
   const picked = new Map();
@@ -284,7 +292,7 @@ async function readText(response, limit) {
     try {
       chunk = await reader.read();
     } catch {
-      loginFail();
+      loginFail(undefined, "request");
     }
     if (chunk.done) break;
     size += chunk.value.byteLength;
@@ -310,7 +318,7 @@ async function request(
     target.password ||
     scopeOf(target, ctx.spec) !== scope
   )
-    loginFail();
+    loginFail(undefined, "redirect");
   const cookies = liveCookies(ctx.jar[scope], target);
   let response;
   try {
@@ -325,7 +333,7 @@ async function request(
       ...(body === undefined ? {} : { body }),
     });
   } catch {
-    loginFail("The local ID Hub login request failed");
+    loginFail("The local ID Hub login request failed", "request");
   }
   if (!response || typeof response.status !== "number" || !response.headers)
     loginFail();
@@ -341,12 +349,12 @@ async function follow(ctx, started, allowed) {
   for (let hops = 0; ; hops += 1) {
     if (![301, 302, 303, 307, 308].includes(current.response.status))
       return current;
-    if (hops >= MAX_HOPS) loginFail();
+    if (hops >= MAX_HOPS) loginFail(undefined, "redirect");
     const location = current.response.headers.get("location");
-    if (!location) loginFail();
+    if (!location) loginFail(undefined, "redirect");
     const next = new URL(location, current.url);
     const scope = scopeOf(next, ctx.spec);
-    if (!scope || !allowed.includes(scope)) loginFail();
+    if (!scope || !allowed.includes(scope)) loginFail(undefined, "redirect");
     current = await request(ctx, next, { scope });
   }
 }
@@ -358,7 +366,8 @@ async function api(ctx, action, payload) {
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify(payload),
   });
-  if (response.status !== 200) loginFail("ID Hub rejected the login request");
+  if (response.status !== 200)
+    loginFail("ID Hub rejected the login request", "http-status", response.status);
   const bodyText = await readText(response, JSON_LIMIT);
   let value;
   try {
@@ -369,18 +378,18 @@ async function api(ctx, action, payload) {
   if (!isRecord(value)) loginFail("ID Hub returned an unexpected response");
   return value;
 }
-// Every step must be one the approved flow proves. Unknown steps, error codes,
-// cooldowns, device proofs and enrollment redirects stop before any secret use.
+// Every step must be one the approved flow proves; unknown steps, error codes,
+// cooldowns, device proofs and enrollment stop before any secret use.
 function stateStep(value) {
   if (value.errorCode !== undefined && value.errorCode !== null)
-    loginFail("ID Hub refused the login step");
+    loginFail("ID Hub refused the login step", "step");
   if (value.hasValidationFailed === true)
-    loginFail("ID Hub refused the login step");
+    loginFail("ID Hub refused the login step", "step");
   if (
     value.createTotpAfterLogin === true ||
     value.updateTotpAfterLogin === true
   )
-    loginFail("ID Hub requested an unproven TOTP enrollment step");
+    loginFail("ID Hub requested an unproven TOTP enrollment step", "enrollment");
   const cooldown = value.loginStepCooldown;
   if (cooldown !== undefined && cooldown !== null) {
     if (
@@ -389,10 +398,10 @@ function stateStep(value) {
     )
       loginFail();
     if (cooldown.state === "Cooldown")
-      loginFail("ID Hub login is temporarily blocked");
+      loginFail("ID Hub login is temporarily blocked", "cooldown");
   }
   if (typeof value.currentStep !== "string" || value.currentStep.length > 32)
-    loginFail("ID Hub returned an unexpected response");
+    loginFail("ID Hub returned an unexpected response", "step");
   return value.currentStep;
 }
 function stateId(value) {
@@ -439,7 +448,7 @@ function attributes(source) {
   let match;
   while ((match = pattern.exec(source))) {
     const name = match[1].toLowerCase();
-    if (found.has(name)) loginFail();
+    if (found.has(name)) formFail();
     found.set(name, decode(match[2] ?? match[3] ?? match[4] ?? ""));
   }
   return found;
@@ -447,22 +456,22 @@ function attributes(source) {
 // Accepts only the expected OIDC form_post: one form, POST, pinned Jira
 // callback action and hidden fields. Values are forwarded, never interpreted.
 function formPost(html, callbacks) {
-  if (/<(script|iframe|object|embed)\b/i.test(html)) loginFail();
+  if (/<(script|iframe|object|embed)\b/i.test(html)) formFail();
   const forms = html.match(/<form\b[\s\S]*?<\/form\s*>/gi) ?? [];
-  if (forms.length !== 1) loginFail();
+  if (forms.length !== 1) formFail();
   const raw = forms[0];
   const open = /^<form\b([^>]*)>/i.exec(raw);
-  if (!open) loginFail();
+  if (!open) formFail();
   const form = attributes(open[1]);
-  if ((form.get("method") ?? "").toLowerCase() !== "post") loginFail();
+  if ((form.get("method") ?? "").toLowerCase() !== "post") formFail();
   const action = form.get("action");
   if (!action || action.length > 2048 || !/^https:\/\//i.test(action))
-    loginFail();
+    formFail();
   let target;
   try {
     target = new URL(action);
   } catch {
-    loginFail();
+    formFail();
   }
   if (
     target.protocol !== "https:" ||
@@ -470,15 +479,15 @@ function formPost(html, callbacks) {
     target.password ||
     !callbacks.includes(target.origin + target.pathname)
   )
-    loginFail();
+    formFail();
   const inputs = raw.match(/<input\b[^>]*>/gi) ?? [];
-  if (!inputs.length || inputs.length > 32) loginFail();
+  if (!inputs.length || inputs.length > 32) formFail();
   const fields = [];
   const names = new Set();
   let total = 0;
   for (const tag of inputs) {
     const item = attributes(tag.replace(/^<input\b/i, "").replace(/>$/, ""));
-    if ((item.get("type") ?? "").toLowerCase() !== "hidden") loginFail();
+    if ((item.get("type") ?? "").toLowerCase() !== "hidden") formFail();
     const name = item.get("name");
     const value = item.get("value");
     if (
@@ -488,12 +497,12 @@ function formPost(html, callbacks) {
       names.has(name) ||
       value.length > 16384
     )
-      loginFail();
+      formFail();
     names.add(name);
     fields.push([name, value]);
     total += name.length + value.length;
   }
-  if (total > 64 * 1024) loginFail();
+  if (total > 64 * 1024) formFail();
   return { action: target.href, body: new URLSearchParams(fields).toString() };
 }
 export async function runLogin({
@@ -528,18 +537,19 @@ export async function runLogin({
     jar: { jira: new Map(), idhub: new Map() },
   };
   try {
+    phase("jira-redirect");
     const page = await follow(
       ctx,
       await request(ctx, spec.startUrl, { scope: "jira" }),
       ["jira", "idhub"]
     );
-    if (page.response.status !== 200) loginFail();
+    must200(page.response);
     if (
       !spec.idHubOrigins.includes(page.url.origin) ||
       page.url.pathname !== spec.loginPath ||
       !/^text\/html\b/i.test(page.response.headers.get("content-type") ?? "")
     )
-      loginFail("The configured ID Hub login page was not observed");
+      loginFail("The configured ID Hub login page was not observed", "page");
     ctx.origin = page.url.origin;
     const base = {
       returnUrl: page.url.searchParams.get("returnUrl") ?? undefined,
@@ -548,11 +558,12 @@ export async function runLogin({
       acrValues: page.url.searchParams.get("acr_values") ?? undefined,
       maxAge: page.url.searchParams.get("max_age") ?? undefined,
     };
-    // get-state carries no action and no fingerprint: the identifier field is
-    // produced by browser fingerprinting and is never synthesized here.
+    // get-state carries no fingerprint: that identifier is browser-produced.
+    phase("idhub-state");
     let value = await api(ctx, "get-state", { ...base });
     if (stateStep(value) !== "LoginPassword")
-      loginFail("ID Hub did not present the password step");
+      loginFail("ID Hub did not present the password step", "step");
+    phase("idhub-password");
     value = await api(
       ctx,
       "request",
@@ -565,15 +576,17 @@ export async function runLogin({
     let step = stateStep(value);
     if (step === "Totp") {
       if (!Array.isArray(value.actions) || !value.actions.includes("EnterTotp"))
-        loginFail("ID Hub presented an unknown challenge");
+        loginFail("ID Hub presented an unknown challenge", "step");
       let code;
+      phase("otp-request");
       try {
         code = await requestOtp();
       } catch {
-        loginFail("ID Hub one-time code was not provided");
+        loginFail("ID Hub one-time code was not provided", "otp");
       }
       if (typeof code !== "string" || !CODE.test(code))
-        loginFail("ID Hub one-time code was not provided");
+        loginFail("ID Hub one-time code was not provided", "otp");
+      phase("otp-action");
       value = await api(
         ctx,
         "request",
@@ -581,7 +594,8 @@ export async function runLogin({
       );
       step = stateStep(value);
     }
-    if (step !== "Complete") loginFail("ID Hub did not complete the login");
+    if (step !== "Complete")
+      loginFail("ID Hub did not complete the login", "step");
     const redirect = value.redirectUrl;
     if (typeof redirect !== "string" || redirect.length > 2048) loginFail();
     let next;
@@ -590,28 +604,32 @@ export async function runLogin({
     } catch {
       loginFail();
     }
+    phase("form-post");
     const oidc = await follow(
       ctx,
       await request(ctx, next, { scope: "idhub" }),
       ["idhub"]
     );
-    if (oidc.response.status !== 200) loginFail();
+    must200(oidc.response);
     if (!/^text\/html\b/i.test(oidc.response.headers.get("content-type") ?? ""))
       loginFail();
     const form = formPost(
       await readText(oidc.response, HTML_LIMIT),
       spec.callbacks
     );
+    phase("jira-callback");
     const sent = await request(ctx, form.action, {
       scope: "jira",
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: form.body,
     });
+    phase("jira-landing");
     const landing = await follow(ctx, sent, ["jira"]);
-    if (landing.response.status !== 200) loginFail();
+    must200(landing.response);
     if (!spec.landingPaths.includes(landing.url.origin + landing.url.pathname))
-      loginFail("The Jira landing page did not complete");
+      loginFail("The Jira landing page did not complete", "landing");
+    phase("cookies");
     const cookie = cookieHeader(
       liveCookies(ctx.jar.jira, landing.url).map((item) => ({
         name: item.name,
@@ -620,7 +638,8 @@ export async function runLogin({
       })),
       spec.cookieNames
     );
-    if (!cookie) loginFail("Required Jira session cookies were not observed");
+    if (!cookie)
+      loginFail("Required Jira session cookies were not observed", "cookies");
     return { cookie };
   } catch (error) {
     if (error instanceof IdHubError) throw error;

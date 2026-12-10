@@ -160,6 +160,20 @@ code, malformed form_post and missing/foreign cookies refuse without returning
 a partial session (`JIRA_AUTH_LOGIN_FAILED`). Error messages contain no
 credential, OTP, cookie, response body or query state.
 
+A `JIRA_AUTH_LOGIN_FAILED` receipt also names the stage it stopped at in
+`error.stage`, an allowlisted `error.reason`, and the observed `error.httpStatus`
+when a response had one. Stages are `provider-startup`, `jira-redirect`,
+`idhub-state`, `idhub-password`, `otp-request`, `otp-action`, `form-post`,
+`jira-callback`, `jira-landing`, `cookies`, and `proof` for the account
+verification that follows a provider login. They are fixed codes validated
+against that exact list at both ends of the provider IPC: a child may send only
+one of them, the core re-validates it, and the CLI emits only those fields.
+Server text, error message, URL or query, body, account, profile value, cookie
+and secret never travel in them, and a provider that reports nothing
+recognizable (or sends a malformed message) still fails generic with no stage.
+Diagnose with these codes and the local setup in this document; do not expect a
+server's own wording.
+
 ## Provider contract (owner-approved implementation required)
 
 The provider is a separately reviewed local ES module exporting an async

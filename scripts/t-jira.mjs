@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractIssue } from "./jira_protocol/extract.mjs";
 import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
-import { ManagedAuthError, managedAuthActions, managedWriteReceipt } from "./t-jira-auth-core.mjs";
+import { ManagedAuthError, authErrorFields, managedAuthActions, managedWriteReceipt } from "./t-jira-auth-core.mjs";
 import { managedManager } from "./t-jira-auth-local.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
 import { readCompactFields } from "./jira_protocol/read-fields.mjs";
@@ -566,7 +566,7 @@ try {
     error: {
       code,
       message,
-      ...(Number.isInteger(error.status) ? { httpStatus: error.status } : {}),
+      ...authErrorFields(error),
       ...(bridgeDetails ? { details: bridgeDetails } : {}),
       ...((["transition", "transition-to-status"].includes(cmd) ||
       (error instanceof JiraSessionError && ["create-subtask", "create-backlog-issue", "comment", "assign", "flag"].includes(cmd))) &&
