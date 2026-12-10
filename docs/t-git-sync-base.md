@@ -40,7 +40,8 @@ local_repos selects only GitHub when github=true. GitHub is still observed.
 All selected local repos must identify the mapped remote through origin.
 A dirty worktree or a checked-out target branch (including a linked worktree)
 blocks the update. Switch to a clean non-target branch only through the owner's
-normal Git procedure, then create a fresh plan. Never reset a working tree.
+normal Git procedure, then create a fresh plan with a new `--op-id`. Never
+reset a working tree.
 
 1. Use the existing [remote first-export procedure](first-import.md) for the
    exact configured URL and refs/heads/branch, with a unique request token;
@@ -57,8 +58,8 @@ The first-import verifier checks all five trusted pins, MAC, exact job command
 and token, remote/ref, manifest, bundle length/hash and imported tip. Source
 proof is fresh for at most 300 seconds; plan/apply use distinct observations.
 A concurrent remote change after the last signed observation is not an atomic
-cross-provider transaction. If a new source SHA is observed, replan rather
-than overwrite. Fixture provenance cannot authorize publication.
+cross-provider transaction. If a new source SHA is observed, replan under a new
+`--op-id` rather than overwrite. Fixture provenance cannot authorize publication.
 
 Plan never writes a target. Apply checks the private mapping and exact old SHAs
 again, proves ancestry with full history, stages in refs/task-runner/sync-base/
@@ -71,8 +72,11 @@ Each write attempt is durable before dispatch; independent readback is required.
 
 Receipts: planned/blocked, synced, no-op, partial, unknown. write_attempts
 counts durable attempts, verified_updates counts attempted refs independently
-read back at desired SHA. On unknown or partial, inspect the receipt, then use
-the same plan digest/op-id/state-dir with fresh signed source evidence.
+read back at desired SHA. A blocked plan is final for its op-id: it can be
+neither planned again nor applied, so `next_actions` carries a new `--op-id`
+and `--plan`; fix the reported blocker, obtain fresh signed evidence, and
+replan. On unknown or partial, inspect the receipt, then use the same plan
+digest/op-id/state-dir with fresh signed source evidence.
 An attempted write is readback-only even when the previous command lost its
 response. If a ref remains at old or an unexpected SHA, do not replay it.
 A completed replay returns a cached historical receipt, not a fresh read.

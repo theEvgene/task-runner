@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 import sys
 import tempfile
 from pathlib import Path
@@ -213,6 +214,80 @@ class Adapter:
             self._git(key, "update-ref", "--no-deref", self.ref, source.tip, old)
 
 
+def fresh_op_id():
+    return "sync-base-" + secrets.token_hex(6)
+
+
+def attempted(result):
+    if int(result.get("write_attempts") or 0) > 0:
+        return True
+    return any(isinstance(row, dict) and row.get("attempted") is True
+               for row in (result.get("steps") or {}).values())
+
+
+def next_actions(result, *, config_path, op_id, state_dir, plan_sha256=None):
+    """One executable continuation for this receipt.
+
+    A persisted blocked plan can be neither planned again nor applied under its
+    op-id, so replanning always carries a new --op-id and --plan. A partial or
+    unknown write keeps the original op-id and digest: only readback settles it.
+    """
+    followup = {"config": config_path, "op_id": op_id,
+                "state_dir": str(state_directory(state_dir))}
+    error = result.get("error") or {}
+    details = error.get("details") or {}
+    code = error.get("code")
+    pin = result.get("plan_sha256") or details.get("plan_sha256") or plan_sha256
+    blocked_plan = bool(result.get("planned")) and not result.get("ok")
+    if blocked_plan or code in ("plan-blocked", "operation-already-planned",
+                                "operation-request-conflict"):
+        action = {"kind": "replan", "command": "t-git sync-base",
+                  "reason": code or "blocked-plan-persisted",
+                  "instruction": ("Resolve the reported blocker, then plan again "
+                                  "with this new --op-id (--plan); the blocked plan "
+                                  "cannot be applied."),
+                  "required_input": "a fresh signed first-import source-job-id",
+                  "args": {"config": config_path, "op_id": fresh_op_id(),
+                           "state_dir": followup["state_dir"], "plan": True}}
+        if pin:
+            action["superseded_plan_sha256"] = pin
+        actions = [action]
+        if code == "operation-already-planned" and pin:
+            actions.append({"kind": "apply", "command": "t-git sync-base",
+                            "reason": "existing-plan",
+                            "instruction": ("Only if that existing plan has no "
+                                            "blocker; an attempted write is "
+                                            "readback-only."),
+                            "required_input": ("a fresh signed first-import "
+                                               "source-job-id started after that plan"),
+                            "args": {**followup, "plan_sha256": pin}})
+        return actions
+    if result.get("ok"):
+        return [{"kind": "apply", "command": "t-git sync-base",
+                 "required_input": ("a fresh signed first-import source-job-id "
+                                    "started after the plan"),
+                 "args": {**followup, "plan_sha256": pin}}] if result.get("planned") else []
+    if attempted(result):
+        return [{"kind": "resume", "command": "t-git sync-base",
+                 "reason": code or result.get("outcome"),
+                 "required_input": ("fresh signed first-import source-job-id; "
+                                    "never replay an attempted write"),
+                 "args": {**followup, "plan_sha256": pin}}] if pin else []
+    if pin:
+        return [{"kind": "replan", "command": "t-git sync-base",
+                 "reason": code or result.get("outcome"),
+                 "instruction": ("Resolve the reported blocker, then plan again "
+                                 "with this new --op-id (--plan)."),
+                 "required_input": "a fresh signed first-import source-job-id",
+                 "args": {"config": config_path, "op_id": fresh_op_id(),
+                          "state_dir": followup["state_dir"], "plan": True},
+                 "superseded_plan_sha256": pin}]
+    return [{"kind": "input", "command": "t-git sync-base",
+             "reason": code or result.get("outcome"),
+             "instruction": "Fix the reported input; this op-id has no stored plan yet.",
+             "args": {**followup, "plan": True}}]
+
+
 def run_sync(config_path, *, op_id, state_dir, plan_sha256, plan_only, source_job_id, runner):
     try:
         require(isinstance(op_id, str) and validate_op_id(op_id) == op_id, "stable-op-id-required")
@@ -237,18 +312,7 @@ def run_sync(config_path, *, op_id, state_dir, plan_sha256, plan_only, source_jo
         result = {"ok": False, "exit_code": getattr(error, "exit_code", 3), "outcome": "blocked",
                   "error": {"code": getattr(error, "code", "sync-base-unavailable"),
                             "details": getattr(error, "details", {}) or {}}}
-    pin = result.get("plan_sha256", plan_sha256)
-    args = {"config": config_path, "op_id": op_id, "state_dir": str(state_directory(state_dir))}
-    if pin:
-        args["plan_sha256"] = pin
-    else:
-        args["plan"] = True
-    if result.get("planned") and result["ok"] or not result["ok"]:
-        kind = "apply" if result.get("planned") and result["ok"] else "resume" if pin and result["exit_code"] == 3 else "input"
-        actions = [{"kind": kind,
-                    "command": "t-git sync-base", "args": args,
-                    "required_input": "fresh signed first-import source-job-id; never replay an attempted write"}]
-    else:
-        actions = []
+    actions = next_actions(result, config_path=config_path, op_id=op_id,
+                           state_dir=state_dir, plan_sha256=plan_sha256)
     result.update(schema=SCHEMA, command="sync-base", op_id=op_id, next_actions=actions)
     return result, result["exit_code"]
