@@ -37,6 +37,40 @@ export function parseBinding(uri, { issuer, label }) {
   } catch { throw invalid(); }
 }
 
+// The lock is also the durable fail-closed guard if pause persistence fails.
+// Never release it automatically in that case, even after clearing the broker.
+export function createLoginGuard(path, state) {
+  let retain = false;
+  return {
+    async exclusive(fn) {
+      try {
+        writeFileSync(path, "locked\n", { flag: "wx", mode: 0o600 });
+      } catch {
+        throw new ManagedAuthError(
+          "JIRA_AUTH_BUSY",
+          "Local authentication operation is locked; inspect before retrying"
+        );
+      }
+      retain = false;
+      try {
+        return await fn();
+      } finally {
+        if (!retain) unlinkSync(path);
+      }
+    },
+    async clear(clearSession) {
+      try {
+        state?.pause();
+      } catch (error) {
+        retain = true;
+        throw error;
+      } finally {
+        await clearSession();
+      }
+    },
+  };
+}
+
 // All writes happen under the existing cross-process login lock. This file
 // contains only a configuration digest, pause flag and last reserved time.
 export function otpState(path, binding, checkPrivate) {

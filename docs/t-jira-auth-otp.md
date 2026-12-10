@@ -66,7 +66,14 @@ profile changes, auth-close or failed login require explicit local auth-login
 before another automatic login; a normal worker restart or expiry alone
 does not. No session credentials are persisted. If a binding is replaced,
 run auth-login explicitly again to prove it. An abandoned lock requires
-inspection; do not remove it automatically.
+inspection; do not remove it automatically. If persisting the pause fails
+during auth-close, the broker is still cleared (or a clear failure is
+reported), and the login lock is deliberately retained. Automatic and
+explicit login are blocked with JIRA_AUTH_BUSY until the operator inspects
+the lock, confirms broker clearance and repairs the protected state with
+the pause set and last reservation preserved. Only then, with no active
+lock owner, may the operator remove the retained lock and run local
+auth-login explicitly.
 
 An explicit read can renew once and repeat only a GET/HEAD rejected for
 authorization. No mutation, confirm, write plan, or ambiguous outcome is

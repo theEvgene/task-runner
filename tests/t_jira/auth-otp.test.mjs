@@ -4,7 +4,13 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Secret, TOTP } from "../../scripts/t-jira-otpauth-vendor.mjs";
-import { parseBinding, otpProfile, otpState, otpSource } from "../../scripts/t-jira-auth-otp.mjs";
+import {
+  createLoginGuard,
+  parseBinding,
+  otpProfile,
+  otpState,
+  otpSource,
+} from "../../scripts/t-jira-auth-otp.mjs";
 import { managedTransport } from "../../scripts/t-jira-auth-auto.mjs";
 import { createSessionManager, ManagedAuthError } from "../../scripts/t-jira-auth-core.mjs";
 import { JiraTransport, JiraAmbiguousOutcome } from "../../scripts/jira_protocol/protocol.mjs";
@@ -22,7 +28,15 @@ function fixture(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "otp-state.json");
   const binding = "a".repeat(64);
-  return { path, state: () => otpState(path, binding, () => {}) };
+  let failWrites = false;
+  return {
+    path,
+    lockPath: join(dir, "login.lock"),
+    failStateWrites: () => { failWrites = true; },
+    state: () => otpState(path, binding, candidate => {
+      if (failWrites && candidate.endsWith(".tmp")) throw Error("fixture write failure");
+    }),
+  };
 }
 
 test("approved six-digit URI and RFC vector; foreign binding refused without secret detail", () => {
@@ -71,9 +85,11 @@ function sessionFixture(t) {
     denied = false, failLogin = false, alwaysDenyRead = false;
   const create = (automatic = true) => {
     const state = f.state();
+    const guard = createLoginGuard(f.lockPath, state);
     const manager = createSessionManager({
       vault: { load: () => saved, save: value => { saved = value; }, invalidate: id => { if (saved?.id === id) saved = null; },
-        clear: () => { state.pause(); saved = null; }, exclusive: fn => fn(),
+        clear: () => guard.clear(() => { saved = null; }),
+        exclusive: guard.exclusive,
         beginLogin: reuse => state.begin(reuse), finishLogin: () => state.enable() },
       epoch: () => epoch, binding: "fixture", account: "fixture", now: () => now,
       provider: async () => { logins++; if (failLogin) throw Error("sensitive fixture detail"); denied = false; return { cookie: "fixture=synthetic" }; },
@@ -90,7 +106,8 @@ function sessionFixture(t) {
     });
     return { ...manager, automatic };
   };
-  return { create, expire: () => { now += 9 * 3600000; }, restart: () => { epoch = "worker-2"; },
+  return { create, failStateWrites: f.failStateWrites, statePath: f.path,
+    expire: () => { now += 9 * 3600000; }, restart: () => { epoch = "worker-2"; },
     deny: () => { denied = true; }, fail: () => { failLogin = true; }, denyEveryRead: () => { alwaysDenyRead = true; },
     counts: () => ({ logins, writes, reads }) };
 }
@@ -111,6 +128,21 @@ test("one local activation enables reuse, expiry and restart; explicit close pau
   assert.equal(f.counts().logins, 3);
   await f.create().login();
   assert.equal(f.counts().logins, 4);
+});
+
+test("failed close pause clears the broker and retains the cross-process login lock", async (t) => {
+  const f = sessionFixture(t);
+  await f.create().login();
+  assert.equal(JSON.parse(readFileSync(f.statePath, "utf8")).paused, false);
+  f.failStateWrites();
+  await assert.rejects(f.create().close(), code("JIRA_AUTH_LOCAL_UNAVAILABLE"));
+  // The old enabled state is still present, but the memory session is gone.
+  assert.equal(JSON.parse(readFileSync(f.statePath, "utf8")).paused, false);
+  assert.throws(() => f.create().options(), code("JIRA_AUTH_REQUIRED"));
+  // Fresh managers must not reauthenticate, even with that old enabled state.
+  await assert.rejects(managedTransport(f.create(), true), code("JIRA_AUTH_BUSY"));
+  await assert.rejects(f.create().login(), code("JIRA_AUTH_BUSY"));
+  assert.equal(f.counts().logins, 1);
 });
 
 test("only one read recovery; uncertain writes are never replayed", async t => {

@@ -1,12 +1,18 @@
 // Local Windows integration. Only an explicitly trusted, pinned provider may log in.
 import { createHash } from "node:crypto";
 import { fork, spawnSync } from "node:child_process";
-import { readFileSync, realpathSync, statSync, writeFileSync, unlinkSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runProvider } from "./t-jira-auth-provider.mjs";
 import { parseIdHubSettings } from "./t-jira-auth-idhub.mjs";
-import { otpProfile, otpState, parseBinding, otpSource } from "./t-jira-auth-otp.mjs";
+import {
+  createLoginGuard,
+  otpProfile,
+  otpState,
+  parseBinding,
+  otpSource,
+} from "./t-jira-auth-otp.mjs";
 import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 import { brokerCall, callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
@@ -162,8 +168,9 @@ function launchBroker(profile, record) {
     } catch { finish(false); }
   });
 }
-function vault(profile) {
-  const { root, key, c } = profile, lock = join(root, "login.lock");
+function vault(profile, state) {
+  const { root, key, c } = profile;
+  const guard = createLoginGuard(join(root, "login.lock"), state);
   const call = request => callSync(key, c.brokerPort, request);
   const ignoreMissing = error => { if (error?.code !== "JIRA_AUTH_REQUIRED") throw error; };
   return {
@@ -176,13 +183,17 @@ function vault(profile) {
       } catch (e) { ignoreMissing(e); }
       await launchBroker(profile, record);
     },
-    clear() { try { call({ action: "clear" }); } catch (e) { ignoreMissing(e); } },
-    invalidate(id) { try { call({ action: "invalidate", id }); } catch (e) { ignoreMissing(e); } },
-    async exclusive(fn) {
-      try { writeFileSync(lock, "locked\n", { flag: "wx", mode: 0o600 }); }
-      catch { fail("JIRA_AUTH_BUSY", "Local authentication operation is locked; inspect before retrying"); }
-      try { return await fn(); } finally { unlinkSync(lock); }
+    clear() {
+      return guard.clear(() => {
+        try {
+          call({ action: "clear" });
+        } catch (e) {
+          ignoreMissing(e);
+        }
+      });
     },
+    invalidate(id) { try { call({ action: "invalidate", id }); } catch (e) { ignoreMissing(e); } },
+    exclusive: guard.exclusive,
   };
 }
 async function brokerChild() {
@@ -243,12 +254,10 @@ export function managedManager(env = process.env) {
     const profile = readConfig(env), { root, c, binding } = profile;
     const state = profile.otp ? otpState(join(root, "otp-state.json"), binding,
       path => privateFile(root, path)) : null;
-    const store = vault(profile);
+    const store = vault(profile, state);
     if (state) {
       store.beginLogin = reuse => state.begin(reuse);
       store.finishLogin = () => state.enable();
-      const clear = store.clear;
-      store.clear = () => { state.pause(); clear(); };
     }
     const manager = createSessionManager({ vault: store, epoch: () => workerEpoch(profile), binding,
       account: c.account, loginPages: c.loginPages,
