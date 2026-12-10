@@ -112,11 +112,11 @@ function fixture(options = {}) {
       );
     }
     if (method === "GET" && url.href === LOGIN)
-      return pick("login", page("<html>login</html>"));
+      return pick("login", page("<html>login</html>", ["XSRF-TOKEN=initial%2Bfixture; Path=/auth; Secure"]));
     if (method === "POST" && url.href === `${IDP}/auth/api/login/get-state`)
       return pick(
         "getState",
-        json(DB, ["idp_session=idp-one; Path=/auth; HttpOnly"])
+        json(DB, ["idp_session=idp-one; Path=/auth; HttpOnly", "XSRF-TOKEN=rotated%2Bfixture; Path=/auth; Secure"])
       );
     if (method === "POST" && url.href === `${IDP}/auth/api/login/request`) {
       const payload = JSON.parse(body);
@@ -183,6 +183,14 @@ test("direct HTTP happy path preserves server state and prompts once for TOTP", 
       "JSESSIONID=callback-session; JiraSDSamlssoLoginV2=synthetic-saml; atlassian.xsrf.token=final-xsrf",
   });
   assert.equal(prompts, 1);
+  assert.deepEqual(idpPost(fx).map((entry) => entry.headers["x-xsrf-token"]), [
+    "initial+fixture",
+    "rotated+fixture",
+    "rotated+fixture",
+  ]);
+  assert.ok(fx.log.filter((entry) => entry.origin !== IDP).every(
+    (entry) => !entry.headers["x-xsrf-token"] && !entry.headers.cookie?.includes("XSRF-TOKEN=")
+  ));
   const [state, password, totp] = bodies(fx);
   assert.deepEqual(state, {
     returnUrl: OIDC,

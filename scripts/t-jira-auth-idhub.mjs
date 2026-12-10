@@ -360,10 +360,19 @@ async function follow(ctx, started, allowed) {
 }
 async function api(ctx, action, payload) {
   const target = `${ctx.origin}${ctx.spec.apiBasePath}/api/login/${action}`;
+  const xsrf = liveCookies(ctx.jar.idhub, new URL(target)).find(
+    (cookie) => cookie.name === "XSRF-TOKEN"
+  );
+  const headers = { "content-type": "application/json", accept: "application/json" };
+  if (xsrf) {
+    const value = decodeURIComponent(xsrf.value);
+    if (!/^[\x21-\x7e]+$/.test(value)) loginFail();
+    headers["x-xsrf-token"] = value;
+  }
   const { response } = await request(ctx, target, {
     scope: "idhub",
     method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json" },
+    headers,
     body: JSON.stringify(payload),
   });
   if (response.status !== 200)
