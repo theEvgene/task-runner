@@ -6,11 +6,14 @@ import { runLogin } from "../../scripts/t-jira-auth-idhub.mjs";
 import {
   AUTHORIZE,
   AUTHORIZE2,
+  AUTHORIZE_PATH,
+  CALLBACK,
   IDP,
   JIRA,
   LEGACY_SET,
   OIDC,
   REENTRY,
+  REENTRY_RELATIVE,
   bodies,
   fixture,
   json,
@@ -115,6 +118,39 @@ test("the observed cookie handoff completes without repeating the password", asy
   assert.ok(/idp_session=idp-one/.test(cookieOf(authorizeGets[0])));
 });
 
+test("the observed root-relative re-entry echoes the exact returnUrl", async () => {
+  let authorize = 0;
+  const fx = fixture({
+    authorize: () => {
+      authorize += 1;
+      return authorize === 1
+        ? redirect(REENTRY_RELATIVE)
+        : redirect(`${CALLBACK}?code=code-1&state=state-2`);
+    },
+  });
+  const result = await call(fx);
+  assert.deepEqual(result, {
+    cookie:
+      "JSESSIONID=callback-session; JiraSDSamlssoLoginV2=synthetic-saml; atlassian.xsrf.token=final-xsrf",
+  });
+  assert.deepEqual(fx.counts, {
+    getState: 2,
+    authorize: 2,
+    legacy: 1,
+    password: 1,
+    totp: 1,
+    callback: 1,
+  });
+  // The server's root-relative returnUrl is forwarded verbatim to get-state and
+  // the TOTP request; the provider resolves it only to verify the context.
+  assert.equal(bodies(fx).length, 4);
+  const [, , reentryState, totp] = bodies(fx);
+  assert.deepEqual(reentryState, { returnUrl: AUTHORIZE_PATH });
+  assert.equal(totp.action, "EnterTotp");
+  assert.equal(totp.returnUrl, AUTHORIZE_PATH);
+  assert.equal(bodies(fx).filter((body) => "password" in body).length, 1);
+});
+
 test("server cookies cannot widen their host scope", async () => {
   const fx = fixture({
     legacy: () =>
@@ -167,6 +203,8 @@ test("re-entry never repeats the password and accepts only confirmed Totp", asyn
 });
 
 test("the observed re-entry is single-use, exact and same-origin", async () => {
+  const loginWith = (value) =>
+    `${IDP}/spa/login?returnUrl=${encodeURIComponent(value)}`;
   const cases = [
     { name: "second re-entry", prompts: 1, reason: "step", at: () => REENTRY },
     {
@@ -189,6 +227,75 @@ test("the observed re-entry is single-use, exact and same-origin", async () => {
       prompts: 0,
       reason: "page",
       at: () => `${IDP}/spa/login`,
+    },
+    {
+      name: "network-path returnUrl",
+      prompts: 0,
+      reason: "page",
+      at: () => loginWith(`//idhub.example.test${AUTHORIZE_PATH}`),
+    },
+    {
+      name: "backslash returnUrl",
+      prompts: 0,
+      reason: "page",
+      at: () =>
+        loginWith("\\\\idhub.example.test\\auth\\connect\\authorize\\callback"),
+    },
+    {
+      name: "another relative path",
+      prompts: 0,
+      reason: "page",
+      at: () =>
+        loginWith(
+          AUTHORIZE_PATH.replace("/authorize/callback", "/authorize/x")
+        ),
+    },
+    {
+      name: "altered relative state",
+      prompts: 0,
+      reason: "page",
+      at: () =>
+        loginWith(AUTHORIZE_PATH.replace("state=state-1", "state=state-9")),
+    },
+    {
+      name: "missing relative nonce",
+      prompts: 0,
+      reason: "page",
+      at: () => loginWith(AUTHORIZE_PATH.replace("&nonce=nonce-1", "")),
+    },
+    {
+      name: "altered relative redirect_uri",
+      prompts: 0,
+      reason: "page",
+      at: () =>
+        loginWith(
+          AUTHORIZE_PATH.replace(
+            encodeURIComponent(CALLBACK),
+            encodeURIComponent("https://jira3.tcsbank.ru/other")
+          )
+        ),
+    },
+    {
+      name: "absolute foreign path",
+      prompts: 0,
+      reason: "page",
+      at: () =>
+        loginWith(
+          `https://idhub.example.test/auth/connect/authorize/x?` +
+            AUTHORIZE.split("?")[1]
+        ),
+    },
+    {
+      name: "absolute altered state",
+      prompts: 0,
+      reason: "page",
+      at: () => loginWith(AUTHORIZE.replace("state=state-1", "state=state-9")),
+    },
+    {
+      name: "absolute missing nonce",
+      prompts: 0,
+      reason: "page",
+      at: () => loginWith(AUTHORIZE.replace("&nonce=nonce-1", "")),
     },
   ];
   for (const item of cases) {

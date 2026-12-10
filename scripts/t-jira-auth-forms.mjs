@@ -16,6 +16,8 @@ const CALLBACK_PARAMS = new Set([
   "response_mode",
   "nonce",
 ]);
+// The observed login re-entry added only `acr_values` to that OIDC set.
+const RETURN_PARAMS = new Set([...CALLBACK_PARAMS, "acr_values"]);
 export class FormError extends Error {
   constructor(reason = "form", status) {
     super(reason);
@@ -177,5 +179,41 @@ export function handoffTarget(response, base, origin, callbacks) {
     !callbacks.includes(callback.origin + callback.pathname)
   )
     fail("redirect");
+  return next;
+}
+// The observed login re-entry returnUrl is the same authorize callback the
+// handoff produced, either as an absolute HTTPS URL or as the root-relative
+// path the server actually returned. Network-path (`//host`), a backslash,
+// another origin or path, and altered or missing state/nonce/redirect_uri
+// refuse. The caller forwards the raw string and resolves only for this check.
+export function authorizeReturn(value, base, origin, expected) {
+  if (typeof value !== "string" || !value || value.length > 2048) fail("page");
+  if (!/^\/(?!\/)/.test(value) && !/^https:\/\//i.test(value)) fail("page");
+  if (value.includes("\\")) fail("page");
+  let next;
+  try {
+    next = new URL(value, base);
+  } catch {
+    fail("page");
+  }
+  if (
+    next.protocol !== "https:" ||
+    next.username ||
+    next.password ||
+    next.hash ||
+    next.origin !== origin ||
+    next.pathname !== AUTHORIZE_CALLBACK
+  )
+    fail("page");
+  const seen = new Map();
+  for (const [key, item] of next.searchParams) {
+    if (!RETURN_PARAMS.has(key) || seen.has(key) || !item || item.length > 2048)
+      fail("page");
+    seen.set(key, item);
+  }
+  for (const key of ["state", "nonce", "redirect_uri", "client_id"]) {
+    if (seen.get(key) !== (expected.searchParams.get(key) ?? undefined))
+      fail("page");
+  }
   return next;
 }

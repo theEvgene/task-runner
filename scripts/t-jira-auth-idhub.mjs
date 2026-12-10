@@ -11,9 +11,11 @@ import {
   storeCookies,
 } from "./t-jira-auth-cookies.mjs";
 import {
+  AUTHORIZE_CALLBACK,
   COOKIE_SET_URL,
   LEGACY_ORIGIN,
   FormError,
+  authorizeReturn,
   handoffTarget,
   parsePageForm,
 } from "./t-jira-auth-forms.mjs";
@@ -392,39 +394,33 @@ async function advance(ctx, link) {
     if (scope !== "idhub" || next.origin !== ctx.origin)
       loginFail(undefined, "redirect");
     if (next.pathname === ctx.spec.loginPath)
-      return { link: await reenter(ctx, next) };
+      return { link: await reenter(ctx, next, current.url) };
     link = next.href;
   }
 }
 // The observed re-entry: exact login path with only returnUrl, modern cookies
 // and XSRF, a confirmed Totp challenge, operator OTP only, never the password.
-async function reenter(ctx, next) {
+// The server returns that returnUrl as a same-origin root-relative authorize
+// path; the raw string is forwarded, resolved only for the boundary check.
+async function reenter(ctx, next, prior) {
   phase("reentry");
   if (ctx.handoffs === 0 || ctx.reentered) loginFail(undefined, "step");
   ctx.reentered = true;
   const keys = [...next.searchParams.keys()];
   const returnUrl = next.searchParams.get("returnUrl");
-  if (
-    keys.length !== 1 ||
-    keys[0] !== "returnUrl" ||
-    !returnUrl ||
-    returnUrl.length > 2048
-  )
+  if (keys.length !== 1 || keys[0] !== "returnUrl")
     loginFail(undefined, "page");
-  let back;
+  if (
+    !prior ||
+    prior.origin !== ctx.origin ||
+    prior.pathname !== AUTHORIZE_CALLBACK
+  )
+    loginFail(undefined, "step");
   try {
-    back = new URL(returnUrl);
-  } catch {
-    loginFail(undefined, "page");
+    authorizeReturn(returnUrl, next, ctx.origin, prior);
+  } catch (error) {
+    formError(error);
   }
-  if (
-    back.protocol !== "https:" ||
-    back.origin !== ctx.origin ||
-    back.username ||
-    back.password ||
-    back.hash
-  )
-    loginFail(undefined, "page");
   const page = await request(ctx, next, { scope: "idhub" });
   must200(page.response);
   if (

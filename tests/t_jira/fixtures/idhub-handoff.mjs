@@ -25,8 +25,15 @@ export const AUTHORIZE = `${IDP}/auth/connect/authorize/callback?${AUTH_QUERY(
 export const AUTHORIZE2 = `${IDP}/auth/connect/authorize/callback?${AUTH_QUERY(
   "state-2"
 )}`;
+// The live re-entry returned the authorize callback as a root-relative path on
+// the same origin with the same state, nonce and pinned redirect_uri, plus
+// `acr_values` (the one observed extra key).
+export const AUTHORIZE_PATH = `${AUTHORIZE.slice(IDP.length)}&acr_values=urn%3Afixture`;
 export const REENTRY = `${IDP}/spa/login?returnUrl=${encodeURIComponent(
   AUTHORIZE
+)}`;
+export const REENTRY_RELATIVE = `${IDP}/spa/login?returnUrl=${encodeURIComponent(
+  AUTHORIZE_PATH
 )}`;
 export const HANDOFF_FORM =
   `<html><body><form method="post" action="${LEGACY_SET}">` +

@@ -166,9 +166,15 @@ in-memory scopes, and no cookie is written to disk by the provider.
    legacy cookies stay in their own jar and are sent only to the legacy host.
 6. The authorize callback is requested with modern cookies only. The observed
    answer is 302 to the exact configured login path with only a `returnUrl`
-   query key. That re-entry happens at most once per login and only after the
-   handoff. On re-entry the provider calls get-state with modern cookies and
-   XSRF and accepts only the confirmed `Totp` step with `EnterTotp`: it prompts
+   query key. That `returnUrl` must be the same authorize callback the handoff
+   produced: either an absolute HTTPS URL or the observed root-relative path on
+   the configured modern origin, with the same `state`, `nonce`, `client_id`
+   and pinned `redirect_uri`. Network-path (`//host`), a backslash, another
+   origin or path, and altered or missing context refuse; the raw string is
+   forwarded unchanged to get-state and the TOTP request. That re-entry happens
+   at most once per login and only after the handoff. On re-entry the provider
+   calls get-state with modern cookies and XSRF and accepts only the confirmed
+   `Totp` step with `EnterTotp`: it prompts
    the operator through the existing hidden `requestOtp` and submits `totpCode`.
    It never repeats the password. Any other state (including `LoginPassword`,
    `Complete`, SMS, FIDO, cooldown or an unknown step), a second login redirect,
@@ -299,8 +305,9 @@ provider digest. For the current deployment, `https://twork.tbank.ru` with SPA
 `apiBasePath` `/auth`, the legacy bridge action
 `https://twork.tinkoff.ru/auth/cookie/set` with one `SetCookieModel` field, the
 modern authorize callback path `/auth/connect/authorize/callback`, and the
-login re-entry `/auth/spa/login?returnUrl=...` were observed with sanitized
-signed receipts; the per-install values still come from the Lenovo observation,
+login re-entry `/auth/spa/login?returnUrl=...` whose decoded `returnUrl` was a
+root-relative same-origin authorize path were observed with sanitized signed
+receipts; the per-install values still come from the Lenovo observation,
 never from this document. If the real server requires a browser fingerprint
 identifier, returns a step other than `LoginPassword`, `Totp` or `Complete`, or
 answers the handoff or re-entry with any shape outside the above, the login
