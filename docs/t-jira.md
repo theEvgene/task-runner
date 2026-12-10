@@ -118,3 +118,7 @@ recovery state uses `T_JIRA_BRIDGE_STATE_DIR` (default `~/.t-jira/bridge`).
 Offline coverage: `node --test tests/t_jira/` and
 `python -m unittest discover -s tests/lan_bridge -p "test_t_jira_bridge_transport.py" -v`.
 No test reaches Jira or a second host.
+
+## Managed HTTP authentication (opt-in)
+
+See [managed HTTP login](t-jira-auth.md) for the local Lenovo provider contract, secure session storage and same-operation recovery. This route is experimental until operator-backed ID Hub acceptance; the current manual/Spirit selection remains unchanged by default.

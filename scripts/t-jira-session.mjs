@@ -1,14 +1,6 @@
-const LEGACY_HINT = "On Lenovo, restore the explicitly provisioned legacy Jira session for unmigrated operations. Never relay credentials through Dell or the queue. Recover existing writes with the original --op-id.";
-
-export class JiraSessionError extends Error {
-  constructor(code, message, hint = LEGACY_HINT, status) {
-    super(message);
-    this.name = "JiraSessionError";
-    this.code = code;
-    this.hint = hint;
-    if (status !== undefined) this.status = status;
-  }
-}
+import { JiraSessionError, ManagedAuthError } from "./t-jira-auth-core.mjs";
+import { managedOptions } from "./t-jira-auth-local.mjs";
+export { JiraSessionError };
 
 function isLoopbackOrigin(value) {
   try {
@@ -23,6 +15,9 @@ function isLoopbackOrigin(value) {
 // Only the explicitly selected legacy executor uses a session. No file discovery,
 // no inherited fixture cookie in production, and no fallback from Spirit.
 export function jiraSessionOptions({ env = process.env } = {}) {
+  const mode = env.T_JIRA_HTTP_AUTH ?? "manual";
+  if (mode === "managed") return managedOptions(env);
+  if (mode !== "manual") throw new ManagedAuthError("JIRA_AUTH_CONFIG", "Unsupported HTTP authentication mode");
   const test = env.JIRA_PROTOCOL_TEST_MODE === "1";
   if (test && !isLoopbackOrigin(env.JIRA_BASE_URL)) {
     throw new JiraSessionError("JIRA_SESSION_TEST_ORIGIN", "Jira fixture mode requires an explicit HTTP(S) loopback origin", "Use synthetic fixture credentials with a loopback JIRA_BASE_URL.");

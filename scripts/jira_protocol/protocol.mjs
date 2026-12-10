@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ManagedAuthError } from "../t-jira-auth-core.mjs";
 
 export class JiraProtocolError extends Error {
   constructor(message, { status, details } = {}) {
@@ -195,6 +196,16 @@ export class JiraTransport {
         followedRedirect = true;
       }
     } catch (error) {
+      if (error instanceof ManagedAuthError) {
+        this.authRequired = error.code === "JIRA_AUTH_REQUIRED";
+        if (!mutation) throw error;
+        const uncertain = new JiraAmbiguousOutcome(
+          "Jira authorization lost after a write may have started; reconcile the original operation",
+          { cause: error }
+        );
+        uncertain.code = error.code;
+        throw uncertain;
+      }
       if (error instanceof JiraProtocolError && !mutation) throw error;
       const ErrorType = mutation ? JiraAmbiguousOutcome : JiraProtocolError;
       throw new ErrorType(

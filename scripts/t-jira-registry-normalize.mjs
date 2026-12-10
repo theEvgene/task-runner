@@ -131,7 +131,7 @@ export async function validateCommandRequest(command, options) {
   for (const req of spec.required_options) {
     if (options[req] === undefined) throw new Error(`--${req} is required`);
   }
-  if (command === "workflows") return {};
+  if (["workflows", "auth-login", "auth-check", "auth-close"].includes(command)) return {};
   if (command === "read-fields")
     return {
       issueKey: assertIssueKey(options.issue),

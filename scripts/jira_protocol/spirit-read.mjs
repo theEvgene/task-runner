@@ -3,6 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { JiraSessionError } from "../t-jira-session.mjs";
+import { ManagedAuthError } from "../t-jira-auth-core.mjs";
 
 const ORIGIN = "https://jira3.tcsbank.ru";
 const CWD = fileURLToPath(new URL("../", import.meta.url));
@@ -86,6 +87,13 @@ export class SpiritReadExecutor {
 }
 
 export function createReadExecutor(legacyFactory, { env = process.env, ...options } = {}) {
+  if (env.T_JIRA_HTTP_AUTH === "managed") {
+    if (env.T_JIRA_READ_EXECUTOR && env.T_JIRA_READ_EXECUTOR !== "legacy")
+      throw new ManagedAuthError("JIRA_AUTH_CONFIG", "Managed HTTP mode conflicts with the explicit Spirit read executor");
+    return legacyFactory();
+  }
+  if (env.T_JIRA_HTTP_AUTH && env.T_JIRA_HTTP_AUTH !== "manual")
+    throw new ManagedAuthError("JIRA_AUTH_CONFIG", "Unsupported HTTP authentication mode");
   if (env.JIRA_PROTOCOL_TEST_MODE === "1") return legacyFactory();
   switch (env.T_JIRA_READ_EXECUTOR ?? "spirit") {
     case "spirit": return new SpiritReadExecutor({ env, ...options });

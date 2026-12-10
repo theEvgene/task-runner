@@ -9,6 +9,19 @@ export const EXIT_CODES = Object.freeze({
 
 export const WORKFLOWS = Object.freeze([
   {
+    name: "managed-http-login",
+    summary: "Explicit operator login on Lenovo for the managed HTTP transport",
+    steps: [
+      "Configure T_JIRA_HTTP_AUTH=managed and the approved local profile on Lenovo",
+      "t-jira auth-login --mode lenovo-local",
+      "t-jira auth-check --mode bridge",
+      "On JIRA_AUTH_REQUIRED, restore login locally; for uncertain writes inspect status then resume the same op-id",
+      "t-jira auth-close --mode lenovo-local",
+    ],
+    verification: "Login/check return verified=true only after a same-transport account read",
+    recovery: "No background login or mutation replay; inspect a retained login lock before another attempt",
+  },
+  {
     name: "discover-and-validate",
     summary:
       "Discover command schemas and validate inputs offline before JiraTransport or auth",
@@ -118,6 +131,17 @@ function cmd(
 }
 
 export const REGISTRY = Object.freeze({
+  "auth-login": cmd("Verify and save a managed HTTP login locally on Lenovo", "local", {}, {
+    constraints: ["Explicit interactive Lenovo command, approved local provider, no bridge or credential arguments"],
+    workflows: ["managed-http-login"],
+  }),
+  "auth-check": cmd("Verify the current managed HTTP session using a safe read", "read", {}, {
+    workflows: ["managed-http-login"],
+  }),
+  "auth-close": cmd("Remove the local managed HTTP session", "local", {}, {
+    constraints: ["Lenovo-local only; no server-side logout claim"],
+    workflows: ["managed-http-login"],
+  }),
   extract: cmd(
     "Extract issue and immediate parent",
     "read",

@@ -35,6 +35,9 @@ const retiredNames = [
 ];
 
 const expectedCommands = [
+  "auth-login",
+  "auth-check",
+  "auth-close",
   "extract",
   "siblings",
   "read-chunk",
