@@ -7,24 +7,16 @@ adapter supplies existing provider readers, delivery and StateStore.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
+
+from .errors import TGitError
+from .pair_contract import PairError, digest, prove_merged
+from .pair_history import history_assessment
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _FIELDS = ("title_sha256", "body_sha256", "draft")
 DIRECTIONS = {"github-to-gitlab": ("github", "gitlab"), "gitlab-to-github": ("gitlab", "github")}
-
-
-class PairError(ValueError):
-    def __init__(self, code, exit_code=4, **details):
-        super().__init__(code)
-        self.code, self.exit_code, self.details = code, exit_code, details
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                     separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def _valid_sha(value):
@@ -59,40 +51,35 @@ def assess(snapshot, git, direction):
     src, dst = DIRECTIONS[direction]
     left, right = snapshot[src], snapshot[dst]
     old, new = right["head_sha"], left["head_sha"]
-    relation = "equal" if old == new else "fast-forward" if git.ancestor(old, new) else (
-        "reverse-fast-forward" if git.ancestor(new, old) else "diverged")
+    try:
+        relation, history = history_assessment(git, left, right)
+    except (PairError, TGitError) as error:
+        # Preserve the reviewed provider snapshots even when local history
+        # cannot be proved. Do not fetch implicitly or classify it as divergence.
+        relation = "unavailable"
+        history = {"patch_equivalence": "unavailable", "reason_code": error.code}
     fields = [key for key in _FIELDS if left[key] != right[key]]
+    metadata = {"status": "blocked" if fields else "matched",
+                "reason_code": "pair_metadata_write_unproven" if fields else None,
+                "fields": [{"field": key, "expected_destination": right[key],
+                            "desired_source": left[key]} for key in fields]}
     blockers = []
     if left["state"] != "open" or right["state"] != "open":
         blockers.append("pair_not_open")
     if left["target_sha"] != right["target_sha"]:
         blockers.append("pair_base_conflict")
-    if not git.ancestor(left["target_sha"], new) or not git.ancestor(right["target_sha"], old):
-        blockers.append("pair_base_not_ancestor")
-    if relation not in ("equal", "fast-forward"):
-        blockers.append("pair_history_conflict")
+    if relation == "unavailable":
+        blockers.append("pair_history_unavailable")
+    else:
+        if not history["source_base_ancestor"] or not history["destination_base_ancestor"]:
+            blockers.append("pair_base_not_ancestor")
+        if relation not in ("equal", "fast-forward"):
+            blockers.append("pair_history_conflict")
     if fields:
         blockers.append("pair_metadata_conflict")
     return {"direction": direction, "source": src, "destination": dst, "expected_old_sha": old,
-            "desired_sha": new, "relation": relation, "changed_fields": fields, "blockers": blockers}
-
-
-def prove_merged(snapshot, git):
-    """Different squash SHAs are permitted only with real local tree proof."""
-    if any(row["state"] != "merged" for row in snapshot.values()):
-        return {"verified": False, "reason": "provider_merge_incomplete"}
-    if snapshot["github"]["head_sha"] != snapshot["gitlab"]["head_sha"]:
-        return {"verified": False, "reason": "original_head_conflict"}
-    evidence = {}
-    for side, row in snapshot.items():
-        if not git.ancestor(row["merge_sha"], row["target_sha"]):
-            return {"verified": False, "reason": "merged_commit_not_on_target", "side": side}
-        evidence[side] = {"merge_sha": row["merge_sha"], "merge_tree": git.tree(row["merge_sha"]),
-                          "target_sha": row["target_sha"], "target_tree": git.tree(row["target_sha"])}
-    left, right = evidence["github"], evidence["gitlab"]
-    verified = left["merge_tree"] == right["merge_tree"] and left["target_tree"] == right["target_tree"]
-    return {"verified": verified, "reason": "merged_trees_equal" if verified else "merged_tree_conflict",
-            "evidence": evidence}
+            "desired_sha": new, "relation": relation, "history_evidence": history,
+            "changed_fields": fields, "metadata_plan": metadata, "blockers": blockers}
 
 
 def child_operation_id(op_id):
@@ -138,8 +125,10 @@ def sync(*, binding, op_id, plan_sha256, plan_only, observe, git, publish, store
     if plan_only:
         plan = make_plan(read())
         blocked = bool(plan["action"]["blockers"])
-        return {"ok": not blocked, "exit_code": 4 if blocked else 0,
-                "outcome": "conflict" if blocked else "planned", "planned": True,
+        unavailable = plan["action"]["relation"] == "unavailable"
+        return {"ok": not blocked, "exit_code": 3 if unavailable else 4 if blocked else 0,
+                "outcome": "blocked" if unavailable else "conflict" if blocked else "planned",
+                "planned": True,
                 "plan_sha256": digest(plan), "snapshot": plan["snapshot"], "action": plan["action"],
                 "mutation_attempted": False}
     if (not isinstance(plan_sha256, str) or not _DIGEST.fullmatch(plan_sha256)
@@ -165,8 +154,11 @@ def sync(*, binding, op_id, plan_sha256, plan_only, observe, git, publish, store
                                 observed=plan["snapshot"])
         action = plan["action"]
         if action["blockers"]:
-            return {"ok": False, "exit_code": 4, "outcome": "conflict", "action": action,
-                    "snapshot": plan["snapshot"], "mutation_attempted": False}
+            unavailable = action["relation"] == "unavailable"
+            return {"ok": False, "exit_code": 3 if unavailable else 4,
+                    "outcome": "blocked" if unavailable else "conflict", "action": action,
+                    "snapshot": plan["snapshot"], "plan_sha256": plan_sha256,
+                    "mutation_attempted": False}
         if not record:
             store.upsert_operation(op_id, {"command": "sync-pair", "request_digest": request,
                                            "plan": plan, "status": "planned", "attempted": False})

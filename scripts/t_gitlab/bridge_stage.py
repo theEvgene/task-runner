@@ -258,6 +258,7 @@ def build_lenovo_argv(
         ("--source-branch", "source_branch"),
         ("--target-branch", "target_branch"),
         ("--expected-sha", "expected_sha"),
+        ("--pair-state-sha256", "pair_state_sha256"),
         ("--discussion-sha256", "discussion_sha256"),
         ("--expected-pipeline-id", "expected_pipeline_id"),
         ("--discussion-id", "discussion_id"),

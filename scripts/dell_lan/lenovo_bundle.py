@@ -17,7 +17,7 @@ from lenovo_remote import require
 from dell_standalone_common import TRANSFER_REQUEST_SCHEMA
 
 ZERO_OID = "0" * 40
-ACTIONS = ("import", "push", "mr", "undraft", "reconcile")
+ACTIONS = ("import", "push", "mr", "undraft", "reconcile", "publish-rewrite")
 
 
 def validated(request_path: Path, expected_digest: str, reconcile: bool) -> dict:
@@ -87,6 +87,35 @@ def validated(request_path: Path, expected_digest: str, reconcile: bool) -> dict
     isolated = request.get("isolatedPush", False)
     if not isinstance(isolated, bool):
         raise Stop("request-malformed", detail="isolatedPush must be boolean")
+    history = request.get("history", "fast-forward")
+    if history not in ("fast-forward", "rewritten"):
+        raise Stop("request-malformed", detail="history must be fast-forward or rewritten")
+    if history == "rewritten":
+        if "publish-rewrite" not in (request.get("authorized") or []):
+            raise Stop("consent-missing", code=2, detail=(
+                "rewritten history requires publish-rewrite authorization"))
+        if isolated:
+            raise Stop("request-malformed", detail=(
+                "isolatedPush asserts a single fast-forward parent; rewritten history "
+                "uses the owned worktree lease"))
+        proof = request.get("rewriteProof")
+        keys = {"artifact_sha256", "plan_sha256", "expected_old_sha",
+                "expected_base_sha", "tree_sha"}
+        if not isinstance(proof, dict) or set(proof) != keys:
+            raise Stop("request-malformed", detail="rewriteProof is required and exact")
+        for name, size in (("artifact_sha256", 64), ("plan_sha256", 64),
+                           ("expected_old_sha", 40), ("expected_base_sha", 40),
+                           ("tree_sha", 40)):
+            value = proof.get(name)
+            if (not isinstance(value, str) or len(value) != size
+                    or any(char not in "0123456789abcdef" for char in value)):
+                raise Stop("request-malformed", detail=f"rewriteProof.{name} has the wrong shape")
+        if (request.get("expectedRemoteSha") != proof["expected_old_sha"]
+                or request.get("expectedBaseSha") != proof["expected_base_sha"]):
+            raise Stop("request-malformed", detail=(
+                "rewrite proof must match the exact old head and base lease"))
+    elif "rewriteProof" in request:
+        raise Stop("request-malformed", detail="rewriteProof requires history=rewritten")
     if isolated:
         host, project = request.get("host"), request.get("project")
         if (not isinstance(host, str) or len(host) > 253 or
@@ -282,10 +311,12 @@ def import_once(request: dict, bundle: Path, tip: str, result: dict) -> Path:
                 if porcelain:
                     raise Stop("worktree-dirty", detail=(
                         f"{worktree} has uncommitted changes; clean it before a repeat transfer"))
-                ok, _ = git_ok(checkout, "merge-base", "--is-ancestor", previous, expected)
-                if not ok:
-                    raise Stop("non-descendant", detail=(
-                        f"{expected} does not descend from {previous}; refusing a rewrite"))
+                rewritten = request.get("history") == "rewritten"
+                if not rewritten:
+                    ok, _ = git_ok(checkout, "merge-base", "--is-ancestor", previous, expected)
+                    if not ok:
+                        raise Stop("non-descendant", detail=(
+                            f"{expected} does not descend from {previous}; refusing a rewrite"))
                 ok, swapped = git_ok(checkout, "update-ref", f"refs/heads/{branch}",
                                      expected, previous)
                 if not ok:
@@ -298,6 +329,11 @@ def import_once(request: dict, bundle: Path, tip: str, result: dict) -> Path:
                 updated = True
                 reused = True
                 files_synced, failure = _sync_files(worktree, previous, expected)
+                if not files_synced and rewritten:
+                    # The owned worktree was proven clean and is the rewritten
+                    # artifact's exact tip; reset its files to that tip instead
+                    # of leaving a half-synced checkout.
+                    files_synced, failure = git_ok(worktree, "read-tree", "--reset", "-u", expected)
                 if not files_synced:
                     raise Stop("import-unknown", verdict="unknown", code=3, detail=(
                         f"refs/heads/{branch} is at {expected} but the file sync from "

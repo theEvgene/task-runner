@@ -57,12 +57,17 @@ def push(request: dict, worktree: Path, result: dict) -> str:
     require(request, "push")
     branch = request["branch"]
     remote = request.get("expectedRemoteSha")
+    rewritten = request.get("history") == "rewritten"
     if remote:
         if request.get("state") != "branch":
             raise Stop("request-malformed", detail="remote lease requires branch state")
-        ok, _ = git_ok(worktree, "merge-base", "--is-ancestor", remote, request["expectedCommit"])
-        if not ok:
-            raise Stop("remote-not-ancestor", detail="expected remote SHA is not an ancestor of selected commit")
+        if rewritten:
+            if not isinstance(request.get("rewriteProof"), dict):
+                raise Stop("request-malformed", detail="rewritten lease requires rewriteProof")
+        else:
+            ok, _ = git_ok(worktree, "merge-base", "--is-ancestor", remote, request["expectedCommit"])
+            if not ok:
+                raise Stop("remote-not-ancestor", detail="expected remote SHA is not an ancestor of selected commit")
     if request.get("state") == "branch":
         args = ["-c", "push.pushOption=", "push", "--no-follow-tags", "--recurse-submodules=no",
                 *([f"--force-with-lease=refs/heads/{branch}:{remote}"] if remote else []),

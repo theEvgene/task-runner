@@ -47,12 +47,13 @@ from dell_lan_common import (
     safe_name, sha256_bytes,
 )
 from dell_standalone_requests import publish_existing_request, transfer_request
+from rewrite_proof import validate as validate_rewrite
 
 TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9]*-[1-9][0-9]*$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
-AUTHORIZABLE = ("import", "push", "mr", "undraft", "reconcile")
+AUTHORIZABLE = ("import", "push", "mr", "undraft", "reconcile", "publish-rewrite")
 PREVIOUS_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -273,6 +274,7 @@ def publish_request(args) -> dict:
     remote = (getattr(args, "expected_remote_sha", None) or "").strip().lower() or None
     if remote is not None and not SHA_RE.fullmatch(remote):
         raise Stop("usage", code=2, detail="--expected-remote-sha must be 40 hex")
+    history, rewrite = validate_rewrite(args, authorized, remote)
     return {
         "schema": PUBLISH_REQUEST_SCHEMA,
         "token": args.token,
@@ -283,6 +285,8 @@ def publish_request(args) -> dict:
         "expectedCommit": args.expected_commit.lower(),
         "expectedPreviousCommit": previous,
         "expectedRemoteSha": remote,
+        "history": history,
+        **({"rewriteProof": rewrite} if rewrite else {}),
         **({"isolatedPush": True} if getattr(args, "isolated_push", False) else {}),
         "branch": args.branch,
         "targetBranch": args.target_branch,
@@ -336,6 +340,11 @@ def build_parser() -> argparse.ArgumentParser:
                               "the driver moves the branch only when it still "
                               "points there and the new commit descends from it")
     publish.add_argument("--expected-remote-sha", default=None)
+    publish.add_argument("--history", default="fast-forward",
+                         choices=("fast-forward", "rewritten"),
+                         help="exact per-ref lease; rewritten requires an artifact proof")
+    for name in ("artifact-sha256", "plan-sha256", "old-sha", "base-sha", "tree-sha"):
+        publish.add_argument(f"--rewrite-{name}", default=None)
     publish.add_argument("--isolated-push", action="store_true")
     publish.add_argument("--branch", required=True)
     publish.add_argument("--target-branch", required=True)

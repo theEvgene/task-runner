@@ -32,10 +32,11 @@ Exit codes: `0` success, `1` blocked/divergent/mismatch, `2` invalid input or
 configuration, `3` unknown or unavailable evidence (reconcile before retry),
 `4` local or remote state conflict, `6` incomplete provider evidence.
 
-For `retain-source`, `stack-inspect`, `stack-prepare`, and `stack-verify`, see
+For `retain-source`, `stack-inspect`, `stack-prepare`, `stack-verify`, and
+`stack-publish`, see
 [source retention and local stack preparation](t-git-lifecycle.md).
 These are explicit intents with narrower completion contracts than a full
-two-provider merge or stack publication.
+two-provider merge.
 
 ## 1. Reconcile a private GitHub PR and a corporate GitLab MR (`compare`)
 
@@ -228,7 +229,10 @@ base ancestry.
   without proposing an MR. It requires `push` in `authorize`. MR creation is
   deliberately separate: `t-gitlab create-mr`/`set-draft` after the push.
   Pass `job_id` or `reconcile` in the config to resume/observe an existing
-  job; never resubmit an unknown one.
+  job; never resubmit an unknown one. A rewritten history (`history:
+  "rewritten"` with the exact `rewrite` proof and `publish-rewrite` in
+  `authorize`) uses the detached prepared artifact and an exact old-head lease
+  instead of fast-forward ancestry; normal delivery is unchanged.
 
 ## 3. Restore exact npm dependencies (`deps-restore`)
 
@@ -301,12 +305,47 @@ use `source_dir`, instead of weakening the proof.
 & $py -X utf8 $cli eval --baseline C:\private\prior.json --metrics-out C:\private\t-git-metrics.jsonl
 ```
 
-Offline and on demand, never in CI or a default test loop. It replays four
-scenarios from fresh temporary state (exact reconcile, divergent reconcile,
-dependency plan with zero driver calls, and an unauthorized-push refusal),
-then reports `succeeded`, `calls`, `successRate`, `controlledErrors`, and
-`recovery`. `--baseline` compares against a prior metrics object or JSONL and
-flags `success-rate-dropped` or `call-count-increased`. Token and
+Offline and on demand, never in CI or a default test loop. It replays thirteen
+scenarios from fresh temporary state under stable IDs: four entry-point
+journeys (exact reconcile, divergent reconcile, dependency plan with zero
+driver calls, unauthorized-push refusal), four pair journeys (both directions ×
+patch-equivalent refusal and interrupted-publication recovery), three native
+pair-completion journeys (both directions and a proven pre-submit merge-refusal
+recovery), and two stack-publish refusals (unauthorized intent, stale lease).
+Each metrics record keeps `succeeded`, `calls`,
+`successRate` and `controlledErrors`, plus the per-scenario `results` behind
+them.
+
+`recovery` is reported only from scenarios that return an explicit recovery
+verdict, together with `recoveryEvidence` (`observed`, `recovered`, `rate`). A
+scenario whose name merely contains "recovery" proves nothing — a refusal can
+pass without any recovery — so it is not counted. `manualInputs` is recorded
+only where a journey actually counts one.
+
+`--baseline` accepts a prior metrics object, a prior `eval` payload, or a JSONL
+file (last line) and compares **only the scenario IDs present on both sides**:
+
+- `baseline.coverage` reports the baseline, current and covered scenario counts
+  and the `baselineOnly`/`currentOnly` IDs. A scenario missing from one side is
+  unmatched, never inferred.
+- `baseline.scenarios` lists each covered ID with `ok`, `calls`,
+  `cliCalls`, `manualInputs` and `recovered`, each with `available` and
+  `delta`. Boolean fields have a null delta.
+  A field absent on either side stays `null` (unavailable), which is not an
+  observed `0`.
+- `baseline.covered` holds the like-for-like aggregates used for
+  `success-rate-dropped` and `call-count-increased`. A covered scenario
+  with evidence on both sides can flag `manual-inputs-increased`,
+  `cli-calls-increased` or `recovery-dropped`.
+  The top-level verdict reports the first applicable reason in that order,
+  after checking the aggregate success rate and call count.
+- `baseline.aggregates` keeps the whole-run summaries as context only. They
+  cover different scenario sets as journeys are added, so they never decide a
+  regression.
+
+A legacy baseline written before per-scenario results existed is still
+accepted: it reports `mode: aggregate-only`, unavailable coverage and no
+regression verdict instead of claiming proof from unlike aggregates. Token and
 intervention telemetry is not available here and is not invented.
 
 ## Recovery
