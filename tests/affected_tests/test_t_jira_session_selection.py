@@ -74,6 +74,29 @@ class JiraSessionSelectionTests(unittest.TestCase):
     def test_session_change_selects_real_consumers_not_fixture_copiers(self):
         self.assertEqual(self.selected(SESSION), PACKAGING | EXECUTES | {TLS})
 
+    def test_otp_vendor_and_runtime_select_actual_consumers(self):
+        vendor = "scripts/t-jira-otpauth-vendor.mjs"
+        otp = "scripts/t-jira-auth-otp.mjs"
+        local = "scripts/t-jira-auth-local.mjs"
+        auto = "scripts/t-jira-auth-auto.mjs"
+        test = "tests/t_jira/auth-otp.test.mjs"
+        self.write(vendor, "export {};\n")
+        self.write(otp, 'import "./t-jira-otpauth-vendor.mjs";\n')
+        self.write(local, 'import "./t-jira-auth-otp.mjs";\n')
+        self.write(auto, "export {};\n")
+        self.write(SESSION, 'import "./t-jira-auth-local.mjs";\n')
+        self.write(CLI, 'import "./t-jira-session.mjs";\n'
+                        'import "./t-jira-bridge.mjs";\n'
+                        'import "./t-jira-auth-auto.mjs";\n')
+        self.write(test, 'import "../../scripts/t-jira-auth-otp.mjs";\n'
+                         'import "../../scripts/t-jira-auth-auto.mjs";\n')
+        for path in (vendor, otp):
+            with self.subTest(path=path):
+                self.assertEqual(self.selected(path), PACKAGING | EXECUTES | {test})
+        self.assertEqual(self.selected(auto), PACKAGING |
+                         (EXECUTES - {"tests/t_jira/session-source.test.mjs"}) | {test})
+        self.assertEqual(self.selected(test), {test})
+
     def test_package_addition_and_deletion_select_only_package_consumers(self):
         future = "scripts/t-jira-future.mjs"
         self.write(future, "export {};\n")

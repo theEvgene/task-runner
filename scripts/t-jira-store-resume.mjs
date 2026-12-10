@@ -19,7 +19,7 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
   const plan = await read(id, "plan");
   if (plan.kind === "ordered-target-status") {
     try {
-      const issue = await getIssueState(makeTransport(), plan.args.issueKey, [
+      const issue = await getIssueState(await makeTransport(), plan.args.issueKey, [
         "status",
       ]);
       const statusId = issue.fields.status?.id;
@@ -39,7 +39,7 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
       const journal = await read(id, "journal");
       if (journal.batchId && journal.batchId !== batchIdentity(plan.args))
         return local;
-      const transport = makeTransport();
+      const transport = await makeTransport();
       const planned = await planSubtaskBatch(transport, {
         ...plan.args,
         verifyMatches: false,
@@ -126,7 +126,7 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
     try {
       const observation = await read(id, "observation");
       const result = await verifyCreatedSubtask(
-        makeTransport(),
+        await makeTransport(),
         observation.issueKey,
         plan.operation.parentKey,
         { id: plan.operation.issueTypeId },
@@ -146,7 +146,7 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
     try {
       const observation = await read(id, "observation");
       const result = await verifyCreatedEpic(
-        makeTransport(),
+        await makeTransport(),
         observation.issueKey,
         plan.fields,
         { requireBacklog: true }
@@ -164,7 +164,7 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
   if (plan.kind === "assign" || plan.kind === "flag") {
     try {
       const field = plan.kind === "assign" ? "assignee" : "customfield_10641";
-      const issue = await getIssueState(makeTransport(), plan.args.issueKey, [
+      const issue = await getIssueState(await makeTransport(), plan.args.issueKey, [
         field,
       ]);
       const value = issue.fields[field];
@@ -194,7 +194,7 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
       const prepared = await read(id, "prepared");
       const observation = await read(id, "observation");
       const result = await reconcileComment(
-        makeTransport(),
+        await makeTransport(),
         prepared,
         observation.commentId
       );
@@ -213,7 +213,7 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
   }
   if (!plan.targetStatus) return local;
   try {
-    const issue = await getIssueState(makeTransport(), plan.args.issueKey, [
+    const issue = await getIssueState(await makeTransport(), plan.args.issueKey, [
       "status",
     ]);
     const statusId = issue.fields.status?.id;

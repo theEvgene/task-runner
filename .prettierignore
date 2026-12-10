@@ -1,2 +1,4 @@
 # Vendored verbatim copy; do not reformat (see docs/agents/file-token-guard.md).
 scripts/check-file-tokens.mjs
+# Upstream OTPAuth minified distribution with MIT notice; preserve reviewed bytes.
+scripts/t-jira-otpauth-vendor.mjs

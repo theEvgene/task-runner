@@ -6,6 +6,7 @@ import { dirname, join, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runProvider } from "./t-jira-auth-provider.mjs";
 import { parseIdHubSettings } from "./t-jira-auth-idhub.mjs";
+import { otpProfile, otpState, parseBinding, otpSource } from "./t-jira-auth-otp.mjs";
 import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 import { brokerCall, callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
@@ -91,7 +92,7 @@ function readConfig(env) {
   const keys = Object.keys(c ?? {}).sort();
   if (!c || typeof c !== "object" || c.schema !== "t-jira-auth-config/1" ||
       !BASE_KEYS.every(key => keys.includes(key)) ||
-      !keys.every(key => BASE_KEYS.includes(key) || key === "idHub") ||
+      !keys.every(key => BASE_KEYS.includes(key) || key === "idHub" || key === "otp") ||
       typeof c.account !== "string" || !/^[a-z0-9._@-]+$/i.test(c.account) ||
       !/^[0-9a-f]{64}$/.test(c.providerSha256 ?? "") || !Number.isInteger(c.brokerPort) || c.brokerPort < 1024 || c.brokerPort > 65535 || !Array.isArray(c.loginPages) || !c.loginPages.length || c.loginPages.length > 16) configFail();
   for (const page of c.loginPages) {
@@ -103,13 +104,15 @@ function readConfig(env) {
   // the pinned provider; missing values are never guessed or defaulted.
   let idHub;
   if (keys.includes("idHub")) { try { idHub = parseIdHubSettings(c.idHub); } catch { configFail(); } }
+  const otp = keys.includes("otp") ? otpProfile(c.otp) : undefined;
+  if (otp && !idHub) configFail();
   const workerPidFile = localPath(c.workerPidFile);
   if (!/[\\/]worker\.pid$/i.test(workerPidFile)) configFail();
   privatePath(workerPidFile);
   const keyPath = privateFile(root, c.brokerKeyFile);
   const key = bounded(keyPath, 32);
   if (key.length !== 32) configFail();
-  return { root, c, idHub, binding: digest(raw), workerPidFile, configPath: path, keyPath, key };
+  return { root, c, idHub, otp, binding: digest(raw), workerPidFile, configPath: path, keyPath, key };
 }
 function workerEpoch(profile) {
   const { root, workerPidFile } = profile;
@@ -238,14 +241,28 @@ export function requestOtp(signal, input = process.stdin, output = process.stder
 export function managedManager(env = process.env) {
   try {
     const profile = readConfig(env), { root, c, binding } = profile;
-    const manager = createSessionManager({ vault: vault(profile), epoch: () => workerEpoch(profile), binding,
+    const state = profile.otp ? otpState(join(root, "otp-state.json"), binding,
+      path => privateFile(root, path)) : null;
+    const store = vault(profile);
+    if (state) {
+      store.beginLogin = reuse => state.begin(reuse);
+      store.finishLogin = () => state.enable();
+      const clear = store.clear;
+      store.clear = () => { state.pause(); clear(); };
+    }
+    const manager = createSessionManager({ vault: store, epoch: () => workerEpoch(profile), binding,
       account: c.account, loginPages: c.loginPages,
       provider: async () => {
-        if (!process.stdin.isTTY || !process.stderr.isTTY) configFail();
+        if (!state && (!process.stdin.isTTY || !process.stderr.isTTY)) configFail();
         const adapter = privateFile(root, c.providerFile), password = privateFile(root, c.passwordFile);
         if (!adapter.toLowerCase().endsWith(".mjs") ||
             digest(bounded(adapter, 1024 * 1024)) !== c.providerSha256) configFail();
-        return runProvider({ account: c.account, adapter, password, sha: c.providerSha256, settings: profile.idHub }, requestOtp);
+        const callback = state ? otpSource({
+          otp: parseBinding(new TextDecoder("utf-8", { fatal: true })
+            .decode(bounded(privateFile(root, profile.otp.file), 4096))
+            .replace(/\r?\n$/, ""), profile.otp), state,
+        }) : requestOtp;
+        return runProvider({ account: c.account, adapter, password, sha: c.providerSha256, settings: profile.idHub }, callback);
       },
       verify: async (options, account) => {
         const { payload } = await new JiraTransport(options).request({ path: "/rest/api/2/myself" });
@@ -254,8 +271,9 @@ export function managedManager(env = process.env) {
     });
     const safe = (error) => { if (error instanceof ManagedAuthError) throw error; fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Local managed session unavailable"); };
     return {
+      automatic: !!state,
       options() { try { return manager.options(); } catch (e) { return safe(e); } },
-      async login() { try { return await manager.login(); } catch (e) { return safe(e); } },
+      async login(options) { try { return await manager.login(options); } catch (e) { return safe(e); } },
       async check() { try { return await manager.check(); } catch (e) { return safe(e); } },
       async close() { try { return await manager.close(); } catch (e) { return safe(e); } },
     };

@@ -1,3 +1,7 @@
 node_modules/
 __pycache__/
 *.pyc
+# Local enrollment/state must never become repository artifacts.
+otp.uri
+otp-state.json
+otp-state.json.*.tmp

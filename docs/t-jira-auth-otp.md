@@ -1,0 +1,89 @@
+# Local TOTP binding and on-demand Jira login (#214)
+
+MVP extends [managed HTTP login](t-jira-auth.md), not a new CLI or IdP
+protocol. Use the existing owner-approved ID Hub provider and local worker
+account. There is no DPAPI, browser, Spirit fallback, or OTP-export command.
+
+## One-time setup on Lenovo
+
+1. Obtain the TOTP enrollment URI through the approved ID Hub enrollment
+   process. Do not copy the enrollment URI, seed, QR, password, OTP, cookies
+   or broker key to Git, chat, logs, the signed queue, Dell, or any shared
+   directory. Repository visibility is not a credential store.
+2. Keep the decoded enrollment URI as one UTF-8 line in an owner-protected
+   local file named otp.uri in the existing %LOCALAPPDATA%\\task-runner\\jira-auth
+   folder. Use the same fixed-drive and owner/DACL restrictions as the
+   existing profile. This is not DPAPI and does not change Windows ACLs.
+3. Add this optional block to the existing local t-jira-auth-config/1
+   descriptor (replace only placeholders with the actual enrollment metadata):
+
+~~~json
+{
+  "otp": {
+    "file": "C:/Users/OWNER/AppData/Local/task-runner/jira-auth/otp.uri",
+    "issuer": "<observed issuer>",
+    "label": "<observed account label>"
+  }
+}
+~~~
+
+This is a non-secret configuration example, not a complete profile or
+enrollment URI. The file, issuer and label must be explicit; idHub remains
+required for the OTP opt-in. URI must be TOTP, six digits, a canonical
+unpadded uppercase Base32 seed (at least 128 bits), SHA1/SHA256/SHA512 and
+a 15–60 second period. Do not infer the binding from the displayed code.
+If the approved enrollment does not fit this contract, stop and review the
+actual non-secret parameters. Maintain normal host time synchronization.
+
+4. Deploy the reviewed revision through the normal installed-runtime rollout.
+   Run `t-jira auth-login --mode lenovo-local` once locally to verify the
+   binding through the approved provider and the configured active Jira
+   account. This is the activation step; merely adding a profile is not
+   sufficient to authorize unattended login. Run auth-check to verify it.
+   Do not send the URI or codes as CLI arguments.
+
+## Runtime contract
+
+Without otp, the manual path stays unchanged. With otp and verified local
+activation, a network-backed command gets the existing valid memory-broker
+session or performs one on-demand login under the existing login lock.
+A competing process gets the existing typed JIRA_AUTH_BUSY refusal rather
+than a second concurrent login. Help, validate, local status and offline
+comment planning do not start a login. auth-check checks only; it is not
+a renewal command.
+
+OTPAuth 9.6.0 (MIT, upstream minified Node distribution, original blob
+1d2e2ed68e9b50531266bb54bf7d400ee92144dd; source-map comment omitted, full
+license appended) is shipped as a t-jira root module, so the existing
+installed-runtime manifests include it. No npm installation at runtime.
+The existing provider callback is used only for the already validated
+Totp challenges. Up to two requests per login; codes are generated only
+within a fresh reserved interval with at least five seconds remaining.
+
+The owner-only otp-state.json contains only the profile digest, pause flag
+and last reserved time. The existing lock serializes updates. First activation,
+profile changes, auth-close or failed login require explicit local auth-login
+before another automatic login; a normal worker restart or expiry alone
+does not. No session credentials are persisted. If a binding is replaced,
+run auth-login explicitly again to prove it. An abandoned lock requires
+inspection; do not remove it automatically.
+
+An explicit read can renew once and repeat only a GET/HEAD rejected for
+authorization. No mutation, confirm, write plan, or ambiguous outcome is
+replayed. Recover the original op-id with status/resume; resume is readback.
+A second denial or failed renewal returns the typed failure. There is no
+background login loop. The approved provider, proof, origin/TLS gates,
+manual path and broker boundaries remain in force.
+
+## Verification
+
+Run the exact affected test plan. Focused offline contract:
+`node --test tests/t_jira/auth-otp.test.mjs`.
+The public RFC test vector and synthetic responses are not real credentials.
+The existing ID Hub, lifecycle, broker, CLI, recovery and package fixtures
+remain applicable. Run `node scripts/t-jira-auth-auto-eval.mjs` explicitly
+for the short agent lifecycle/recovery score. Native Lenovo ACL, worker
+restart, installed runtime, real approved enrollment, both possible TOTP
+challenges, safe readback and original-op-id recovery remain mandatory
+live acceptance after the owner supplies the binding. Record only revision,
+verified state, counts and typed reasons; never the QR/URI, codes or cookie.
