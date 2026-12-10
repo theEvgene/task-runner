@@ -89,6 +89,32 @@ def _wrapper_argv(command: str) -> list[str] | None:
     return None
 
 
+def fixture_python(root: Path, executable: str | None = None) -> str:
+    """Use a real interpreter under the existing production basename contract.
+
+    A versioned POSIX executable is not a new permitted wire interpreter.
+    Prefer a same-file standard installation alias; otherwise create one
+    inside this disposable fixture. Never resolve the alias to a different
+    basename in the signed request, and never modify the installed Python.
+    """
+    native = Path(executable or sys.executable).absolute()
+    names = ("python.exe", "python3.exe") if os.name == "nt" else ("python", "python3")
+    if not native.is_file():
+        raise AssertionError("fixture Python is not a file")
+    if native.name.lower() in names:
+        return str(native)
+    for name in names:
+        candidate = native.with_name(name)
+        if candidate.is_file() and candidate.samefile(native):
+            return str(candidate)
+    alias = root / names[0]
+    if not alias.exists():
+        alias.symlink_to(native)
+    if not alias.is_file() or not alias.samefile(native):
+        raise AssertionError("fixture Python alias does not identify the real interpreter")
+    return str(alias)
+
+
 def fixture_worker_cwd(path: Path) -> str:
     """Represent a real fixture directory with a Windows-absolute wire spelling.
 
@@ -110,6 +136,7 @@ class Workspace:
 
     def __init__(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="mirror-mr-"))
+        self.python = fixture_python(self.root)
         self.gitlab_origin = self.root / "gitlab-origin.git"
         self.lenovo = self.root / "lenovo-checkout"
         self.shared = self.root / "lan-share"
@@ -249,7 +276,7 @@ class Workspace:
                     "--token", token, "--shared", str(self.shared),
                     "--lenovo-checkout", fixture_worker_cwd(self.lenovo),
                     "--lenovo-driver-dir", str(SCRIPTS),
-                    "--python", sys.executable,
+                    "--python", self.python,
                     "--request-name", f"mirror-request-{token}.json",
                     "--command-file", str(command_file)], env=self.env())
         if proc.returncode != 0:

@@ -22,6 +22,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+import os
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parents[1]
@@ -32,6 +33,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(DELL_LAN))
 
 from mirror_mr_common import Stop, parse_mirror_command  # noqa: E402
+from mirror_fixture import fixture_python  # noqa: E402
 
 TOKEN = "0123456789abcdef"
 DIGEST = "ab" * 32
@@ -106,7 +108,7 @@ class CanonicalWrapperTests(unittest.TestCase):
             shared.mkdir()
             checkout = str(root / "lenovo-checkout")
             data = run_request(shared=shared, root=root,
-                               python=sys.executable, checkout=checkout)
+                               python=fixture_python(root), checkout=checkout)
             command = data["command"]
             self.assertTrue(
                 command.startswith(
@@ -131,7 +133,7 @@ class CanonicalWrapperTests(unittest.TestCase):
             shared.mkdir()
             checkout = str(root / "lenovo-checkout")
             data = run_request(shared=shared, root=root,
-                               python=sys.executable, checkout=checkout,
+                               python=fixture_python(root), checkout=checkout,
                                mode="merged")
             self.assertIn("lenovo_mr_history_export.py", data["command"])
             parsed = parse_mirror_command(
@@ -238,18 +240,15 @@ class CanonicalWrapperTests(unittest.TestCase):
             with self.subTest(actual=actual), self.assertRaises(Stop):
                 verify_open(command, expected_cwd=cwd, working_dir=actual)
 
-    def test_versioned_python_interpreter_absolute_only(self) -> None:
-        # Windows accepts drive-qualified and UNC paths. A POSIX-native
-        # spelling is absolute only when the verifier itself runs on POSIX.
-        absolute = [r"C:\Python\python3.11.exe",
-                    r"\\SERVER\python\python3.11.exe"]
-        invalid = ["python3.11", r"C:python3.11.exe",
-                   r"C:\Python\python3.11-other.exe"]
+    def test_interpreter_allowlist_is_not_expanded_for_fixtures(self) -> None:
+        accepted = [r"C:\Python\python.exe", r"\\SERVER\python\python3.exe"]
+        invalid = ["python3", r"C:python.exe", r"C:\Python\python3.11.exe",
+                   r"C:\Python\python3.11-other.exe", "/usr/bin/python3.11"]
         if sys.platform == "win32":
-            invalid.append("/usr/bin/python3.11")
+            invalid.append("/usr/bin/python3")
         else:
-            absolute.append("/usr/bin/python3.11")
-        for python in absolute:
+            accepted.append("/usr/bin/python3")
+        for python in accepted:
             with self.subTest(python=python):
                 parsed = parse_mirror_command(make_wrapper(
                     python, r"C:\drv\lenovo_mr_export.py",
@@ -262,6 +261,39 @@ class CanonicalWrapperTests(unittest.TestCase):
                     python, r"C:\drv\lenovo_mr_export.py",
                     r"C:\share\mirror-request-0123456789abcdef.json"),
                     "lenovo_mr_export.py")
+
+    def test_fixture_python_executes_real_interpreter(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mirror-python-") as tmp:
+            root = Path(tmp)
+            python = fixture_python(root)
+            self.assertTrue(Path(python).samefile(sys.executable))
+            self.assertIn(Path(python).name.lower(),
+                          ("python", "python3", "python.exe", "python3.exe"))
+            output = subprocess.check_output(
+                [python, "-c", "import sys; print(sys.version_info[:3])"],
+                text=True, timeout=30)
+            self.assertEqual(output.strip(), str(sys.version_info[:3]))
+            self.assertEqual(parse_mirror_command(make_wrapper(
+                python, r"C:\drv\lenovo_mr_export.py",
+                r"C:\share\mirror-request-0123456789abcdef.json"),
+                "lenovo_mr_export.py")["python"], python)
+
+    @unittest.skipIf(os.name == "nt", "POSIX-only versioned executable alias fixture")
+    def test_versioned_posix_fixture_uses_disposable_same_file_alias(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mirror-python-") as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            versioned = source / "python3.11"
+            versioned.symlink_to(sys.executable)
+            python = Path(fixture_python(root, str(versioned)))
+            self.assertEqual(python, root / "python")
+            self.assertTrue(python.samefile(sys.executable))
+            self.assertEqual(fixture_python(root, str(versioned)), str(python))
+            output = subprocess.check_output(
+                [str(python), "-c", "import sys; print(sys.version_info[:3])"],
+                text=True, timeout=30)
+            self.assertEqual(output.strip(), str(sys.version_info[:3]))
 
     def test_fixture_cwd_preserves_signed_target(self) -> None:
         from mirror_fixture import fixture_worker_cwd

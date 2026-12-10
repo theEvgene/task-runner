@@ -30,7 +30,7 @@ def cli(ws: Workspace, *extra: str) -> tuple:
            "--mr-url", MR_URL, "--mapping-file", str(ws.mapping),
            "--shared", str(ws.shared), "--mirror-dir", str(ws.mirror),
            "--queue", str(ws.queue), "--key-file", str(ws.key),
-           "--lenovo-checkout", fixture_worker_cwd(ws.lenovo), "--python", sys.executable,
+           "--lenovo-checkout", fixture_worker_cwd(ws.lenovo), "--python", ws.python,
            "--lenovo-driver-dir", str(SCRIPTS),
            "--state", str(state), "--receipt", str(receipt),
            "--fetch-timeout", "0.4", "--poll", "0.05",

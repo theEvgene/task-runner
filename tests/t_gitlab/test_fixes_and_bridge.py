@@ -20,7 +20,6 @@ for _p in (SCRIPTS_DIR, SCRIPTS_DIR / "lan_bridge"):
         sys.path.insert(0, str(_p))
 
 import lan_bridge as bridge  # noqa: E402
-from bridge_target_fixtures import parser_double  # noqa: E402
 from job_claim import CLAIM_SCHEMA, HELD_STATE  # noqa: E402
 from t_gitlab.bridge_runner import load_bridge_config  # noqa: E402
 from t_gitlab.chunks import _chunk_items, write_chunks  # noqa: E402
@@ -63,8 +62,8 @@ class FixesAndBridgeTests(unittest.TestCase):
                     "queue_dir": str(q),
                     "key_file": str(key_file),
                     "key_format": "raw",
-                    "lenovo_python": r"C:\fixture\python.exe",
-                    "lenovo_checkout": r"C:\fixture\task-runner",
+                    "lenovo_python": sys.executable,
+                    "lenovo_checkout": str(REPO_ROOT),
                     "shared_dell_dir": str(dell_sh),
                     "shared_lenovo_dir": str(lenovo_sh),
                     "wait_seconds": 10.0,
@@ -83,8 +82,8 @@ class FixesAndBridgeTests(unittest.TestCase):
                 overrides={
                     "queue": str(root / "queue"),
                     "key_file": str(root / "secret.key"),
-                    "lenovo_python": r"C:\fixture\python.exe",
-                    "lenovo_checkout": r"C:\fixture\task-runner",
+                    "lenovo_python": sys.executable,
+                    "lenovo_checkout": str(REPO_ROOT),
                 }
             )
             self.assertEqual(loaded["wait"], 600.0)
@@ -113,7 +112,7 @@ class FixesAndBridgeTests(unittest.TestCase):
     def test_real_bridge_resume_after_crash_and_timeout_dispatches_read_only_reconcile(self) -> None:
         from t_gitlab.state import StateStore
 
-        with parser_double(), tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             q, key_file, cfg, _, _, state_dir = self._bridge_env(root)
             key = key_file.read_bytes()
@@ -137,7 +136,7 @@ class FixesAndBridgeTests(unittest.TestCase):
             )
             bridge.publish(
                 str(q / "jobs"), dead_jid,
-                bridge.seal(bridge.build_job_payload(job_id=dead_jid, command="echo noop", working_directory=r"C:\fixture\task-runner"), key),
+                bridge.seal(bridge.build_job_payload(job_id=dead_jid, command="echo noop", working_directory=str(REPO_ROOT)), key),
             )
             bridge.publish(
                 str(q / "results"), dead_jid,
@@ -196,7 +195,7 @@ class FixesAndBridgeTests(unittest.TestCase):
                 "op-claim-1",
                 {"command": "approve", "mode": "bridge", "status": "submitted", "job_id": wait_jid},
             )
-            job_env = bridge.seal(bridge.build_job_payload(job_id=wait_jid, command="echo wait", working_directory=r"C:\fixture\task-runner"), key)
+            job_env = bridge.seal(bridge.build_job_payload(job_id=wait_jid, command="echo wait", working_directory=str(REPO_ROOT)), key)
             bridge.publish(str(q / "jobs"), wait_jid, job_env)
             claim_payload = {
                 "schema": CLAIM_SCHEMA, "kind": "claim", "id": wait_jid,
@@ -231,7 +230,7 @@ class FixesAndBridgeTests(unittest.TestCase):
                         "queue_dir": str(root / "q"),
                         "key_file": str(root / "k"),
                         "lenovo_python": "python",
-                        "lenovo_checkout": r"C:\fixture\task-runner",
+                        "lenovo_checkout": str(REPO_ROOT),
                         "shared_dell_dir": str(shared_dell),
                     }
                 ),

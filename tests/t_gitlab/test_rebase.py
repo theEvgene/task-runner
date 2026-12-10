@@ -20,7 +20,6 @@ for _p in (SCRIPTS_DIR, SCRIPTS_DIR / "lan_bridge"):
         sys.path.insert(0, str(_p))
 
 import lan_bridge as bridge  # noqa: E402
-from bridge_target_fixtures import parser_double  # noqa: E402
 from t_gitlab.cli import main  # noqa: E402
 from t_gitlab.gitlab_client import GitLabClient  # noqa: E402
 
@@ -197,7 +196,7 @@ class RebaseAC11Tests(unittest.TestCase):
             self.assertEqual(o_br["error"]["code"], "branch_name_drift")
 
     def test_rebase_bridge_crash_resume_dispatches_reconcile_without_duplicate_put(self) -> None:
-        with parser_double(), tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             q = root / "q"
             q.mkdir()
@@ -212,8 +211,8 @@ class RebaseAC11Tests(unittest.TestCase):
                         "queue_dir": str(q),
                         "key_file": str(kf),
                         "key_format": "raw",
-                        "lenovo_python": r"C:\fixture\python.exe",
-                        "lenovo_checkout": r"C:\fixture\task-runner",
+                        "lenovo_python": sys.executable,
+                        "lenovo_checkout": str(REPO_ROOT),
                         "wait_seconds": 10.0,
                         "poll_seconds": 0.05,
                     }
@@ -224,7 +223,7 @@ class RebaseAC11Tests(unittest.TestCase):
             bridge.publish(
                 str(q / "jobs"),
                 dead_jid,
-                bridge.seal(bridge.build_job_payload(job_id=dead_jid, command="echo rb", working_directory=r"C:\fixture\task-runner"), key),
+                bridge.seal(bridge.build_job_payload(job_id=dead_jid, command="echo rb", working_directory=str(REPO_ROOT)), key),
             )
             bridge.publish(
                 str(q / "results"),

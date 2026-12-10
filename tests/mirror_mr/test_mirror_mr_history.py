@@ -32,7 +32,7 @@ def history_request(ws: Workspace, token: str = "0123456789abcdef") -> dict:
                 "--token", token, "--shared", str(ws.shared),
                 "--lenovo-checkout", fixture_worker_cwd(ws.lenovo),
                 "--lenovo-driver-dir", str(SCRIPTS),
-                "--python", sys.executable,
+                "--python", ws.python,
                 "--request-name", f"mirror-request-{token}.json",
                 "--command-file", str(command_file)], env=ws.env())
     if proc.returncode != 0:

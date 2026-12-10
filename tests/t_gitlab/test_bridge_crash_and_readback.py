@@ -19,7 +19,6 @@ for _p in (SCRIPTS_DIR, SCRIPTS_DIR / "lan_bridge"):
         sys.path.insert(0, str(_p))
 
 import lan_bridge as bridge  # noqa: E402
-from bridge_target_fixtures import parser_double  # noqa: E402
 from t_gitlab.bridge_runner import execute_via_bridge, load_bridge_config  # noqa: E402
 from t_gitlab.cli import main  # noqa: E402
 from t_gitlab.core_mr import create_mr  # noqa: E402
@@ -55,8 +54,8 @@ class BridgeCrashAndReadbackTests(unittest.TestCase):
                     "queue_dir": str(q),
                     "key_file": str(key_file),
                     "key_format": "raw",
-                    "lenovo_python": r"C:\fixture\python.exe",
-                    "lenovo_checkout": r"C:\fixture\task-runner",
+                    "lenovo_python": sys.executable,
+                    "lenovo_checkout": str(REPO_ROOT),
                     "wait_seconds": 5.0,
                     "poll_seconds": 0.02,
                 }
@@ -66,7 +65,7 @@ class BridgeCrashAndReadbackTests(unittest.TestCase):
         return q, key_file, cfg_path, root / "state"
 
     def test_concurrent_same_op_bridge_and_crash_windows(self) -> None:
-        with parser_double(), tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             q, _kf, cfg_path, state_dir = self._bridge_env(root)
             cfg = load_bridge_config(config_path=cfg_path)
@@ -167,7 +166,7 @@ class BridgeCrashAndReadbackTests(unittest.TestCase):
             bridge.publish(
                 str(q3 / "jobs"),
                 pub_jid,
-                bridge.seal(bridge.build_job_payload(job_id=pub_jid, command="echo pending", working_directory=r"C:\fixture\task-runner"), key3),
+                bridge.seal(bridge.build_job_payload(job_id=pub_jid, command="echo pending", working_directory=str(REPO_ROOT)), key3),
             )
             store3.upsert_operation(
                 "op-postpub",
