@@ -465,7 +465,9 @@ function attributes(source) {
 // Accepts only the expected OIDC form_post: one form, POST, pinned Jira
 // callback action and hidden fields. Values are forwarded, never interpreted.
 function formPost(html, callbacks) {
-  if (/<(script|iframe|object|embed)\b/i.test(html)) formFail();
+  // The HTTP client never executes the auto-submit script or fallback controls.
+  html = html.replace(/<(script|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  if (/<(script|noscript|iframe|object|embed)\b/i.test(html)) formFail();
   const forms = html.match(/<form\b[\s\S]*?<\/form\s*>/gi) ?? [];
   if (forms.length !== 1) formFail();
   const raw = forms[0];
@@ -486,7 +488,9 @@ function formPost(html, callbacks) {
     target.protocol !== "https:" ||
     target.username ||
     target.password ||
-    !callbacks.includes(target.origin + target.pathname)
+    target.search ||
+    target.hash ||
+    !callbacks.includes(target.href)
   )
     formFail();
   const inputs = raw.match(/<input\b[^>]*>/gi) ?? [];
@@ -511,7 +515,7 @@ function formPost(html, callbacks) {
     fields.push([name, value]);
     total += name.length + value.length;
   }
-  if (total > 64 * 1024) formFail();
+  if (total > 64 * 1024 || !names.has("code") || !names.has("state")) formFail();
   return { action: target.href, body: new URLSearchParams(fields).toString() };
 }
 export async function runLogin({

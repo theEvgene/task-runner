@@ -306,6 +306,18 @@ test("unverified login origin, path or redirect chain never receives credentials
   }
 });
 
+test("standard auto-submit form is parsed without executing scripts", async () => {
+  const html = FORM.replace(
+    "</form></body>",
+    '<noscript><input type="submit" value="Continue"></noscript></form>' +
+      "<script>document.forms[0].submit()</script></body>"
+  );
+  const fx = fixture({ oidc: page(html) });
+  await call(fx);
+  assert.equal(callbackPost(fx).length, 1);
+  assert.equal(callbackPost(fx)[0].body, "code=code-1&state=a%26b");
+});
+
 test("only the expected OIDC form_post reaches the pinned callback", async () => {
   const forms = [
     `<form method="post" action="https://evil.example.test/x"><input type="hidden" name="code" value="c"/></form>`,

@@ -33,6 +33,7 @@ const OTP = "654321";
 const FORM =
   `<html><body><form method="post" action="${CALLBACK}">` +
   '<input type="hidden" name="code" value="code-1"/>' +
+  '<input type="hidden" name="state" value="fixture-state"/>' +
   "</form></body></html>";
 
 const settings = (extra = {}) => ({
