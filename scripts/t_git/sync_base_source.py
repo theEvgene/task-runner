@@ -1,9 +1,11 @@
 """Reuse the pinned first-import verifier for a fresh signed remote branch observation."""
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,8 +22,50 @@ from dell_lan_common import (Stop, default_bridge_dir, fetch_verified, load_brid
                              read_key, sha256_file, verify_first_job)
 
 MAX_AGE_SECONDS = 300
+INIT_DEFAULT_BRANCH = "dell-sync-transient"
 PINS = ("expected_lenovo_driver_sha256", "expected_dell_driver_sha256",
         "expected_lenovo_common_sha256", "expected_dell_common_sha256", "expected_bridge_sha256")
+
+
+def transient_branch(branch):
+    """An ``init.defaultBranch`` value that cannot equal the requested branch."""
+    candidate = INIT_DEFAULT_BRANCH
+    while candidate == branch:
+        candidate += "-x"
+    return candidate
+
+
+@contextmanager
+def transient_init_branch(branch):
+    """Pin ``init.defaultBranch`` for this process while the import runs.
+
+    ``import_once`` creates a non-bare repository with a plain ``git init`` and
+    then fetches the source ref into ``refs/heads/<branch>``. Git refuses to
+    fetch into a branch checked out in a worktree -- including the unborn
+    branch a host ``init.defaultBranch`` creates -- so a host default equal to
+    the source branch blocked the import before any proof ran. The
+    ``GIT_CONFIG_*`` entries below are process-local: they override, and never
+    write, global or system Git config, and they are appended so a caller's own
+    entries survive. ``import_once`` still checks out the verified source tip,
+    so the repository handed to the rest of sync-base stays a working tree.
+    """
+    try:
+        count = max(int(os.environ.get("GIT_CONFIG_COUNT", "0")), 0)
+    except ValueError:
+        count = 0
+    names = ("GIT_CONFIG_COUNT", f"GIT_CONFIG_KEY_{count}", f"GIT_CONFIG_VALUE_{count}")
+    saved = {name: os.environ.get(name) for name in names}
+    os.environ["GIT_CONFIG_COUNT"] = str(count + 1)
+    os.environ[f"GIT_CONFIG_KEY_{count}"] = "init.defaultBranch"
+    os.environ[f"GIT_CONFIG_VALUE_{count}"] = transient_branch(branch)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def timestamp(value):
@@ -85,7 +129,8 @@ def acquire(config, job_id, scratch):
         shutil.copyfile(bundle, local_bundle)
         if local_bundle.stat().st_size != exported["bytes"] or sha256_file(local_bundle) != exported["sha256"]:
             raise SyncError("source-bundle-changed")
-        import_once(local_bundle, exported, args, receipt)
+        with transient_init_branch(args.branch):
+            import_once(local_bundle, exported, args, receipt)
         if receipt["repo"]["head"] != source.tip:
             raise SyncError("source-tip-unverified")
         return source

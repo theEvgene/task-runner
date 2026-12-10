@@ -1,14 +1,17 @@
 """Signed first-import proof for sync-base, including a stale local checkout."""
+import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from first_fixture import (BRANCH, ROOT, FirstWorkspace, bridge_digest, common_digest,
                            dell_digest, git, lan_bridge, lenovo_digest, now_iso)
 
 sys.path.insert(0, str(ROOT / "scripts"))
-from t_git.sync_base_source import SyncError, acquire
+from t_git.sync_base_source import (INIT_DEFAULT_BRANCH, SyncError, acquire,
+                                    transient_branch)
 
 
 class SyncSourceTests(unittest.TestCase):
@@ -64,6 +67,36 @@ class SyncSourceTests(unittest.TestCase):
         self.assertEqual(len(source.evidence["manifest_sha256"]), 64)
         with self.assertRaisesRegex(SyncError, "post-plan-source-export-required"):
             source.assert_fresh(exclude_job=job_id)
+
+    def test_default_branch_equal_to_source_branch_imports(self):
+        """A host init.defaultBranch equal to the source branch still imports.
+
+        ``import_once`` runs a plain ``git init`` and then fetches the source
+        ref into ``refs/heads/<branch>``. Git refuses to fetch into the branch
+        checked out in a worktree, even an unborn one, so an
+        ``init.defaultBranch`` equal to the source branch used to fail before
+        any proof ran. Only process-local Git configuration is used here: no
+        global or system Git config is read or written.
+        """
+        job_id = self.export("1111222233334444")
+        scratch = self.ws.root / "scratch"
+        scratch.mkdir()
+        forced = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "init.defaultBranch",
+                  "GIT_CONFIG_VALUE_0": BRANCH}
+        with mock.patch.dict(os.environ, forced):
+            source = acquire(self.config(), job_id, scratch)
+            # The caller's own process-local entry survives the import.
+            self.assertEqual(os.environ["GIT_CONFIG_COUNT"], "1")
+            self.assertEqual(os.environ["GIT_CONFIG_VALUE_0"], BRANCH)
+            self.assertNotIn("GIT_CONFIG_KEY_1", os.environ)
+        self.assertEqual(source.tip, git("rev-parse", "HEAD", cwd=source.repo))
+        self.assertEqual(git("symbolic-ref", "HEAD", cwd=source.repo),
+                         f"refs/heads/{BRANCH}")
+
+    def test_transient_init_branch_never_equals_source_branch(self):
+        """The init default branch chosen for the import cannot collide."""
+        for branch in (INIT_DEFAULT_BRANCH, BRANCH, INIT_DEFAULT_BRANCH + "-x"):
+            self.assertNotEqual(transient_branch(branch), branch)
 
     def test_tampered_bundle_refuses(self):
         token = "fedcba9876543210"
