@@ -81,15 +81,15 @@ Rules:
   commands resolve relative to the installed skill directory, never to the
   caller's checkout.
 - Carry only plans, digests, and non-credential file paths across the boundary
-  (signed queue or LAN share). Compact reads and search use the Spirit Jira
-  profile of the Lenovo worker account. For this write scenario (including
-  planning and recovery), the owner explicitly provisions
-  `T_JIRA_LEGACY_SESSION_COOKIE` in the Lenovo worker process environment;
-  assignment also uses the same-session `T_JIRA_LEGACY_ATL_TOKEN` when required.
-  Follow [session inputs](jira-protocol.md#session-inputs). No credential
-  files are read, and credentials never enter output, queue payloads or Git.
-  Missing legacy credentials refuse the operation; failed Spirit reads do
-  not fall back to the legacy executor.
+  (signed queue or LAN share). All planning, submission and recovery use the
+  same HTTP transport and the explicit Lenovo authorization mode (Bearer by
+  default, managed ID Hub or manual compatibility). The create metadata and
+  subtask commands must satisfy the same live-model and key-specific readback
+  contract. A transport failure stays unknown rather than an observed status.
+  Historical unbound and retired plugin plans refuse before mutation. Follow
+  [session inputs](jira-protocol.md#session-inputs); no credential enters
+  output, queue payloads or Git.
+  No executor switch or retry after an uncertain write.
 - Multiline or non-ASCII free text travels as UTF-8 files
   (`--summary-file`, `--description-file`, `--comment-file`, batch
   `--file`); inline and file forms of one field stay mutually exclusive.

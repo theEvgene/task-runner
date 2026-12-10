@@ -220,11 +220,13 @@ test("missing auth, drift, missing required fields, concurrency, and crash-unkno
   try {
     const store = operationStore(dir);
     let assignWrites = 0;
+    let detailsFail = false;
     const assignTransport = {
-      atlToken: "tok",
       async request(req) {
-        if (req.path === "/rest/greenhopper/1.0/xboard/issue/details.json")
+        if (req.path === "/rest/greenhopper/1.0/xboard/issue/details.json") {
+          if (detailsFail) throw new Error("issue details unavailable");
           return { payload: { key: "LEL-1", id: 1, isSubtask: false } };
+        }
         if (req.mutation) assignWrites += 1;
         throw new Error(`unexpected ${req.path}`);
       },
@@ -235,7 +237,9 @@ test("missing auth, drift, missing required fields, concurrency, and crash-unkno
       "assign",
       { issueKey: "LEL-1", assignee: "alice" }
     );
-    delete assignTransport.atlToken;
+    // The confirm path re-reads the issue before dispatch; a read failure must
+    // fail closed there without ever sending the assignment PUT.
+    detailsFail = true;
     assert.equal(
       (
         await store.confirm(

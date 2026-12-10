@@ -25,15 +25,10 @@ export async function assignIssue(transport, { issueKey, assignee, confirm }) {
   };
   if (confirm !== confirmation)
     return { state: "AwaitingConfirmation", ...plan };
-  if (!transport.atlToken)
-    throw new JiraProtocolError("JIRA_ATL_TOKEN is required for assignment");
   await transport.request({
-    path: "/secure/AssignIssue.jspa",
-    query: {
-      atl_token: transport.atlToken,
-      id: issue.id,
-      assignee: login,
-    },
+    method: "PUT",
+    path: `/rest/api/2/issue/${key}/assignee`,
+    json: { name: login },
     expect: "text",
     mutation: true,
   });

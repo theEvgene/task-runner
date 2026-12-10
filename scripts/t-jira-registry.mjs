@@ -31,7 +31,7 @@ export const WORKFLOWS = Object.freeze([
       "t-jira validate --target-command <command> [options]",
     ],
     verification:
-      "validate exits 0 with ok=true offline without JiraTransport or cookie",
+      "validate exits 0 with ok=true offline without JiraTransport or credentials",
     recovery:
       "On exit 2 (INVALID_REQUEST), follow next_actions[0].argv for command help",
   },
@@ -56,7 +56,7 @@ export const WORKFLOWS = Object.freeze([
       "Plan a write with --op-id, inspect AwaitingConfirmation + digest, then confirm once",
     steps: [
       "t-jira <comment|create-backlog-issue|create-subtask|transition|transition-to-status|assign|flag> --op-id <OP_ID> ...",
-      "Inspect state (AwaitingConfirmation) and digest; on MissingRequiredFields (exit 1), replan with a new --op-id",
+      "Inspect state, digest and executor; confirm under the same Lenovo HTTP auth mode. On MissingRequiredFields (exit 1), replan with a new --op-id",
       "t-jira confirm --op-id <OP_ID> --digest <CONFIRMATION>",
     ],
     verification:

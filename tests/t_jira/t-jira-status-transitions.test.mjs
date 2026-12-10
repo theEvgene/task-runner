@@ -449,7 +449,7 @@ test("ordered route crosses an off-board intermediate and stops after a verified
   }
 });
 
-test("legacy off-board Trashed plans verify the live choice before REST POST", async () => {
+test("historical unbound Trashed plan is refused before any write and status stays readable", async () => {
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -460,8 +460,10 @@ test("legacy off-board Trashed plans verify the live choice before REST POST", a
   let status = "10206";
   let ambiguous = false;
   let posts = 0;
+  let requests = 0;
   const transport = {
     async request(req) {
+      requests += 1;
       if (
         req.method === "POST" &&
         req.path === "/rest/api/2/issue/LEL-1/transitions"
@@ -519,55 +521,30 @@ test("legacy off-board Trashed plans verify the live choice before REST POST", a
       currentStatus: "10206",
     };
     const store = operationStore(dir);
-    for (const [id, args] of [
-      ["legacy-missing-column", { issueKey: "LEL-1", transitionId: 1 }],
-      ["legacy-malformed-id", { ...legacy.args, transitionId: [1] }],
-    ]) {
-      await writeFile(
-        join(dir, `${id}.plan.json`),
-        JSON.stringify({ ...legacy, args })
-      );
-      const incomplete = await store.confirm(
-        id,
-        legacy.confirmation,
-        transport
-      );
-      assert.equal(incomplete.state, "Failed", id);
-      assert.equal(incomplete.preDispatch, true, id);
-      assert.equal((await store.status(id)).state, "Failed", id);
-      assert.equal(posts, 0, id);
-    }
-
-    await writeFile(
-      join(dir, "legacy-ambiguous.plan.json"),
-      JSON.stringify(legacy)
-    );
-    ambiguous = true;
-    const refused = await store.confirm(
-      "legacy-ambiguous",
-      legacy.confirmation,
-      transport
-    );
-    assert.equal(refused.state, "Stale");
-    assert.equal(refused.preDispatch, true);
-    assert.equal(posts, 0);
-
+    const { JiraSessionError } =
+      await import("../../scripts/t-jira-session.mjs");
+    // Historical cookie-era plan: a valid historical digest must not confirm
+    // it through the Bearer transport, and no live request may be sent.
     await writeFile(join(dir, "legacy.plan.json"), JSON.stringify(legacy));
-    ambiguous = false;
-    const result = await store.confirm(
-      "legacy",
-      legacy.confirmation,
-      transport
+    await assert.rejects(
+      store.confirm("legacy", legacy.confirmation, transport),
+      (error) => {
+        assert.ok(error instanceof JiraSessionError);
+        assert.equal(error.code, "JIRA_EXECUTOR_MISMATCH");
+        return true;
+      }
     );
-    assert.equal(result.state, "Completed");
-    assert.equal(result.readback.statusId, "10203");
-    assert.equal(posts, 1);
+    assert.equal(posts, 0);
+    assert.equal(requests, 0);
+    // Local status stays readable without any transport.
+    const readable = await store.status("legacy");
+    assert.equal(readable.state, "AwaitingConfirmation");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("legacy pending ordered plan fails stale before any write", async () => {
+test("historical pending ordered plan is refused before any write", async () => {
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -613,26 +590,27 @@ test("legacy pending ordered plan fails stale before any write", async () => {
       confirmation: "legacy-plan-digest",
     };
     const store = operationStore(dir);
-    for (const [id, live, nextStatus = "1"] of [
-      ["legacy", [start]],
-      [
-        "legacy-ambiguous",
-        [start, { ...start, id: 2, name: "Alternate start" }],
-      ],
-      ["legacy-unavailable", []],
-      ["legacy-source-drift", [start], "4"],
-      ["legacy-source-malformed", [start], ["1"]],
-    ]) {
-      await writeFile(join(dir, `${id}.plan.json`), JSON.stringify(legacy));
-      transitions = live;
-      statusReads = 0;
-      discoveredStatus = nextStatus;
-      const result = await store.confirm(id, legacy.confirmation, transport);
-      assert.equal(result.state, "Stale", id);
-      assert.equal(result.preDispatch, true, id);
-      assert.equal((await store.status(id)).state, "Stale", id);
-      assert.equal(posts, 0, id);
-    }
+    const { JiraSessionError } =
+      await import("../../scripts/t-jira-session.mjs");
+    let requests = 0;
+    const watched = {
+      async request(req) {
+        requests += 1;
+        return transport.request(req);
+      },
+    };
+    await writeFile(join(dir, "legacy.plan.json"), JSON.stringify(legacy));
+    await assert.rejects(
+      store.confirm("legacy", legacy.confirmation, watched),
+      (error) => {
+        assert.ok(error instanceof JiraSessionError);
+        assert.equal(error.code, "JIRA_EXECUTOR_MISMATCH");
+        return true;
+      }
+    );
+    assert.equal(posts, 0);
+    assert.equal(requests, 0);
+    assert.equal((await store.status("legacy")).state, "AwaitingConfirmation");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

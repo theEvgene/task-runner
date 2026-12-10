@@ -2,83 +2,71 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   JiraAmbiguousOutcome,
+  JiraProtocolError,
   JiraTransport,
 } from "../../scripts/jira_protocol/protocol.mjs";
 import { createUnreadableMutationTransport } from "./helpers/ambiguous-write.mjs";
 
-test("post-write redirects and unreadable bodies retain unknown outcome", async () => {
-  let calls = 0;
-  const transport = new JiraTransport({
-    origin: "http://127.0.0.1:9123",
-    cookie: "fixture-cookie",
+const ORIGIN = "http://127.0.0.1:9123";
+
+function transport(fetchImpl, { token = "fixture-token" } = {}) {
+  return new JiraTransport({
+    origin: ORIGIN,
+    token,
     allowTestOrigin: true,
-    fetchImpl: async () =>
-      ++calls === 1
-        ? new Response(null, { status: 303, headers: { location: "/missing" } })
-        : new Response("missing", { status: 404 }),
+    fetchImpl,
   });
+}
+
+test("post-write redirects and unreadable bodies retain unknown outcome", async () => {
+  const redirecting = transport(
+    async () =>
+      new Response(null, { status: 303, headers: { location: "/missing" } })
+  );
   await assert.rejects(
-    transport.request({ method: "POST", path: "/write", mutation: true }),
+    redirecting.request({ method: "POST", path: "/write", mutation: true }),
     JiraAmbiguousOutcome
   );
-  const broken = createUnreadableMutationTransport({ brokenBody: true }).transport;
+  const broken = createUnreadableMutationTransport({ brokenBody: true })
+    .transport;
   await assert.rejects(
     broken.request({ method: "POST", path: "/write", mutation: true }),
     JiraAmbiguousOutcome
   );
 });
 
-test("transport follows same-origin redirects and keeps credentials on that origin", async () => {
+test("reads never follow a redirect and never resend the Bearer token", async () => {
   const calls = [];
-  const transport = new JiraTransport({
-    origin: "http://127.0.0.1:9123",
-    cookie: "fixture-cookie",
-    allowTestOrigin: true,
-    fetchImpl: async (url, options) => {
-      calls.push({ url: String(url), options });
-      if (calls.length === 1)
-        return new Response(null, {
-          status: 302,
-          headers: { location: "/redirected" },
-        });
-      return Response.json({ ok: true });
-    },
+  const guarded = transport(async (url, options) => {
+    calls.push({ url: String(url), options });
+    return new Response(null, {
+      status: 302,
+      headers: { location: "/redirected" },
+    });
   });
 
-  const result = await transport.request({ path: "/start" });
-
-  assert.deepEqual(result.payload, { ok: true });
-  assert.deepEqual(
-    calls.map((call) => new URL(call.url).pathname),
-    ["/start", "/redirected"]
-  );
+  await assert.rejects(guarded.request({ path: "/start" }), JiraProtocolError);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.redirect, "manual");
   assert.equal(
-    calls.every((call) => call.options.redirect === "manual"),
-    true
+    calls[0].options.headers.authorization,
+    "Bearer fixture-token"
   );
-  assert.equal(
-    calls.every((call) => call.options.headers.cookie === "fixture-cookie"),
-    true
-  );
+  assert.equal("cookie" in calls[0].options.headers, false);
 });
 
-test("transport refuses foreign redirects and foreign final response origins", async () => {
+test("transport refuses foreign redirect targets and foreign final origins", async () => {
   const redirectCalls = [];
-  const redirecting = new JiraTransport({
-    origin: "http://127.0.0.1:9123",
-    cookie: "fixture-cookie",
-    allowTestOrigin: true,
-    fetchImpl: async (url, options) => {
-      redirectCalls.push({ url: String(url), options });
-      return new Response(null, {
-        status: 302,
-        headers: { location: "https://foreign.invalid/stolen" },
-      });
-    },
+  const redirecting = transport(async (url, options) => {
+    redirectCalls.push({ url: String(url), options });
+    return new Response(null, {
+      status: 302,
+      headers: { location: "https://foreign.invalid/stolen" },
+    });
   });
   await assert.rejects(
     redirecting.request({ path: "/start" }),
-    /redirect left the configured origin/
+    /redirected the read/
   );
   assert.equal(redirectCalls.length, 1);
   await assert.rejects(
@@ -93,23 +81,36 @@ test("transport refuses foreign redirects and foreign final response origins", a
   Object.defineProperty(foreign, "url", {
     value: "https://foreign.invalid/rest/api/2/issue/LEL-42",
   });
-  const finalOrigin = new JiraTransport({
-    origin: "http://127.0.0.1:9123",
-    cookie: "fixture-cookie",
-    allowTestOrigin: true,
-    fetchImpl: async () => foreign,
-  });
+  const finalOrigin = transport(async () => foreign);
   await assert.rejects(
     finalOrigin.request({ path: "/rest/api/2/issue/LEL-42" }),
     /response came from another origin/
   );
 });
 
-test("transport refuses an absolute foreign request before sending credentials", async () => {
+test("transport refuses an absolute foreign request before sending the token", async () => {
   let called = false;
-  const transport = new JiraTransport({
-    origin: "http://127.0.0.1:9123",
-    cookie: "fixture-cookie",
+  const pinned = transport(async () => {
+    called = true;
+    return Response.json({});
+  });
+  await assert.rejects(
+    pinned.request({ path: "https://foreign.invalid/steal" }),
+    /request URL must stay on the configured origin/
+  );
+  assert.equal(called, false);
+});
+
+test("token provider failure happens before any dispatch and stays unambiguous", async () => {
+  let called = false;
+  const pending = new JiraTransport({
+    origin: ORIGIN,
+    token: undefined,
+    tokenProvider: async () => {
+      throw Object.assign(new Error("token unavailable"), {
+        code: "JIRA_TOKEN_FAILED",
+      });
+    },
     allowTestOrigin: true,
     fetchImpl: async () => {
       called = true;
@@ -117,8 +118,25 @@ test("transport refuses an absolute foreign request before sending credentials",
     },
   });
   await assert.rejects(
-    transport.request({ path: "https://foreign.invalid/steal" }),
-    /request URL must stay on the configured origin/
+    pending.request({ method: "POST", path: "/write", mutation: true }),
+    (error) => {
+      assert.equal(error.code, "JIRA_TOKEN_FAILED");
+      assert.equal(error instanceof JiraAmbiguousOutcome, false);
+      return true;
+    }
   );
   assert.equal(called, false);
+});
+
+
+test("explicit session writes are not replayed by redirect", async () => {
+  for (const status of [301,302,307,308]) {
+    let calls=0;
+    const client=new JiraTransport({cookie:"JSESSIONID=fixture",fetchImpl:async()=>{
+      calls++;
+      return new Response(null,{status,headers:{location:"/next"}});
+    }});
+    await assert.rejects(client.request({method:"PUT",path:"/write",mutation:true}),JiraAmbiguousOutcome);
+    assert.equal(calls,1);
+  }
 });

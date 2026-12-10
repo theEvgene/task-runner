@@ -67,3 +67,14 @@ test("managed login-required receipt survives the existing signed bridge route",
   assert.deepEqual(request.logical.slice(-3),["auth-check","--mode","lenovo-local"]);
   assert.ok(!JSON.stringify(request).includes("synthetic-secret"));
 });
+
+
+test("loopback fixture mode cannot enter the real managed auth lifecycle", t=>{
+  const f=fixture(t);
+  for(const command of ["auth-login","auth-check","auth-close"]){
+    const result=f.call([command,"--mode","lenovo-local"],{JIRA_PROTOCOL_TEST_MODE:"1"});
+    assert.notEqual(result.code,0);
+    assert.equal(result.body.error.code,"JIRA_AUTH_CONFIG");
+    assert.match(result.body.error.message,/Explicit managed HTTP mode/);
+  }
+});

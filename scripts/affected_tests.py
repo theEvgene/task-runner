@@ -82,7 +82,7 @@ FIXTURE_INPUTS = {
     "tests/pipeline_observer/test_readback.py": _OBSERVER_LIVE_IMPORTS,
     "tests/two_host_rollout/diagnose-checkouts.test.mjs": {_JIRA_LAUNCHER},
     "tests/two_host_rollout/diagnose-host-role.test.mjs": {_JIRA_LAUNCHER},
-    "tests/two_host_rollout/dual-scenario.test.mjs": {_JIRA_LAUNCHER},
+    "tests/two_host_rollout/dual-scenario.test.mjs": {_JIRA_LAUNCHER, "scripts/jira_protocol/protocol.mjs"},
     "tests/two_host_rollout/dual-lib.test.mjs": {_HOST_APPLIER},
     "tests/two_host_rollout/collect-result.test.mjs": {_HOST_APPLIER},
     "tests/two_host_rollout/rollout-scenario.test.mjs": {_HOST_APPLIER},
@@ -118,7 +118,7 @@ _T_JIRA_PACKAGE_FIXED = frozenset({
     "skills/t-jira/scripts/resolve.ps1",
 })
 # These tests build fixture checkouts from explicit files or stub contents.
-# For root t-jira modules, their inputs are the copied bytes, not the import
+# For Jira runtime modules, their inputs are the copied bytes, not the import
 # closure of the copied CLI. Real changes to fixture drivers still propagate.
 _T_JIRA_COPY_FIXTURES = frozenset({
     "tests/two_host_rollout/apply-host.test.mjs",
@@ -154,10 +154,21 @@ def _consumed_path(test: str, chain: list[str], forward: dict[str, set[str]], di
         return chain
     if test in {RUNBOOK_TEST, _T_JIRA_TLS_TEXT_TEST}:
         return [start, test] if start in forward[test] else []
-    if test in _T_JIRA_COPY_FIXTURES and _T_JIRA_ROOT_MODULE.fullmatch(start):
+    if test in _T_JIRA_COPY_FIXTURES and (
+        _T_JIRA_ROOT_MODULE.fullmatch(start) or _T_JIRA_PROTOCOL_MODULE.fullmatch(start)
+    ):
         if start in FIXTURE_INPUTS.get(test, set()):
             return []
-        return [start, test] if start in forward[test] else []
+        if start in forward[test]:
+            return [start, test]
+        # diagnose-host-role copies the exported LEGACY_RUNTIME_FILES list
+        # rather than listing those paths in the test. The list's literal
+        # protocol paths are genuine byte inputs (not an import closure).
+        legacy = "scripts/two_host_rollout/skills-assess.mjs"
+        if (test == "tests/two_host_rollout/diagnose-host-role.test.mjs"
+                and legacy in forward[test] and start in forward.get(legacy, set())):
+            return [start, legacy, test]
+        return []
     if test in TEXT_INPUTS:
         if start in TEXT_INPUTS[test] or (start in forward[test] and start not in disk):
             return [start, test]

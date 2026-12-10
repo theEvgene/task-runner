@@ -14,7 +14,7 @@ export function createUnreadableMutationTransport({
   const requests = [];
   const transport = new JiraTransport({
     origin: TEST_ORIGIN,
-    cookie: "fixture-cookie",
+    token: "fixture-token",
     allowTestOrigin: true,
     fetchImpl: async (url, options) => {
       requests.push({ url: String(url), options });
@@ -33,11 +33,10 @@ export function createUnreadableMutationTransport({
   return { transport, requests };
 }
 
-export function createSequencedTransport(steps, { atlToken } = {}) {
+export function createSequencedTransport(steps) {
   const calls = [];
   const queue = [...steps];
   const transport = {
-    ...(atlToken !== undefined ? { atlToken } : {}),
     calls,
     async request(request) {
       calls.push(request);

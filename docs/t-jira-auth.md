@@ -4,16 +4,16 @@ Status: opt-in slice for #211/#212. The session lifecycle, memory broker and a
 shipped direct-HTTP ID Hub provider are implemented and covered by offline
 fixtures, including the observed first-party legacy cookie handoff and the
 bounded login re-entry. No real login, credential use or corporate request has
-happened in this change. Until the reviewed provider copy, the observed profile
-and the Lenovo acceptance below pass, the existing manual mode stays the
-supported route and the only default.
+happened in this change. Managed mode remains opt-in until the reviewed provider copy, observed profile
+and Lenovo acceptance below pass. The shared HTTP factory defaults to Bearer;
+explicit manual compatibility is retained.
 
 ## One route
 
 - Explicitly set T_JIRA_HTTP_AUTH=managed in the local Lenovo environment used
   both by the worker and the interactive operator, with T_JIRA_AUTH_CONFIG
-  pointing at the local JSON profile below. Manual mode remains unchanged and
-  keeps working while this route is evaluated.
+  pointing at the local JSON profile below. Explicit manual mode remains
+  available while this route is evaluated.
 - Run t-jira auth-login --mode lenovo-local at an interactive Lenovo terminal.
   The trusted provider performs the approved login. The operator enters an OTP
   only when requested, using hidden terminal input. Login requires successful
@@ -23,11 +23,10 @@ supported route and the only default.
   Lenovo). It repeats the same safe account read. No credential travels in the
   signed job or result; only outcome/verified/expiresAt or a typed error.
 - Ordinary Jira commands reuse the same HTTP transport with the managed
-  session. The default remains manual; explicit managed mode selects the HTTP
-  reader as well as HTTP writes. An explicitly conflicting Spirit reader
-  refuses, not falls back. Existing manual/Spirit selection otherwise stays
-  unchanged. When the separate #209 executor migration lands, integrate the
-  managed mode at its shared HTTP executor factory before merging this PR.
+  session, selected by the shared HTTP factory for every read, plan, confirm
+  and same-ID resume. The managed provider needs no Spirit CLI. New plans pin
+  the mode; a mode mismatch refuses before a new request. There is no implicit
+  fallback to manual or Bearer.
 - Run t-jira auth-close --mode lenovo-local to clear the local session. This
   is not a claim of server-side logout. Login and close are never relayed by
   t-jira's Dell bridge. No unattended login or automatic 2FA.

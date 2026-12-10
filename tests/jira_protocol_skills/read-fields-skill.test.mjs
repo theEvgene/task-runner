@@ -70,6 +70,6 @@ test("compact receipt example stays out of t-jira docs and skill", async () => {
     "docs/jira-protocol-read-fields.md",
   ]) {
     const text = await readFile(new URL(rel, root), "utf8");
-    assert.doesNotMatch(text, /JIRA_SESSION_COOKIE='[^']{8}/);
+    assert.doesNotMatch(text, /JIRA_(?:SESSION_COOKIE|TEST_TOKEN)='[^']{8}/);
   }
 });

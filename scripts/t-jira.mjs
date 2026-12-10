@@ -3,13 +3,13 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractIssue } from "./jira_protocol/extract.mjs";
-import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
+import { jiraTransportOptions, JiraSessionError } from "./t-jira-session.mjs";
+import { selectJiraExecutor } from "./t-jira-executor.mjs";
 import { ManagedAuthError, authErrorFields, managedAuthActions, managedWriteReceipt } from "./t-jira-auth-core.mjs";
-import { managedManager } from "./t-jira-auth-local.mjs";
+import { managedManager, managedOptions } from "./t-jira-auth-local.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
 import { readCompactFields } from "./jira_protocol/read-fields.mjs";
 import { searchIssues } from "./jira_protocol/search.mjs";
-import { createReadExecutor } from "./jira_protocol/spirit-read.mjs";
 import { findSiblingIssues } from "./jira_protocol/siblings.mjs";
 import { readChunk, saveLargeResult } from "./t-jira-chunks.mjs";
 import {
@@ -135,7 +135,7 @@ function classifyStateOutcome(command, result) {
 }
 
 function makeTransport() {
-  return new JiraTransport(jiraSessionOptions());
+  return new JiraTransport(jiraTransportOptions({ managed: managedOptions }));
 }
 
 function preScanTargetCommand(tokens) {
@@ -312,7 +312,7 @@ try {
       }
     } else if (["auth-login", "auth-check", "auth-close"].includes(command)) {
       requestValidated = true;
-      if (process.env.T_JIRA_HTTP_AUTH !== "managed")
+      if (selectJiraExecutor() !== "managed")
         throw new ManagedAuthError("JIRA_AUTH_CONFIG", "Explicit managed HTTP mode is required");
       const manager = managedManager();
       const action = { "auth-login": "login", "auth-check": "check", "auth-close": "close" }[command];
@@ -373,7 +373,8 @@ try {
       ) {
         const store = operationStore(
           process.env.T_JIRA_STATE_DIR ??
-            join(homedir(), ".t-jira", "operations")
+            join(homedir(), ".t-jira", "operations"),
+          { executor: selectJiraExecutor }
         );
         if (command === "comment") {
           result = await store.planComment(validated.opId, {
@@ -384,6 +385,13 @@ try {
           result = await store.status(validated.opId);
         } else if (command === "resume") {
           result = await store.resume(validated.opId, makeTransport);
+        } else if (command === "confirm") {
+          let transport;
+          result = await store.confirm(validated.opId, validated.digest, () => {
+            transport = makeTransport();
+            return transport;
+          });
+          if (transport) result = managedWriteReceipt(result, transport, validated.opId);
         } else {
           const transport = makeTransport();
           if (command === "create-subtask") {
@@ -445,15 +453,8 @@ try {
               action: validated.action,
               comment: validated.comment,
             });
-          } else {
-            result = await store.confirm(
-              validated.opId,
-              validated.digest,
-              transport
-            );
-            result = managedWriteReceipt(result, transport, validated.opId);
           }
-          if (transport.authRequired && command !== "confirm") throw new ManagedAuthError();
+          if (transport.authRequired) throw new ManagedAuthError();
         }
         emit(result);
       } else if (command === "extract" || command === "siblings") {
@@ -479,8 +480,9 @@ try {
             : result
         );
       } else if (command === "search") {
-        const transport = createReadExecutor(makeTransport);
+        const transport = makeTransport();
         result = await searchIssues(transport, validated);
+        if (transport.authRequired) throw new ManagedAuthError();
         emit(
           await saveLargeResult(
             process.env.T_JIRA_CHUNK_DIR ??
@@ -489,11 +491,12 @@ try {
           )
         );
       } else if (command === "read-fields") {
-        const transport = createReadExecutor(makeTransport);
+        const transport = makeTransport();
         result = await readCompactFields(transport, {
           issueKey: validated.issueKey,
           fields: validated.fields.join(","),
         });
+        if (transport.authRequired) throw new ManagedAuthError();
         emit(result);
       }
       const outcome = classifyStateOutcome(command, result);

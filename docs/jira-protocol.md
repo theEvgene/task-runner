@@ -28,46 +28,40 @@ bodies outside the claimed scope.
 
 ## Session inputs
 
-The CLI accepts no credential flags and does not discover or read local
-credential files. The signed queue and Dell never receive a Jira credential.
+The CLI accepts no credential flags. The signed queue and Dell never receive a
+Jira credential. All reads and writes use the same HTTP transport; the
+explicit local Lenovo setting `T_JIRA_HTTP_AUTH` selects exactly one source.
 
-### Spirit reads (default)
+- `bearer` (default): authenticate the actual worker's DevPlatform profile.
+  Set an absolute trusted local `T_JIRA_DP_EXE` or use the controlled absolute
+  PATH. The existing `dp auth print-token` command supplies the token through a
+  private bounded subprocess, never through argv, logs, receipts or a file.
+  It is not a Jira operation executor. No login is initiated automatically.
+- `managed`: use the existing [managed ID Hub session](t-jira-auth.md) and its
+  owner-protected local profile and memory broker. No Spirit requirement.
+- `manual`: explicit transitional compatibility with the Lenovo-provisioned
+  `T_JIRA_LEGACY_SESSION_COOKIE` (optional `T_JIRA_LEGACY_ATL_TOKEN`). Cookie
+  presence never selects the mode.
 
-On Lenovo, provision the Jira plugin and authenticate the Spirit profile of the
-actual signed worker account. Set an absolute trusted local `T_JIRA_DP_EXE`
-or make `dp.exe` available in the worker's controlled absolute PATH. The read
-executor resolves that executable once per invocation and uses argv, no shell,
-closed stdin, bounded output and timeout. It sets `DP_NO_WARNINGS=true`, removes
-inherited `JIRA_TOKEN` and legacy session variables, and pins `--jira-instance jira3`.
-It never obtains a DevPlatform Bearer token for Jira, starts an interactive
-login, updates a plugin or falls back on a failed read.
+No automatic fallback or credential file discovery. Remove the retired
+`T_JIRA_READ_EXECUTOR` selector. New plans bind op-id, executor (mode), jira3 and
+the original digest. Confirm/resume require that same mode. Unbound historical
+and retired `spirit` plugin plans expose local status only and refuse
+`JIRA_EXECUTOR_MISMATCH` before dispatch. Recover uncertain operations by
+readback, never by repeating a mutation. Help, validation, local status and
+cached confirmation remain credential-free.
 
-`read-fields` uses `dp jira issue --jira-instance jira3 --key <KEY> --raw`
-and projects only requested fields, preserving observed empty vs unobserved
-values. `search` uses `dp jira jql_search --jira-instance jira3` with the
-validated JQL, offset, page limit and selected fields. Existing completeness
-and chunking contracts remain. Invalid JSON, timeouts and permission/session
-failures return typed `JIRA_SPIRIT_*` diagnostics without raw subprocess output.
+Bearer requests refuse redirects. Managed/manual retain the proven same-origin
+HTTP behavior, with no replay of a redirected mutation. Foreign origins are
+always refused; known managed login responses invalidate the local session.
+HTTP 401 and 403 do not trigger automatic fallback. Production uses only
+`https://jira3.tcsbank.ru`.
 
-### Explicit legacy executor (migration boundary)
-
-Writes, their planning and recovery, and `extract` / `siblings` still use the
-existing Jira HTTP protocol until Spirit equivalents have passed live parity
-and recovery acceptance. The owner must explicitly provision the Lenovo
-worker process with `T_JIRA_LEGACY_SESSION_COOKIE` and, for assignment when
-required, the same-session `T_JIRA_LEGACY_ATL_TOKEN`. These values are not
-loaded from files, sent via the queue or printed. Do not copy fixture credentials
-into production. `T_JIRA_READ_EXECUTOR=legacy` selects that same executor for
-reads explicitly; it is not a fallback. Missing credentials refuse the operation.
-Restore the session on Lenovo and recover any existing write with its original
-operation ID. No migration of unverified write semantics is implied.
-
-Launch every Node invocation with `NODE_USE_SYSTEM_CA=1` in the environment
-so the corporate chain resolves from the host system store. TLS verification stays enabled.
-Production is pinned to `https://jira3.tcsbank.ru`. Synthetic
-`JIRA_SESSION_COOKIE` and `JIRA_ATL_TOKEN` are fixture-only and require
-`JIRA_PROTOCOL_TEST_MODE=1` and an explicit HTTP(S) loopback `JIRA_BASE_URL`.
-HTTP 401 and 403 are final denials for the legacy transport.
+Launch Node with `NODE_USE_SYSTEM_CA=1` so the corporate chain resolves from
+the host system store. TLS verification stays enabled. `JIRA_TEST_TOKEN` is
+synthetic fixture input only; explicit `JIRA_PROTOCOL_TEST_MODE=1` and HTTP(S)
+loopback `JIRA_BASE_URL` are mandatory. Fixture mode ignores production auth
+settings and never opens a broker or resolves dp.
 
 Receipts never include credentials, raw request headers or hidden form state.
 

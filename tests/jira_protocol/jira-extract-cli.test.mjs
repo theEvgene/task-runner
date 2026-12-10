@@ -14,7 +14,7 @@ function runExtract(origin, issueKey) {
           ...process.env,
           JIRA_BASE_URL: origin,
           JIRA_PROTOCOL_TEST_MODE: "1",
-          JIRA_SESSION_COOKIE: "loopback-session",
+          JIRA_TEST_TOKEN: "loopback-token",
         },
         stdio: ["ignore", "pipe", "pipe"],
       }
@@ -47,7 +47,7 @@ test("extract CLI stops on access denial", async (t) => {
   );
   assert.notEqual(result.status, 0);
   assert.equal(requests, 1);
-  assert.doesNotMatch(result.stdout + result.stderr, /loopback-session/);
+  assert.doesNotMatch(result.stdout + result.stderr, /loopback-token/);
 });
 
 test("extract CLI uses real loopback transport and preserves complete and exit-6 contracts", async (t) => {
@@ -56,7 +56,7 @@ test("extract CLI uses real loopback transport and preserves complete and exit-6
   const server = createServer((request, response) => {
     requests.push({
       url: request.url,
-      cookie: request.headers.cookie,
+      authorization: request.headers.authorization,
       remoteAddress: request.socket.remoteAddress,
     });
     const url = new URL(request.url, origin);
@@ -134,7 +134,7 @@ test("extract CLI uses real loopback transport and preserves complete and exit-6
 
   assert.equal(requests.length, 6);
   assert.equal(
-    requests.every((request) => request.cookie === "loopback-session"),
+    requests.every((request) => request.authorization === "Bearer loopback-token"),
     true
   );
   assert.equal(

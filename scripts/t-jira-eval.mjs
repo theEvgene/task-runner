@@ -108,7 +108,7 @@ try {
   const jiraEnv = {
     JIRA_PROTOCOL_TEST_MODE: "1",
     JIRA_BASE_URL: `http://127.0.0.1:${server.address().port}`,
-    JIRA_SESSION_COOKIE: "eval-secret-cookie",
+    JIRA_TEST_TOKEN: "eval-secret-token",
   };
 
   const discovery = await call(["--help", "--json"]);
@@ -255,7 +255,7 @@ try {
       resumedComment.exit === 0 &&
       resumedComment.json.state === "Completed" &&
       commentWrites === 1 &&
-      !logText.includes("eval-secret-cookie") &&
+      !logText.includes("eval-secret-token") &&
       logLines.some(
         (entry) =>
           entry.error_code === "OPERATION_UNKNOWN" &&

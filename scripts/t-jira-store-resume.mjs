@@ -11,12 +11,13 @@ import {
 import { reconcileComment } from "./jira_protocol/operations-comment.mjs";
 import { verifyCreatedEpic } from "./jira_protocol/operations-epic.mjs";
 import { verifyCreatedSubtask } from "./jira_protocol/operations-subtask.mjs";
-import { JiraSessionError } from "./t-jira-session.mjs";
+import { JiraSessionError } from "./t-jira-auth-core.mjs";
 
-export async function resumeOperation(id, makeTransport, read, publishResult) {
+export async function resumeOperation(id, makeTransport, read, publishResult, checkExecutor = () => {}) {
   const local = await this.status(id);
   if (local.state !== "Unknown") return local;
   const plan = await read(id, "plan");
+  checkExecutor(plan);
   if (plan.kind === "ordered-target-status") {
     try {
       const issue = await getIssueState(makeTransport(), plan.args.issueKey, [

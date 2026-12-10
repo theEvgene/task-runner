@@ -48,7 +48,7 @@ function run(...args) {
   return spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
 }
 test("local session failure returns a safe CLI error and recovery hint", () => {
-  const cookie = "JSESSIONID=synthetic-local-session-error";
+  const token = "synthetic-local-session-error-token";
   const result = spawnSync(
     process.execPath,
     [
@@ -67,7 +67,7 @@ test("local session failure returns a safe CLI error and recovery hint", () => {
         ...process.env,
         JIRA_PROTOCOL_TEST_MODE: "1",
         JIRA_BASE_URL: "https://jira.invalid",
-        JIRA_SESSION_COOKIE: cookie,
+        JIRA_TEST_TOKEN: token,
       },
     }
   );
@@ -77,8 +77,8 @@ test("local session failure returns a safe CLI error and recovery hint", () => {
   assert.equal(receipt.ok, false);
   assert.equal(receipt.error.code, "JIRA_SESSION_TEST_ORIGIN");
   assert.match(receipt.hint, /loopback/);
-  assert.ok(!result.stdout.includes(cookie));
-  assert.ok(!result.stderr.includes(cookie));
+  assert.ok(!result.stdout.includes(token));
+  assert.ok(!result.stderr.includes(token));
 });
 test("ordered target keeps verified step after lost second response", async () => {
   const { mkdtemp, rm } = await import("node:fs/promises");
@@ -180,7 +180,7 @@ test("runtime configuration errors are not invalid requests", () => {
       encoding: "utf8",
       env: {
         ...process.env,
-        JIRA_SESSION_COOKIE: "",
+        JIRA_TEST_TOKEN: "synthetic-runtime-token",
         JIRA_PROTOCOL_TEST_MODE: "1",
         JIRA_BASE_URL: "http://127.0.0.1:1",
       },
@@ -361,7 +361,7 @@ test("resume reads loopback Jira after a lost mutation response without another 
   try {
     const transport = new JiraTransport({
       origin: `http://127.0.0.1:${server.address().port}`,
-      cookie: "test",
+      token: "test-token",
       allowTestOrigin: true,
     });
     const store = operationStore(dir);

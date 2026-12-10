@@ -10,6 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from affected_tests import _run_suite, select_affected  # noqa: E402
 
 SESSION = "scripts/t-jira-session.mjs"
+TOKEN = "scripts/jira_protocol/dp-token.mjs"
+PROTOCOL = "scripts/jira_protocol/protocol.mjs"
+LEGACY_LIST = "scripts/two_host_rollout/skills-assess.mjs"
+DIAG_ROLE = "tests/two_host_rollout/diagnose-host-role.test.mjs"
+DUAL_STUB = "tests/two_host_rollout/dual-scenario.test.mjs"
 CLI = "scripts/t-jira.mjs"
 BRIDGE = "scripts/t-jira-bridge.mjs"
 RESOLVER = "skills/t-jira/scripts/resolve.ps1"
@@ -73,6 +78,20 @@ class JiraSessionSelectionTests(unittest.TestCase):
 
     def test_session_change_selects_real_consumers_not_fixture_copiers(self):
         self.assertEqual(self.selected(SESSION), PACKAGING | EXECUTES | {TLS})
+
+    def test_protocol_imports_select_real_consumers_not_transitive_fixture_copiers(self):
+        self.write(SESSION, 'import "./jira_protocol/dp-token.mjs";\n')
+        self.write(TOKEN, "export {};\n")
+        self.write(PROTOCOL, "export {};\n")
+        self.write(LEGACY_LIST, 'export const LEGACY_RUNTIME_FILES = ["scripts/jira_protocol/protocol.mjs"];\n')
+        self.write(DIAG_ROLE, 'import "../../scripts/two_host_rollout/skills-assess.mjs";\n')
+        self.write(DUAL_STUB, 'const files = ["scripts/t-jira.mjs", "scripts/jira_protocol/protocol.mjs"];\n')
+        self.write("tests/t_jira/token-auth.test.mjs", 'import "../../scripts/jira_protocol/dp-token.mjs";\n')
+        direct = "tests/two_host_rollout/apply-host.test.mjs"
+        self.write(direct, 'const files = ["scripts/t-jira.mjs", "scripts/jira_protocol/protocol.mjs"];\n')
+        self.assertEqual(self.selected(TOKEN),
+                         PACKAGING | EXECUTES | {"tests/t_jira/token-auth.test.mjs"})
+        self.assertEqual(self.selected(PROTOCOL), PACKAGING | {direct, DIAG_ROLE})
 
     def test_package_addition_and_deletion_select_only_package_consumers(self):
         future = "scripts/t-jira-future.mjs"

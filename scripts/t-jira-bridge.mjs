@@ -2,7 +2,7 @@ export const MODES = Object.freeze({
   default: "lenovo-local",
   values: {
     "lenovo-local":
-      "Run locally on Lenovo. Managed HTTP is explicitly enabled on Lenovo; otherwise preserve Spirit/manual selection. Auth login/close require the local operator.",
+      "Run locally on Lenovo. One HTTP transport; T_JIRA_HTTP_AUTH selects bearer (default), managed or manual explicitly. Auth login/close require the local operator.",
     bridge:
       "Run the installed Jira CLI on Lenovo through the signed LAN queue. Requires lan-bridge.json with lenovo_jira_working_dir and jira_instance.",
     auto: "Use lenovo-local with explicit T_JIRA_LOCAL=1 or loopback fixture mode; otherwise require the signed bridge.",

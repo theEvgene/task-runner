@@ -21,13 +21,25 @@ The installed launcher (`skills/t-jira/scripts/resolve.ps1`) is the Dell entry:
 it selects `--mode bridge` by default, ignoring inherited Jira cookies.
 Set `--mode lenovo-local` (or `T_JIRA_MODE=lenovo-local` / `T_JIRA_LOCAL=1`)
 only on Lenovo for direct execution. A Lenovo worker invocation already
-carries `--mode lenovo-local` from the signed request. Production `read-fields` and `search` use Spirit Jira on Lenovo by default.
-The worker account must have an authenticated Spirit Jira profile and a trusted
-local `dp.exe` (absolute `T_JIRA_DP_EXE` or the worker PATH). No Jira credential
-file or Dell credential is read. `T_JIRA_READ_EXECUTOR=legacy` is an explicit
-Lenovo-only compatibility selection; there is no automatic fallback.
-Unmigrated operations, including writes, still use the legacy protocol and need
-an explicitly provisioned worker session as described in [Jira protocol](jira-protocol.md#session-inputs).
+carries `--mode lenovo-local` from the signed request. All network commands use one HTTP transport against
+the pinned `https://jira3.tcsbank.ru` origin. Select the credential source only
+on Lenovo with `T_JIRA_HTTP_AUTH`:
+
+| Mode | Authorization |
+| --- | --- |
+| `bearer` (default) | Existing authenticated DevPlatform profile; `dp auth print-token` supplies the token, not Jira operations. |
+| `managed` | Existing owner-approved ID Hub provider and local memory broker; see [managed login](t-jira-auth.md). No dp dependency. |
+| `manual` (explicit compatibility) | Owner-provisioned Lenovo session. Never selected from cookie presence. |
+
+There is no fallback or separate reader. Remove retired `T_JIRA_READ_EXECUTOR`
+settings (an explicitly selected managed/manual mode may retain `legacy` during
+migration). The operator uses `auth-login` and `auth-close` only locally in
+managed mode; `auth-check` may use the signed bridge. Help, validation and
+local status/cached confirmation do not acquire a session. Each new plan pins
+its authorization mode and instance in the confirmation digest. A different
+mode, an unbound historical plan or a retired plugin plan cannot confirm or
+resume a write. Restore the original mode or reconcile historical status
+read-only; never repeat an unknown write. See [session inputs](jira-protocol.md#session-inputs).
 
 ## Signed bridge settings
 
@@ -104,7 +116,7 @@ actions; it is never completion.
 
 Set `NODE_USE_SYSTEM_CA=1` in the Node environment that executes the CLI
 (the launcher does this) so the corporate CA resolves from the host store; TLS verification stays enabled.
-See `docs/jira-protocol.md` for Spirit and legacy session requirements.
+See `docs/jira-protocol.md` for explicit Lenovo HTTP authorization requirements.
 
 ## Local evaluation
 
@@ -121,4 +133,4 @@ No test reaches Jira or a second host.
 
 ## Managed HTTP authentication (opt-in)
 
-See [managed HTTP login](t-jira-auth.md) for the local Lenovo provider contract, secure session storage and same-operation recovery. This route is experimental until operator-backed ID Hub acceptance; the current manual/Spirit selection remains unchanged by default.
+See [managed HTTP login](t-jira-auth.md) for the local Lenovo provider contract, secure session storage and same-operation recovery. This route is experimental until operator-backed ID Hub acceptance; Bearer remains the default; managed and manual are explicit alternatives.

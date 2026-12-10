@@ -27,9 +27,10 @@ test("restore HTTP login after a committed comment loses its readback; resume sa
       return response({key:"LEL-1",fields:{summary:"fixture"}});
     },
   });
-  const factory=()=>new JiraTransport(manager().options()), store=operationStore(root), id="auth-recovery";
+  const factory=()=>new JiraTransport(manager().options()), store=operationStore(root,{executor:"managed"}), id="auth-recovery";
   await manager().login();
   const plan=await store.planComment(id,{issueKey:"LEL-1",fragments:[{type:"text",text:"fixture"}]});
+  assert.equal(plan.executor,"managed");
   const transport=factory();
   const result=await store.confirm(id,plan.confirmation,transport);
   assert.equal(result.state,"Unknown");assert.equal(transport.authRequired,true);assert.equal(writes,1);
