@@ -8,10 +8,42 @@ rewrite proof. Both stay under the same exact old-SHA lease.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 from .pair_contract import PairError
+
+
+def github_remote(config):
+    remote = config.get("github_remote")
+    if not isinstance(remote, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", remote):
+        raise PairError("github_remote_required", 2)
+    return remote
+
+
+def delivery_settings(config):
+    from .deliver_config import _absolute
+
+    owned = config.get("delivery")
+    required = {"lenovo_checkout", "lenovo_worktree", "receipt_dir", "dialect"}
+    if (not isinstance(owned, dict) or set(owned) != required
+            or any(not _absolute(owned[key]) for key in required - {"dialect"})
+            or owned["dialect"] not in ("cmd", "powershell")):
+        raise PairError("gitlab_owned_delivery_required", 2)
+    return owned
+
+
+def owned_delivery(config, route, repo):
+    owned = delivery_settings(config)
+    if not route.get("shared_dell_dir"):
+        raise PairError("gitlab_owned_delivery_required", 2)
+    receipt = Path(owned["receipt_dir"])
+    shared = Path(route["shared_dell_dir"])
+    if (not receipt.is_absolute() or receipt.resolve().is_relative_to(repo)
+            or receipt.resolve().is_relative_to(shared.resolve())):
+        raise PairError("pair_receipt_path_unproven", 2)
+    return owned
 
 
 def import_objects(repo, runner, action: dict[str, Any], branch: str, new: str) -> None:

@@ -152,6 +152,17 @@ receipt. Apply recomputes the plan from live evidence before the first write and
 refuses a changed digest, dirty source worktree, stale stack pins, or an
 incomplete artifact.
 
+Each entry in the linked pair config must include the same fields used by
+ordinary source delivery: `github_remote` (the named private mirror push
+remote) and `delivery` with `lenovo_checkout`, `lenovo_worktree`, `receipt_dir`
+(absolute paths; the receipt directory is local, outside the source and share)
+and `dialect` (cmd or powershell). Keep each pair's own `authorize: []`; only
+the outer publication intent authorizes rewriting. Both routes are required
+even at plan time, for every layer, and a missing/invalid route refuses before
+provider reads or writes. A read-only stack-inspect/stack-verify may consume
+these same fields without using them to publish. After editing a pair config,
+obtain a fresh publication plan; its digest binds the config bytes.
+
 Layers publish in DAG order, and for each layer both providers are read, given
 a fresh exact old-head and expected-target lease, written through the existing
 owners, then read back before the next layer. GitHub reuses the private

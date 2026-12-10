@@ -64,6 +64,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "summary": "Publish a verified stack rewrite to both paired providers by exact lease",
         "constraints": [
             "requires a verified artifact digest and an explicit publish-rewrite authorization",
+            "each linked pair config requires github_remote and delivery (owned checkout/worktree, receipt_dir, dialect); pair authorize stays empty",
             "apply requires the exact reviewed publication plan SHA-256",
             "fresh exact old-head lease on both providers before every write",
             "per-layer/per-provider journal is persisted before dispatch; unknown is never repeated",

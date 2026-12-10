@@ -22,7 +22,7 @@ from .pair_core import (DIRECTIONS, GitEvidence, PairError, check_pair, digest,
                         child_operation_id, github_push_args, sync)
 from .pair_merge import merge as _merge
 from .pair_refusal import merge_refusal
-from .pair_rewrite import branch_delivery, import_objects
+from .pair_rewrite import branch_delivery, delivery_settings, github_remote, import_objects, owned_delivery
 from .proc import last_json_object
 from .readers import verify_github_repo
 from .stack_git import Git
@@ -59,7 +59,7 @@ def _config(path, command):
     optional = ({"direction", "authorize", "github_remote", "delivery"} if command == "sync-pair"
                 else {"authorize", "profile_file", "profile_sha256", "completion"})
     if command in ("stack-inspect", "stack-publish"):
-        optional = {"authorize"}
+        optional = {"authorize", "github_remote", "delivery"}
     if (not isinstance(config, dict) or config.get("schema") != SCHEMA
             or not required <= set(config) or set(config) - required - optional
             or any(not isinstance(config[key], str) or not config[key] for key in required)):
@@ -82,8 +82,11 @@ def _config(path, command):
         raise PairError("pair_sync_authorization_invalid", 2)
     if command == "stack-inspect" and config.get("authorize", []) != []:
         raise PairError("stack_pair_read_only_authorization", 2)
-    if command == "stack-publish" and config.get("authorize", []) != []:
-        raise PairError("stack_pair_read_only_authorization", 2)
+    if command == "stack-publish":
+        if config.get("authorize", []) != []:
+            raise PairError("stack_pair_read_only_authorization", 2)
+        github_remote(config)
+        delivery_settings(config)
     return config
 
 
@@ -141,6 +144,8 @@ class PairAdapter:
         self.bridge_digest = _sha_file(c["bridge_config"])
         self.route = self._route()
         self.repo = Path(c["repo"]).resolve()
+        if command == "stack-publish":
+            owned_delivery(c, self.route, self.repo)
         self.local_git = Git(self.repo)
         self.git = GitEvidence(self.local_git)
         self.binding = {"schema": SCHEMA, "github_pr": self.pair["github"]["url"],
@@ -209,9 +214,7 @@ class PairAdapter:
         return self.push_gitlab(action, before, op_id, mark_attempted, rewrite=True)
 
     def push_github(self, action, before, mark_attempted, rewrite=False):
-        remote = self.config.get("github_remote")
-        if not isinstance(remote, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", remote):
-            raise PairError("github_remote_required", 2)
+        remote = github_remote(self.config)
         identity = self.pair["github"]
         expected_url = f"https://{identity['host']}/{identity['repo']}.git"
         git = ["git", "-C", str(self.repo)]
@@ -243,17 +246,7 @@ class PairAdapter:
         from .deliver_config import validate_config
         from .deliver_steps import execute_branch
 
-        owned = self.config.get("delivery")
-        required = {"lenovo_checkout", "lenovo_worktree", "receipt_dir", "dialect"}
-        if (not isinstance(owned, dict) or set(owned) != required
-                or any(not isinstance(owned[key], str) or not owned[key] for key in required)
-                or not self.route.get("shared_dell_dir")):
-            raise PairError("gitlab_owned_delivery_required", 2)
-        receipt = Path(owned["receipt_dir"])
-        shared = Path(self.route["shared_dell_dir"])
-        if (not receipt.is_absolute() or receipt.resolve().is_relative_to(self.repo)
-                or receipt.resolve().is_relative_to(shared.resolve())):
-            raise PairError("pair_receipt_path_unproven", 2)
+        owned = owned_delivery(self.config, self.route, self.repo)
         old, new = action["expected_old_sha"], action["desired_sha"]
         if not rewrite and not self.git.ancestor(old, new):
             raise PairError("pair_history_conflict")
