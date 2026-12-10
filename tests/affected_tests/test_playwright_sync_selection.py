@@ -17,6 +17,7 @@ class NewRouteSelectionTests(unittest.TestCase):
             "scripts/dell_env/worktree-cli.mjs",
             "scripts/dell_env/check-playwright-port.ps1",
             "tests/readiness/test_selected_playwright.py",
+            "tests/readiness/test_selected_playwright_regressions.py",
             "tests/worktree-cli.test.mjs",
             "scripts/t_git/sync_base_core.py",
             "scripts/t_git/sync_base_source.py",
@@ -34,12 +35,12 @@ class NewRouteSelectionTests(unittest.TestCase):
             def chosen(path):
                 return {f for suite in select_affected(root, [path])["selected_suites"]
                         for f in suite["test_files"]}
-            self.assertEqual(chosen("scripts/readiness/selected_playwright.py"),
-                             {"tests/readiness/test_selected_playwright.py"})
+            playwright = {"tests/readiness/test_selected_playwright.py",
+                          "tests/readiness/test_selected_playwright_regressions.py"}
+            self.assertEqual(chosen("scripts/readiness/selected_playwright.py"), playwright)
             self.assertEqual(chosen("scripts/dell_env/worktree-cli.mjs"),
-                             {"tests/readiness/test_selected_playwright.py", "tests/worktree-cli.test.mjs"})
-            self.assertEqual(chosen("scripts/dell_env/check-playwright-port.ps1"),
-                             {"tests/readiness/test_selected_playwright.py"})
+                             playwright | {"tests/worktree-cli.test.mjs"})
+            self.assertEqual(chosen("scripts/dell_env/check-playwright-port.ps1"), playwright)
             self.assertEqual(chosen("scripts/t_git/sync_base_core.py"),
                              {"tests/t_git/test_sync_base_core.py", "tests/dell_lan/test_sync_base_source.py"})
             self.assertEqual(chosen("scripts/t_git/sync_base_source.py"),
