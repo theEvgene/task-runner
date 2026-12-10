@@ -30,6 +30,7 @@ function bounded(path, limit) {
 // All request data travels on stdin. The script is fixed, never interpolated.
 const NATIVE = String.raw`
 $ErrorActionPreference = 'Stop'
+Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1')
 $x = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function Assert-Private([string]$path) {
@@ -51,6 +52,7 @@ if ($x.action -eq 'private') {
   Assert-Private ([string]$x.path)
   [Console]::Out.Write($x.action)
 } elseif ($x.action -eq 'worker') {
+  Import-Module -Name (Join-Path $PSHOME 'Modules/CimCmdlets/CimCmdlets.psd1')
   foreach ($path in $x.privatePaths) { Assert-Private ([string]$path) }
   $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$x.pid)
   if (!$p -or !$p.CommandLine -or !$p.CreationDate) { exit 2 }
