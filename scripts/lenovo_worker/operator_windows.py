@@ -172,11 +172,22 @@ class Windows:
         job = None
         completed = False
         try:
-            with (state_dir / (role + ".log")).open("ab", buffering=0) as log:
-                child = subprocess.Popen(spec["command"], cwd=str(cwd), stdin=subprocess.DEVNULL,
-                                         stdout=log, stderr=subprocess.STDOUT, close_fds=True,
-                                         creationflags=job_tree.CREATE_SUSPENDED |
-                                         job_tree.CREATE_NEW_PROCESS_GROUP | 0x00000008)
+            try:
+                with (state_dir / (role + ".log")).open("ab", buffering=0) as log:
+                    child = subprocess.Popen(spec["command"], cwd=str(cwd), stdin=subprocess.DEVNULL,
+                                             stdout=log, stderr=subprocess.STDOUT, close_fds=True,
+                                             creationflags=job_tree.CREATE_SUSPENDED |
+                                             job_tree.CREATE_NEW_PROCESS_GROUP | 0x00000008)
+            except (OSError, ValueError) as error:
+                # A normal CreateProcess refusal (or failure to open its log)
+                # precedes creation. Do not retain a false incomplete start.
+                # If Popen returned a child, or an unexpected record appeared,
+                # retain the marker and use the existing uncertainty cleanup.
+                if child is None:
+                    need(not path.exists(), "role-record-appeared")
+                    marker.unlink()
+                    raise Refused("role-spawn-failed") from error
+                raise
             with self.process(child.pid) as handle:
                 need(handle, "spawn-unverified")
                 job = job_tree.contain(child.pid)
@@ -209,6 +220,14 @@ class Windows:
             if job:
                 job_tree.close_job(job)
 
+    @staticmethod
+    def retire_record(state_dir, role, record):
+        # Called under the same per-state lock as start/stop, only after
+        # empty readback of the verified job object. No PID lookup is needed.
+        path = state_dir / (role + ".pid")
+        need(proc.read_pid_file(path) == record, "role-record-changed")
+        path.unlink()
+
     def stop(self, state_dir, role, spec):
         with self.verified(state_dir, role, spec) as (state, pid, job, record):
             if state == "absent":
@@ -228,6 +247,7 @@ class Windows:
             before = self.members(job)
             need(os.getpid() not in before, "job-membership-unverified")
             if not before:
+                self.retire_record(state_dir, role, record)
                 return {"state": "already-stopped", "pid": pid, "killedPids": []}
             # A pinned job handle, not a mutable PID, is the kill target.
             need(job_tree.terminate_job(job), "job-termination-unverified")
@@ -235,4 +255,5 @@ class Windows:
             while self.members(job):
                 need(time.monotonic() < deadline, "job-termination-unverified")
                 time.sleep(0.05)
+            self.retire_record(state_dir, role, record)
             return {"state": "stopped", "pid": pid, "killedPids": sorted(before)}

@@ -91,7 +91,15 @@ class NativeOperatorTests(unittest.TestCase):
                 result = api.stop(root, "worker", spec)
                 self.assertEqual(result["state"], "stopped")
                 self.assertTrue({first["pid"], *descendants}.issubset(result["killedPids"]))
-                self.assertEqual(api.stop(root, "worker", spec)["state"], "already-stopped")
+                self.assertFalse(pid_file.exists())
+                # A confirmed stop retires its identity before another
+                # invocation can inspect a recycled or exiting PID.
+                with patch.object(api, "process", side_effect=AssertionError("retired PID consulted")):
+                    self.assertEqual(api.stop(root, "worker", spec)["state"], "not-recorded")
+                    self.assertEqual(api.inspect(root, "worker", spec, head), ("absent", None))
+                restarted = api.start(root, "worker", spec, root, head)
+                self.assertEqual(restarted["state"], "started")
+                self.assertEqual(api.stop(root, "worker", spec)["state"], "stopped")
             finally:
                 # Best effort only against this fixture's proven owned job.
                 api.stop(root, "worker", spec)
@@ -190,6 +198,28 @@ class NativeOperatorTests(unittest.TestCase):
                     if p.poll() is None:
                         p.kill()
                     p.wait(timeout=10)
+
+    def test_spawn_refusal_can_retry_without_manual_marker_cleanup(self):
+        with tempfile.TemporaryDirectory(prefix="operator-retry-220-") as tmp:
+            root = Path(tmp).resolve()
+            script = root / "role.py"
+            script.write_text("import time; time.sleep(120)\n", encoding="utf-8")
+            spec = {"marker": "role.py",
+                    "command": [str(Path(sys.executable).resolve()), str(script)],
+                    "binding": {"cwd": str(root)}}
+            broken = {**spec, "command": [str(root / "missing-python.exe"), str(script)]}
+            api = Windows()
+            head = "a" * 40
+            with self.assertRaisesRegex(Refused, "role-spawn-failed"):
+                api.start(root, "worker", broken, root, head)
+            self.assertFalse((root / "worker.starting").exists())
+            self.assertFalse((root / "worker.pid").exists())
+            self.assertEqual(api.stop(root, "worker", spec)["state"], "not-recorded")
+            try:
+                self.assertEqual(api.start(root, "worker", spec, root, head)["state"], "started")
+                self.assertEqual(api.stop(root, "worker", spec)["state"], "stopped")
+            finally:
+                api.stop(root, "worker", spec)
 
     def test_foreign_process_with_matching_pid_record_is_not_killed(self):
         with tempfile.TemporaryDirectory(prefix="operator-foreign-220-") as tmp:

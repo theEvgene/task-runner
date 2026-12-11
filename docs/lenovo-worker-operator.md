@@ -83,8 +83,16 @@ or weakening of worker job ownership. Windows containment limitations refuse.
 A stale checkout does not prevent Stop from stopping its own verified roles.
 If a role is unproven, Stop skips/refuses it and continues with the other roles.
 An incomplete-start marker or busy lock refuses the affected roles; other
-independently locked states still stop. Use the existing documented operator
-recovery procedure, not deletion or takeover of an unproven owner.
+independently locked states still stop. A confirmed log-open/CreateProcess
+failure before a child exists removes only the newly created starting marker
+under the state lock, so the operator can correct the path and retry. Any
+post-spawn ambiguity retains that marker for the established recovery
+procedure, not deletion or takeover of an unproven owner.
+After the verified job is empty, Stop retires its matching PID record under
+the state lock. A repeated Stop reports not-recorded (no PID is consulted);
+Start can create a fresh role even when the OS has reused the old PID.
+If record retirement fails or the record changed, the operation refuses
+rather than claiming successful settlement.
 
 Stdout is one JSON object, schema lenovo-worker-operator/1. Start reports
 revision (short SHA also on stderr), queue/role statuses and PIDs. Stop
@@ -112,6 +120,7 @@ No real Lenovo, remote share or credentials:
 ~~~text
 python -m unittest discover -s tests/lenovo_worker -p test_worker_operator.py -v
 python -m unittest discover -s tests/lenovo_worker -p test_operator_windows.py -v
+python -m unittest discover -s tests/lenovo_worker -p test_operator_record_lifecycle.py -v
 python -m unittest discover -s tests/lenovo_worker -p test_worker_operator_entry.py -v
 python -m unittest discover -s tests/affected_tests -p test_worker_operator_selection.py -v
 ~~~
