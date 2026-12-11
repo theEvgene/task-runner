@@ -19,9 +19,11 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
   const plan = await read(id, "plan");
   if (plan.kind === "ordered-target-status") {
     try {
-      const issue = await getIssueState(await makeTransport(), plan.args.issueKey, [
-        "status",
-      ]);
+      const issue = await getIssueState(
+        await makeTransport(),
+        plan.args.issueKey,
+        ["status"]
+      );
       const statusId = issue.fields.status?.id;
       if (!validStatusId(statusId)) return local;
       return {
@@ -164,9 +166,11 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
   if (plan.kind === "assign" || plan.kind === "flag") {
     try {
       const field = plan.kind === "assign" ? "assignee" : "customfield_10641";
-      const issue = await getIssueState(await makeTransport(), plan.args.issueKey, [
-        field,
-      ]);
+      const issue = await getIssueState(
+        await makeTransport(),
+        plan.args.issueKey,
+        [field]
+      );
       const value = issue.fields[field];
       const observed =
         plan.kind === "assign"
@@ -213,9 +217,11 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
   }
   if (!plan.targetStatus) return local;
   try {
-    const issue = await getIssueState(await makeTransport(), plan.args.issueKey, [
-      "status",
-    ]);
+    const issue = await getIssueState(
+      await makeTransport(),
+      plan.args.issueKey,
+      ["status"]
+    );
     const statusId = issue.fields.status?.id;
     if (!validStatusId(statusId)) return local;
     const latest = await this.status(id);

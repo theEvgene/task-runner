@@ -249,7 +249,12 @@ export function createSessionManager({
         if (reuse) {
           try {
             const saved = record();
-            return { ok: true, outcome: "authenticated", verified: true, expiresAt: saved.expiresAt };
+            return {
+              ok: true,
+              outcome: "authenticated",
+              verified: true,
+              expiresAt: saved.expiresAt,
+            };
           } catch (error) {
             if (error.code !== "JIRA_AUTH_REQUIRED") throw error;
           }

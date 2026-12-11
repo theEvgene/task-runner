@@ -17,7 +17,7 @@ account. There is no DPAPI, browser, Spirit fallback, or OTP-export command.
 3. Add this optional block to the existing local t-jira-auth-config/1
    descriptor (replace only placeholders with the actual enrollment metadata):
 
-~~~json
+```json
 {
   "otp": {
     "file": "C:/Users/OWNER/AppData/Local/task-runner/jira-auth/otp.uri",
@@ -25,7 +25,7 @@ account. There is no DPAPI, browser, Spirit fallback, or OTP-export command.
     "label": "<observed account label>"
   }
 }
-~~~
+```
 
 This is a non-secret configuration example, not a complete profile or
 enrollment URI. The file, issuer and label must be explicit; idHub remains
