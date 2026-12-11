@@ -115,9 +115,10 @@ class Windows:
 
     @contextmanager
     def verified(self, state_dir, role, spec):
-        need(not (state_dir / (role + ".starting")).exists(), "incomplete-start")
+        incomplete = (state_dir / (role + ".starting")).exists()
         record = proc.read_pid_file(state_dir / (role + ".pid"))
         if record is None:
+            need(not incomplete, "incomplete-start")
             yield "absent", None, None, None
             return
         pid = record["pid"]
@@ -125,6 +126,7 @@ class Windows:
         try:
             with self.process(pid) as handle:
                 if handle is None:
+                    need(not incomplete, "incomplete-start")
                     yield "stale", pid, None, record
                     return
                 identity = record.get("operator")
@@ -154,6 +156,9 @@ class Windows:
     def inspect(self, state_dir, role, spec, revision):
         with self.verified(state_dir, role, spec) as (state, pid, _, record):
             if state == "running":
+                # A verified role may still be suspended. Only Stop can
+                # recover an interrupted start; never report it ready.
+                need(not (state_dir / (role + ".starting")).exists(), "incomplete-start")
                 need(record["operator"].get("revision") == revision, "role-revision-stale")
             return state, pid
 
@@ -221,11 +226,17 @@ class Windows:
                 job_tree.close_job(job)
 
     @staticmethod
-    def retire_record(state_dir, role, record):
+    def retire_record(state_dir, role, record, *, termination_confirmed):
         # Called under the state lock after verified empty job readback or
         # observation of a matching managed root's exit/absence. No PID lookup.
         path = state_dir / (role + ".pid")
         need(proc.read_pid_file(path) == record, "role-record-changed")
+        # Keep the identity record if interrupted-start marker cleanup fails.
+        # Only the verified live-job path reaches here with a marker present.
+        marker = state_dir / (role + ".starting")
+        if marker.exists():
+            need(termination_confirmed, "incomplete-start")
+            marker.unlink()
         path.unlink()
 
     def finish_stop(self, state_dir, role, record, pid, members, *, termination_confirmed=True):
@@ -233,7 +244,7 @@ class Windows:
         result = {"state": "stopped" if members else "already-stopped",
                   "pid": pid, "killedPids": sorted(members)}
         try:
-            self.retire_record(state_dir, role, record)
+            self.retire_record(state_dir, role, record, termination_confirmed=termination_confirmed)
         except Refused as error:
             reason = str(error)
         except (OSError, ValueError):

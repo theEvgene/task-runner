@@ -5,6 +5,7 @@ gate when nested Windows jobs are unavailable: the native check fails.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 import shutil
@@ -28,10 +29,28 @@ CLEANER = ROOT / "scripts/lenovo_worker/cleaner.py"
 BRIDGE = ROOT / "scripts/lan_bridge/lan_bridge.py"
 
 
+@contextmanager
+def fixture_directory(prefix):
+    """Wait for Windows to release terminated fixture processes' log handles."""
+    temp = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield temp.name
+    finally:
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                temp.cleanup()
+                break
+            except OSError as error:
+                if getattr(error, "winerror", None) != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+
 @unittest.skipUnless(os.name == "nt", "native Windows Job Objects required")
 class NativeOperatorTests(unittest.TestCase):
     def test_force_stop_pinned_nested_tree_and_refuse_changed_identity(self):
-        with tempfile.TemporaryDirectory(prefix="operator-win-220-") as tmp:
+        with fixture_directory(prefix="operator-win-220-") as tmp:
             root = Path(tmp).resolve()
             script, child_script = root / "role.py", root / "child.py"
             evidence = root / "children.json"
@@ -102,6 +121,47 @@ class NativeOperatorTests(unittest.TestCase):
                 self.assertEqual(api.stop(root, "worker", spec)["state"], "stopped")
             finally:
                 # Best effort only against this fixture's proven owned job.
+                api.stop(root, "worker", spec)
+
+    def test_crash_after_resume_allows_verified_stop(self):
+        with fixture_directory(prefix="operator-resume-220-") as tmp:
+            root = Path(tmp).resolve()
+            script = root / "role.py"
+            script.write_text("import time; time.sleep(120)\n", encoding="utf-8")
+            spec = {"marker": "role.py",
+                    "command": [str(Path(sys.executable).resolve()), str(script)],
+                    "binding": {"cwd": str(root)}}
+            head = "a" * 40
+            # Abort a disposable launcher at the actual marker-unlink boundary,
+            # after resume and the managed PID record, without Python cleanup.
+            launcher = (
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "from operator_windows import Windows\n"
+                "root = Path(sys.argv[2])\n"
+                "unlink = Path.unlink\n"
+                "def crash(path, *args, **kwargs):\n"
+                "    if path == root / 'worker.starting': os._exit(73)\n"
+                "    return unlink(path, *args, **kwargs)\n"
+                "Path.unlink = crash\n"
+                "Windows().start(root, 'worker', json.loads(sys.argv[3]), root, sys.argv[4])\n"
+            )
+            api = Windows()
+            try:
+                result = subprocess.run([sys.executable, "-c", launcher,
+                    str(WORKER.parent), str(root), json.dumps(spec), head], timeout=30)
+                self.assertEqual(result.returncode, 73)
+                self.assertTrue((root / "worker.starting").is_file())
+                self.assertTrue((root / "worker.pid").is_file())
+                with self.assertRaisesRegex(Refused, "incomplete-start"):
+                    api.inspect(root, "worker", spec, head)
+                self.assertEqual(api.stop(root, "worker", spec)["state"], "stopped")
+                self.assertFalse((root / "worker.starting").exists())
+                self.assertFalse((root / "worker.pid").exists())
+                self.assertEqual(api.start(root, "worker", spec, root, head)["state"], "started")
+            finally:
+                # Only the fixture's verified job is an allowed kill target.
                 api.stop(root, "worker", spec)
 
     def test_two_real_workers_progress_independently_and_force_stop(self):

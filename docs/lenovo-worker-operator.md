@@ -95,8 +95,14 @@ members remain. No taskkill fallback, kill by marker/PID, global process scan
 or weakening of worker job ownership. Windows containment limitations refuse.
 A stale checkout does not prevent Stop from stopping its own verified roles.
 If a role is unproven, Stop skips/refuses it and continues with the other roles.
-An incomplete-start marker or busy lock refuses the affected roles; other
-independently locked states still stop. A confirmed log-open/CreateProcess
+A busy lock refuses the affected roles; other independently locked states
+still stop. With an incomplete-start marker, Stop may proceed only when the
+live recorded role and its Job Object pass all normal ownership checks.
+Start still refuses: identity alone does not establish that the role resumed.
+After verified empty-job readback, Stop removes the marker before the matching
+PID record under the state lock; if marker cleanup fails, the PID record and
+confirmed termination evidence are retained in a partial receipt.
+Missing, stale, mismatched or unobservable roles with a marker still refuse. A confirmed log-open/CreateProcess
 failure before a child exists removes only the newly created starting marker
 under the state lock, so the operator can correct the path and retry. Any
 post-spawn ambiguity retains that marker for the established recovery

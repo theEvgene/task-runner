@@ -249,5 +249,92 @@ class RecordLifecycleTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
 
+    @contextmanager
+    def live_role(self):
+        @contextmanager
+        def process(pid):
+            self.assertEqual(pid, self.record["pid"])
+            yield 101
+        def membership(handle, job, inside):
+            inside._obj.value = 1
+            return True
+        self.api.k = Mock()
+        self.api.k.IsProcessInJob.side_effect = membership
+        with patch.object(self.api, "process", side_effect=process, create=True), \
+                patch.object(self.api, "created", return_value=123, create=True), \
+                patch.object(self.api, "image", return_value=Path(sys.executable), create=True), \
+                patch.object(self.api, "argv", return_value=self.spec["command"], create=True), \
+                patch.object(self.api, "alive", return_value=True, create=True), \
+                patch.object(self.api, "duplicate", return_value=99, create=True), \
+                patch.object(self.api, "safe_job", create=True), \
+                patch.object(self.api, "members", create=True) as members:
+            yield members
+
+    def test_interrupted_resume_verified_stop_clears_marker_and_record(self):
+        self.write_record()
+        self.marker.touch()
+        with self.live_role() as members, \
+                patch.object(ow.job_tree, "terminate_job", return_value=True) as kill:
+            members.side_effect = [{12345}, {12345}, {12345}, set()]
+            # Even a complete record cannot prove a suspended role was resumed.
+            with self.assertRaisesRegex(Refused, "incomplete-start"):
+                self.api.inspect(self.root, "worker", self.spec, self.head)
+            self.api.k.IsProcessInJob.assert_called_once()
+            self.assertTrue(self.marker.exists())
+            self.assertEqual(self.stop(), {"state": "stopped", "pid": 12345,
+                                          "killedPids": [12345]})
+            kill.assert_called_once_with(99)
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.stop()["state"], "not-recorded")
+        self.assertEqual(self.api.inspect(self.root, "worker", self.spec, self.head),
+                         ("absent", None))
+
+    def test_interrupted_start_without_live_verified_identity_refuses(self):
+        self.marker.touch()
+        with patch.object(ow.job_tree, "terminate_job") as kill:
+            with self.assertRaisesRegex(Refused, "incomplete-start"):
+                self.stop()
+            self.write_record()
+            @contextmanager
+            def exited(pid):
+                yield None
+            with patch.object(self.api, "process", side_effect=exited, create=True):
+                with self.assertRaisesRegex(Refused, "incomplete-start"):
+                    self.stop()
+            self.record["operator"]["created"] += 1
+            self.write_record()
+            with self.live_role():
+                with self.assertRaisesRegex(Refused, "process-identity-mismatch"):
+                    self.stop()
+            kill.assert_not_called()
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(json.loads(self.path.read_text()), self.record)
+
+    def test_interrupted_start_cleanup_failure_preserves_record_and_evidence(self):
+        self.write_record()
+        self.marker.touch()
+        with self.live_role() as members, \
+                patch.object(ow.job_tree, "terminate_job", return_value=True), \
+                patch.object(Path, "unlink", side_effect=PermissionError("marker busy")):
+            members.side_effect = [{12345}, {12345}, set()]
+            self.assertEqual(self.stop(), {"state": "partial", "pid": 12345,
+                "killedPids": [12345], "reason": "role-record-retirement-unavailable",
+                "terminationConfirmed": True})
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(json.loads(self.path.read_text()), self.record)
+
+    def test_interrupted_start_unconfirmed_termination_preserves_marker(self):
+        self.write_record()
+        self.marker.touch()
+        with self.live_role() as members, \
+                patch.object(ow.job_tree, "terminate_job", return_value=False):
+            members.return_value = {12345}
+            with self.assertRaisesRegex(Refused, "job-termination-unverified"):
+                self.stop()
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(json.loads(self.path.read_text()), self.record)
+
+
 if __name__ == "__main__":
     unittest.main()
