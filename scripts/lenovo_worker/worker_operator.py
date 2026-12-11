@@ -50,6 +50,25 @@ def lock_states(stack, configs):
         stack.callback(launch._release_launch_lock, lock)
 
 
+def confirm_roles(rows, backend, receipt, head):
+    """Re-observe every expected owner under the locks before reporting ready."""
+    confirmed = set()
+    failed = False
+    for (name, state, role, spec, _, owner), result in zip(rows, receipt["roles"], strict=True):
+        try:
+            status, pid = backend.inspect(state, role, spec, head)
+            if owner == name:
+                need(status == "running" and pid == result.get("pid"), "role-readiness-unconfirmed")
+                confirmed.add((name, role))
+            else:
+                need(status != "running", "duplicate-cleaner-recorded")
+                need((owner, role) in confirmed, "shared-cleaner-unconfirmed")
+        except (Refused, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            result.update(state="refused", reason=public_reason(error))
+            failed = True
+    need(not failed, "role-readiness-unconfirmed")
+
+
 def start(configs, marker, checkout, backend, receipt):
     observed = revision(checkout, marker)
     receipt["revision"] = observed
@@ -82,6 +101,7 @@ def start(configs, marker, checkout, backend, receipt):
                 raise
             receipt["roles"].append({"queue": name, "role": role, **result})
         need(revision(checkout, marker) == observed, "checkout-changed")
+        confirm_roles(rows, backend, receipt, observed["head"])
     receipt["outcome"] = "ready"
 
 

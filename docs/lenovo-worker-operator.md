@@ -64,9 +64,22 @@ All queues use the existing launcher preflight and role identities. Start
 acquires the existing per-state launch locks in a stable order, inspects all
 roles, then starts independent worker processes and at most one cleaner per
 share. A matching live managed role on the same revision is adopted, not
-duplicated. Ambiguous roles block new starts. A partial startup reports the
-started roles; do not claim atomic cross-queue start. Start uses the current
-checkout code paths, not a pinned workerDir.
+duplicated. Ambiguous roles block new starts. Before ready, under the same
+locks, Start re-observes every role's process identity and revision and the
+shared cleaner's owner. An absent, changed or unverified role is marked
+refused in the receipt; the overall result is partial/exit 2. This is a
+point-in-time role observation, not a guarantee of continued job health.
+Do not claim atomic cross-queue start. Start uses the current checkout code
+paths, not a pinned workerDir.
+
+Start, Stop and the legacy launcher in this checkout share one state-lock
+implementation. A persistent local .launch.guard file is OS-locked for
+the entire critical section (automatically released on process exit).
+Recover an existing .launch.lock only when its intact owner record and a
+native PID check prove that the owner exited or is absent. Live, malformed,
+unobservable or possibly reused owner identities refuse; file age is not
+proof. Start/Stop do not wait behind another owner. Never delete the guard
+file or mix unguarded older launcher revisions against the same state.
 
 ## Force stop and receipt
 

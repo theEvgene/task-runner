@@ -18,6 +18,8 @@ class OperatorSelectionTests(unittest.TestCase):
         records = "tests/lenovo_worker/test_operator_record_lifecycle.py"
         prefix = "scripts/lenovo_worker/"
         cases = {
+            prefix + "launch.py": {core, native},
+            prefix + "launch_lock.py": {core, native},
             prefix + "operator_config.py": {core, native, records},
             prefix + "operator_windows.py": {core, native, records},
             prefix + "worker_operator.py": {core, native},

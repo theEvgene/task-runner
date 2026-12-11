@@ -295,6 +295,77 @@ class OperatorTests(unittest.TestCase):
         finally:
             op.launch._release_launch_lock(lock)
 
+    def crash_launcher(self, state):
+        # Actual subprocess acquires the common lock and exits without release.
+        code = ("import os,sys; sys.path.insert(0,sys.argv[1]); "
+                "from pathlib import Path; import launch; "
+                "lease=launch._acquire_launch_lock(Path(sys.argv[2]), immediate=True); os._exit(0)")
+        subprocess.run([sys.executable, "-c", code, str(ROOT / "scripts" / "lenovo_worker"),
+                        str(state)], check=True, timeout=30)
+        self.assertTrue((state / ".launch.lock" / "owner.json").is_file())
+
+    def test_start_recovers_crashed_launcher_lock(self):
+        state = Path(self.raw["queues"]["secondary"]["stateDir"])
+        self.crash_launcher(state)
+        receipt, code = self.execute()
+        self.assertEqual((receipt["outcome"], code), ("ready", 0), receipt)
+        self.assertEqual(len(self.backend.spawned), 3)
+        self.assertFalse((state / ".launch.lock").exists())
+
+    def test_stop_recovers_crashed_launcher_lock(self):
+        self.assertEqual(self.execute()[1], 0)
+        state = Path(self.raw["queues"]["primary"]["stateDir"])
+        self.crash_launcher(state)
+        receipt, code = self.execute("stop")
+        self.assertEqual((receipt["outcome"], code), ("stopped", 0), receipt)
+        self.assertEqual(self.backend.live, {})
+        self.assertFalse((state / ".launch.lock").exists())
+
+    def test_live_or_unknown_legacy_lock_refuses_both_intents(self):
+        state = Path(self.raw["queues"]["primary"]["stateDir"])
+        lock = state / ".launch.lock"
+        lock.mkdir(parents=True)
+        owner = lock / "owner.json"
+        for raw in (json.dumps({"pid": os.getpid(), "started": "fixture"}), "not-json", None):
+            with self.subTest(owner=raw):
+                if raw is None:
+                    owner.unlink()
+                else:
+                    owner.write_text(raw, encoding="utf-8")
+                os.utime(lock, (1, 1))  # age is not absence evidence
+                receipt, code = self.execute()
+                self.assertEqual((receipt["reason"], code), ("launch-busy", 2))
+                self.assertEqual(self.backend.spawned, [])
+                receipt, code = self.execute("stop")
+                self.assertEqual((receipt["outcome"], code), ("partial", 2))
+                self.assertTrue(all(r["state"] == "refused" and r["reason"] == "launch-busy"
+                                    for r in receipt["roles"] if r["queue"] == "primary"))
+                self.assertTrue(lock.is_dir())
+                self.assertEqual(owner.read_text(encoding="utf-8") if owner.exists() else None, raw)
+
+    def test_lost_worker_or_cleaner_prevents_final_ready(self):
+        primary = Path(self.raw["queues"]["primary"]["stateDir"])
+        secondary = Path(self.raw["queues"]["secondary"]["stateDir"])
+        for lost_role in ("worker", "cleaner"):
+            with self.subTest(lost_role=lost_role):
+                self.backend = ProcessBoundary()
+                start = self.backend.start
+                def start_and_lose(state, role, spec, cwd, revision):
+                    result = start(state, role, spec, cwd, revision)
+                    if (state, role) == (secondary, "worker"):
+                        del self.backend.live[(primary, lost_role)]
+                    return result
+                with patch.object(self.backend, "start", side_effect=start_and_lose):
+                    receipt, code = self.execute()
+                self.assertEqual((receipt["outcome"], code), ("partial", 2), receipt)
+                self.assertEqual(receipt["reason"], "role-readiness-unconfirmed")
+                rows = {(r["queue"], r["role"]): r for r in receipt["roles"]}
+                self.assertEqual(rows["primary", lost_role]["state"], "refused")
+                self.assertEqual(rows["primary", lost_role]["reason"], "role-readiness-unconfirmed")
+                self.assertEqual(rows["secondary", "worker"]["state"], "started")
+                if lost_role == "cleaner":
+                    self.assertEqual(rows["secondary", "cleaner"]["reason"], "shared-cleaner-unconfirmed")
+
     def test_stop_with_unavailable_queue_still_stops_roles(self):
         self.assertEqual(self.execute()[1], 0)
         Path(self.raw["queues"]["secondary"]["queueDir"]).rename(self.share / "offline")
