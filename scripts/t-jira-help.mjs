@@ -26,7 +26,7 @@ export function buildHelp(command) {
       "3. Two-phase writes: plan with `--op-id`, inspect `AwaitingConfirmation`, confirm once via `confirm`.",
       "4. Recovery: never replay blindly; on interruption/Unknown/Stale run `status --op-id <id>` then `resume`.",
       "5. From Dell use `--mode bridge` (the installed launcher selects it). Keep the original `--op-id`; original JOBID recovery uses `--job-id <32hex>`.",
-      "6. Managed HTTP: on Lenovo use `auth-login`, verify with `auth-check`, and use `auth-close` locally. See the managed-http-login workflow; never send credentials through the bridge.",
+      "6. Managed HTTP: on Lenovo use `auth-login` for initial proof; an optional approved otp binding enables on-demand login. `auth-check` checks; `auth-close` pauses. See managed-http-login; no credentials through the bridge.",
     ].join("\n"),
     exit_codes: EXIT_CODES,
     modes: MODES,

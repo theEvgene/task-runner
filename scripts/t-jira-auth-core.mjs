@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 const HINT =
   "Run auth-login locally on Lenovo with the approved ID Hub provider; never send credentials through Dell. For unknown writes, status/resume the original op-id.";
 const OPERATOR_GUIDANCE = {
+  JIRA_AUTH_PAUSED:
+    "Run auth-login locally on Lenovo to verify the binding and enable automatic login again.",
   JIRA_AUTH_CONFIG:
     "Check the Lenovo managed-auth profile and local file setup in docs/t-jira-auth.md.",
   JIRA_AUTH_BUSY:
@@ -242,9 +244,23 @@ export function createSessionManager({
     options() {
       return options(record());
     },
-    async login() {
+    async login({ reuse = false } = {}) {
       return vault.exclusive(async () => {
+        if (reuse) {
+          try {
+            const saved = record();
+            return {
+              ok: true,
+              outcome: "authenticated",
+              verified: true,
+              expiresAt: saved.expiresAt,
+            };
+          } catch (error) {
+            if (error.code !== "JIRA_AUTH_REQUIRED") throw error;
+          }
+        }
         const initial = epoch();
+        vault.beginLogin?.(reuse);
         let received;
         try {
           received = await provider();
@@ -279,6 +295,7 @@ export function createSessionManager({
             "JIRA_AUTH_LOCAL_UNAVAILABLE",
             "Stored session could not be verified"
           );
+        vault.finishLogin?.();
         return {
           ok: true,
           outcome: "authenticated",

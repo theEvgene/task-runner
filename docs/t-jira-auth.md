@@ -15,7 +15,7 @@ supported route and the only default.
   pointing at the local JSON profile below. Manual mode remains unchanged and
   keeps working while this route is evaluated.
 - Run t-jira auth-login --mode lenovo-local at an interactive Lenovo terminal.
-  The trusted provider performs the approved login. The operator enters an OTP
+  The trusted provider performs the approved login. The default operator enters an OTP
   only when requested, using hidden terminal input. Login requires successful
   provider completion, the same-transport GET /rest/api/2/myself confirming
   the configured active account, and memory-broker readback.
@@ -30,7 +30,8 @@ supported route and the only default.
   managed mode at its shared HTTP executor factory before merging this PR.
 - Run t-jira auth-close --mode lenovo-local to clear the local session. This
   is not a claim of server-side logout. Login and close are never relayed by
-  t-jira's Dell bridge. No unattended login or automatic 2FA.
+  t-jira's Dell bridge. For opt-in, approved TOTP enrollment and on-demand
+  renewal, see [local OTP setup](t-jira-auth-otp.md). Without it, login is interactive.
 
 ## Local profile and custody
 
@@ -47,7 +48,7 @@ SMB share or Dell profile. The adapter does not change Windows ACLs.
 
 Keep the config, provider, password and broker key as direct children of
 `%LOCALAPPDATA%\task-runner\jira-auth`. The config accepts exactly the keys
-shown below; `idHub` is optional.
+shown below; `idHub` is optional, and the optional `otp` block is documented separately.
 
 Generate an independent 32-byte random local broker key **once**, after the
 owner has created the private folder. For example, from that folder:
@@ -144,7 +145,7 @@ in-memory scopes, and no cookie is written to disk by the provider.
    fingerprint identifier; a server that requires one stops the login.
 3. The password action is `EnterPassword`. An OTP prompt happens only when the
    server returns the `Totp` step with the `EnterTotp` action; exactly six
-   digits from the existing hidden `requestOtp` prompt become `totpCode`. The
+   digits from the existing `requestOtp` callback become `totpCode`. The
    observed control auto-submits on the sixth digit. SMS, FIDO, cooldown,
    device-proof, enrollment and unknown steps stop before another request.
 4. A password/TOTP success is the `Complete` step with a server `redirectUrl` on
@@ -174,8 +175,8 @@ in-memory scopes, and no cookie is written to disk by the provider.
    forwarded unchanged to get-state and the TOTP request. That re-entry happens
    at most once per login and only after the handoff. On re-entry the provider
    calls get-state with modern cookies and XSRF and accepts only the confirmed
-   `Totp` step with `EnterTotp`: it prompts
-   the operator through the existing hidden `requestOtp` and submits `totpCode`.
+   `Totp` step with `EnterTotp`: it calls the existing `requestOtp` callback
+   and submits `totpCode`.
    It never repeats the password. Any other state (including `LoginPassword`,
    `Complete`, SMS, FIDO, cooldown or an unknown step), a second login redirect,
    an extra query key, a foreign `returnUrl`, or a third handoff stops the
@@ -260,7 +261,7 @@ provider expiry. A restart, config/key change, 401, or known login-page
 redirect invalidates access. Unknown response shapes must not be interpreted
 as successful login. No remote login URL is followed by the Jira transport.
 
-On JIRA_AUTH_REQUIRED, run auth-login locally again, then auth-check. Retry
+Without approved OTP renewal, on JIRA_AUTH_REQUIRED run auth-login locally again, then auth-check. Retry
 a read only after the check. For a write with an unknown outcome, inspect
 status --op-id ORIGINAL, restore login, and resume --op-id ORIGINAL. Never
 repeat confirm or create a new write to resolve an unknown outcome. If an
@@ -309,7 +310,8 @@ Required Lenovo acceptance before enabling the mode as default:
    child IPC under the actual worker account, actual login/check and reuse
    across separate CLI calls from Lenovo and Dell. Record only revision,
    outcome, verified status and sanitized errors. Verify logout/expiry and
-   normal worker restart require a new explicit login.
+   normal worker restart require a new explicit login without the OTP opt-in.
+   For the opt-in, follow the separate OTP acceptance procedure.
 3. On an authorized disposable Jira issue, verify interrupted-write readback
    with the original operation ID and no second dispatch. Verify the complete
    affected selector, repository tests, and independent review. The live

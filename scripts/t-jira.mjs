@@ -6,6 +6,7 @@ import { extractIssue } from "./jira_protocol/extract.mjs";
 import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
 import { ManagedAuthError, authErrorFields, managedAuthActions, managedWriteReceipt } from "./t-jira-auth-core.mjs";
 import { managedManager } from "./t-jira-auth-local.mjs";
+import { managedTransport } from "./t-jira-auth-auto.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
 import { readCompactFields } from "./jira_protocol/read-fields.mjs";
 import { searchIssues } from "./jira_protocol/search.mjs";
@@ -134,7 +135,9 @@ function classifyStateOutcome(command, result) {
   return { exitCode: 0, state: null, errorCode: null, errorReason: null };
 }
 
-function makeTransport() {
+async function makeTransport(readOnly = false) {
+  if (process.env.T_JIRA_HTTP_AUTH === "managed")
+    return managedTransport(managedManager(), readOnly);
   return new JiraTransport(jiraSessionOptions());
 }
 
@@ -383,9 +386,9 @@ try {
         } else if (command === "status") {
           result = await store.status(validated.opId);
         } else if (command === "resume") {
-          result = await store.resume(validated.opId, makeTransport);
+          result = await store.resume(validated.opId, () => makeTransport(true));
         } else {
-          const transport = makeTransport();
+          const transport = await makeTransport();
           if (command === "create-subtask") {
             result =
               validated.mode === "batch"
@@ -457,7 +460,7 @@ try {
         }
         emit(result);
       } else if (command === "extract" || command === "siblings") {
-        const transport = makeTransport();
+        const transport = await makeTransport(true);
         result =
           command === "extract"
             ? await extractIssue(transport, validated.issueKey, {
@@ -479,7 +482,7 @@ try {
             : result
         );
       } else if (command === "search") {
-        const transport = createReadExecutor(makeTransport);
+        const transport = await createReadExecutor(() => makeTransport(true));
         result = await searchIssues(transport, validated);
         emit(
           await saveLargeResult(
@@ -489,7 +492,7 @@ try {
           )
         );
       } else if (command === "read-fields") {
-        const transport = createReadExecutor(makeTransport);
+        const transport = await createReadExecutor(() => makeTransport(true));
         result = await readCompactFields(transport, {
           issueKey: validated.issueKey,
           fields: validated.fields.join(","),
