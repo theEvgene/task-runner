@@ -15,12 +15,7 @@ import {
 } from "./t-jira-auth-otp.mjs";
 import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
-import {
-  brokerCall,
-  callSync,
-  helperEnv,
-  startBroker,
-} from "./t-jira-auth-broker.mjs";
+import { callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
 
 const fail = (code, message) => {
   throw new ManagedAuthError(code, message);
@@ -342,18 +337,12 @@ function vault(profile, state) {
       }
     },
     async save(record) {
+      // Route replacement through the sanitized local client: the caller may
+      // have inherited diagnostic TLS key logging, so it must never hold the
+      // TLS session or its key material.
       try {
-        const result = await brokerCall({
-          key,
-          port: c.brokerPort,
-          request: { action: "replace", record },
-        });
-        if (result?.ok === true) return;
-        if (result?.code !== "JIRA_AUTH_REQUIRED")
-          fail(
-            "JIRA_AUTH_LOCAL_UNAVAILABLE",
-            "Memory broker refused replacement"
-          );
+        call({ action: "replace", record });
+        return;
       } catch (e) {
         ignoreMissing(e);
       }

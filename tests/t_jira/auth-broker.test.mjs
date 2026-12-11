@@ -444,6 +444,62 @@ test("PSK key logging does reach disk when a runtime is not sanitized", (t) => {
     "the keylog sink must be live for this proof"
   );
 });
+test("saving through the sanitized local client writes no key material from a key-logging caller", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-standby-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "caller.log"),
+    key = randomBytes(32),
+    record = recordFor("caller"),
+    module = JSON.stringify(
+      new URL("../../scripts/t-jira-auth-broker.mjs", import.meta.url).href
+    );
+  const brokerScript = join(dir, "server.mjs");
+  writeFileSync(
+    brokerScript,
+    `import { startBroker } from ${module};
+    process.once('message', async ({key}) => {
+      const b = await startBroker({ key: Buffer.from(key, 'base64'), port: 0, record: null, standby: true, binding: 'profile', epoch: () => 'worker-1', heartbeatMs: 20 });
+      b.server.once('close', () => process.disconnect());
+      process.send({ port: b.port });
+    });`
+  );
+  const broker = fork(brokerScript, [], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+  });
+  t.after(() => {
+    if (broker.exitCode === null && broker.signalCode === null) broker.kill();
+  });
+  broker.send({ key: key.toString("base64") });
+  const [{ port }] = await once(broker, "message");
+  const callerScript = join(dir, "caller.mjs");
+  writeFileSync(
+    callerScript,
+    `import { callSync } from ${module};
+    let raw = "";
+    for await (const chunk of process.stdin) raw += chunk;
+    const { key, port, record } = JSON.parse(raw);
+    const access = Buffer.from(key, "base64");
+    const replaced = callSync(access, port, { action: "replace", record });
+    const loaded = callSync(access, port, { action: "load" });
+    process.stdout.write(JSON.stringify({ replaced, loaded }));`
+  );
+  const caller = spawnSync(
+    process.execPath,
+    [`--tls-keylog=${file}`, callerScript],
+    {
+      input: JSON.stringify({ key: key.toString("base64"), port, record }),
+      encoding: "utf8",
+      timeout: 60000,
+      windowsHide: true,
+      env: helperEnv(process.env),
+    }
+  );
+  assert.equal(caller.status, 0, caller.stderr);
+  const seen = JSON.parse(caller.stdout);
+  assert.equal(seen.replaced.ok, true);
+  assert.deepEqual(seen.loaded.record, record);
+  assert.equal(keylogBytes(file), 0, "the caller must log no key material");
+});
 test("standby child refuses inherited TLS key logging before any PSK session", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "auth-standby-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
