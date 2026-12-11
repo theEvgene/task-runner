@@ -320,7 +320,7 @@ function launchBroker(profile, record) {
     }
   });
 }
-function vault(profile, state) {
+export function vault(profile, state) {
   const { root, key, c } = profile;
   const guard = createLoginGuard(join(root, "login.lock"), state);
   const call = (request) => callSync(key, c.brokerPort, request);

@@ -450,13 +450,16 @@ test("saving through the sanitized local client writes no key material from a ke
   const file = join(dir, "caller.log"),
     key = randomBytes(32),
     record = recordFor("caller"),
-    module = JSON.stringify(
+    brokerModule = JSON.stringify(
       new URL("../../scripts/t-jira-auth-broker.mjs", import.meta.url).href
+    ),
+    localModule = JSON.stringify(
+      new URL("../../scripts/t-jira-auth-local.mjs", import.meta.url).href
     );
   const brokerScript = join(dir, "server.mjs");
   writeFileSync(
     brokerScript,
-    `import { startBroker } from ${module};
+    `import { startBroker } from ${brokerModule};
     process.once('message', async ({key}) => {
       const b = await startBroker({ key: Buffer.from(key, 'base64'), port: 0, record: null, standby: true, binding: 'profile', epoch: () => 'worker-1', heartbeatMs: 20 });
       b.server.once('close', () => process.disconnect());
@@ -471,23 +474,29 @@ test("saving through the sanitized local client writes no key material from a ke
   });
   broker.send({ key: key.toString("base64") });
   const [{ port }] = await once(broker, "message");
+  // The caller inherits diagnostic TLS key logging and saves through the
+  // production vault path, which must hand the PSK work to the sanitized
+  // local client instead of opening TLS itself.
   const callerScript = join(dir, "caller.mjs");
   writeFileSync(
     callerScript,
-    `import { callSync } from ${module};
+    `import { vault } from ${localModule};
     let raw = "";
     for await (const chunk of process.stdin) raw += chunk;
-    const { key, port, record } = JSON.parse(raw);
-    const access = Buffer.from(key, "base64");
-    const replaced = callSync(access, port, { action: "replace", record });
-    const loaded = callSync(access, port, { action: "load" });
-    process.stdout.write(JSON.stringify({ replaced, loaded }));`
+    const { root, key, port, record } = JSON.parse(raw);
+    const profile = { root, key: Buffer.from(key, "base64"), c: { brokerPort: port } };
+    await vault(profile, null).save(record);`
   );
   const caller = spawnSync(
     process.execPath,
     [`--tls-keylog=${file}`, callerScript],
     {
-      input: JSON.stringify({ key: key.toString("base64"), port, record }),
+      input: JSON.stringify({
+        root: dir,
+        key: key.toString("base64"),
+        port,
+        record,
+      }),
       encoding: "utf8",
       timeout: 60000,
       windowsHide: true,
@@ -495,9 +504,8 @@ test("saving through the sanitized local client writes no key material from a ke
     }
   );
   assert.equal(caller.status, 0, caller.stderr);
-  const seen = JSON.parse(caller.stdout);
-  assert.equal(seen.replaced.ok, true);
-  assert.deepEqual(seen.loaded.record, record);
+  const loaded = await brokerCall({ key, port, request: { action: "load" } });
+  assert.deepEqual(loaded.record, record);
   assert.equal(keylogBytes(file), 0, "the caller must log no key material");
 });
 test("standby child refuses inherited TLS key logging before any PSK session", (t) => {
