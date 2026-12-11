@@ -1,17 +1,14 @@
 """Local queue/worker screen fixtures (issue #169, stdlib only).
 
 Covers the read-only snapshot on temp dirs plus an ephemeral key: pending,
-active (one and two), finished, refused and connection-lost states; start
-confirmation; owner-liveness honesty; and privacy (no command, path, output
-or key bytes in the snapshot or its text).
-
-No live Lenovo run: the worker/owner pids here are fixture values, and an
-alive-owner case uses this test process's own pid only as an observable
-local fact. Live screen validation on an isolated Lenovo queue stays manual
-(see docs/lenovo-queue-screen.md).
+active, finished, refused and connection-lost states; owner-liveness honesty;
+privacy; and pid identity (healthy, legacy, mismatch, corrupt). No live Lenovo
+run: pids are fixture values or this host's own test subprocesses.
 """
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -26,6 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lan_bridge"))
 sys.path.insert(0, str(ROOT / "scripts" / "lenovo_worker"))
 
 import lan_bridge  # noqa: E402
+import queue_screen  # noqa: E402
 import queue_status as screen  # noqa: E402
 import wait  # noqa: E402
 
@@ -101,6 +99,31 @@ class QueueScreenTests(unittest.TestCase):
         self.assertNotIn(self.key.hex(), blob)
         self.assertNotIn("fixture-secret", blob)
         self.assertNotIn("running", text.lower())
+
+    def live(self, *args: str) -> subprocess.Popen:
+        """A live process whose command line carries a provable marker."""
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", *args],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self._stop, proc)
+        return proc
+
+    @staticmethod
+    def _stop(proc: subprocess.Popen) -> None:
+        try:
+            proc.terminate()
+            proc.wait(10)
+        except OSError:
+            pass
+
+    def write_pid(self, role: str, **record) -> None:
+        (self.state / f"{role}.pid").write_text(
+            json.dumps(record), encoding="utf-8")
+
+    def modern(self, pid: int, marker: str = "worker.py",
+               command: list | None = None, **binding) -> dict:
+        return {"pid": pid, "marker": marker, "started": "t",
+                "command": command or ["fixture-role"], "binding": binding}
 
     def test_pending_job_is_unknown_not_healthy(self) -> None:
         job_id = seal_job(self.queue, self.key, command=SECRET_COMMAND)
@@ -271,12 +294,129 @@ class QueueScreenTests(unittest.TestCase):
         self.assertIn("nothing below is health evidence", text)
 
     def test_stale_worker_pid_is_stopped_not_up(self) -> None:
-        (self.state / "worker.pid").write_text(
-            json.dumps({"pid": 999999999, "marker": "worker.py",
-                        "started": "t"}), encoding="utf-8")
+        self.write_pid("worker", **self.modern(
+            999999999, command=["fixture-role"], queue=str(self.queue)))
         snapshot = self.snapshot()
         self.assertEqual(snapshot["worker"]["state"], "stopped")
         self.assertIn("stale record", snapshot["worker"]["detail"])
+
+    def test_healthy_worker_and_cleaner_are_up(self) -> None:
+        worker = self.live("worker.py")
+        cleaner = self.live("cleaner.py")
+        self.write_pid("worker", **self.modern(worker.pid,
+                                               queue=str(self.queue)))
+        self.write_pid("cleaner", **self.modern(cleaner.pid,
+                                                marker="cleaner.py",
+                                                command=["fixture-cleaner"]))
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot["worker"]["state"], "up")
+        self.assertEqual(snapshot["worker"]["pid"], worker.pid)
+        self.assertEqual(snapshot["cleaner"]["state"], "up")
+        text = screen.render_text(snapshot)
+        self.assertIn("Worker: up", text)
+
+    def test_legacy_live_record_is_unknown_not_up(self) -> None:
+        worker = self.live("worker.py")
+        self.write_pid("worker", pid=worker.pid, marker="worker.py",
+                       started="t")
+        info = self.snapshot()["worker"]
+        self.assertEqual(info["state"], "unknown")
+        self.assertIn("unrecognized pid format", info["detail"])
+
+    def test_identity_mismatch_on_live_record_is_unknown_not_up(self) -> None:
+        worker = self.live("worker.py")
+        cases = (
+            {"marker": "foreign-worker.py",
+             "binding": {"queue": str(self.queue)}},
+            {"marker": "worker.py",
+             "binding": {"queue": str(self.root / "other-queue")}},
+            {"marker": "worker.py",
+             "binding": {"queue": str(self.queue),
+                         "key_file": str(self.root / "other-key")}},
+        )
+        specs = {"worker": {
+            "marker": "worker.py",
+            "binding_subset": {"queue": str(self.queue),
+                               "key_file": str(self.key_file)}},
+            "cleaner": {"marker": "cleaner.py"}}
+        for case in cases:
+            with self.subTest(case=case):
+                self.write_pid("worker", **self.modern(
+                    worker.pid, marker=case["marker"], **case["binding"]))
+                info = self.snapshot(role_specs=specs)["worker"]
+                self.assertEqual(info["state"], "unknown")
+                self.assertIn("config changed", info["detail"])
+
+    def test_bool_pid_is_unknown_not_up(self) -> None:
+        self.write_pid("worker", pid=True, marker="worker.py", started="t",
+                       command=["fixture-role"], binding={})
+        info = self.snapshot()["worker"]
+        self.assertEqual(info["state"], "unknown")
+        self.assertIn("corrupt pid file", info["detail"])
+
+    def test_config_markers_resolve_roles_and_bad_config_refuses(self) -> None:
+        worker = self.live("custom-worker-proof")
+        cleaner = self.live("custom-cleaner-proof")
+        config = {
+            "queueDir": str(self.queue), "keyFile": str(self.key_file),
+            "keyFormat": "raw", "stateDir": str(self.state),
+            "workerMarker": "custom-worker-proof",
+            "cleanerMarker": "custom-cleaner-proof",
+            "workerCommand": [SECRET_COMMAND],
+            "cleanerCommand": [SECRET_COMMAND],
+        }
+        self.write_pid("worker", **self.modern(
+            worker.pid, marker="custom-worker-proof",
+            command=[SECRET_COMMAND], queue=str(self.queue),
+            key_file=str(self.key_file), cwd=""))
+        self.write_pid("cleaner", **self.modern(
+            cleaner.pid, marker="custom-cleaner-proof",
+            command=[SECRET_COMMAND], cwd=""))
+        cfg = self.root / "screen.json"
+        cfg.write_text(json.dumps(config), encoding="utf-8")
+
+        def run_config() -> subprocess.CompletedProcess:
+            return subprocess.run(
+                [sys.executable, os.fspath(SCREEN_CLI), "--config",
+                 os.fspath(cfg), "--once", "--json"],
+                capture_output=True, text=True, timeout=60, check=False)
+
+        good = run_config()
+        self.assertEqual(good.returncode, 0, good.stderr)
+        snapshot = json.loads(good.stdout)
+        self.assertEqual(snapshot["schema"], screen.SNAPSHOT_SCHEMA)
+        self.assertEqual(snapshot["worker"]["state"], "up")
+        self.assertEqual(snapshot["cleaner"]["state"], "up")
+        self.assertNotIn(SECRET_COMMAND, good.stdout + good.stderr)
+        self.assertNotIn(self.key.hex(), good.stdout + good.stderr)
+        self.write_pid("worker", **self.modern(
+            worker.pid, marker="other-worker-proof",
+            command=[SECRET_COMMAND], queue=str(self.queue),
+            key_file=str(self.key_file), cwd=""))
+        mismatch = run_config()
+        self.assertEqual(mismatch.returncode, 0, mismatch.stderr)
+        self.assertEqual(json.loads(mismatch.stdout)["worker"]["state"],
+                         "unknown")
+        missing = subprocess.run(
+            [sys.executable, os.fspath(SCREEN_CLI), "--config",
+             os.fspath(self.root / "missing.json"), "--once"],
+            capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(missing.returncode, 2)
+        cfg.write_text("{not json", encoding="utf-8")
+        self.assertEqual(run_config().returncode, 2)
+
+    def test_unexpected_screen_error_exits_one(self) -> None:
+        stderr = io.StringIO()
+        boom = mock.patch.object(queue_screen, "show_once",
+                                 side_effect=RuntimeError("boom"))
+        with boom, contextlib.redirect_stderr(stderr), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = queue_screen.main(
+                ["--queue", os.fspath(self.queue), "--key-file",
+                 os.fspath(self.key_file), "--once"])
+        self.assertEqual(code, 1)
+        self.assertIn("screen error: boom", stderr.getvalue())
+        self.assertNotIn("screen lost the queue", stderr.getvalue())
 
     def test_cli_once_prints_screen_and_bad_key_refuses(self) -> None:
         job_id = seal_job(self.queue, self.key, command=SECRET_COMMAND)

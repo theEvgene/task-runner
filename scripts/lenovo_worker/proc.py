@@ -1,9 +1,10 @@
 """Process helpers for the Lenovo single-shortcut launcher (stdlib only).
 
-One owner per pid file: the launcher writes ``{"pid", "marker", "started"}``
-atomically (exclusive create) and never kills anything. A pid file that
-names a dead process, a foreign command line, or a different marker is
-ambiguous: the caller must refuse, never guess, never kill, never replace.
+One owner per pid file: the launcher writes ``{"pid", "marker", "started",
+"command", "binding"}`` atomically (exclusive create) and never kills
+anything. A pid file that names a dead process, a foreign command line, or a
+different marker is ambiguous: the caller must refuse, never guess, never
+kill, never replace.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from pathlib import Path
 def is_alive(pid: int) -> bool:
     """True when a process with this pid exists (no signal is sent)."""
 
-    if not isinstance(pid, int) or pid <= 0:
+    if type(pid) is not int or pid <= 0:
         return False
     try:
         if os.name == "nt":
@@ -36,7 +37,7 @@ def is_alive(pid: int) -> bool:
 def cmdline(pid: int) -> str | None:
     """The command line of a process, or None when it cannot be proven."""
 
-    if not isinstance(pid, int) or pid <= 0:
+    if type(pid) is not int or pid <= 0:
         return None
     try:
         if os.name == "nt":
@@ -64,7 +65,7 @@ def read_pid_file(path: Path) -> dict | None:
     except FileNotFoundError:
         return None
     data = json.loads(raw)
-    if not isinstance(data, dict) or not isinstance(data.get("pid"), int):
+    if not isinstance(data, dict) or type(data.get("pid")) is not int:
         raise ValueError(f"corrupt pid file: {path}")
     return data
 
@@ -129,3 +130,145 @@ def spawn_detached(command: list[str], log_path: Path,
 
 def python_executable() -> str:
     return sys.executable
+
+
+def role_identities(config: dict, *, worker_dir: Path, queue: Path,
+                    key_file: Path, shared: Path | None = None,
+                    trash: Path | None = None, key_format: str | None = None,
+                    worker_cwd: Path | None = None) -> dict:
+    """Effective marker/command/binding identity for both launcher roles.
+
+    One source for the launcher's spawn specs and the screen's pid checks.
+    A custom ``workerCommand``/``cleanerCommand`` in ``config`` wins; the
+    defaults match the launcher's documented spawn exactly. ``binding_subset``
+    is the part of the identity a read-only screen must compare.
+    """
+
+    worker_dir = Path(worker_dir)
+    key_format = str(key_format if key_format is not None
+                     else config.get("keyFormat", "raw"))
+    python = str(config.get("python") or python_executable())
+    worker_marker = str(config.get("workerMarker")
+                        or (worker_dir / "worker.py").name)
+    cleaner_marker = str(config.get("cleanerMarker") or "cleaner.py")
+    shared_text = "" if shared is None else str(shared)
+    trash_text = "" if trash is None else str(trash)
+    worker_cmd = [str(p) for p in config.get("workerCommand", [])] or [
+        python, str(worker_dir / "worker.py"), "--queue", str(queue),
+        "--key-file", str(key_file), "--key-format", key_format,
+        "--shared", shared_text, "--poll", str(config.get("workerPoll", 5))]
+    cleaner_cmd = [str(p) for p in config.get("cleanerCommand", [])] or [
+        python, str(worker_dir / "cleaner.py"), "--shared", shared_text,
+        "--queue-dir", str(queue), "--trash-dir", trash_text,
+        "--interval", str(config.get("cleanerInterval", 300))]
+    cwd_binding = str(worker_cwd) if worker_cwd is not None else ""
+    worker_binding = {"queue": str(queue), "key_file": str(key_file),
+                      "cwd": cwd_binding}
+    cleaner_binding = {"cwd": cwd_binding}
+    cleaner_subset: dict = {}
+    if shared is not None:
+        cleaner_binding["shared"] = shared_text
+        cleaner_subset["shared"] = shared_text
+    if trash is not None:
+        cleaner_binding["trash_dir"] = trash_text
+        cleaner_subset["trash_dir"] = trash_text
+    return {
+        "worker": {"marker": worker_marker, "command": worker_cmd,
+                   "binding": worker_binding,
+                   "binding_subset": {"queue": str(queue),
+                                      "key_file": str(key_file)}},
+        "cleaner": {"marker": cleaner_marker, "command": cleaner_cmd,
+                    "binding": cleaner_binding,
+                    "binding_subset": cleaner_subset},
+    }
+
+
+def _role_result(state: str, code: str, pid: int | None, detail: str) -> dict:
+    return {"state": state, "code": code, "pid": pid, "detail": detail}
+
+
+def inspect_role(state_dir: Path, role: str, *, marker: str,
+                 command: list[str] | None = None,
+                 binding: dict | None = None,
+                 binding_subset: dict | None = None) -> dict:
+    """Classify one pid file without spawning, killing or writing anything.
+
+    ``running`` needs a live pid, a matching modern identity and a command
+    line that proves the effective marker. Everything else is ``absent``
+    (no record), ``stale`` (provably dead) or ``ambiguous``; refusal details
+    name the role and the state file, never a command or a path.
+    """
+
+    if (state_dir / f"{role}.starting").exists():
+        return _role_result(
+            "ambiguous", "incomplete-start", None,
+            f"ambiguous {role} state (incomplete start); verify the role "
+            f"before removing {role}.starting in stateDir")
+    try:
+        existing = read_pid_file(state_dir / f"{role}.pid")
+    except (ValueError, OSError):
+        return _role_result(
+            "ambiguous", "corrupt-pid", None,
+            f"ambiguous {role} state (corrupt pid file); verify no {role} "
+            f"runs, then remove {role}.pid in stateDir")
+    if existing is None:
+        return _role_result("absent", "no-pid", None,
+                            "no pid record: role not started here")
+    pid = existing.get("pid")
+    alive = type(pid) is int and pid > 0 and is_alive(pid)
+    recorded_cmd = existing.get("command")
+    recorded_binding = existing.get("binding")
+    if (not isinstance(recorded_cmd, list)
+            or any(not isinstance(part, str) for part in recorded_cmd)
+            or not isinstance(recorded_binding, dict)):
+        if alive:
+            return _role_result(
+                "ambiguous", "legacy-format", pid,
+                f"ambiguous {role} state (unrecognized pid format, possibly "
+                f"written by an older launcher); verify no {role} runs, "
+                f"then remove {role}.pid in stateDir")
+        return _role_result(
+            "stale", "legacy-format", pid,
+            f"stale record (pid {pid} dead; unrecognized pid format): "
+            f"role not active")
+    mismatch = bool(marker) and existing.get("marker") != marker
+    if command is not None and recorded_cmd != [str(part) for part in command]:
+        mismatch = True
+    if binding is not None and recorded_binding != dict(binding):
+        mismatch = True
+    for key, value in (binding_subset or {}).items():
+        if recorded_binding.get(key) != value:
+            mismatch = True
+    if mismatch:
+        if alive:
+            return _role_result(
+                "ambiguous", "identity-mismatch", pid,
+                f"ambiguous {role} state (config changed under a recorded "
+                f"process); verify, then remove {role}.pid in stateDir")
+        return _role_result(
+            "stale", "identity-mismatch", pid,
+            f"stale record (pid {pid} dead; config changed): role not active")
+    if not alive:
+        return _role_result(
+            "stale", "dead-pid", pid,
+            f"stale record (pid {pid} dead): role not active")
+    line = cmdline(pid) or ""
+    if not line:
+        return _role_result(
+            "ambiguous", "cmdline-unprovable", pid,
+            f"ambiguous {role} state (pid {pid} runs but its command line "
+            f"cannot be proven); verify no {role} runs, then remove "
+            f"{role}.pid in stateDir")
+    tokens = []
+    if command is not None:
+        command_text = " ".join(str(part) for part in command)
+        tokens = [str(value) for value in (binding or {}).values()
+                  if value and str(value) in command_text]
+    if (marker and marker not in line) or any(token not in line
+                                              for token in tokens):
+        return _role_result(
+            "ambiguous", "foreign-command", pid,
+            f"ambiguous {role} state (pid {pid} runs foreign command); "
+            f"refusing to touch it")
+    return _role_result("running", "ok", pid,
+                        f"pid {pid} alive with a matching command line")

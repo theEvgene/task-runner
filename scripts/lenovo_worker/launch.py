@@ -184,79 +184,35 @@ def _release_launch_lock(lock: Path) -> None:
 
 
 def _inspect_role(state_dir: Path, role: str, command: list[str],
-                  marker: str, binding: dict) -> tuple[str, int | None]:
+                  marker: str, binding: dict,
+                  binding_subset: dict | None = None) -> tuple[str, int | None]:
     """Classify a role WITHOUT spawning: ("running", pid) or ("absent", None).
 
-    A dead pid is a safe reboot recovery: it proves no live owner, so the
-    caller may delete the file under the held launch lock and start fresh.
-    Anything that could still be live (corrupt, foreign command line,
-    unprovable command line, live pid under a changed config/binding, or a
-    live legacy-unbound record) raises ValueError (ambiguous). Callers must
-    refuse before spawning any role when any inspection is ambiguous, and
-    must delete nothing when any role is ambiguous.
+    Delegates to the shared ``proc.inspect_role``: a dead pid is a safe
+    reboot recovery, while anything that could still be live (corrupt,
+    foreign or unprovable command line, changed config/binding, incomplete
+    start) refuses as ``role-ambiguous``. Callers inspect both roles before
+    spawning either and delete nothing when any role is ambiguous.
     """
 
-    pid_file = state_dir / f"{role}.pid"
-    if (state_dir / f"{role}.starting").exists():
-        raise reasons.Refusal("role-ambiguous",
-                              f"ambiguous {role} state (incomplete start); "
-                              f"verify the role before removing {role}.starting in stateDir")
-    try:
-        existing = proc.read_pid_file(pid_file)
-    except (ValueError, OSError) as error:
-        raise reasons.Refusal("role-ambiguous",
-                              f"ambiguous {role} state (corrupt pid file); verify no "
-                              f"{role} runs, then remove {role}.pid in stateDir") from error
-    if existing is None:
+    result = proc.inspect_role(state_dir, role, marker=marker,
+                               command=command, binding=binding,
+                               binding_subset=binding_subset)
+    if result["state"] == "running":
+        return ("running", result["pid"])
+    if result["state"] in ("absent", "stale"):
         return ("absent", None)
-    pid = existing.get("pid")
-    pid_alive = isinstance(pid, int) and proc.is_alive(pid)
-    if "command" not in existing or "binding" not in existing:
-        # Legacy record without identity: only a provably dead pid is
-        # recoverable; a live one could be anything.
-        if not pid_alive:
-            return ("absent", None)
-        raise reasons.Refusal("role-ambiguous",
-                              f"ambiguous {role} state (unrecognized pid format, "
-                              f"possibly written by an older launcher); verify no {role} "
-                              f"runs, then remove {role}.pid in stateDir")
-    if (existing.get("marker") != marker
-            or existing.get("command") != [str(p) for p in command]
-            or existing.get("binding") != binding):
-        # Config changed under a recorded process: a live pid could be the
-        # old owner still running, so refuse; a dead pid proves no live
-        # owner, so the new config may take over under the launch lock.
-        if not pid_alive:
-            return ("absent", None)
-        raise reasons.Refusal("role-ambiguous",
-                              f"ambiguous {role} state (config changed under a recorded "
-                              f"process); verify, then remove {role}.pid in stateDir")
-    if not pid_alive:
-        return ("absent", None)
-    line = proc.cmdline(pid) or ""
-    if not line:
-        # Alive but command line unprovable (permissions/race): never adopt
-        # and never overwrite; a rebooted pid is dead, so it never lands here.
-        raise reasons.Refusal("role-ambiguous",
-                              f"ambiguous {role} state (pid {pid} runs but its command "
-                              f"line cannot be proven); verify no {role} runs, "
-                              f"then remove {role}.pid in stateDir")
-    if (marker and marker not in line) or any(
-            str(token) in " ".join(str(p) for p in command)
-            and str(token) not in line
-            for token in binding.values() if token):
-        raise reasons.Refusal("role-ambiguous",
-                              f"ambiguous {role} state (pid {pid} runs foreign "
-                              f"command); refusing to touch it")
-    return ("running", pid)
+    raise reasons.Refusal("role-ambiguous", result["detail"])
 
 
 def _ensure_role(state_dir: Path, role: str, command: list[str],
-                 marker: str, binding: dict, cwd: Path | None = None) -> dict:
+                 marker: str, binding: dict, cwd: Path | None = None,
+                 binding_subset: dict | None = None) -> dict:
     """Start the role once, or report the running owner. Never kill/replace."""
 
     command = [str(p) for p in command]
-    state, pid = _inspect_role(state_dir, role, command, marker, binding)
+    state, pid = _inspect_role(state_dir, role, command, marker, binding,
+                               binding_subset)
     if state == "running":
         return {"role": role, "state": "already-running", "pid": pid}
     pid_file = state_dir / f"{role}.pid"
@@ -367,16 +323,11 @@ def main(argv: list[str] | None = None) -> int:
         observations["sharePathPresent"] = shared.is_dir()
         observations["queuePresent"] = (
             queue.is_dir() and (queue / "jobs").is_dir() and (queue / "results").is_dir())
-        python = str(config.get("python") or proc.python_executable())
         worker_dir = Path(str(config.get("workerDir") or str(HERE)))
-        worker_cmd = [str(p) for p in config.get("workerCommand", [])] or [
-            python, str(worker_dir / "worker.py"), "--queue", str(queue),
-            "--key-file", str(key_file), "--key-format", str(config.get("keyFormat", "raw")),
-            "--shared", str(shared), "--poll", str(config.get("workerPoll", 5))]
-        cleaner_cmd = [str(p) for p in config.get("cleanerCommand", [])] or [
-            python, str(_default_cleaner(worker_dir)), "--shared", str(shared),
-            "--queue-dir", str(queue), "--trash-dir", str(trash),
-            "--interval", str(config.get("cleanerInterval", 300))]
+        specs = proc.role_identities(
+            config, worker_dir=worker_dir, queue=queue, key_file=key_file,
+            shared=shared, trash=trash, key_format=str(config.get("keyFormat", "raw")),
+            worker_cwd=worker_cwd)
         if not config.get("workerCommand") and not config.get("cleanerCommand"):
             observations["workerPresent"] = (
                 (worker_dir / "worker.py").is_file()
@@ -408,26 +359,19 @@ def main(argv: list[str] | None = None) -> int:
         lock = _acquire_launch_lock(state)
         try:
             trash.mkdir(parents=True, exist_ok=True)
-            worker_marker = str(config.get("workerMarker") or (worker_dir / "worker.py").name)
-            cleaner_marker = str(config.get("cleanerMarker") or "cleaner.py")
-            # The configured spawn cwd is part of the recorded identity: a live
-            # pid recorded under another cwd refuses like any other binding
-            # change instead of being silently adopted.
-            cwd_binding = str(worker_cwd) if worker_cwd is not None else ""
-            worker_binding = {"queue": str(queue), "key_file": str(key_file),
-                              "cwd": cwd_binding}
-            cleaner_binding = {"shared": str(shared), "trash_dir": str(trash),
-                               "cwd": cwd_binding}
             # Inspect BOTH roles before spawning either: an ambiguous role
             # anywhere refuses with nothing started or duplicated.
-            planned = (("worker", worker_cmd, worker_marker, worker_binding),
-                       ("cleaner", cleaner_cmd, cleaner_marker, cleaner_binding))
-            for role, command, marker, binding in planned:
-                _inspect_role(state, role, command, marker, binding)
-            for role, command, marker, binding in planned:
+            planned = tuple((role, specs[role])
+                            for role in ("worker", "cleaner"))
+            for role, spec in planned:
+                _inspect_role(state, role, spec["command"], spec["marker"],
+                              spec["binding"], spec.get("binding_subset"))
+            for role, spec in planned:
                 try:
                     summary["roles"].append(
-                        _ensure_role(state, role, command, marker, binding, worker_cwd))
+                        _ensure_role(state, role, spec["command"],
+                                     spec["marker"], spec["binding"],
+                                     worker_cwd, spec.get("binding_subset")))
                 except OSError as error:
                     raise reasons.Refusal("role-start-failed", "role start failed") from error
         finally:

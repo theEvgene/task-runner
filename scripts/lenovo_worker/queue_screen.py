@@ -18,7 +18,8 @@ or with explicit paths::
         [--interval 5] [--recent 10] [--once] [--json]
 
 Exit codes: 0 = screen shown (even with connection lost: the loss itself is
-the truthful result); 2 = refused (bad config/key/args: nothing verifiable).
+the truthful result); 1 = unexpected screen error (the watch aborts; the
+queue is untouched); 2 = refused (bad config/key/args: nothing verifiable).
 """
 
 from __future__ import annotations
@@ -76,6 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
 def resolve(args: argparse.Namespace) -> tuple:
     queue, key_file, key_format, state_dir = (
         args.queue, args.key_file, args.key_format, args.state_dir)
+    config = None
     if args.config:
         config = _load_config(Path(args.config))
         queue = queue or config.get("queueDir")
@@ -94,15 +96,36 @@ def resolve(args: argparse.Namespace) -> tuple:
     if (isinstance(args.recent, bool)
             or not 0 <= int(args.recent) <= 50):
         raise ValueError("recent must be within [0, 50]")
-    return (Path(queue), Path(key_file), key_format,
-            Path(state_dir) if state_dir else None)
+    queue_path, key_path = Path(queue), Path(key_file)
+    if config is not None:
+        shared = config.get("sharedDir")
+        trash = config.get("trashDir")
+        worker_cwd = config.get("workerCwd")
+        role_specs = model._proc.role_identities(
+            config, worker_dir=Path(str(config.get("workerDir") or HERE)),
+            queue=queue_path, key_file=key_path,
+            shared=Path(str(shared)) if shared else None,
+            trash=Path(str(trash)) if trash else None,
+            key_format=key_format,
+            worker_cwd=Path(str(worker_cwd)) if worker_cwd else None)
+    else:
+        role_specs = {
+            "worker": {"marker": "worker.py",
+                       "binding_subset": {"queue": str(queue_path),
+                                          "key_file": str(key_path)}},
+            "cleaner": {"marker": "cleaner.py"},
+        }
+    return (queue_path, key_path, key_format,
+            Path(state_dir) if state_dir else None, role_specs)
 
 
 def show_once(queue: Path, key: bytes, state_dir: Path | None,
               recent: int, as_json: bool,
-              interval: float | None = None) -> None:
+              interval: float | None = None,
+              role_specs: dict | None = None) -> None:
     snapshot = model.build_snapshot(queue, key, state_dir,
-                                    recent_limit=int(recent))
+                                    recent_limit=int(recent),
+                                    role_specs=role_specs)
     if as_json:
         print(model.snapshot_json(snapshot))
     else:
@@ -112,31 +135,39 @@ def show_once(queue: Path, key: bytes, state_dir: Path | None,
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        queue, key_file, key_format, state_dir = resolve(args)
+        queue, key_file, key_format, state_dir, role_specs = resolve(args)
         key = model._bridge.load_key(
             str(key_file), key_format, str(queue))
     except ValueError as error:
         return _fail(str(error))
-    except Exception as error:
+    except (OSError, model._bridge.BridgeError) as error:
         return _fail(f"key unusable ({error}): check key file and queue path")
     try:
         if args.once:
-            show_once(queue, key, state_dir, args.recent, args.json)
+            show_once(queue, key, state_dir, args.recent, args.json,
+                      role_specs=role_specs)
             return 0
         if args.json:
-            show_once(queue, key, state_dir, args.recent, True)
+            show_once(queue, key, state_dir, args.recent, True,
+                      role_specs=role_specs)
             return 0
         while True:
             print("\n" + "=" * 72)
             show_once(queue, key, state_dir, args.recent, False,
-                      interval=args.interval)
+                      interval=args.interval, role_specs=role_specs)
             time.sleep(float(args.interval))
     except KeyboardInterrupt:
         print("\nscreen stopped (queue untouched).")
         return 0
-    except Exception as error:  # queue vanished mid-watch: stay truthful
+    except (OSError, model._bridge.BridgeError) as error:
+        # Queue vanished mid-watch: stay truthful, and let a re-run resume.
         print(f"\nscreen lost the queue ({error}); re-run to resume.")
         return 0
+    except Exception as error:
+        # An unexpected failure is not a queue observation: report it and
+        # fail instead of silently pretending the screen merely lost the queue.
+        print(f"screen error: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
