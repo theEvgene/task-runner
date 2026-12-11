@@ -1,15 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { fork, spawnSync } from "node:child_process";
+import { fork, spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   statSync,
   writeFileSync,
   rmSync,
   readdirSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,8 +135,9 @@ test("synchronous transport factory retrieves the volatile record across actual 
 });
 async function standbyFixture(t, { heartbeatMs = 100 } = {}) {
   const key = randomBytes(32);
+  const started = Date.now();
   let epoch = "worker-1",
-    clock = Date.now();
+    clock = started;
   const server = await startBroker({
     key,
     port: 0,
@@ -157,6 +160,9 @@ async function standbyFixture(t, { heartbeatMs = 100 } = {}) {
     },
     expire: () => {
       clock += 60001;
+    },
+    restoreClock: () => {
+      clock = started;
     },
     call: (request, accessKey = key) =>
       brokerCall({ key: accessKey, port: server.port, request }),
@@ -253,12 +259,19 @@ test("standby heartbeat evicts an expired session without stopping", async (t) =
   );
   f.expire();
   await new Promise((resolve) => setTimeout(resolve, 200));
-  assert.equal(f.server.server.listening, true);
-  assert.deepEqual(await f.call({ action: "ping" }), {
-    ok: true,
-    standby: true,
-    authenticated: false,
+  // Back before expiry the record would be valid, so refusing proves the
+  // heartbeat dropped it.
+  f.restoreClock();
+  assert.deepEqual(await f.call({ action: "load" }), {
+    ok: false,
+    code: "JIRA_AUTH_REQUIRED",
   });
+  assert.equal(
+    (await f.call({ action: "replace", record: recordFor("fresh", f.clock) }))
+      .ok,
+    true
+  );
+  assert.equal((await f.call({ action: "load" })).record.id, "fresh");
 });
 test("standby worker epoch change refuses requests and closes cleanly", async (t) => {
   for (const change of ["load", "replace"]) {
@@ -508,55 +521,156 @@ test("saving through the sanitized local client writes no key material from a ke
   assert.deepEqual(loaded.record, record);
   assert.equal(keylogBytes(file), 0, "the caller must log no key material");
 });
-test("standby child refuses inherited TLS key logging before any PSK session", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "auth-standby-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const variants = [
+// Assert-Private rejects inherited ACEs.
+function ownerOnly(dir) {
+  const sid = spawnSync("whoami", ["/user", "/fo", "csv", "/nh"], {
+    encoding: "utf8",
+  }).stdout.match(/S-1-[\d-]+/)?.[0];
+  const { status, stderr } = spawnSync(
+    "icacls",
+    [dir, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`],
+    { encoding: "utf8", windowsHide: true }
+  );
+  assert.equal(status, 0, stderr);
+}
+const freePort = async () => {
+  const probe = createServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+};
+async function stopTree(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  await once(child, "exit");
+}
+async function localProfile(t) {
+  const base = mkdtempSync(join(tmpdir(), "auth-standby-profile-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  ownerOnly(base);
+  const root = join(base, "task-runner", "jira-auth"),
+    queue = join(base, "queue"),
+    shared = join(base, "shared"),
+    pidFile = join(base, "worker.pid"),
+    config = join(root, "profile.json"),
+    keyFile = join(root, "broker.key"),
+    key = randomBytes(32);
+  for (const dir of [root, queue, shared]) mkdirSync(dir, { recursive: true });
+  const py = join(base, "worker.py");
+  writeFileSync(py, "setInterval(() => {}, 1e9);\n");
+  const worker = spawn(process.execPath, [py, "--shared", shared], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  t.after(() => stopTree(worker));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  writeFileSync(keyFile, key);
+  writeFileSync(
+    pidFile,
+    JSON.stringify({
+      pid: worker.pid,
+      marker: "worker.py",
+      command: [process.execPath, py, "--shared", shared],
+      binding: { queue },
+    })
+  );
+  const listen = (port) => {
+    writeFileSync(
+      config,
+      JSON.stringify({
+        schema: "t-jira-auth-config/1",
+        account: "synthetic.owner",
+        providerFile: join(root, "p.mjs"),
+        providerSha256: "0".repeat(64),
+        passwordFile: join(root, "p.txt"),
+        brokerKeyFile: keyFile,
+        brokerPort: port,
+        workerPidFile: pidFile,
+        loginPages: ["https://p.example/login"],
+      })
+    );
+    return port;
+  };
+  return {
+    base,
+    key,
+    listen,
+    env: (extra = {}) => ({
+      ...helperEnv(process.env),
+      LOCALAPPDATA: base,
+      T_JIRA_AUTH_CONFIG: config,
+      ...extra,
+    }),
+  };
+}
+async function waitStandby(child, key, port) {
+  const deadline = Date.now() + 60000;
+  for (;;) {
+    if (child.exitCode !== null || child.signalCode !== null)
+      throw new Error(`standby exited with ${child.exitCode}`);
+    try {
+      return await brokerCall({ key, port, request: { action: "ping" } });
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+// Valid profile: only the runtime check may refuse it.
+test("standby child refuses inherited key logging after a valid profile starts", async (t) => {
+  const p = await localProfile(t);
+  const log = join(p.base, "entry.log");
+  for (const [entry, env] of [
+    ["--broker-standby-child", p.env()],
     [
-      "node-options",
-      (file) => ({ env: { NODE_OPTIONS: `--tls-keylog=${file}` } }),
+      "--broker-standby",
+      p.env({
+        NODE_OPTIONS: `--tls-keylog=${log}`,
+        SSLKEYLOGFILE: log,
+      }),
     ],
-    ["ssl-key-log-file", (file) => ({ env: { SSLKEYLOGFILE: file } })],
-    ["direct-flag", (file) => ({ args: [`--tls-keylog=${file}`] })],
-  ];
-  for (const [name, inject] of variants) {
-    const file = join(dir, `${name}.log`);
-    const extra = inject(file);
+  ]) {
+    const port = p.listen(await freePort());
+    const child = spawn(process.execPath, [script, entry], {
+      stdio: "ignore",
+      windowsHide: true,
+      env,
+    });
+    try {
+      assert.deepEqual(await waitStandby(child, p.key, port), {
+        ok: true,
+        standby: true,
+        authenticated: false,
+      });
+    } finally {
+      await stopTree(child);
+    }
+  }
+  assert.equal(keylogBytes(log), 0);
+  const variants = {
+    "node-options": (file) => ({
+      env: { NODE_OPTIONS: `--tls-keylog=${file}` },
+    }),
+    "ssl-key-log-file": (file) => ({ env: { SSLKEYLOGFILE: file } }),
+    "direct-flag": (file) => ({ args: [`--tls-keylog=${file}`] }),
+  };
+  for (const [name, inject] of Object.entries(variants)) {
+    const file = join(p.base, `${name}.log`),
+      extra = inject(file);
     const child = spawnSync(
       process.execPath,
       [...(extra.args ?? []), script, "--broker-standby-child"],
       {
-        encoding: "utf8",
-        timeout: 30000,
+        timeout: 60000,
         windowsHide: true,
-        env: {
-          ...helperEnv(process.env),
-          T_JIRA_AUTH_CONFIG: join(dir, "missing.json"),
-          ...extra.env,
-        },
+        env: p.env(extra.env),
       }
     );
-    assert.equal(child.error, undefined, `${name} should exit, not hang`);
-    assert.equal(child.status, 1, `${name} must fail closed`);
-    assert.equal(keylogBytes(file), 0, `${name} must log no key material`);
+    assert.equal(child.status, 1, name);
+    assert.equal(keylogBytes(file), 0, name);
   }
-});
-test("standby entrypoint keeps the caller runtime away from the PSK broker", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "auth-standby-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, "entrypoint.log");
-  const parent = spawnSync(process.execPath, [script, "--broker-standby"], {
-    encoding: "utf8",
-    timeout: 60000,
-    windowsHide: true,
-    env: {
-      ...process.env,
-      NODE_OPTIONS: `--tls-keylog=${file}`,
-      SSLKEYLOGFILE: file,
-      T_JIRA_AUTH_CONFIG: join(dir, "missing.json"),
-    },
-  });
-  assert.equal(parent.error, undefined);
-  assert.equal(parent.status, 1);
-  assert.equal(keylogBytes(file), 0);
 });
