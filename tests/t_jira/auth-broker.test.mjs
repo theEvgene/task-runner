@@ -1,16 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { fork } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync, readdirSync } from "node:fs";
+import { fork, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  statSync,
+  writeFileSync,
+  rmSync,
+  readdirSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import {
   startBroker,
   brokerCall,
   callSync,
+  helperEnv,
 } from "../../scripts/t-jira-auth-broker.mjs";
+import { hasBlockedRuntime } from "../../scripts/t-jira-auth-local.mjs";
 
 const recordFor = (id = "first", clock = Date.now()) => ({
   id,
@@ -344,4 +354,145 @@ test("standby start and legacy start both fail closed on invalid inputs", async 
     }),
     unavailable
   );
+});
+// A caller process may inherit diagnostic TLS key logging. Serving PSK sessions
+// there would write key material to disk, so the runtime is rejected outright.
+test("helper env strips diagnostic key logging and legacy token secrets", () => {
+  const polluted = {
+    PATH: "C:\\Windows",
+    NODE_OPTIONS: "--tls-keylog=C:\\leak.log",
+    NODE_DEBUG: "tls",
+    NODE_DEBUG_NATIVE: "tls",
+    SSLKEYLOGFILE: "C:\\leak.log",
+    NODE_TLS_REJECT_UNAUTHORIZED: "0",
+    JIRA_SESSION_COOKIE: "secret",
+    JIRA_ATL_TOKEN: "secret",
+    T_JIRA_LEGACY_SESSION_COOKIE: "secret",
+    T_JIRA_LEGACY_ATL_TOKEN: "secret",
+    JIRA_TOKEN: "secret",
+  };
+  assert.deepEqual(helperEnv(polluted), { PATH: "C:\\Windows" });
+  assert.equal(hasBlockedRuntime(polluted, []), true);
+  assert.equal(hasBlockedRuntime({ PATH: "C:\\Windows" }, []), false);
+  assert.equal(
+    hasBlockedRuntime({ PATH: "C:\\Windows" }, ["--tls-keylog=C:\\leak.log"]),
+    true
+  );
+  assert.equal(
+    hasBlockedRuntime({ PATH: "C:\\Windows" }, ["--inspect=127.0.0.1:9229"]),
+    true
+  );
+});
+test("a sanitized launch cannot observe inherited key logging settings", () => {
+  const probe = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      "process.stdout.write(JSON.stringify({options:process.env.NODE_OPTIONS??null,keylog:process.env.SSLKEYLOGFILE??null,args:process.execArgv}))",
+    ],
+    {
+      encoding: "utf8",
+      timeout: 30000,
+      windowsHide: true,
+      env: helperEnv({
+        ...process.env,
+        NODE_OPTIONS: "--tls-keylog=leak.log",
+        SSLKEYLOGFILE: "leak.log",
+      }),
+    }
+  );
+  assert.equal(probe.status, 0);
+  const seen = JSON.parse(probe.stdout);
+  assert.equal(seen.options, null);
+  assert.equal(seen.keylog, null);
+  assert.deepEqual(
+    seen.args.filter((value) => String(value).includes("tls-keylog")),
+    []
+  );
+});
+const script = fileURLToPath(
+  new URL("../../scripts/t-jira-auth-local.mjs", import.meta.url)
+);
+const keylogBytes = (file) => (existsSync(file) ? statSync(file).size : 0);
+test("PSK key logging does reach disk when a runtime is not sanitized", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-standby-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "control.log");
+  const fixture = join(dir, "control.mjs");
+  writeFileSync(
+    fixture,
+    `import { randomBytes } from "node:crypto";
+    import { startBroker, brokerCall } from ${JSON.stringify(new URL("../../scripts/t-jira-auth-broker.mjs", import.meta.url).href)};
+    const key = randomBytes(32);
+    const broker = await startBroker({ key, port: 0, record: ${JSON.stringify(recordFor("control"))}, binding: "profile", epoch: () => "worker-1" });
+    await brokerCall({ key, port: broker.port, request: { action: "load" } });
+    await broker.close();`
+  );
+  const control = spawnSync(
+    process.execPath,
+    [`--tls-keylog=${file}`, fixture],
+    {
+      encoding: "utf8",
+      timeout: 60000,
+      windowsHide: true,
+      env: helperEnv(process.env),
+    }
+  );
+  assert.equal(control.status, 0, control.stderr);
+  assert.ok(
+    keylogBytes(file) > 0,
+    "the keylog sink must be live for this proof"
+  );
+});
+test("standby child refuses inherited TLS key logging before any PSK session", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-standby-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const variants = [
+    [
+      "node-options",
+      (file) => ({ env: { NODE_OPTIONS: `--tls-keylog=${file}` } }),
+    ],
+    ["ssl-key-log-file", (file) => ({ env: { SSLKEYLOGFILE: file } })],
+    ["direct-flag", (file) => ({ args: [`--tls-keylog=${file}`] })],
+  ];
+  for (const [name, inject] of variants) {
+    const file = join(dir, `${name}.log`);
+    const extra = inject(file);
+    const child = spawnSync(
+      process.execPath,
+      [...(extra.args ?? []), script, "--broker-standby-child"],
+      {
+        encoding: "utf8",
+        timeout: 30000,
+        windowsHide: true,
+        env: {
+          ...helperEnv(process.env),
+          T_JIRA_AUTH_CONFIG: join(dir, "missing.json"),
+          ...extra.env,
+        },
+      }
+    );
+    assert.equal(child.error, undefined, `${name} should exit, not hang`);
+    assert.equal(child.status, 1, `${name} must fail closed`);
+    assert.equal(keylogBytes(file), 0, `${name} must log no key material`);
+  }
+});
+test("standby entrypoint keeps the caller runtime away from the PSK broker", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-standby-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "entrypoint.log");
+  const parent = spawnSync(process.execPath, [script, "--broker-standby"], {
+    encoding: "utf8",
+    timeout: 60000,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      NODE_OPTIONS: `--tls-keylog=${file}`,
+      SSLKEYLOGFILE: file,
+      T_JIRA_AUTH_CONFIG: join(dir, "missing.json"),
+    },
+  });
+  assert.equal(parent.error, undefined);
+  assert.equal(parent.status, 1);
+  assert.equal(keylogBytes(file), 0);
 });

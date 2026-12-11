@@ -1,6 +1,6 @@
 // Local Windows integration. Only an explicitly trusted, pinned provider may log in.
 import { createHash } from "node:crypto";
-import { fork, spawnSync } from "node:child_process";
+import { fork, spawn, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,18 @@ import {
 const fail = (code, message) => {
   throw new ManagedAuthError(code, message);
 };
+// A process that inherited diagnostic TLS key logging (NODE_OPTIONS=
+// --tls-keylog=..., SSLKEYLOGFILE=..., --inspect, --require, a legacy token
+// variable) must never hold PSK key material, so the broker refuses to start.
+export function hasBlockedRuntime(
+  env = process.env,
+  execArgv = process.execArgv
+) {
+  return (
+    execArgv.length > 0 ||
+    Object.keys(helperEnv(env)).length !== Object.keys(env).length
+  );
+}
 const configFail = () =>
   fail(
     "JIRA_AUTH_CONFIG",
@@ -367,6 +379,7 @@ function vault(profile, state) {
   };
 }
 async function brokerChild() {
+  if (hasBlockedRuntime()) process.exit(1);
   let broker,
     committed = false;
   process.once("disconnect", () => {
@@ -401,15 +414,10 @@ async function brokerChild() {
     }
   });
 }
-if (
-  process.argv[2] === "--broker-child" &&
-  process.send &&
-  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
-)
-  await brokerChild();
 // Standby broker is started by the operator once per worker epoch, outside any
 // worker job, so worker-bound sessions can use replace without forking a child.
-async function brokerStandby() {
+async function brokerStandbyChild() {
+  if (hasBlockedRuntime()) process.exit(1);
   try {
     const profile = readConfig(process.env);
     await startBroker({
@@ -424,12 +432,48 @@ async function brokerStandby() {
     process.exit(1);
   }
 }
-if (
-  process.argv[2] === "--broker-standby" &&
+// The operator entrypoint never reads the profile or starts TLS itself: it only
+// re-execs a sanitized child, so inherited diagnostic settings such as
+// NODE_OPTIONS=--tls-keylog=... or SSLKEYLOGFILE=... cannot log key material.
+function brokerStandby() {
+  return new Promise((resolve) => {
+    let child,
+      done = false;
+    const finish = (code) => {
+      if (done) return;
+      done = true;
+      try {
+        child?.kill();
+      } catch {}
+      resolve(code);
+    };
+    process.once("SIGINT", () => finish(0));
+    process.once("SIGTERM", () => finish(0));
+    try {
+      child = spawn(
+        process.execPath,
+        [fileURLToPath(import.meta.url), "--broker-standby-child"],
+        {
+          stdio: ["ignore", "ignore", "ignore"],
+          windowsHide: true,
+          env: helperEnv(process.env),
+        }
+      );
+    } catch {
+      return finish(1);
+    }
+    child.once("error", () => finish(1));
+    child.once("exit", (code) => finish(Number.isInteger(code) ? code : 1));
+  });
+}
+const selfEntry = (name) =>
   process.argv[1] &&
-  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
-)
-  await brokerStandby();
+  process.argv[2] === name &&
+  realpathSync(process.argv[1]) ===
+    realpathSync(fileURLToPath(import.meta.url));
+if (selfEntry("--broker-child") && process.send) await brokerChild();
+if (selfEntry("--broker-standby")) process.exit(await brokerStandby());
+if (selfEntry("--broker-standby-child")) await brokerStandbyChild();
 // No echo, no command-line or environment transfer of OTP values.
 export function requestOtp(
   signal,
