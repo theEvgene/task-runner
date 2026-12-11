@@ -113,48 +113,34 @@ def _age_s(claimed_at: object, now_epoch: float) -> float | None:
         return None
 
 
-def _role_state(state_dir: Path | None, role: str,
-                marker: str) -> dict:
+def _role_state(state_dir: Path | None, role: str, spec: dict) -> dict:
     """One launcher role: up only with a matching command line.
 
-    Anything else is stopped (no/stale record) or unknown (ambiguous), never
-    a guess. Mirrors the launcher's own refusal vocabulary.
+    Delegates the identity check to the launcher's own ``proc.inspect_role``:
+    running -> up, absent/stale -> stopped, ambiguous -> unknown, never a
+    guess.
     """
     if state_dir is None:
         return {"role": role, "state": "unknown",
                 "detail": "state dir not configured: role unproven"}
-    if (state_dir / f"{role}.starting").exists():
-        return {"role": role, "state": "unknown",
-                "detail": f"incomplete start marker {role}.starting present: "
-                          "verify before touching state"}
     try:
-        existing = _proc.read_pid_file(state_dir / f"{role}.pid")
-    except (ValueError, OSError):
-        return {"role": role, "state": "unknown",
-                "detail": f"ambiguous {role} record (corrupt pid file): "
-                          f"verify, then remove stateDir/{role}.pid"}
+        result = _proc.inspect_role(state_dir, role, **spec)
     except Exception:
         return {"role": role, "state": "unknown",
                 "detail": f"state unreadable for {role}: role unproven"}
-    if existing is None:
-        return {"role": role, "state": "stopped",
-                "detail": "no pid record: role not started here"}
-    pid = existing.get("pid")
-    alive = _proc.is_alive(pid) if isinstance(pid, int) else False
-    if not alive:
-        return {"role": role, "state": "stopped", "pid": pid,
-                "detail": f"stale record (pid {pid} dead): role not active"}
-    line = _proc.cmdline(pid)
-    if not line:
-        return {"role": role, "state": "unknown", "pid": pid,
-                "detail": f"pid {pid} alive but command line unprovable: "
-                          "role unconfirmed"}
-    if marker and marker not in line:
-        return {"role": role, "state": "unknown", "pid": pid,
-                "detail": f"pid {pid} runs a foreign command: refusing to "
-                          "adopt it as this role"}
-    return {"role": role, "state": "up", "pid": pid,
-            "detail": f"pid {pid} alive with a matching command line"}
+    state = {"running": "up", "absent": "stopped",
+             "stale": "stopped"}.get(result["state"], "unknown")
+    entry = {"role": role, "state": state, "detail": result["detail"]}
+    if result.get("pid") is not None:
+        entry["pid"] = result["pid"]
+    return entry
+
+
+def _default_role_specs(queue: Path) -> dict:
+    """CLI-only defaults: marker plus the queue the screen is watching."""
+    return {"worker": {"marker": "worker.py",
+                       "binding_subset": {"queue": str(queue)}},
+            "cleaner": {"marker": "cleaner.py"}}
 
 
 def _classify_job(queue: Path, job_id: str, key: bytes,
@@ -252,10 +238,12 @@ def _classify_job(queue: Path, job_id: str, key: bytes,
 def build_snapshot(queue: Path | str, key: bytes,
                    state_dir: Path | str | None = None,
                    recent_limit: int = 10,
-                   now_epoch: float | None = None) -> dict:
+                   now_epoch: float | None = None,
+                   role_specs: dict[str, dict] | None = None) -> dict:
     """Assemble the whole screen model without touching the queue's state."""
     queue = Path(queue)
     state_path = Path(state_dir) if state_dir is not None else None
+    specs = role_specs or _default_role_specs(queue)
     now_epoch = time.time() if now_epoch is None else float(now_epoch)
     snapshot: dict = {"schema": SNAPSHOT_SCHEMA, "at": _now_iso(),
                       "queue": os.fspath(queue)}
@@ -266,9 +254,9 @@ def build_snapshot(queue: Path | str, key: bytes,
             "state": "lost",
             "detail": "queue dirs unreadable; nothing below is health evidence"}
         snapshot.update({"worker": _role_state(state_path, "worker",
-                                              "worker.py"),
+                                               specs["worker"]),
                          "cleaner": _role_state(state_path, "cleaner",
-                                               "cleaner.py"),
+                                               specs["cleaner"]),
                          "counts": {"active": 0, "pending": 0,
                                     "finished": 0, "refused": 0,
                                     "unknown": 0},
@@ -312,8 +300,8 @@ def build_snapshot(queue: Path | str, key: bytes,
               "finished": len(finished), "refused": len(refused),
               "unknown": len(unknown)}
     snapshot.update({
-        "worker": _role_state(state_path, "worker", "worker.py"),
-        "cleaner": _role_state(state_path, "cleaner", "cleaner.py"),
+        "worker": _role_state(state_path, "worker", specs["worker"]),
+        "cleaner": _role_state(state_path, "cleaner", specs["cleaner"]),
         "counts": counts, "active": active, "pending": unknown,
         "refused": refused, "recent": recent})
     return snapshot

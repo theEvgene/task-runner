@@ -27,6 +27,7 @@ Useful flags: `--interval 5` (watch refresh seconds, 1..300),
 `--queue/--key-file/--key-format/--state-dir` instead of `--config`.
 Stop the watch with Ctrl+C (the queue is untouched). Exit `0` = screen shown
 (even with connection lost: the loss itself is the result);
+exit `1` = unexpected screen error (the watch aborts; the queue is untouched);
 exit `2` = refused (bad config/key/args: nothing verifiable).
 
 ## What the states mean
@@ -50,9 +51,9 @@ pending/unknown (no verified lease or terminal result), finished (verified
 result), or refused (unverifiable request/result). In JSON, pending and unknown
 are two names for the same group. The Refused section lists every refused ID;
 --recent limits only the verified results shown, not the counters or refusals.
-No command text, working directory, output, file content, password,
-host name or private path ever appears on the screen, in `--json`, or in
-logs — only job ids, states, counts and timings.
+Only the watched queue path, job ids, states, counts and timings appear on
+the screen or in `--json` — no command text, working directory, output, file
+content, key, password or host name.
 
 No automatic recovery, no retries, no telemetry: unconfirmed jobs stay
 unconfirmed until the worker seals a signed result or the manual recovery

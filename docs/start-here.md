@@ -100,3 +100,5 @@ needs owner authorization.
   `docs/lenovo-worker-shortcut.md`.
 - Signed submit/fetch and the observation rule: `docs/lan-bridge.md`.
 - Diagnosis and safe repair: `docs/runbook.md` (issue #64).
+- Read-only queue/worker screen: `scripts/lenovo_worker/Show-Queue.bat`
+  (`docs/lenovo-queue-screen.md`).
