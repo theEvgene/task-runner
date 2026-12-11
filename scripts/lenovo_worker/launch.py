@@ -147,7 +147,7 @@ def _lock_owner_dead(lock: Path) -> bool:
     return age > LOCK_STALE_S
 
 
-def _acquire_launch_lock(state_dir: Path) -> Path:
+def _acquire_launch_lock(state_dir: Path, *, immediate=False) -> Path:
     """Hold an exclusive launch lock BEFORE any process is spawned.
 
     A second launcher waits (bounded) and then adopts the recorded pids
@@ -157,7 +157,7 @@ def _acquire_launch_lock(state_dir: Path) -> Path:
 
     state_dir.mkdir(parents=True, exist_ok=True)
     lock = state_dir / LOCK_NAME
-    deadline = time.monotonic() + _lock_wait_s()
+    deadline = time.monotonic() + (0 if immediate else _lock_wait_s())
     while True:
         try:
             lock.mkdir()
@@ -170,7 +170,7 @@ def _acquire_launch_lock(state_dir: Path) -> Path:
             return lock
         except FileExistsError:
             pass
-        if _lock_owner_dead(lock):
+        if not immediate and _lock_owner_dead(lock):
             shutil.rmtree(lock, ignore_errors=True)
             continue
         if time.monotonic() >= deadline:
@@ -284,78 +284,84 @@ def _refuse(summary: dict, refusal: reasons.Refusal) -> int:
     return 2
 
 
+def prepare(config: dict) -> tuple:
+    """Shared launch preflight; no state directories or processes are created."""
+    if any(name not in config for name in ("queueDir", "sharedDir", "keyFile")):
+        raise reasons.Refusal("config-invalid", "config field is missing")
+    queue = _abs(str(config["queueDir"]), "queueDir")
+    shared = _abs(str(config["sharedDir"]), "sharedDir")
+    key_file = _abs(str(config["keyFile"]), "keyFile")
+    trash = _abs(str(config.get("trashDir", "") or ""), "trashDir")
+    state = _abs(str(config.get("stateDir", "") or ""), "stateDir")
+    # A remote/unprovable cwd refuses before any layout, SMB, lock, or spawn
+    # work: the SMB ``unc`` names a share, never a working directory. A
+    # local absolute path must also exist as a directory, or the spawn
+    # would escape as an unclassified OSError.
+    worker_cwd: Path | None = None
+    launcher_cwd = _launcher_cwd()
+    observations = {"cwd": reasons.cwd_safety(launcher_cwd)}
+    if observations["cwd"] == "local":
+        observations["cwdPresent"] = Path(str(launcher_cwd)).is_dir()
+    if config.get("workerCwd"):
+        raw_cwd = str(config["workerCwd"])
+        observations["workerCwd"] = reasons.cwd_safety(raw_cwd)
+        if observations["workerCwd"] == "local":
+            observations["workerCwdPresent"] = Path(raw_cwd).is_dir()
+        worker_cwd = Path(raw_cwd)
+    verdict = reasons.classify_cwd(observations)
+    if verdict is not None:
+        raise verdict
+    _check_layout(queue, shared, trash, state)
+    observations.update(share_probe.connect_share(config.get("smb") or {}))
+    # Two separate facts: the probe's own visibility token and the
+    # configured sharedDir. Overwriting one with the other would label a
+    # wrong sharedDir as a contradiction and state something untrue.
+    observations["sharePathPresent"] = shared.is_dir()
+    observations["queuePresent"] = (
+        queue.is_dir() and (queue / "jobs").is_dir() and (queue / "results").is_dir())
+    worker_dir = Path(str(config.get("workerDir") or str(HERE)))
+    specs = proc.role_identities(
+        config, worker_dir=worker_dir, queue=queue, key_file=key_file,
+        shared=shared, trash=trash, key_format=str(config.get("keyFormat", "raw")),
+        worker_cwd=worker_cwd)
+    if not config.get("workerCommand") and not config.get("cleanerCommand"):
+        observations["workerPresent"] = (
+            (worker_dir / "worker.py").is_file()
+            and _default_cleaner(worker_dir).is_file())
+    # Evidence-backed only: an unsupported or contradictory observation
+    # refuses as unknown instead of concluding a cause.
+    verdict = reasons.classify(observations)
+    if verdict is not None:
+        raise verdict
+    bridge = _load_bridge()
+    try:
+        bridge.load_key(str(key_file), str(config.get("keyFormat", "raw")), str(queue))
+    except Exception as error:
+        raise reasons.Refusal("key-unusable", f"key unusable: {error}") from error
+    try:
+        key_resolved = key_file.resolve()
+        for label, root in (("queue", queue), ("shared LAN folder", shared),
+                            ("checkout", HERE.parent.parent)):
+            try:
+                inside = key_resolved.relative_to(root.resolve()) is not None
+            except ValueError:
+                inside = False
+            if inside:
+                raise reasons.Refusal("key-misplaced", f"key inside the {label}")
+    except reasons.Refusal:
+        raise
+    except OSError as error:
+        raise reasons.Refusal("key-unusable", "key custody unprovable") from error
+    return state, trash, worker_cwd, specs
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     summary: dict = {"schema": LAUNCH_SCHEMA, "scope": "worker-launch",
                      "jobOutcome": "not-evaluated", "at": _now(), "roles": []}
     try:
         config = _load_config(Path(args.config))
-        if any(name not in config for name in ("queueDir", "sharedDir", "keyFile")):
-            raise reasons.Refusal("config-invalid", "config field is missing")
-        queue = _abs(str(config["queueDir"]), "queueDir")
-        shared = _abs(str(config["sharedDir"]), "sharedDir")
-        key_file = _abs(str(config["keyFile"]), "keyFile")
-        trash = _abs(str(config.get("trashDir", "") or ""), "trashDir")
-        state = _abs(str(config.get("stateDir", "") or ""), "stateDir")
-        # A remote/unprovable cwd refuses before any layout, SMB, lock, or spawn
-        # work: the SMB ``unc`` names a share, never a working directory. A
-        # local absolute path must also exist as a directory, or the spawn
-        # would escape as an unclassified OSError.
-        worker_cwd: Path | None = None
-        launcher_cwd = _launcher_cwd()
-        observations = {"cwd": reasons.cwd_safety(launcher_cwd)}
-        if observations["cwd"] == "local":
-            observations["cwdPresent"] = Path(str(launcher_cwd)).is_dir()
-        if config.get("workerCwd"):
-            raw_cwd = str(config["workerCwd"])
-            observations["workerCwd"] = reasons.cwd_safety(raw_cwd)
-            if observations["workerCwd"] == "local":
-                observations["workerCwdPresent"] = Path(raw_cwd).is_dir()
-            worker_cwd = Path(raw_cwd)
-        verdict = reasons.classify_cwd(observations)
-        if verdict is not None:
-            raise verdict
-        _check_layout(queue, shared, trash, state)
-        observations.update(share_probe.connect_share(config.get("smb") or {}))
-        # Two separate facts: the probe's own visibility token and the
-        # configured sharedDir. Overwriting one with the other would label a
-        # wrong sharedDir as a contradiction and state something untrue.
-        observations["sharePathPresent"] = shared.is_dir()
-        observations["queuePresent"] = (
-            queue.is_dir() and (queue / "jobs").is_dir() and (queue / "results").is_dir())
-        worker_dir = Path(str(config.get("workerDir") or str(HERE)))
-        specs = proc.role_identities(
-            config, worker_dir=worker_dir, queue=queue, key_file=key_file,
-            shared=shared, trash=trash, key_format=str(config.get("keyFormat", "raw")),
-            worker_cwd=worker_cwd)
-        if not config.get("workerCommand") and not config.get("cleanerCommand"):
-            observations["workerPresent"] = (
-                (worker_dir / "worker.py").is_file()
-                and _default_cleaner(worker_dir).is_file())
-        # Evidence-backed only: an unsupported or contradictory observation
-        # refuses as unknown instead of concluding a cause.
-        verdict = reasons.classify(observations)
-        if verdict is not None:
-            raise verdict
-        bridge = _load_bridge()
-        try:
-            bridge.load_key(str(key_file), str(config.get("keyFormat", "raw")), str(queue))
-        except Exception as error:
-            raise reasons.Refusal("key-unusable", f"key unusable: {error}") from error
-        try:
-            key_resolved = key_file.resolve()
-            for label, root in (("queue", queue), ("shared LAN folder", shared),
-                                ("checkout", HERE.parent.parent)):
-                try:
-                    inside = key_resolved.relative_to(root.resolve()) is not None
-                except ValueError:
-                    inside = False
-                if inside:
-                    raise reasons.Refusal("key-misplaced", f"key inside the {label}")
-        except reasons.Refusal:
-            raise
-        except OSError as error:
-            raise reasons.Refusal("key-unusable", "key custody unprovable") from error
+        state, trash, worker_cwd, specs = prepare(config)
         lock = _acquire_launch_lock(state)
         try:
             trash.mkdir(parents=True, exist_ok=True)

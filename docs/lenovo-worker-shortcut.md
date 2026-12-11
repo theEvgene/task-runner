@@ -10,6 +10,10 @@ One shortcut restores access to the EXISTING share and starts the worker
 (`scripts/lenovo_worker/worker.py`) and the cleaner
 (`scripts/lenovo_worker/cleaner.py`). Nothing is installed as autostart.
 
+For the new one- or two-queue operator with an identity-bound force stop and
+rollout check, use [Start-Worker / Stop-Worker](lenovo-worker-operator.md).
+This guide remains the legacy single-queue launch contract.
+
 ## Worker delivery (determined from this repo)
 
 This repository vendors no prebuilt worker binary and no service: the worker

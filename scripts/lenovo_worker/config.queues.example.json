@@ -1,0 +1,27 @@
+{
+  "$comment": "EXAMPLE ONLY; store outside Git and share; one config owns both queues.",
+  "schema": "lenovo-worker-queues/1",
+  "sharedDir": "Q:\\lan-share",
+  "trashDir": "C:\\Users\\owner\\.local-state\\lan-trash",
+  "workerPoll": 5,
+  "cleanerInterval": 300,
+  "smb": {
+    "unc": "\\\\DELL-HOST\\lan-share",
+    "username": "lan-user",
+    "passwordFile": "C:\\Users\\owner\\.secrets\\lan-smb-password.txt"
+  },
+  "queues": {
+    "primary": {
+      "queueDir": "Q:\\lan-share\\queue",
+      "keyFile": "C:\\Users\\owner\\.secrets\\primary.key",
+      "keyFormat": "raw",
+      "stateDir": "C:\\Users\\owner\\.local-state\\lan-primary"
+    },
+    "secondary": {
+      "queueDir": "Q:\\lan-share\\queue-secondary",
+      "keyFile": "C:\\Users\\owner\\.secrets\\secondary.key",
+      "keyFormat": "raw",
+      "stateDir": "C:\\Users\\owner\\.local-state\\lan-secondary"
+    }
+  }
+}

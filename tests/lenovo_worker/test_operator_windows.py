@@ -1,0 +1,218 @@
+"""Native offline Windows Job Object checks with disposable fixture processes.
+
+No corporate resources or Lenovo host. Tests do not weaken the containment
+gate when nested Windows jobs are unavailable: the native check fails.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "lenovo_worker"))
+from operator_windows import Windows
+from operator_config import Refused
+import job_tree
+import worker_operator as op
+
+WORKER = ROOT / "scripts/lenovo_worker/worker.py"
+CLEANER = ROOT / "scripts/lenovo_worker/cleaner.py"
+BRIDGE = ROOT / "scripts/lan_bridge/lan_bridge.py"
+
+
+@unittest.skipUnless(os.name == "nt", "native Windows Job Objects required")
+class NativeOperatorTests(unittest.TestCase):
+    def test_force_stop_pinned_nested_tree_and_refuse_changed_identity(self):
+        with tempfile.TemporaryDirectory(prefix="operator-win-220-") as tmp:
+            root = Path(tmp).resolve()
+            script, child_script = root / "role.py", root / "child.py"
+            evidence = root / "children.json"
+            # Child starts a detached grandchild but remains in the outer job.
+            child_script.write_text(
+                "import json, os, subprocess, sys, time\n"
+                "from pathlib import Path\n"
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+                "creationflags=8, close_fds=True)\n"
+                "Path(sys.argv[1]).write_text(json.dumps([os.getpid(), p.pid]))\n"
+                "time.sleep(120)\n", encoding="utf-8")
+            script.write_text(
+                "import subprocess, sys, time\n"
+                "sys.path.insert(0, sys.argv[3])\n"
+                "import job_tree\n"
+                "p = subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]], "
+                "creationflags=job_tree.CREATE_SUSPENDED)\n"
+                "h = job_tree.contain(p.pid)\n"
+                "if not h or not job_tree.resume_process(p.pid):\n"
+                "    p.kill(); p.wait(); raise SystemExit(2)\n"
+                "time.sleep(120)\n", encoding="utf-8")
+            exe = str(Path(sys.executable).resolve())
+            spec = {"marker": "role.py", "command": [exe, str(script), str(child_script),
+                     str(evidence), str(ROOT / "scripts" / "lenovo_worker")], "binding": {"cwd": str(root)}}
+            api = Windows()
+            head = "a" * 40
+            first = api.start(root, "worker", spec, root, head)
+            try:
+                self.assertEqual(first["state"], "started")
+                self.assertEqual(api.start(root, "worker", spec, root, head)["state"], "already-running")
+                deadline = time.monotonic() + 15
+                while not evidence.is_file() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(evidence.is_file(), "nested process evidence missing")
+                # The child may be between open/write/close when first seen.
+                while time.monotonic() < deadline:
+                    try:
+                        descendants = json.loads(evidence.read_text(encoding="utf-8"))
+                        break
+                    except (OSError, ValueError):
+                        time.sleep(0.05)
+                else:
+                    self.fail("nested process evidence unreadable")
+                pid_file = root / "worker.pid"
+                original = pid_file.read_bytes()
+                changed = json.loads(original)
+                changed["operator"]["created"] += 1
+                pid_file.write_text(json.dumps(changed), encoding="utf-8")
+                try:
+                    with self.assertRaisesRegex(Refused, "process-identity-mismatch"):
+                        api.stop(root, "worker", spec)
+                finally:
+                    pid_file.write_bytes(original)
+                with api.verified(root, "worker", spec) as (state, pid, job, _):
+                    self.assertEqual(state, "running")
+                    self.assertTrue(set(descendants).issubset(api.members(job)))
+                result = api.stop(root, "worker", spec)
+                self.assertEqual(result["state"], "stopped")
+                self.assertTrue({first["pid"], *descendants}.issubset(result["killedPids"]))
+                self.assertEqual(api.stop(root, "worker", spec)["state"], "already-stopped")
+            finally:
+                # Best effort only against this fixture's proven owned job.
+                api.stop(root, "worker", spec)
+
+    def test_two_real_workers_progress_independently_and_force_stop(self):
+        import lan_bridge
+
+        with tempfile.TemporaryDirectory(prefix="operator-dual-220-") as tmp:
+            root = Path(tmp).resolve()
+            checkout = root / "checkout"
+            worker_dir = checkout / "scripts" / "lenovo_worker"
+            bridge_dir = checkout / "scripts" / "lan_bridge"
+            for source, target in ((WORKER.parent, worker_dir), (BRIDGE.parent, bridge_dir)):
+                target.mkdir(parents=True)
+                for path in source.glob("*.py"):
+                    shutil.copy2(path, target / path.name)
+            self.assertTrue((worker_dir / CLEANER.name).is_file())
+            def git(*args):
+                subprocess.run(["git", "-C", str(checkout), *args], check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            git("init", "-q", "-b", "main")
+            # Ignore interpreter bytecode generated by the disposable workers.
+            (checkout / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "base")
+            share = root / "share"
+            share.mkdir()
+            config = {"schema": "lenovo-worker-queues/1", "sharedDir": str(share),
+                      "trashDir": str(root / "trash"), "workerPoll": 1,
+                      "smb": {"fixtureLocalDir": str(share)}, "queues": {}}
+            child = root / "job.py"
+            child.write_text("import sys,time\nfrom pathlib import Path\n"
+                             "Path(sys.argv[1]).write_text('started')\n"
+                             "time.sleep(float(sys.argv[2]))\n", encoding="utf-8")
+            ids = {}
+            for name, delay in (("primary", 60), ("secondary", 0)):
+                queue = share / name
+                (queue / "jobs").mkdir(parents=True)
+                (queue / "results").mkdir()
+                key = os.urandom(32)
+                key_file = root / (name + ".key")
+                key_file.write_bytes(key)
+                config["queues"][name] = {"queueDir": str(queue), "keyFile": str(key_file),
+                                           "stateDir": str(root / (name + "-state"))}
+                job = os.urandom(16).hex()
+                ids[name] = job
+                payload = lan_bridge.build_job_payload(
+                    job, subprocess.list2cmdline([sys.executable, str(child),
+                         str(root / (name + ".started")), str(delay)]),
+                    str(root), timeout_seconds=120)
+                lan_bridge.publish(str(queue / "jobs"), job, lan_bridge.seal(payload, key))
+            path = root / "config.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            api = Windows()
+            # Capture only test-owned Popen objects for failure cleanup.
+            # All native create/assign/resume/terminate operations stay real.
+            children = []
+            original_popen = subprocess.Popen
+            def tracked(*args, **kwargs):
+                p = original_popen(*args, **kwargs)
+                if kwargs.get("creationflags", 0) & job_tree.CREATE_SUSPENDED:
+                    children.append(p)
+                return p
+            try:
+                with patch.object(subprocess, "Popen", side_effect=tracked):
+                    first, code = op.execute("start", path, checkout=checkout, backend=api)
+                    self.assertEqual(code, 0, first)
+                    self.assertEqual(len(children), 3)
+                    second, code = op.execute("start", path, checkout=checkout, backend=api)
+                    self.assertEqual(code, 0, second)
+                    self.assertEqual(len(children), 3)
+                finished = share / "secondary" / "results" / (ids["secondary"] + ".json")
+                primary_result = share / "primary" / "results" / (ids["primary"] + ".json")
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    if (root / "primary.started").is_file() and finished.is_file():
+                        break
+                    time.sleep(0.05)
+                self.assertTrue((root / "primary.started").is_file())
+                self.assertTrue(finished.is_file(), "secondary blocked behind primary")
+                self.assertFalse(primary_result.exists())
+                payload = lan_bridge.open_envelope(finished.read_bytes(),
+                    (root / "secondary.key").read_bytes(), "result", ids["secondary"])
+                self.assertEqual(payload["exit_code"], 0)
+                receipt, code = op.execute("stop", path, checkout=checkout, backend=api)
+                self.assertEqual(code, 0, receipt)
+                self.assertTrue(all(p.poll() is not None for p in children))
+                self.assertEqual(receipt["queues"][0]["ownedUnknown"], [ids["primary"]])
+                self.assertEqual(receipt["queues"][1]["ownedUnknown"], [])
+                self.assertFalse(primary_result.exists())
+            finally:
+                # The exact fixture-created handles are safe fallback cleanup,
+                # not part of the production stop path.
+                for p in children:
+                    if p.poll() is None:
+                        p.kill()
+                    p.wait(timeout=10)
+
+    def test_foreign_process_with_matching_pid_record_is_not_killed(self):
+        with tempfile.TemporaryDirectory(prefix="operator-foreign-220-") as tmp:
+            root = Path(tmp)
+            exe = str(Path(sys.executable).resolve())
+            child = subprocess.Popen([exe, "-c", "import time; time.sleep(60)"])
+            try:
+                api = Windows()
+                with api.process(child.pid) as handle:
+                    created = api.created(handle)
+                spec = {"marker": "worker.py", "command": [exe, str(root / "worker.py")],
+                        "binding": {"cwd": str(root)}}
+                (root / "worker.pid").write_text(json.dumps({"pid": child.pid,
+                    "marker": spec["marker"], "command": spec["command"], "binding": spec["binding"],
+                    "operator": {"schema": "lenovo-operator-role/1", "created": created,
+                                 "jobHandle": 1, "revision": "a" * 40}}), encoding="utf-8")
+                with self.assertRaisesRegex(Refused, "foreign-command"):
+                    api.stop(root, "worker", spec)
+                self.assertIsNone(child.poll())
+            finally:
+                child.kill()  # only this fixture's own Popen handle
+                child.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()
