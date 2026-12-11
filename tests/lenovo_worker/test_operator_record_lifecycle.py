@@ -87,6 +87,9 @@ class RecordLifecycleTests(unittest.TestCase):
         self.assertEqual(result["state"], "stopped")
         self.assertEqual(result["killedPids"], [12345, 12346])
         self.assertFalse(self.path.exists())
+        self.assert_fresh_start_after_retirement()
+
+    def assert_fresh_start_after_retirement(self):
         # Represent a recycled old PID as a forbidden lookup. Both repeated
         # stop and the actual start preflight must ignore the retired record.
         with patch.object(self.api, "process", side_effect=AssertionError("old PID consulted")):
@@ -118,6 +121,71 @@ class RecordLifecycleTests(unittest.TestCase):
         self.assertEqual(replacement["pid"], new_pid)
         self.assertEqual(replacement["operator"]["created"], 456)
         self.assertFalse(self.marker.exists())
+
+    def test_exited_managed_role_retires_record_before_reused_pid_lookup(self):
+        self.write_record()
+        @contextmanager
+        def exited(pid):
+            self.assertEqual(pid, self.record["pid"])
+            yield None
+        # Run the real verified/stop path: only native process observation
+        # is doubled. Natural exit never dispatches a kill or queries a job.
+        with patch.object(self.api, "process", side_effect=exited) as observe, \
+                patch.object(self.api, "members") as members, \
+                patch.object(ow.job_tree, "terminate_job") as kill:
+            self.assertEqual(self.stop(), {"state": "already-stopped", "pid": 12345,
+                                          "killedPids": []})
+            observe.assert_called_once_with(12345)
+            members.assert_not_called()
+            kill.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.assert_fresh_start_after_retirement()
+
+    def test_exited_role_record_retirement_failure_is_partial(self):
+        self.write_record()
+        @contextmanager
+        def exited(pid):
+            yield None
+        with patch.object(self.api, "process", side_effect=exited), \
+                patch.object(ow.job_tree, "terminate_job") as kill, \
+                patch.object(Path, "unlink", side_effect=PermissionError("private path")):
+            result = self.stop()
+        self.assertEqual(result, {"state": "partial", "pid": 12345, "killedPids": [],
+                                 "reason": "role-record-retirement-unavailable",
+                                 "terminationConfirmed": False})
+        kill.assert_not_called()
+        self.assertEqual(json.loads(self.path.read_text()), self.record)
+
+    def test_exited_role_changed_record_is_not_retired(self):
+        self.write_record()
+        other = {**self.record, "pid": 99999}
+        @contextmanager
+        def exited(pid):
+            self.path.write_text(json.dumps(other), encoding="utf-8")
+            yield None
+        with patch.object(self.api, "process", side_effect=exited), \
+                patch.object(ow.job_tree, "terminate_job") as kill:
+            result = self.stop()
+        self.assertEqual(result, {"state": "partial", "pid": 12345, "killedPids": [],
+                                 "reason": "role-record-changed",
+                                 "terminationConfirmed": False})
+        kill.assert_not_called()
+        self.assertEqual(json.loads(self.path.read_text()), other)
+
+    def test_exited_unmanaged_or_mismatched_record_remains_refused(self):
+        @contextmanager
+        def exited(pid):
+            yield None
+        for record in ({k: v for k, v in self.record.items() if k != "operator"},
+                       {**self.record, "binding": {"cwd": "other"}}):
+            with self.subTest(record=record):
+                self.path.write_text(json.dumps(record), encoding="utf-8")
+                with patch.object(self.api, "process", side_effect=exited), \
+                        patch.object(ow.job_tree, "terminate_job") as kill:
+                    with self.assertRaisesRegex(Refused, "legacy-tree-unverified"):
+                        self.stop()
+                kill.assert_not_called()
+                self.assertEqual(json.loads(self.path.read_text()), record)
 
     def test_unconfirmed_termination_keeps_record(self):
         self.write_record()

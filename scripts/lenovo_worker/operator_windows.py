@@ -222,14 +222,14 @@ class Windows:
 
     @staticmethod
     def retire_record(state_dir, role, record):
-        # Called under the same per-state lock as start/stop, only after
-        # empty readback of the verified job object. No PID lookup is needed.
+        # Called under the state lock after verified empty job readback or
+        # observation of a matching managed root's exit/absence. No PID lookup.
         path = state_dir / (role + ".pid")
         need(proc.read_pid_file(path) == record, "role-record-changed")
         path.unlink()
 
-    def finish_stop(self, state_dir, role, record, pid, members):
-        """Keep confirmed tree evidence even when retiring local state fails."""
+    def finish_stop(self, state_dir, role, record, pid, members, *, termination_confirmed=True):
+        """Retire the record without inventing evidence of tree termination."""
         result = {"state": "stopped" if members else "already-stopped",
                   "pid": pid, "killedPids": sorted(members)}
         try:
@@ -241,7 +241,7 @@ class Windows:
         else:
             return result
         return {**result, "state": "partial", "reason": reason,
-                "terminationConfirmed": True}
+                "terminationConfirmed": termination_confirmed}
 
     def stop(self, state_dir, role, spec):
         with self.verified(state_dir, role, spec) as (state, pid, job, record):
@@ -258,7 +258,11 @@ class Windows:
                      and record.get("marker") == spec["marker"]
                      and record.get("command") == spec["command"]
                      and record.get("binding") == spec["binding"], "legacy-tree-unverified")
-                return {"state": "already-stopped", "pid": pid, "killedPids": []}
+                # The root is gone and the recorded role identity matches.
+                # Retire its record now, before the PID can be reused. No
+                # Job Object was read here, so do not claim empty-tree proof.
+                return self.finish_stop(state_dir, role, record, pid, set(),
+                                        termination_confirmed=False)
             before = self.members(job)
             need(os.getpid() not in before, "job-membership-unverified")
             if not before:

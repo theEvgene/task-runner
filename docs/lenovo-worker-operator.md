@@ -104,6 +104,12 @@ procedure, not deletion or takeover of an unproven owner.
 After the verified job is empty, Stop retires its matching PID record under
 the state lock. A repeated Stop reports not-recorded (no PID is consulted);
 Start can create a fresh role even when the OS has reused the old PID.
+Stop also retires the unchanged, matching managed PID record when native
+observation establishes that its root has already exited or is absent.
+It does not kill a PID or claim empty Job Object readback in that branch.
+An unmanaged/mismatched record or unobservable process still refuses.
+If retirement fails after root exit, the role returns partial/exit 2 with
+a typed cleanup reason, no killed PIDs and terminationConfirmed=false.
 If record retirement fails or the record changed after verified empty job
 readback, the role reports partial with terminationConfirmed=true, the
 observed killedPids retained, and a typed reason (role-record-changed or
