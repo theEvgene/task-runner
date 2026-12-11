@@ -52,6 +52,20 @@ than a second concurrent login. Help, validate, local status and offline
 comment planning do not start a login. auth-check checks only; it is not
 a renewal command.
 
+On Lenovo, `t-jira --mode bridge` commands run under the worker's strict Job
+Object containment, which kills any child process when the job seals. Start
+the standby memory broker once per worker epoch, outside that job:
+
+```
+$env:T_JIRA_AUTH_CONFIG='<profile>'
+node <installed-t-jira>/t-jira-auth-local.mjs --broker-standby
+```
+
+The empty standby broker then serves `replace`, `load`, `clear` and
+`invalidate` over localhost TLS-PSK, so on-demand OTP login and recovery store
+and reuse sessions without forking a `--broker-child` inside a worker job. It
+exits on its own when the worker epoch ends and never persists a credential.
+
 OTPAuth 9.6.0 (MIT, upstream minified Node distribution, original blob
 1d2e2ed68e9b50531266bb54bf7d400ee92144dd; source-map comment omitted, full
 license appended) is shipped as a t-jira root module, so the existing
