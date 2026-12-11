@@ -91,8 +91,12 @@ procedure, not deletion or takeover of an unproven owner.
 After the verified job is empty, Stop retires its matching PID record under
 the state lock. A repeated Stop reports not-recorded (no PID is consulted);
 Start can create a fresh role even when the OS has reused the old PID.
-If record retirement fails or the record changed, the operation refuses
-rather than claiming successful settlement.
+If record retirement fails or the record changed after verified empty job
+readback, the role reports partial with terminationConfirmed=true, the
+observed killedPids retained, and a typed reason (role-record-changed or
+role-record-retirement-unavailable). The overall receipt is partial/exit 2;
+other roles and signed queue readback still proceed. No mismatched record is
+deleted, and an unconfirmed termination never gains this evidence.
 
 Stdout is one JSON object, schema lenovo-worker-operator/1. Start reports
 revision (short SHA also on stderr), queue/role statuses and PIDs. Stop

@@ -143,9 +143,30 @@ class RecordLifecycleTests(unittest.TestCase):
         with patch.object(self.api, "verified", side_effect=verified), \
                 patch.object(self.api, "members", side_effect=[{12345}, set()]), \
                 patch.object(ow.job_tree, "terminate_job", side_effect=terminate):
-            with self.assertRaisesRegex(Refused, "role-record-changed"):
-                self.stop()
+            result = self.stop()
+        self.assertEqual(result, {"state": "partial", "pid": 12345,
+                                 "killedPids": [12345], "reason": "role-record-changed",
+                                 "terminationConfirmed": True})
         self.assertEqual(json.loads(self.path.read_text()), other)
+
+    def test_record_retirement_io_failure_keeps_confirmed_evidence(self):
+        self.write_record()
+        @contextmanager
+        def verified(*args):
+            yield "running", self.record["pid"], 99, self.record
+        for members in ({12345, 12346}, set()):
+            with self.subTest(members=members):
+                observed = [members, set()] if members else [set()]
+                with patch.object(self.api, "verified", side_effect=verified), \
+                        patch.object(self.api, "members", side_effect=observed), \
+                        patch.object(ow.job_tree, "terminate_job", return_value=True) as kill, \
+                        patch.object(Path, "unlink", side_effect=PermissionError("private path")):
+                    result = self.stop()
+                self.assertEqual(result, {"state": "partial", "pid": 12345,
+                    "killedPids": sorted(members), "reason": "role-record-retirement-unavailable",
+                    "terminationConfirmed": True})
+                self.assertEqual(kill.call_count, int(bool(members)))
+                self.assertEqual(json.loads(self.path.read_text()), self.record)
 
     def test_already_empty_verified_job_retires_record(self):
         self.write_record()

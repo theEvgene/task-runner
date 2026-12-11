@@ -228,6 +228,21 @@ class Windows:
         need(proc.read_pid_file(path) == record, "role-record-changed")
         path.unlink()
 
+    def finish_stop(self, state_dir, role, record, pid, members):
+        """Keep confirmed tree evidence even when retiring local state fails."""
+        result = {"state": "stopped" if members else "already-stopped",
+                  "pid": pid, "killedPids": sorted(members)}
+        try:
+            self.retire_record(state_dir, role, record)
+        except Refused as error:
+            reason = str(error)
+        except (OSError, ValueError):
+            reason = "role-record-retirement-unavailable"
+        else:
+            return result
+        return {**result, "state": "partial", "reason": reason,
+                "terminationConfirmed": True}
+
     def stop(self, state_dir, role, spec):
         with self.verified(state_dir, role, spec) as (state, pid, job, record):
             if state == "absent":
@@ -247,13 +262,11 @@ class Windows:
             before = self.members(job)
             need(os.getpid() not in before, "job-membership-unverified")
             if not before:
-                self.retire_record(state_dir, role, record)
-                return {"state": "already-stopped", "pid": pid, "killedPids": []}
+                return self.finish_stop(state_dir, role, record, pid, before)
             # A pinned job handle, not a mutable PID, is the kill target.
             need(job_tree.terminate_job(job), "job-termination-unverified")
             deadline = time.monotonic() + 5
             while self.members(job):
                 need(time.monotonic() < deadline, "job-termination-unverified")
                 time.sleep(0.05)
-            self.retire_record(state_dir, role, record)
-            return {"state": "stopped", "pid": pid, "killedPids": sorted(before)}
+            return self.finish_stop(state_dir, role, record, pid, before)

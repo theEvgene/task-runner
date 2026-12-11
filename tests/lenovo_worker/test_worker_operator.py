@@ -6,6 +6,7 @@ ownership and descendant cleanup are tested separately on Windows.
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lenovo_worker"))
 sys.path.insert(0, str(ROOT / "scripts" / "lan_bridge"))
 import worker_operator as op
+import operator_windows as ow
 from operator_config import Refused, normalized
 import lan_bridge
 
@@ -222,6 +224,52 @@ class OperatorTests(unittest.TestCase):
                          {name: [job] for name, job in pending.items()})
         self.assertEqual(self.queue_bytes(), before)
         self.assertEqual(self.execute("stop")[1], 0)
+
+    def test_changed_pid_record_preserves_confirmed_stop_in_operator_receipt(self):
+        configs, _ = normalized(self.raw, self.checkout)
+        _, state, role, spec, _, _ = op.role_plan(configs)[0]
+        state.mkdir()
+        path = state / (role + ".pid")
+        record = {"pid": 12345, "marker": spec["marker"], "command": spec["command"],
+                  "binding": spec["binding"], "operator": {"schema": ow.SCHEMA,
+                  "created": 123, "jobHandle": 456, "revision": self.head}}
+        path.write_text(json.dumps(record), encoding="utf-8")
+        other = {**record, "pid": 99999}
+        self.backend = ow.Windows.__new__(ow.Windows)
+        original_verified = self.backend.verified
+
+        @contextmanager
+        def verified(state_dir, role_name, actual_spec):
+            if (state_dir, role_name) == (state, role):
+                self.assertEqual(actual_spec, spec)
+                yield "running", record["pid"], 99, record
+            else:
+                with original_verified(state_dir, role_name, actual_spec) as observation:
+                    yield observation
+
+        def terminate(job):
+            self.assertEqual(job, 99)
+            self.assertTrue((state / ".launch.lock").is_dir())
+            path.write_text(json.dumps(other), encoding="utf-8")
+            return True
+
+        job_id = self.make_claim("primary")
+        before = self.queue_bytes()
+        with patch.object(self.backend, "verified", side_effect=verified), \
+                patch.object(self.backend, "members", side_effect=[{12345, 12346}, set()]), \
+                patch.object(ow.job_tree, "terminate_job", side_effect=terminate) as kill:
+            receipt, code = self.execute("stop")
+        self.assertEqual((receipt["outcome"], code), ("partial", 2))
+        self.assertEqual(receipt["roles"][0], {"queue": "primary", "role": role,
+            "state": "partial", "pid": 12345, "killedPids": [12345, 12346],
+            "reason": "role-record-changed", "terminationConfirmed": True})
+        self.assertEqual(len(receipt["roles"]), 4)
+        self.assertTrue(all(r["state"] == "not-recorded" for r in receipt["roles"][1:]))
+        kill.assert_called_once_with(99)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), other)
+        self.assertFalse((state / ".launch.lock").exists())
+        self.assertEqual(receipt["queues"][0]["ownedUnknown"], [job_id])
+        self.assertEqual(self.queue_bytes(), before)
 
     def test_foreign_role_refused_other_roles_stopped(self):
         self.assertEqual(self.execute()[1], 0)

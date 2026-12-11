@@ -136,6 +136,8 @@ def stop(configs, backend, receipt):
             try:
                 need(state not in unavailable, unavailable.get(state, "launch-busy"))
                 result = backend.stop(state, role, spec)
+                if result["state"] == "partial":
+                    failed = True
             except (Refused, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 failed = True
                 result = {"state": "refused", "reason": public_reason(error), "killedPids": []}
