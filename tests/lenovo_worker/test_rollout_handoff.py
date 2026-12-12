@@ -1,6 +1,8 @@
 """Real Git and signed disposable queue; only desktop/scheduler/process I/O doubled."""
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -228,6 +230,41 @@ class HandoffTests(unittest.TestCase):
         result = self.run_ticket(act=act)
         self.assertEqual((result["state"], result["reason"]), ("late", "restart-budget-exceeded"))
         self.assertEqual(self.actions, ["stop", "start"])
+
+
+@unittest.skipUnless(os.name == "nt", "native Windows principal translation required")
+class ReadbackSidTests(unittest.TestCase):
+    """Windows Task Scheduler readback may be a SID or an account name (DOMAIN\\user)."""
+    def test_sid_and_account_name_resolve_identically_and_fail_closed(self):
+        script = ROOT / "scripts" / "lenovo_worker" / "rollout-task.ps1"
+        probe = r'''
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:ROLLOUT_TASK_PS, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'rollout-task.ps1 does not parse' }
+$fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $n.Name -eq 'Resolve-ReadbackSid' }, $true)
+if (!$fn) { throw 'rollout-task.ps1 has no Resolve-ReadbackSid' }
+Invoke-Expression $fn.Extent.Text
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$out = [ordered]@{ sid = Resolve-ReadbackSid $sid; account = Resolve-ReadbackSid $account; accountName = $account }
+foreach ($bad in @('', 'no-such-account-222\user')) {
+    try { $null = Resolve-ReadbackSid $bad; $out[$bad] = 'accepted' } catch { $out[$bad] = 'refused' }
+}
+$out | ConvertTo-Json -Compress
+'''
+        run = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", probe],
+                             capture_output=True, text=True, encoding="utf-8", timeout=120,
+                             env={**os.environ, "ROLLOUT_TASK_PS": str(script)})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        observed = json.loads(run.stdout)
+        expected = observed["sid"]
+        self.assertRegex(expected, r"^S-[0-9-]+$")
+        self.assertIn("\\", observed["accountName"])
+        self.assertNotEqual(observed["accountName"], expected)
+        self.assertEqual(observed["account"], expected)
+        self.assertEqual(observed[""], "refused")
+        self.assertEqual(observed["no-such-account-222\\user"], "refused")
 
 
 if __name__ == "__main__":

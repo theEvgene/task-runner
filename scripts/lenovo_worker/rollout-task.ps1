@@ -3,6 +3,14 @@
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+# The scheduler returns either a SID or an account name; normalize both to a SID.
+function Resolve-ReadbackSid($value) {
+    $text = [string]$value
+    if ([string]::IsNullOrWhiteSpace($text)) { throw 'task readback mismatch' }
+    try { return [Security.Principal.SecurityIdentifier]::new($text).Value } catch { }
+    try { return [Security.Principal.NTAccount]::new($text).Translate([Security.Principal.SecurityIdentifier]).Value }
+    catch { throw 'task readback mismatch' }
+}
 try {
     $data = [Console]::In.ReadToEnd() | ConvertFrom-Json
     if ($data.token -cnotmatch '^[0-9a-f]{32}$') { throw 'invalid token' }
@@ -42,8 +50,9 @@ try {
     $null = $folder.RegisterTaskDefinition($name, $definition, 2, $sid, $null, 3)
     $observed = $folder.GetTask($name)
     $read = $observed.Definition
+    $readSid = Resolve-ReadbackSid $read.Principal.UserId
     if (!$observed.Enabled -or $read.Triggers.Count -ne 1 -or $read.Actions.Count -ne 1 -or
-        $read.Principal.UserId -ne $sid -or $read.Principal.LogonType -ne 3 -or $read.Principal.RunLevel -ne 0 -or
+        $readSid -ne $sid -or $read.Principal.LogonType -ne 3 -or $read.Principal.RunLevel -ne 0 -or
         $read.Actions.Item(1).Path -ne $action.Path -or $read.Actions.Item(1).Arguments -cne $arguments -or
         $read.Actions.Item(1).WorkingDirectory -ne $action.WorkingDirectory -or
         [DateTimeOffset]::Parse($read.Triggers.Item(1).StartBoundary) -ne $start -or
