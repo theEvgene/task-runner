@@ -4,7 +4,12 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractIssue } from "./jira_protocol/extract.mjs";
 import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
-import { ManagedAuthError, authErrorFields, managedAuthActions, managedWriteReceipt } from "./t-jira-auth-core.mjs";
+import {
+  ManagedAuthError,
+  authErrorFields,
+  managedAuthActions,
+  managedWriteReceipt,
+} from "./t-jira-auth-core.mjs";
 import { managedManager } from "./t-jira-auth-local.mjs";
 import { managedTransport } from "./t-jira-auth-auto.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
@@ -27,10 +32,7 @@ import {
   transportError,
 } from "./t-jira-bridge.mjs";
 import { buildHelp, formatHumanHelp } from "./t-jira-help.mjs";
-import {
-  classifyStateOutcome,
-  sanitizeLogReason,
-} from "./t-jira-outcome.mjs";
+import { classifyStateOutcome, sanitizeLogReason } from "./t-jira-outcome.mjs";
 
 async function makeTransport(readOnly = false) {
   if (process.env.T_JIRA_HTTP_AUTH === "managed")
@@ -178,10 +180,19 @@ try {
     else console.log(formatHumanHelp(h));
   } else {
     const validated = await validateCommandRequest(command, options);
-    if (activeMode === "bridge" && ["auth-login", "auth-close"].includes(command))
-      throw transportError("JIRA_AUTH_LOCAL_ONLY", "Authentication changes require the Lenovo operator", {
-        nextActions: [{ kind: "operator", argv: [command, "--mode", "lenovo-local"] }],
-      });
+    if (
+      activeMode === "bridge" &&
+      ["auth-login", "auth-close"].includes(command)
+    )
+      throw transportError(
+        "JIRA_AUTH_LOCAL_ONLY",
+        "Authentication changes require the Lenovo operator",
+        {
+          nextActions: [
+            { kind: "operator", argv: [command, "--mode", "lenovo-local"] },
+          ],
+        }
+      );
     const relay =
       activeMode === "bridge" && !["workflows", "validate"].includes(command);
     let bridgeCfg = null;
@@ -213,9 +224,16 @@ try {
     } else if (["auth-login", "auth-check", "auth-close"].includes(command)) {
       requestValidated = true;
       if (process.env.T_JIRA_HTTP_AUTH !== "managed")
-        throw new ManagedAuthError("JIRA_AUTH_CONFIG", "Explicit managed HTTP mode is required");
+        throw new ManagedAuthError(
+          "JIRA_AUTH_CONFIG",
+          "Explicit managed HTTP mode is required"
+        );
       const manager = managedManager();
-      const action = { "auth-login": "login", "auth-check": "check", "auth-close": "close" }[command];
+      const action = {
+        "auth-login": "login",
+        "auth-check": "check",
+        "auth-close": "close",
+      }[command];
       const receipt = await manager[action]();
       loggedState = receipt.outcome;
       emit(receipt);
@@ -284,7 +302,9 @@ try {
         } else if (command === "status") {
           result = await store.status(validated.opId);
         } else if (command === "resume") {
-          result = await store.resume(validated.opId, () => makeTransport(true));
+          result = await store.resume(validated.opId, () =>
+            makeTransport(true)
+          );
         } else {
           const transport = await makeTransport();
           if (command === "create-subtask") {
@@ -365,7 +385,8 @@ try {
             );
             result = managedWriteReceipt(result, transport, validated.opId);
           }
-          if (transport.authRequired && command !== "confirm") throw new ManagedAuthError();
+          if (transport.authRequired && command !== "confirm")
+            throw new ManagedAuthError();
         }
         emit(result);
       } else if (command === "extract" || command === "siblings") {
@@ -452,8 +473,13 @@ try {
     bridgeHint = error.hint;
     if (error instanceof ManagedAuthError) {
       let opId;
-      try { opId = validateOpId(rawArgs[rawArgs.indexOf("--op-id") + 1]); } catch {}
-      next_actions = managedAuthActions(error, ["confirm", "resume"].includes(cmd) ? opId : null);
+      try {
+        opId = validateOpId(rawArgs[rawArgs.indexOf("--op-id") + 1]);
+      } catch {}
+      next_actions = managedAuthActions(
+        error,
+        ["confirm", "resume"].includes(cmd) ? opId : null
+      );
     }
   } else if (missingOperation) {
     code = "OPERATION_NOT_FOUND";
@@ -489,7 +515,15 @@ try {
       ...authErrorFields(error),
       ...(bridgeDetails ? { details: bridgeDetails } : {}),
       ...((["transition", "transition-to-status"].includes(cmd) ||
-      (error instanceof JiraSessionError && ["create-subtask", "create-backlog-issue", "comment", "assign", "flag", "edit"].includes(cmd))) &&
+        (error instanceof JiraSessionError &&
+          [
+            "create-subtask",
+            "create-backlog-issue",
+            "comment",
+            "assign",
+            "flag",
+            "edit",
+          ].includes(cmd))) &&
       requestValidated
         ? { phase: "planning", mutation: "not_attempted" }
         : {}),
@@ -499,52 +533,53 @@ try {
   });
   process.exitCode = exitCode;
 } finally {
-  if (!skipLog) try {
-    const known = new Set([
-      "help",
-      "json",
-      ...Object.values(REGISTRY).flatMap((spec) => Object.keys(spec.options)),
-    ]);
-    const names = [];
-    for (let i = 0; i < rawArgs.length; i += 1) {
-      const arg = rawArgs[i];
-      if (!arg.startsWith("--")) continue;
-      const key = arg.slice(2);
-      if (known.has(key)) names.push(key);
+  if (!skipLog)
+    try {
+      const known = new Set([
+        "help",
+        "json",
+        ...Object.values(REGISTRY).flatMap((spec) => Object.keys(spec.options)),
+      ]);
+      const names = [];
+      for (let i = 0; i < rawArgs.length; i += 1) {
+        const arg = rawArgs[i];
+        if (!arg.startsWith("--")) continue;
+        const key = arg.slice(2);
+        if (known.has(key)) names.push(key);
+      }
+      const opIndex = rawArgs.indexOf("--op-id");
+      let opId = null;
+      if (opIndex >= 0 && opIndex + 1 < rawArgs.length) {
+        try {
+          opId = validateOpId(rawArgs[opIndex + 1]);
+        } catch {}
+      }
+      const exitCode = process.exitCode || 0;
+      const path =
+        process.env.T_JIRA_LOG_FILE ??
+        join(homedir(), ".config", "task-runner", "logs", "t-jira.jsonl");
+      mkdirSync(dirname(path), { recursive: true });
+      appendFileSync(
+        path,
+        JSON.stringify({
+          schema: "t-jira-log/1",
+          ts: new Date().toISOString(),
+          command: loggedCommand,
+          mode: activeMode,
+          args: names,
+          op_id: opId,
+          job_id: loggedJobId,
+          status: exitCode ? "error" : "success",
+          exit_code: exitCode,
+          state: loggedState,
+          error_code: exitCode ? (errorCode ?? "RUNTIME_ERROR") : null,
+          error_reason: exitCode
+            ? (sanitizeLogReason(errorReason) ?? "Operation did not succeed")
+            : null,
+          duration_ms: Date.now() - started,
+        }) + "\n"
+      );
+    } catch {
+      /* Logging must never change the operation result. */
     }
-    const opIndex = rawArgs.indexOf("--op-id");
-    let opId = null;
-    if (opIndex >= 0 && opIndex + 1 < rawArgs.length) {
-      try {
-        opId = validateOpId(rawArgs[opIndex + 1]);
-      } catch {}
-    }
-    const exitCode = process.exitCode || 0;
-    const path =
-      process.env.T_JIRA_LOG_FILE ??
-      join(homedir(), ".config", "task-runner", "logs", "t-jira.jsonl");
-    mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(
-      path,
-      JSON.stringify({
-        schema: "t-jira-log/1",
-        ts: new Date().toISOString(),
-        command: loggedCommand,
-        mode: activeMode,
-        args: names,
-        op_id: opId,
-        job_id: loggedJobId,
-        status: exitCode ? "error" : "success",
-        exit_code: exitCode,
-        state: loggedState,
-        error_code: exitCode ? (errorCode ?? "RUNTIME_ERROR") : null,
-        error_reason: exitCode
-          ? (sanitizeLogReason(errorReason) ?? "Operation did not succeed")
-          : null,
-        duration_ms: Date.now() - started,
-      }) + "\n"
-    );
-  } catch {
-    /* Logging must never change the operation result. */
-  }
 }

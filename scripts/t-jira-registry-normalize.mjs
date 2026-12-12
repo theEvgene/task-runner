@@ -117,9 +117,7 @@ function parseEditMetaFields(raw) {
   const fields = [];
   for (const field of items) {
     if (!/^(?:[a-z][a-z0-9_]*|customfield_\d+)$/i.test(field))
-      throw new Error(
-        `--fields contains an invalid field id: ${field}`
-      );
+      throw new Error(`--fields contains an invalid field id: ${field}`);
     if (!fields.includes(field)) fields.push(field);
   }
   return fields;
@@ -129,16 +127,15 @@ function parseChecklistFields(raw) {
   const values = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
   const fields = [];
   for (const value of values) {
-    const field = String(value ?? "").trim().toLowerCase();
+    const field = String(value ?? "")
+      .trim()
+      .toLowerCase();
     if (!/^customfield_\d+$/.test(field))
-      throw new Error(
-        "checklist fields must be customfield_<digits>"
-      );
+      throw new Error("checklist fields must be customfield_<digits>");
     if (!fields.includes(field)) fields.push(field);
   }
   return fields;
 }
-
 
 export async function validateCommandRequest(command, options) {
   const spec = REGISTRY[command];
@@ -174,7 +171,8 @@ export async function validateCommandRequest(command, options) {
   for (const req of spec.required_options) {
     if (options[req] === undefined) throw new Error(`--${req} is required`);
   }
-  if (["workflows", "auth-login", "auth-check", "auth-close"].includes(command)) return {};
+  if (["workflows", "auth-login", "auth-check", "auth-close"].includes(command))
+    return {};
   if (command === "read-fields")
     return {
       issueKey: assertIssueKey(options.issue),
@@ -261,9 +259,7 @@ export async function validateCommandRequest(command, options) {
     return {
       issueKey: assertIssueKey(options.issue),
       reportFields:
-        options.fields !== undefined
-          ? parseEditMetaFields(options.fields)
-          : [],
+        options.fields !== undefined ? parseEditMetaFields(options.fields) : [],
       checklistFields: parseChecklistFields(options["checklist-field"]),
     };
 
