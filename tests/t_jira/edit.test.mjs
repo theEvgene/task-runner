@@ -186,11 +186,7 @@ test("edit readback mismatch stays unknown and resume never replays", async () =
       description: "Replaced",
       expectedHash: hashFor(transport),
     });
-    const unknown = await store.confirm(
-      "edit2",
-      plan.confirmation,
-      transport
-    );
+    const unknown = await store.confirm("edit2", plan.confirmation, transport);
     assert.equal(unknown.state, "Unknown");
     assert.equal(transport.writes, 1);
 
@@ -214,11 +210,7 @@ test("edit resume reconciles a lost response from the exact target hash only", a
       clearChecklist: [CHECKLIST],
       expectedHash: hashFor(transport, [CHECKLIST]),
     });
-    const unknown = await store.confirm(
-      "edit3",
-      plan.confirmation,
-      transport
-    );
+    const unknown = await store.confirm("edit3", plan.confirmation, transport);
     assert.equal(unknown.state, "Unknown");
     assert.equal(transport.writes, 1);
     assert.equal(transport.state.description, "Replaced");
@@ -277,12 +269,17 @@ test("edit-meta discovers checklist candidates from editmeta and rejects unrelat
         schema: { type: "array", items: "string" },
         operations: ["set"],
       },
+      customfield_20003: {
+        name: "Checklist Text",
+        schema: { type: "string", custom: "plugin:checklist-text" },
+        operations: ["set"],
+      },
     },
   });
   const result = await discoverEditMeta(transport, { issueKey: "LEL-1" });
   assert.deepEqual(
     result.checklistCandidates.map((candidate) => candidate.field),
-    [CHECKLIST, "customfield_20002"]
+    [CHECKLIST]
   );
   await assert.rejects(
     () =>
@@ -353,11 +350,7 @@ test("edit requires every planned field in the readback projection", async () =>
       clearChecklist: [CHECKLIST],
       expectedHash: hashFor(transport, [CHECKLIST]),
     });
-    const unknown = await store.confirm(
-      "edit5",
-      plan.confirmation,
-      transport
-    );
+    const unknown = await store.confirm("edit5", plan.confirmation, transport);
     assert.equal(unknown.state, "Unknown");
     assert.equal(transport.writes, 1);
     const resumed = await store.resume("edit5", () => transport);
@@ -378,11 +371,7 @@ test("edit requires an exact description readback projection", async () => {
       description: "Replaced",
       expectedHash: hashFor(transport),
     });
-    const unknown = await store.confirm(
-      "edit6",
-      plan.confirmation,
-      transport
-    );
+    const unknown = await store.confirm("edit6", plan.confirmation, transport);
     assert.equal(unknown.state, "Unknown");
     assert.equal(transport.writes, 1);
   } finally {
@@ -447,11 +436,7 @@ test("edit resume never completes when the guard drifted", async () => {
       clearChecklist: [CHECKLIST],
       expectedHash: hashFor(transport, [CHECKLIST]),
     });
-    const unknown = await store.confirm(
-      "edit8",
-      plan.confirmation,
-      transport
-    );
+    const unknown = await store.confirm("edit8", plan.confirmation, transport);
     assert.equal(unknown.state, "Unknown");
     assert.equal(transport.writes, 1);
 

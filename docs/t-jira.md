@@ -87,13 +87,21 @@ submission.
    a write attempt. The receipt keeps `error.phase: "planning"` and
    `error.mutation: "not_attempted"`, exits `1`, and is cached as `no_mutation`.
 
+## Assignment
+
+Managed sessions use the Jira Server assignee REST endpoint with the login
+name. Legacy sessions use the existing form token. Inspect the current
+assignee, parent and status in the plan before confirming. A changed value
+invalidates the plan. A server rejection after dispatch differs from a local
+failure before dispatch. Recover uncertain outcomes with the original ID.
+
 ## Description and checklist edit
 
 `edit-meta --issue <LEL-KEY> [--fields <ids>] [--checklist-field customfield_<digits>]`
 is a read-only discovery step. It returns the issue's editmeta operations, the
 current description and checklist values, a `currentHash`, and
-`checklistCandidates` discovered from editmeta (array-of-strings custom fields,
-or a plugin custom type naming a checklist). Pass the same `--checklist-field`
+`checklistCandidates` discovered from editmeta (optional string arrays named
+`Checklist`, excluding labels and text projections). Pass the same `--checklist-field`
 values you intend to clear, because the hash covers exactly `description` plus
 those fields. A requested checklist field that editmeta does not identify as a
 candidate is refused.

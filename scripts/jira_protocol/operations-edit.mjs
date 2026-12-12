@@ -21,7 +21,9 @@ const OPERATION_KEYS = [
 const CHANGE_KEYS = ["clearChecklist", "description"];
 
 function assertExpectedHash(value) {
-  const hash = String(value ?? "").trim().toLowerCase();
+  const hash = String(value ?? "")
+    .trim()
+    .toLowerCase();
   if (!HASH_PATTERN.test(hash))
     throw new JiraProtocolError(
       "--expected-hash must be a 64-character SHA-256 hex digest"
@@ -96,15 +98,19 @@ function fieldEvidence(meta) {
   };
 }
 
-// A checklist candidate is an array-of-strings custom field (or a plugin field
-// whose custom type names a checklist). Anything else is rejected before a
-// clear so unrelated custom fields never reach a write.
+// Labels also use string arrays. Require checklist identity and exclude
+// text projections and required fields before offering a clear.
 function checklistCandidate(meta) {
   const schema = meta?.schema;
   if (!schema || typeof schema !== "object" || Array.isArray(schema))
     return false;
-  if (schema.type === "array" && schema.items === "string") return true;
-  return typeof schema.custom === "string" && /checklist/i.test(schema.custom);
+  if (meta.required || !/^checklist$/i.test(meta.name?.trim?.() ?? ""))
+    return false;
+  return (
+    schema.type === "array" &&
+    schema.items === "string" &&
+    (!schema.custom || /checklist/i.test(schema.custom))
+  );
 }
 
 function isChecklistCandidate(field, meta) {
@@ -135,9 +141,13 @@ function checklistValue(fields, field, ErrorType, message) {
   if (!hasOwn(fields, field))
     throw new ErrorType(`${message} did not include ${field}`);
   const value = fields[field] ?? null;
-  if (value !== null && !["string", "object"].includes(typeof value))
+  if (
+    value !== null &&
+    (!Array.isArray(value) || !value.every((item) => typeof item === "string"))
+  )
     throw new ErrorType(`${message} for ${field} has an unsupported shape`);
-  return value;
+  // Jira may return [] after a successful clear submitted as null.
+  return value?.length === 0 ? null : value;
 }
 
 function currentChecklist(fields, checklistFields) {
@@ -162,14 +172,6 @@ function readbackChecklist(fields, checklistFields) {
       "edit readback"
     );
   return values;
-}
-
-function emptyChecklistValue(value) {
-  if (value === null || value === undefined) return true;
-  if (typeof value === "string") return value.trim() === "";
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "object") return Object.keys(value).length === 0;
-  return false;
 }
 
 async function getIssueEditMeta(transport, issueKey) {
@@ -205,6 +207,8 @@ function guardFor(state) {
   )
     throw new JiraProtocolError("issue parent has an unsupported shape");
   const statusId = status?.id;
+  if (!/^[1-9]\d*$/.test(String(statusId)) || (parent != null && !parent.key))
+    throw new JiraProtocolError("issue status or parent is incomplete");
   return {
     statusId:
       statusId === undefined || statusId === null ? null : String(statusId),
@@ -233,7 +237,9 @@ export function assertEditOperationShape(operation) {
     keys.length !== OPERATION_KEYS.length ||
     keys.some((key, index) => key !== OPERATION_KEYS[index])
   )
-    throw new JiraProtocolError("edit plan contains unsupported operation fields");
+    throw new JiraProtocolError(
+      "edit plan contains unsupported operation fields"
+    );
   assertIssueKey(operation.issueKey);
   assertExpectedHash(operation.expectedHash);
   const guard = operation.guard;
@@ -243,12 +249,16 @@ export function assertEditOperationShape(operation) {
     guard.statusId !== null &&
     !(typeof guard.statusId === "string" && /^[1-9]\d*$/.test(guard.statusId))
   )
-    throw new JiraProtocolError("edit plan guard status has an unsupported shape");
+    throw new JiraProtocolError(
+      "edit plan guard status has an unsupported shape"
+    );
   if (
     guard.parentKey !== null &&
     !(typeof guard.parentKey === "string" && /^LEL-\d+$/.test(guard.parentKey))
   )
-    throw new JiraProtocolError("edit plan guard parent has an unsupported shape");
+    throw new JiraProtocolError(
+      "edit plan guard parent has an unsupported shape"
+    );
   const changes = operation.changes;
   if (!changes || typeof changes !== "object" || Array.isArray(changes))
     throw new JiraProtocolError("edit plan changes have an unsupported shape");
@@ -263,7 +273,9 @@ export function assertEditOperationShape(operation) {
     changes.description !== undefined &&
     typeof changes.description !== "string"
   )
-    throw new JiraProtocolError("edit plan description has an unsupported shape");
+    throw new JiraProtocolError(
+      "edit plan description has an unsupported shape"
+    );
   if (changes.clearChecklist !== undefined) {
     const clear = normalizeChecklistFields(changes.clearChecklist);
     if (clear.length !== changes.clearChecklist.length)
@@ -276,11 +288,7 @@ export function editConfirmation(operation) {
   return confirmationDigest(assertEditOperationShape(operation));
 }
 
-export async function readEditState(
-  transport,
-  issueKey,
-  checklistFields = []
-) {
+export async function readEditState(transport, issueKey, checklistFields = []) {
   const key = assertIssueKey(issueKey);
   const checklist = normalizeChecklistFields(checklistFields);
   const state = await getIssueState(transport, key, readFields(checklist));
@@ -410,7 +418,8 @@ export async function planEdit(
   if (!editGuardMatches(state.guard, expectedGuard))
     return {
       state: "Stale",
-      message: "Issue status or parent changed since planning; create a new operation",
+      message:
+        "Issue status or parent changed since planning; create a new operation",
       expectedHash: hash,
       currentHash: state.hash,
       current: state.guard,
@@ -422,8 +431,7 @@ export async function planEdit(
   const targetChecklist = {};
   for (const field of checklist) targetChecklist[field] = null;
   const targetHash = editStateHash({
-    description:
-      description !== undefined ? description : state.description,
+    description: description !== undefined ? description : state.description,
     checklist:
       checklist.length === 0
         ? state.checklist
@@ -513,6 +521,8 @@ export async function editIssue(transport, input) {
   }
   let observedDescription;
   try {
+    if (!editGuardMatches(guardFor(readback), plan.operation.guard))
+      throw new JiraProtocolError("status or parent changed during edit");
     observedDescription = currentDescription(readback.fields);
   } catch (error) {
     throw new JiraAmbiguousOutcome(
@@ -520,15 +530,12 @@ export async function editIssue(transport, input) {
     );
   }
   const observedChecklist = readbackChecklist(readback.fields, checklist);
-  if (
-    changes.description !== undefined &&
-    observedDescription !== changes.description
-  )
+  if (observedDescription !== (changes.description ?? plan.current.description))
     throw new JiraAmbiguousOutcome(
       "edit response could not be confirmed by exact description readback"
     );
   const unclear = checklist.filter(
-    (field) => !emptyChecklistValue(observedChecklist[field])
+    (field) => observedChecklist[field] !== null
   );
   if (unclear.length)
     throw new JiraAmbiguousOutcome(
