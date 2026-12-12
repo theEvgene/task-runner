@@ -1,12 +1,13 @@
 # Managed HTTP login on Lenovo (opt-in)
 
-Status: opt-in slice for #211/#212. The session lifecycle, memory broker and a
-shipped direct-HTTP ID Hub provider are implemented and covered by offline
-fixtures, including the observed first-party legacy cookie handoff and the
-bounded login re-entry. No real login, credential use or corporate request has
-happened in this change. Until the reviewed provider copy, the observed profile
-and the Lenovo acceptance below pass, the existing manual mode stays the
-supported route and the only default.
+Status: opt-in slice for #211/#212/#214. The session lifecycle, durable
+profile-root session file, legacy memory broker and a direct-HTTP ID Hub
+provider are implemented and covered by offline fixtures, including the
+observed first-party legacy cookie handoff and the bounded login re-entry. No
+real login, credential use or corporate request has happened in this change.
+Until the reviewed provider copy, the observed profile and the Lenovo acceptance
+below pass, the existing manual mode stays the supported route and the only
+default.
 
 ## One route
 
@@ -18,7 +19,7 @@ supported route and the only default.
   The trusted provider performs the approved login. The default operator enters an OTP
   only when requested, using hidden terminal input. Login requires successful
   provider completion, the same-transport GET /rest/api/2/myself confirming
-  the configured active account, and memory-broker readback.
+  the configured active account, and local session-store readback.
 - Run t-jira auth-check --mode bridge from Dell (or --mode lenovo-local on
   Lenovo). It repeats the same safe account read. No credential travels in the
   signed job or result; only outcome/verified/expiresAt or a typed error.
@@ -202,7 +203,8 @@ in-memory scopes, and no cookie is written to disk by the provider.
    sent to Jira. `atlToken`/XSRF token mapping is deliberately not inferred: the
    observed cookie names are the only known contract.
 9. The core then performs GET /rest/api/2/myself on the same transport, checks
-   the active account, and stores the session only in the local memory broker.
+   the active account, and stores the session in the local session store: the
+   durable profile-root file, or the legacy memory broker when absent.
 
 Stable failures: invalid or missing settings refuse before any request
 (`JIRA_AUTH_CONFIG`); origin/path mismatch, unknown step or redirect, invalid
@@ -247,19 +249,23 @@ entry file; it is not a sandbox or proof of its dependencies.
 The approved provider must itself avoid saving or logging credentials and
 cookies, and clean up its own sockets and process resources on cancellation.
 
-## Volatile session and recovery
+## Durable session and recovery
 
-The session is held in the local memory broker; cookies and tokens are never
-written by this implementation to a session file. Local clients use the
-standard TLS-PSK AES-256-GCM suite on 127.0.0.1 only, with the separate
-owner-protected key. No certificate-based TLS suite or plaintext fallback is
-enabled for this local connection. The synchronous factory uses a captured
-private subprocess pipe, not stdout/stderr or the signed queue. Broker
-heartbeat and each lookup revalidate worker PID/creation time/owner, profile
-binding, key and private ACLs. Expiry is bounded to eight hours or the earlier
-provider expiry. A restart, config/key change, 401, or known login-page
-redirect invalidates access. Unknown response shapes must not be interpreted
-as successful login. No remote login URL is followed by the Jira transport.
+The Windows default is a durable session file: the sibling
+`scripts/t-jira-auth-file.mjs` exports `fileVault(profile, state)`, which keeps
+an encrypted file under the owner-protected profile root. The adapter still
+validates worker PID/creation time/owner, profile binding, key and private ACLs,
+then binds the record to a stable profile epoch, so a normal worker restart keeps
+an unexpired session. Expiry stays bounded to eight hours or the earlier
+provider expiry; a profile/config/key change, a 401 or a known login-page
+redirect invalidates access, and `auth-close` clears the file. Cookies and
+tokens never reach a checkout, the queue, SMB, Dell or a log.
+
+The memory broker (127.0.0.1 TLS-PSK AES-256-GCM, no plaintext fallback) remains
+only as the legacy path when the installed runtime does not ship the sibling;
+`durableVaultStatus()` reports `absent`, and a malformed module fails closed.
+Unknown response shapes must not be interpreted as successful login, and no
+remote login URL is followed.
 
 Without approved OTP renewal, on JIRA_AUTH_REQUIRED run auth-login locally again, then auth-check. Retry
 a read only after the check. For a write with an unknown outcome, inspect
@@ -270,8 +276,8 @@ only with a new explicit confirmation as applicable. A lost login receipt
 is resolved by auth-check, not an automatic second login. The local login
 lock contains no credential and prevents concurrent interactive login/close;
 inspect an abandoned lock with the operator before removing it. Existing
-operation journals and local structured CLI logs are reused. The broker
-does not claim remote process-tree cleanup or protection against memory
+operation journals and local structured CLI logs are reused. Neither store
+claims remote process-tree cleanup or protection against memory
 dumps of the trusted host.
 
 ## Verification and handoff
@@ -281,7 +287,8 @@ node --test tests/t_jira/auth-idhub.test.mjs tests/t_jira/auth-lifecycle.test.mj
 tests/t_jira/auth-broker.test.mjs tests/t_jira/auth-cli.test.mjs
 tests/t_jira/auth-recovery-store.test.mjs
 tests/t_jira/auth-idhub-handoff.test.mjs
-tests/t_jira/auth-idhub-handoff-refusal.test.mjs. The ID Hub fixture drives the
+tests/t_jira/auth-idhub-handoff-refusal.test.mjs
+tests/t_jira/auth-file-vault.test.mjs. The ID Hub fixture drives the
 full synthetic HTTP happy path (Jira redirect, login page query, get-state,
 EnterPassword, EnterTotp, server redirectUrl, OIDC form_post, callback, landing,
 cookie header) and the refusal boundaries (wrong origin/path, unknown step,
@@ -306,12 +313,12 @@ Required Lenovo acceptance before enabling the mode as default:
    exact origins, `apiBasePath`, login-page pathname, start/callback/landing
    pathnames and cookie names needed by `idHub` (never passwords, OTPs,
    cookies, HTML or raw logs). Copy and pin the provider as above.
-2. On the exact PR revision, verify Windows ACL/CIM, broker start and local
+2. On the exact PR revision, verify Windows ACL/CIM, vault start and local
    child IPC under the actual worker account, actual login/check and reuse
-   across separate CLI calls from Lenovo and Dell. Record only revision,
-   outcome, verified status and sanitized errors. Verify logout/expiry and
-   normal worker restart require a new explicit login without the OTP opt-in.
-   For the opt-in, follow the separate OTP acceptance procedure.
+   across separate CLI calls from Lenovo and Dell. Record revision, outcome,
+   verified status and sanitized errors. Verify logout/expiry still need a new
+   explicit login, while the durable file vault keeps an unexpired session
+   across a normal worker restart. For the opt-in, follow the OTP procedure.
 3. On an authorized disposable Jira issue, verify interrupted-write readback
    with the original operation ID and no second dispatch. Verify the complete
    affected selector, repository tests, and independent review. The live
@@ -319,8 +326,8 @@ Required Lenovo acceptance before enabling the mode as default:
 
 Remaining live inputs are exactly: the observed ID Hub login-page pathname, the
 Jira start/callback/landing pathnames, the configured account, the
-operator-owned password file, broker port/key, worker PID file, and the recorded
-provider digest. For the current deployment, `https://twork.tbank.ru` with SPA
+operator-owned password file, legacy broker port/key (only when the durable
+vault is not installed), worker PID file, and the recorded provider digest. For the current deployment, `https://twork.tbank.ru` with SPA
 `apiBasePath` `/auth`, the legacy bridge action
 `https://twork.tinkoff.ru/auth/cookie/set` with one `SetCookieModel` field, the
 modern authorize callback path `/auth/connect/authorize/callback`, and the

@@ -17,6 +17,29 @@ import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 import { callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
 
+// Durable sessions default to the encrypted profile-root file from the
+// sibling vault; a missing sibling is reported, not assumed durable.
+let fileVault = null;
+try {
+  const loaded = (await import("./t-jira-auth-file.mjs")).fileVault;
+  if (typeof loaded !== "function")
+    throw new TypeError("t-jira-auth-file.mjs must export fileVault");
+  fileVault = loaded;
+} catch (error) {
+  if (
+    error?.code !== "ERR_MODULE_NOT_FOUND" ||
+    !String(error?.message).includes("t-jira-auth-file.mjs")
+  )
+    throw error;
+}
+export function durableVaultStatus() {
+  return Object.freeze({
+    specifier: "./t-jira-auth-file.mjs",
+    available: fileVault !== null,
+    status: fileVault ? "ready" : "absent",
+  });
+}
+
 const fail = (code, message) => {
   throw new ManagedAuthError(code, message);
 };
@@ -263,6 +286,24 @@ function workerEpoch(profile) {
   if (!/^\d{10,20}$/.test(started)) configFail();
   if (digest(bounded(workerPidFile, 65536)) !== digest(raw)) configFail();
   return digest(JSON.stringify([p.pid, started, digest(raw)]));
+}
+// Durable epochs bind to the stable profile digest so a worker restart keeps
+// them; worker, config, key and ACL checks still run.
+export function durableEpoch(profile, validate = workerEpoch) {
+  validate(profile);
+  if (!/^[0-9a-f]{64}$/.test(profile?.binding ?? "")) configFail();
+  return digest(`t-jira-auth-file-epoch/1\0${profile.binding}`);
+}
+const vaultContract = (store) =>
+  ["load", "save", "clear", "exclusive"].every(
+    (name) => typeof store?.[name] === "function"
+  )
+    ? store
+    : configFail();
+export function selectSessionVault(profile, state, durable = fileVault) {
+  return vaultContract(
+    (typeof durable === "function" ? durable : vault)(profile, state)
+  );
 }
 function launchBroker(profile, record) {
   return new Promise((resolve, reject) => {
@@ -536,14 +577,15 @@ export function managedManager(env = process.env) {
           privateFile(root, path)
         )
       : null;
-    const store = vault(profile, state);
+    const durable = fileVault !== null,
+      store = selectSessionVault(profile, state);
     if (state) {
       store.beginLogin = (reuse) => state.begin(reuse);
       store.finishLogin = () => state.enable();
     }
     const manager = createSessionManager({
       vault: store,
-      epoch: () => workerEpoch(profile),
+      epoch: () => (durable ? durableEpoch(profile) : workerEpoch(profile)),
       binding,
       account: c.account,
       loginPages: c.loginPages,
@@ -596,6 +638,7 @@ export function managedManager(env = process.env) {
     };
     return {
       automatic: !!state,
+      durable,
       options() {
         try {
           return manager.options();
@@ -622,6 +665,8 @@ export function managedManager(env = process.env) {
           return await manager.close();
         } catch (e) {
           return safe(e);
+        } finally {
+          await store.close?.()?.catch?.(() => {});
         }
       },
     };

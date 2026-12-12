@@ -32,6 +32,10 @@ Managed HTTP (opt-in): use `auth-login` locally on Lenovo for first proof (inter
 
 ## Standby broker after a worker epoch
 
+Only the legacy memory broker needs this recovery. With the durable file vault
+installed, an unexpired session survives a normal worker restart and no standby
+task is needed.
+
 After a worker epoch changes, the existing Lenovo task `task-runner-jira-standby`
 can be `Ready` while the broker is offline. If the broker is absent, an authorized
 operator on Lenovo can run `Start-ScheduledTask -TaskName task-runner-jira-standby`.
