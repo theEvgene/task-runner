@@ -3,7 +3,8 @@
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 
 export async function managedTransport(manager, readOnly = false) {
-  if (!manager.automatic) return serialClient(new JiraTransport(manager.options()));
+  if (!manager.automatic)
+    return serialClient(new JiraTransport(manager.options()));
   let loginUsed = false,
     retried = false;
   async function options() {

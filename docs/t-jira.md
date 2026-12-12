@@ -11,11 +11,11 @@ surface. To validate selected fields before reading an issue, use `validate`; he
 
 ## Modes
 
-| Mode | Where | Behavior |
-| --- | --- | --- |
-| `lenovo-local` | Lenovo | Default for a direct `node scripts/t-jira.mjs` call. Runs the CLI on this host. |
-| `bridge` | Dell | Publishes one signed job that runs `resolve.ps1 ... --mode lenovo-local` on Lenovo, then waits for the verified result. |
-| `auto` | either | `lenovo-local` only with `T_JIRA_LOCAL=1` or explicit fixture mode; otherwise require `bridge` (missing configuration is an error). |
+| Mode           | Where  | Behavior                                                                                                                            |
+| -------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `lenovo-local` | Lenovo | Default for a direct `node scripts/t-jira.mjs` call. Runs the CLI on this host.                                                     |
+| `bridge`       | Dell   | Publishes one signed job that runs `resolve.ps1 ... --mode lenovo-local` on Lenovo, then waits for the verified result.             |
+| `auto`         | either | `lenovo-local` only with `T_JIRA_LOCAL=1` or explicit fixture mode; otherwise require `bridge` (missing configuration is an error). |
 
 The installed launcher (`skills/t-jira/scripts/resolve.ps1`) is the Dell entry:
 it selects `--mode bridge` by default, ignoring inherited Jira cookies.
