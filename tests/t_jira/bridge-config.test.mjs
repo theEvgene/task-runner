@@ -50,7 +50,7 @@ test("config loads owner-provided paths and normalizes the Jira instance", (t) =
   assert.equal(cfg.key_format, "raw");
   assert.equal(cfg.jira_instance, "jira3.example");
   assert.equal(cfg.wait_seconds, 5);
-  assert.equal(cfg.job_timeout_seconds, 300);
+  assert.equal(cfg.job_timeout_seconds, 600);
 });
 
 test("missing or non-absolute settings fail closed with named fields", (t) => {
