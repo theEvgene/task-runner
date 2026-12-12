@@ -149,6 +149,22 @@ test("non-batch commands retain the 300 s worker budget", (t) => {
   assert.equal(cfg.status_probe_seconds, 15);
   assert.equal(cfg.poll_seconds, 30);
   assert.equal(cfg.max_output_bytes, 262144);
+  const single = run(
+    [
+      "--mode",
+      "bridge",
+      "create-subtask",
+      "--op-id",
+      "single",
+      "--parent",
+      "LEL-1",
+      "--summary",
+      "Child",
+    ],
+    ctx.env(completed({ op_id: "single", state: "AwaitingConfirmation" }))
+  );
+  assert.equal(single.status, 0, single.stderr || single.stdout);
+  assert.equal(ctx.requests()[0].timeout_seconds, 300);
 });
 
 test("batch planning and confirm both submit the 600 s worker budget", (t) => {
@@ -209,6 +225,26 @@ function planBatch(ctx, opId) {
   );
   assert.equal(result.status, 0, result.stderr || result.stdout);
 }
+
+test("empty timeout retains the batch default for plan and reconciliation", (t) => {
+  const ctx = setup(t, { job_timeout_seconds: "" });
+  planBatch(ctx, "reconcile");
+  const resumed = run(
+    ["--mode", "bridge", "resume", "--op-id", "reconcile"],
+    ctx.env(completed({ op_id: "reconcile", state: "Completed" }))
+  );
+  assert.equal(resumed.status, 0, resumed.stderr || resumed.stdout);
+  const requests = ctx.requests();
+  assert.deepEqual(
+    requests.map((r) => r.action),
+    ["run", "run"]
+  );
+  assert.ok(requests[1].parts.includes("resume"));
+  assert.deepEqual(
+    requests.map((r) => r.timeout_seconds),
+    [600, 600]
+  );
+});
 
 test("an unknown batch confirm recovers the same job within the same wait budget", (t) => {
   const ctx = setup(t);

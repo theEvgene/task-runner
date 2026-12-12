@@ -40,9 +40,8 @@ function attempts(state, method) {
 
 // Minimal managed-auth manager: the fixture owns session validity, the login
 // count and the observable fetch sequence. No vault, LAN, or real Jira.
-function session(t, { respond, automatic = true } = {}) {
+function session({ respond, automatic = true } = {}) {
   const state = {
-    automatic,
     expired: false,
     logins: 0,
     attempts: [],
@@ -88,8 +87,8 @@ const slowOk = async ({ path }) => {
   return json({ path });
 };
 
-test("overlapping reads renew once and stay FIFO", async (t) => {
-  const { manager, state } = session(t, { respond: slowOk });
+test("overlapping reads renew once and stay FIFO", async () => {
+  const { manager, state } = session({ respond: slowOk });
   const transport = await managedTransport(manager, true);
   state.expired = true;
   const settled = await Promise.allSettled(
@@ -113,43 +112,45 @@ test("overlapping reads renew once and stay FIFO", async (t) => {
   assert.equal(overlaps(state.events), false);
 });
 
-test("a rejected request releases the queue for later requests", async (t) => {
-  const { manager, state } = session(t, {
-    respond: async ({ path }) => {
-      await tick();
-      return path.endsWith("/denied")
-        ? new Response("fixture failure", { status: 500 })
-        : json({ path });
-    },
+for (const automatic of [true, false])
+  test(`rejection releases the queue (automatic=${automatic})`, async () => {
+    const { manager, state } = session({
+      automatic,
+      respond: async ({ path }) => {
+        await tick();
+        return path.endsWith("/denied")
+          ? new Response("fixture failure", { status: 500 })
+          : json({ path });
+      },
+    });
+    const transport = await managedTransport(manager, true);
+    const settled = await Promise.allSettled([
+      transport.request({ path: "/rest/api/2/first" }),
+      transport.request({ path: "/rest/api/2/denied" }),
+      transport.request({ path: "/rest/api/2/last" }),
+    ]);
+    assert.deepEqual(
+      settled.map((entry) => entry.status),
+      ["fulfilled", "rejected", "fulfilled"]
+    );
+    assert.ok(settled[1].reason instanceof JiraProtocolError);
+    assert.equal(settled[1].reason.status, 500);
+    const after = await transport.request({ path: "/rest/api/2/after" });
+    assert.equal(after.payload.path, "/rest/api/2/after");
+    assert.deepEqual(
+      state.attempts.map((entry) => entry.path),
+      [
+        "/rest/api/2/first",
+        "/rest/api/2/denied",
+        "/rest/api/2/last",
+        "/rest/api/2/after",
+      ]
+    );
+    assert.equal(overlaps(state.events), false);
   });
-  const transport = await managedTransport(manager, true);
-  const settled = await Promise.allSettled([
-    transport.request({ path: "/rest/api/2/first" }),
-    transport.request({ path: "/rest/api/2/denied" }),
-    transport.request({ path: "/rest/api/2/last" }),
-  ]);
-  assert.deepEqual(
-    settled.map((entry) => entry.status),
-    ["fulfilled", "rejected", "fulfilled"]
-  );
-  assert.ok(settled[1].reason instanceof JiraProtocolError);
-  assert.equal(settled[1].reason.status, 500);
-  const after = await transport.request({ path: "/rest/api/2/after" });
-  assert.equal(after.payload.path, "/rest/api/2/after");
-  assert.deepEqual(
-    state.attempts.map((entry) => entry.path),
-    [
-      "/rest/api/2/first",
-      "/rest/api/2/denied",
-      "/rest/api/2/last",
-      "/rest/api/2/after",
-    ]
-  );
-  assert.equal(overlaps(state.events), false);
-});
 
-test("a mutation that loses authorization is reported once, not replayed", async (t) => {
-  const { manager, state } = session(t, { respond: slowOk });
+test("a mutation that loses authorization is reported once, not replayed", async () => {
+  const { manager, state } = session({ respond: slowOk });
   const transport = await managedTransport(manager);
   state.expired = true;
   const settled = await Promise.allSettled([
@@ -180,8 +181,8 @@ test("a mutation that loses authorization is reported once, not replayed", async
   assert.equal(attempts(state, "POST").length, 1);
 });
 
-test("a mutation queued behind a read is sent once, in order", async (t) => {
-  const { manager, state } = session(t, { respond: slowOk });
+test("a mutation queued behind a read is sent once, in order", async () => {
+  const { manager, state } = session({ respond: slowOk });
   const transport = await managedTransport(manager);
   const [read, mutation] = await Promise.allSettled([
     transport.request({ path: "/rest/api/2/myself" }),
@@ -197,8 +198,8 @@ test("a mutation queued behind a read is sent once, in order", async (t) => {
   assert.equal(overlaps(state.events), false);
 });
 
-test("plan reads without mutation and confirm mutates exactly once", async (t) => {
-  const { manager, state } = session(t, {
+test("plan reads without mutation and confirm mutates exactly once", async () => {
+  const { manager, state } = session({
     respond: async ({ path }) => {
       await tick();
       if (path === "/rest/greenhopper/1.0/xboard/issue/details.json")
