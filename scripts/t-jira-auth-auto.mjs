@@ -3,8 +3,13 @@
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 
 export async function managedTransport(manager, readOnly = false) {
-  if (!manager.automatic)
-    return serialClient(new JiraTransport(manager.options()));
+  if (!manager.automatic) {
+    const client = new JiraTransport(manager.options());
+    // Managed HTTP is tokenless; operations that would otherwise require the
+    // legacy Atlassian form token select their managed route from this marker.
+    client.managedAuth = true;
+    return serialClient(client);
+  }
   let loginUsed = false,
     retried = false;
   async function options() {
@@ -24,6 +29,7 @@ export async function managedTransport(manager, readOnly = false) {
   }
   let current = new JiraTransport(await options());
   return serialClient({
+    managedAuth: true,
     get origin() {
       return current.origin;
     },

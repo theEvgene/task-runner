@@ -40,7 +40,11 @@ function attempts(state, method) {
 
 // Minimal managed-auth manager: the fixture owns session validity, the login
 // count and the observable fetch sequence. No vault, LAN, or real Jira.
-function session({ respond, automatic = true } = {}) {
+function session({
+  respond,
+  automatic = true,
+  atlToken = "fixture-atl-token",
+} = {}) {
   const state = {
     expired: false,
     logins: 0,
@@ -69,7 +73,7 @@ function session({ respond, automatic = true } = {}) {
         origin: ORIGIN,
         allowTestOrigin: true,
         cookie: "fixture=synthetic",
-        atlToken: "fixture-atl-token",
+        ...(atlToken ? { atlToken } : {}),
         fetchImpl,
       };
     },
@@ -199,32 +203,43 @@ test("a mutation queued behind a read is sent once, in order", async () => {
 });
 
 test("plan reads without mutation and confirm mutates exactly once", async () => {
+  const assigned = { current: "old.user" };
   const { manager, state } = session({
-    respond: async ({ path }) => {
+    atlToken: null,
+    respond: async ({ path, method, init }) => {
       await tick();
       if (path === "/rest/greenhopper/1.0/xboard/issue/details.json")
         return json({ key: "LEL-1", id: 10001, isSubtask: false });
       if (path === "/rest/api/2/issue/LEL-1")
         return json({
           key: "LEL-1",
-          fields: { assignee: { name: "fixture" } },
+          fields: {
+            status: { id: "10206" },
+            assignee: { name: assigned.current },
+          },
         });
-      if (path === "/secure/AssignIssue.jspa")
-        return new Response("", { status: 200 });
+      if (method === "PUT" && path === "/rest/api/2/issue/LEL-1/assignee") {
+        assigned.current = JSON.parse(init.body).name;
+        return new Response(null, { status: 204 });
+      }
       return new Response("unexpected fixture request", { status: 404 });
     },
   });
   const assignments = () =>
-    state.attempts.filter((entry) => entry.path === "/secure/AssignIssue.jspa");
+    state.attempts.filter(
+      (entry) => entry.path === "/rest/api/2/issue/LEL-1/assignee"
+    );
   const reader = await managedTransport(manager, true);
   assert.equal(reader.origin, ORIGIN);
-  assert.equal(reader.atlToken, "fixture-atl-token");
+  assert.equal(reader.atlToken, undefined);
+  assert.equal(reader.managedAuth, true);
   const plan = await assignIssue(reader, {
     issueKey: "LEL-1",
     assignee: "fixture",
   });
   assert.equal(plan.state, "AwaitingConfirmation");
   assert.equal(typeof plan.confirmation, "string");
+  assert.equal(plan.operation.route, "managed");
   assert.equal(assignments().length, 0);
 
   const refused = await assignIssue(reader, {
@@ -242,6 +257,8 @@ test("plan reads without mutation and confirm mutates exactly once", async () =>
     confirm: plan.confirmation,
   });
   assert.equal(done.state, "Completed");
+  assert.equal(done.readback.assignee, "fixture");
   assert.equal(assignments().length, 1);
-  assert.equal(assignments()[0].status, 200);
+  assert.equal(assignments()[0].method, "PUT");
+  assert.equal(assignments()[0].status, 204);
 });

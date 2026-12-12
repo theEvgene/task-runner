@@ -471,8 +471,9 @@ export function operationStore(root) {
           "Transition plan changed; create a new operation."
         );
       } catch (error) {
-        if (!dispatched) {
+        if (!dispatched || error?.notApplied === true) {
           const stale =
+            error?.notApplied !== true &&
             error?.status === undefined &&
             STALE_PRE_DISPATCH.test(String(error?.message ?? ""));
           return await publishResult(id, {
