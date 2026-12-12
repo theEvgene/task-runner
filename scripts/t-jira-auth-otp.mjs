@@ -134,7 +134,7 @@ export const MAX_INFRA_RETRIES = 3;
 // All writes happen under the existing cross-process login lock. This file
 // contains only a configuration digest, pause flag, last reserved time and an
 // optional bounded count of unfinished automatic attempts.
-export function otpState(path, binding, checkPrivate) {
+export function otpState(path, binding, checkPrivate, now = Date.now) {
   function read() {
     try {
       const st = lstatSync(path);
@@ -148,7 +148,12 @@ export function otpState(path, binding, checkPrivate) {
       if (
         !value ||
         (keys !== "binding,lastIssuedAt,paused" &&
-          keys !== "binding,infraFailures,lastIssuedAt,paused") ||
+          keys !== "binding,infraFailures,lastIssuedAt,paused" &&
+          keys !== "binding,infraFailures,lastIssuedAt,paused,retryAt") ||
+        (value.retryAt !== undefined &&
+          (!Number.isSafeInteger(value.retryAt) ||
+            value.retryAt < 0 ||
+            value.infraFailures !== MAX_INFRA_RETRIES)) ||
         !/^[0-9a-f]{64}$/.test(value.binding) ||
         typeof value.paused !== "boolean" ||
         !Number.isSafeInteger(value.lastIssuedAt) ||
@@ -164,6 +169,7 @@ export function otpState(path, binding, checkPrivate) {
         paused: value.binding !== binding || value.paused,
         lastIssuedAt: value.lastIssuedAt,
         infraFailures: value.infraFailures ?? 0,
+        retryAt: value.retryAt,
       };
     } catch (error) {
       if (error.code === "ENOENT")
@@ -180,6 +186,7 @@ export function otpState(path, binding, checkPrivate) {
           binding: value.binding,
           lastIssuedAt: value.lastIssuedAt,
           paused: value.paused,
+          retryAt: value.infraFailures ? value.retryAt : undefined,
           ...(value.infraFailures > 0
             ? { infraFailures: value.infraFailures }
             : {}),
@@ -199,31 +206,30 @@ export function otpState(path, binding, checkPrivate) {
   return {
     begin(automatic) {
       const value = read();
-      if (
-        automatic &&
-        (value.paused || value.infraFailures >= MAX_INFRA_RETRIES)
-      )
-        throw paused();
+      if (automatic && value.paused) throw paused();
+      if (automatic && value.retryAt > now())
+        throw new ManagedAuthError(
+          "JIRA_AUTH_LOCAL_UNAVAILABLE",
+          "Automatic login deferred after local failures; retry later"
+        );
       const infraFailures = automatic
         ? Math.min(value.infraFailures + 1, MAX_INFRA_RETRIES)
         : 0;
-      save({ ...value, paused: true, infraFailures });
+      save({ ...value, paused: true, infraFailures, retryAt: undefined });
       const enabled = !value.paused;
       return {
         enabled,
-        // A proven local infrastructure failure must not permanently pause an
-        // already enabled renewal. The attempt budget is deliberately kept,
-        // so the caller stops restoring once the bound is reached.
+        // After the initial burst, allow one on-demand probe per cooldown.
         restore() {
           if (!enabled) return false;
           const current = read();
           const exhausted = current.infraFailures >= MAX_INFRA_RETRIES;
           save({
             ...current,
-            paused: exhausted,
-            infraFailures: current.infraFailures,
+            paused: false,
+            retryAt: exhausted ? now() + 5 * 60_000 : undefined,
           });
-          return !exhausted;
+          return true;
         },
       };
     },

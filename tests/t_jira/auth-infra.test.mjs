@@ -35,7 +35,7 @@ function harness(t) {
     providers = 0,
     verifies = 0,
     saves = 0;
-  const state = () => otpState(statePath, binding, () => {});
+  const state = () => otpState(statePath, binding, () => {}, () => now);
   const manager = (automatic = true) => {
     const current = state();
     const guard = createLoginGuard(lockPath, current);
@@ -105,6 +105,9 @@ function harness(t) {
     },
     failSave: (value) => {
       failSave = value;
+    },
+    advance: (ms) => {
+      now += ms;
     },
     expire: () => {
       now += 9 * 3600000;
@@ -256,7 +259,7 @@ test("binding mismatch and explicit close still pause", async (t) => {
   );
 });
 
-test("repeated infrastructure failures stop after the bounded budget", async (t) => {
+test("repeated infrastructure failures throttle renewal for five minutes", async (t) => {
   const h = await activate(t);
   h.mode("startup");
   for (let attempt = 1; attempt <= MAX_INFRA_RETRIES; attempt++) {
@@ -265,15 +268,21 @@ test("repeated infrastructure failures stop after the bounded budget", async (t)
       code("JIRA_AUTH_LOGIN_FAILED")
     );
     assert.equal(h.state().infraFailures, attempt);
-    assert.equal(h.state().paused, attempt === MAX_INFRA_RETRIES);
+    assert.equal(h.state().paused, false);
   }
   const calls = h.providers();
+  h.mode("ok");
+  h.advance(299999);
   await assert.rejects(
     managedTransport(h.manager(), true),
-    code("JIRA_AUTH_PAUSED")
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
   );
   assert.equal(h.providers(), calls);
-  assert.equal(h.state().paused, true);
+  h.advance(1);
+  await managedTransport(h.manager(), true);
+  assert.equal(h.providers(), calls + 1);
+  assert.equal(h.state().infraFailures, undefined);
+  assert.equal(h.state().retryAt, undefined);
 });
 
 test("an infrastructure failure restores renewal only under the login lock", async (t) => {
