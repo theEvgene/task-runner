@@ -91,9 +91,12 @@ submission.
 
 `edit-meta --issue <LEL-KEY> [--fields <ids>] [--checklist-field customfield_<digits>]`
 is a read-only discovery step. It returns the issue's editmeta operations, the
-current description and checklist values, and a `currentHash`. Pass the same
-`--checklist-field` values you intend to clear, because the hash covers exactly
-`description` plus those fields.
+current description and checklist values, a `currentHash`, and
+`checklistCandidates` discovered from editmeta (array-of-strings custom fields,
+or a plugin custom type naming a checklist). Pass the same `--checklist-field`
+values you intend to clear, because the hash covers exactly `description` plus
+those fields. A requested checklist field that editmeta does not identify as a
+candidate is refused.
 
 `edit` is a two-phase write for exactly two targets:
 
@@ -103,15 +106,19 @@ t-jira edit --op-id <ID> --issue <LEL-KEY> --expected-hash <HASH> \
   [--clear-checklist customfield_<digits> ...]
 ```
 
-The plan re-reads the issue and editmeta, refuses a changed `--expected-hash`
-before any mutation, and requires a `set` operation in editmeta for every
-target field. It records the fresh status and parent; confirm re-reads them and
-fails stale if either changed. The confirmation digest covers the issue, the
-expected old hash, and the exact changes. After `PUT /rest/api/2/issue/{key}`
-the CLI verifies the description text exactly and that every cleared checklist
-field reads back empty. Assignment, summary, and arbitrary field edits are not
-part of this command. On an unknown outcome, `status` and `resume` only report
-the observed hash; `resume` never dispatches a second edit.
+The plan re-reads the issue and editmeta and refuses, before any mutation, a
+changed `--expected-hash`, an unrelated custom field, an unsupported
+editmeta/issue shape, or a status or parent that differs from the plan guard. It
+requires a `set` operation in editmeta for every target field. The confirmation
+digest binds the issue, the expected old hash, the exact changes, and the
+status/parent guard; `confirm` revalidates that digest and scope. After
+`PUT /rest/api/2/issue/{key}` the CLI requires the readback projection to
+include every planned field, verifies the description text exactly, and checks
+that every cleared checklist field reads back empty; a missing or unsupported
+readback field stays Unknown. Assignment, summary, and arbitrary field edits are
+outside the supported operation projection and are refused. On an unknown
+outcome, `status` and `resume` only report the observed hash and guard; `resume`
+never completes on a drifted guard and never dispatches a second edit.
 
 ## Transport safety
 

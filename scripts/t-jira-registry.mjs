@@ -317,7 +317,7 @@ export const REGISTRY = Object.freeze({
     { twoPhase: true, workflows: ["two-phase-write"] }
   ),
   "edit-meta": cmd(
-    "Discover issue editmeta and the current description/checklist hash",
+    "Discover issue editmeta, checklist candidates, and the current hash",
     "read",
     {
       issue: ISSUE,
@@ -326,7 +326,7 @@ export const REGISTRY = Object.freeze({
         "editmeta-field-list"
       ),
       "checklist-field": opt(
-        "Repeatable checklist custom field included in the current hash",
+        "Repeatable checklist candidate included in the current hash",
         "custom-field-id",
         { repeatable: true }
       ),
@@ -360,7 +360,9 @@ export const REGISTRY = Object.freeze({
       constraints: [
         "mutually_exclusive: --description vs --description-file",
         "at_least_one_of: --description | --description-file | --clear-checklist",
+        "checklist targets must be candidates discovered from editmeta",
         "requires writable `set` editmeta evidence for every target field",
+        "confirmation digest binds the status/parent guard",
         "no assignment, summary, or arbitrary field edits",
       ],
       workflows: ["edit-description-checklist", "two-phase-write"],

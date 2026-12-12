@@ -20,7 +20,11 @@ import {
 } from "./jira_protocol/operations-comment.mjs";
 import { assignIssue } from "./jira_protocol/operations-assign.mjs";
 import { flagIssue } from "./jira_protocol/operations-flag.mjs";
-import { editIssue, planEdit } from "./jira_protocol/operations-edit.mjs";
+import {
+  editConfirmation,
+  editIssue,
+  planEdit,
+} from "./jira_protocol/operations-edit.mjs";
 import { createEpic } from "./jira_protocol/operations-epic.mjs";
 import { createSubtask } from "./jira_protocol/operations-subtask.mjs";
 
@@ -151,7 +155,7 @@ export function operationStore(root) {
         args,
         operation: plan.operation,
         confirmation: plan.confirmation,
-        guard: plan.current,
+        guard: plan.operation.guard,
         targetHash: plan.targetHash,
       });
       return { op_id: id, ...plan };
@@ -266,6 +270,13 @@ export function operationStore(root) {
       if (plan.kind === "noop") return plan.receipt;
       if (digest !== plan.confirmation)
         throw new Error("Confirmation digest does not match");
+      if (
+        plan.kind === "edit" &&
+        (editConfirmation(plan.operation) !== plan.confirmation ||
+          plan.operation.issueKey !== plan.args.issueKey ||
+          plan.operation.expectedHash !== plan.args.expectedHash)
+      )
+        throw new Error("Edit plan does not match its confirmed scope");
       const claimPayload = {
         claimed: true,
         ...(plan.kind === "target-status"

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -20,6 +20,9 @@ function makeFixture({
   writable = true,
   applyWrite = true,
   loseResponse = false,
+  meta: extraMeta = {},
+  omitReadback = [],
+  readbackDescription,
 } = {}) {
   const state = {
     description,
@@ -27,6 +30,7 @@ function makeFixture({
     status: { id: "1", name: "Open" },
     parent: { key: "LEL-9" },
   };
+  for (const field of Object.keys(extraMeta)) state[field] ??= null;
   const meta = {
     description: {
       name: "Description",
@@ -40,9 +44,11 @@ function makeFixture({
       schema: { type: "array", items: "string" },
       operations: writable ? ["add", "set", "remove"] : [],
     },
+    ...extraMeta,
   };
   let writes = 0;
   let lastWrite = null;
+  let wrote = false;
   const transport = {
     get writes() {
       return writes;
@@ -56,14 +62,22 @@ function makeFixture({
     async request({ method = "GET", path, json }) {
       if (method === "PUT") {
         writes += 1;
+        wrote = true;
         lastWrite = json;
         if (applyWrite) Object.assign(state, json.fields);
         if (loseResponse) throw new Error("response lost after dispatch");
         return { payload: null, response: { status: 204 } };
       }
       if (path.endsWith("/editmeta")) return { payload: { fields: meta } };
-      if (path === "/rest/api/2/issue/LEL-1")
-        return { payload: { key: "LEL-1", fields: state } };
+      if (path === "/rest/api/2/issue/LEL-1") {
+        const fields = { ...state };
+        if (wrote) {
+          for (const field of omitReadback) delete fields[field];
+          if (readbackDescription !== undefined)
+            fields.description = readbackDescription;
+        }
+        return { payload: { key: "LEL-1", fields } };
+      }
       throw new Error(`unexpected request ${method} ${path}`);
     },
   };
@@ -244,6 +258,208 @@ test("edit rejects an unchanged target and status/parent drift before dispatch",
     const stale = await store.confirm("edit4", plan.confirmation, transport);
     assert.equal(stale.state, "Stale");
     assert.equal(transport.writes, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("edit-meta discovers checklist candidates from editmeta and rejects unrelated fields", async () => {
+  const transport = makeFixture({
+    checklist: ["one"],
+    meta: {
+      customfield_20001: {
+        name: "Story points",
+        schema: { type: "number" },
+        operations: ["set"],
+      },
+      customfield_20002: {
+        name: "Labels",
+        schema: { type: "array", items: "string" },
+        operations: ["set"],
+      },
+    },
+  });
+  const result = await discoverEditMeta(transport, { issueKey: "LEL-1" });
+  assert.deepEqual(
+    result.checklistCandidates.map((candidate) => candidate.field),
+    [CHECKLIST, "customfield_20002"]
+  );
+  await assert.rejects(
+    () =>
+      discoverEditMeta(transport, {
+        issueKey: "LEL-1",
+        checklistFields: ["customfield_20001"],
+      }),
+    /not a checklist candidate in editmeta/
+  );
+});
+
+test("edit refuses a custom field that editmeta does not identify as a checklist", async () => {
+  const transport = makeFixture({
+    meta: {
+      customfield_20001: {
+        name: "Story points",
+        schema: { type: "number" },
+        operations: ["add", "set"],
+      },
+    },
+  });
+  const plan = await planEdit(transport, {
+    issueKey: "LEL-1",
+    clearChecklist: ["customfield_20001"],
+    expectedHash: hashFor(transport),
+  });
+  assert.equal(plan.state, "Stale");
+  assert.match(plan.message, /does not identify checklist candidates/);
+  assert.equal(transport.writes, 0);
+});
+
+test("edit rejects unsupported current shapes before planning", async () => {
+  const badDescription = makeFixture({ description: { type: "doc" } });
+  await assert.rejects(
+    () =>
+      planEdit(badDescription, {
+        issueKey: "LEL-1",
+        description: "New description",
+        expectedHash: hashFor(badDescription),
+      }),
+    /description has an unsupported shape/
+  );
+  assert.equal(badDescription.writes, 0);
+
+  const badChecklist = makeFixture({ checklist: 7 });
+  await assert.rejects(
+    () =>
+      planEdit(badChecklist, {
+        issueKey: "LEL-1",
+        clearChecklist: [CHECKLIST],
+        expectedHash: hashFor(badChecklist, [CHECKLIST]),
+      }),
+    /checklist field .* has an unsupported shape|unsupported shape/
+  );
+  assert.equal(badChecklist.writes, 0);
+});
+
+test("edit requires every planned field in the readback projection", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "t-jira-edit-readback-"));
+  try {
+    const transport = makeFixture({
+      checklist: ["one"],
+      omitReadback: [CHECKLIST],
+    });
+    const store = operationStore(dir);
+    const plan = await store.planEdit("edit5", transport, {
+      issueKey: "LEL-1",
+      clearChecklist: [CHECKLIST],
+      expectedHash: hashFor(transport, [CHECKLIST]),
+    });
+    const unknown = await store.confirm(
+      "edit5",
+      plan.confirmation,
+      transport
+    );
+    assert.equal(unknown.state, "Unknown");
+    assert.equal(transport.writes, 1);
+    const resumed = await store.resume("edit5", () => transport);
+    assert.equal(resumed.state, "Unknown");
+    assert.equal(transport.writes, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("edit requires an exact description readback projection", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "t-jira-edit-readback-desc-"));
+  try {
+    const transport = makeFixture({ omitReadback: ["description"] });
+    const store = operationStore(dir);
+    const plan = await store.planEdit("edit6", transport, {
+      issueKey: "LEL-1",
+      description: "Replaced",
+      expectedHash: hashFor(transport),
+    });
+    const unknown = await store.confirm(
+      "edit6",
+      plan.confirmation,
+      transport
+    );
+    assert.equal(unknown.state, "Unknown");
+    assert.equal(transport.writes, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("edit confirmation digest binds the planned status and parent guard", async () => {
+  const transport = makeFixture();
+  const hash = hashFor(transport);
+  const first = await planEdit(transport, {
+    issueKey: "LEL-1",
+    description: "Replaced",
+    expectedHash: hash,
+  });
+  assert.equal(first.operation.guard.statusId, "1");
+  assert.equal(first.operation.guard.parentKey, "LEL-9");
+
+  transport.state.status = { id: "5", name: "Done" };
+  const second = await planEdit(transport, {
+    issueKey: "LEL-1",
+    description: "Replaced",
+    expectedHash: hash,
+  });
+  assert.equal(second.operation.guard.statusId, "5");
+  assert.notEqual(first.confirmation, second.confirmation);
+  assert.equal(transport.writes, 0);
+});
+
+test("edit confirm rejects a persisted plan with an unsupported projection", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "t-jira-edit-tamper-"));
+  try {
+    const transport = makeFixture();
+    const store = operationStore(dir);
+    const plan = await store.planEdit("edit7", transport, {
+      issueKey: "LEL-1",
+      description: "Replaced",
+      expectedHash: hashFor(transport),
+    });
+    const planPath = join(dir, "edit7.plan.json");
+    const persisted = JSON.parse(await readFile(planPath, "utf8"));
+    persisted.operation.changes.assignee = "someone";
+    await writeFile(planPath, JSON.stringify(persisted));
+
+    await assert.rejects(
+      () => store.confirm("edit7", plan.confirmation, transport),
+      /unsupported change: assignee|does not match its confirmed scope/
+    );
+    assert.equal(transport.writes, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("edit resume never completes when the guard drifted", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "t-jira-edit-guard-"));
+  try {
+    const transport = makeFixture({ checklist: ["one"], loseResponse: true });
+    const store = operationStore(dir);
+    const plan = await store.planEdit("edit8", transport, {
+      issueKey: "LEL-1",
+      clearChecklist: [CHECKLIST],
+      expectedHash: hashFor(transport, [CHECKLIST]),
+    });
+    const unknown = await store.confirm(
+      "edit8",
+      plan.confirmation,
+      transport
+    );
+    assert.equal(unknown.state, "Unknown");
+    assert.equal(transport.writes, 1);
+
+    transport.state.status = { id: "5", name: "Done" };
+    const resumed = await store.resume("edit8", () => transport);
+    assert.equal(resumed.state, "Unknown");
+    assert.equal(resumed.observation.guardMatches, false);
+    assert.equal(transport.writes, 1);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
