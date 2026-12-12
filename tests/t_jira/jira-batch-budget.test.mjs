@@ -139,12 +139,12 @@ function run(args, env) {
   };
 }
 
-test("the signed bridge budget defaults to 600 s without moving unrelated defaults", (t) => {
+test("non-batch commands retain the 300 s worker budget", (t) => {
   const ctx = setup(t);
   const cfg = loadBridgeConfig({
     env: { T_JIRA_BRIDGE_CONFIG: ctx.config },
   });
-  assert.equal(cfg.job_timeout_seconds, 600);
+  assert.equal(cfg.job_timeout_seconds, 300);
   assert.equal(cfg.wait_seconds, 600);
   assert.equal(cfg.status_probe_seconds, 15);
   assert.equal(cfg.poll_seconds, 30);
@@ -192,8 +192,27 @@ test("batch planning and confirm both submit the 600 s worker budget", (t) => {
   assert.equal(confirmed.wait_seconds, 600);
 });
 
+function planBatch(ctx, opId) {
+  const result = run(
+    [
+      "--mode",
+      "bridge",
+      "create-subtask",
+      "--op-id",
+      opId,
+      "--parent",
+      "LEL-1",
+      "--file",
+      ctx.batchFile,
+    ],
+    ctx.env(completed({ op_id: opId, state: "AwaitingConfirmation" }))
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+}
+
 test("an unknown batch confirm recovers the same job within the same wait budget", (t) => {
   const ctx = setup(t);
+  planBatch(ctx, "op2");
   const args = [
     "--mode",
     "bridge",
@@ -216,7 +235,7 @@ test("an unknown batch confirm recovers the same job within the same wait budget
   assert.equal(resumed.json.state, "Completed");
   assert.equal(resumed.json.job_id, jobId);
 
-  const requests = ctx.requests();
+  const requests = ctx.requests().slice(1);
   assert.deepEqual(
     requests.map((request) => request.action),
     ["run", "fetch"],
@@ -245,12 +264,13 @@ test("explicit job and wait limits stay authoritative inside the 1..600 bound", 
   assert.equal(cfg.status_probe_seconds, 3);
   assert.equal(cfg.max_output_bytes, 4096);
 
+  planBatch(ctx, "op3");
   const res = run(
     ["--mode", "bridge", "confirm", "--op-id", "op3", "--digest", "digest-3"],
     ctx.env(completed({ op_id: "op3", state: "Completed" }))
   );
   assert.equal(res.status, 0, res.stderr || res.stdout);
-  const [request] = ctx.requests();
+  const [, request] = ctx.requests();
   assert.equal(request.timeout_seconds, 240);
   assert.equal(request.wait_seconds, 120);
 });
@@ -276,8 +296,7 @@ test("the worker budget stays bounded at 1..600 seconds", (t) => {
   for (const bad of [0, 601, 3600]) {
     write({ job_timeout_seconds: bad });
     assert.throws(
-      () =>
-        loadBridgeConfig({ env: { T_JIRA_BRIDGE_CONFIG: ctx.config } }),
+      () => loadBridgeConfig({ env: { T_JIRA_BRIDGE_CONFIG: ctx.config } }),
       (error) => error.code === "bridge_config_invalid"
     );
   }

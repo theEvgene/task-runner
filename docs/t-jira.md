@@ -46,7 +46,8 @@ Bridge mode requires, with absolute paths:
 
 Optional: `shared_dell_dir` / `shared_lenovo_dir` (file staging and shared
 result chunks), `wait_seconds` (600), `poll_seconds` (30),
-`status_probe_seconds` (15), `job_timeout_seconds` (300, 1..600), and
+`status_probe_seconds` (15), `job_timeout_seconds` (1..600, default 300 or
+600 for `create-subtask --file` and its recorded confirm/resume), and
 `max_output_bytes` (262144). Owner-provided values are never invented: a missing
 field is a `bridge_config_missing` blocker naming it.
 

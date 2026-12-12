@@ -193,10 +193,11 @@ export function loadBridgeConfig({ env = process.env } = {}) {
     job_timeout_seconds: boundedInteger(
       raw.job_timeout_seconds,
       "job_timeout_seconds",
-      600,
+      300,
       1,
       600
     ),
+    use_default_job_timeout: raw.job_timeout_seconds == null,
     max_output_bytes: boundedInteger(
       raw.max_output_bytes,
       "max_output_bytes",
