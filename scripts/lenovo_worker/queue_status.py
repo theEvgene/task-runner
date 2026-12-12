@@ -1,7 +1,7 @@
 """Read-only Lenovo queue/worker snapshot (stdlib only).
 
 Builds one JSON-serializable screen model from the existing signed queue
-(``jobs/``, ``results/``, ``claims/``, ``starts/``) and the launcher state
+(``jobs/``, ``results/``, ``claims/``, ``starts/``, ``releases/``) and the launcher state
 dir (``worker.pid``/``cleaner.pid``). Never publishes, seals, deletes, kills
 or retries anything: every read is a plain file read plus MAC verification.
 
@@ -21,7 +21,7 @@ Truthfulness rules (same as the bridge ``wait`` reader):
 
 from __future__ import annotations
 
-import hashlib
+import re
 import importlib.util
 import json
 import os
@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import wait as _wait
+from queue_evidence import iso_utc, read_record, release_matches, timestamp
 
 SNAPSHOT_SCHEMA = "lenovo-queue-status/1"
 _JOB_ID_CHARS = set("0123456789abcdef")
@@ -59,29 +60,16 @@ def _valid_id(name: str) -> bool:
             and name not in (".", ".."))
 
 
-def _list_ids(directory: Path) -> tuple[list[str], str | None]:
-    """Sorted job ids in a queue subdir, plus an error note when unreadable."""
+def _list_ids(directory: Path, *, optional=False) -> tuple[list[str], str | None]:
+    """Missing legacy auxiliary directories are normal; unreadable is not."""
     try:
         names = sorted(path.name for path in directory.iterdir()
-                       if path.is_file() and path.name.endswith(".json"))
+                       if path.name.endswith(".json") and _valid_id(path.stem))
+    except FileNotFoundError:
+        return [], None if optional else "directory unreadable"
     except OSError:
         return [], "directory unreadable"
-    return [name[:-5] for name in names if _valid_id(name[:-5])], None
-
-
-def _read_verified(subdir: Path, job_id: str, key: bytes,
-                   kind: str) -> tuple:
-    """(payload_or_None, proof) with proof in signed/absent/unverifiable."""
-    try:
-        raw = _bridge.read(str(subdir), job_id)
-    except _bridge.JobNotFoundError:
-        return None, "absent"
-    except Exception:
-        return None, "unverifiable"
-    try:
-        return _bridge.open_envelope(raw, key, kind, job_id), "signed"
-    except Exception:
-        return None, "unverifiable"
+    return [name[:-5] for name in names], None
 
 
 def _deadline_s(job: dict | None) -> int | None:
@@ -144,93 +132,116 @@ def _default_role_specs(queue: Path) -> dict:
 
 
 def _classify_job(queue: Path, job_id: str, key: bytes,
-                  now_epoch: float, *, result_listed: bool = False) -> dict:
-    """One job entry: finished/waiting/unknown/refused, never liveness."""
-    job, job_proof = _read_verified(queue / "jobs", job_id, key, "job")
-    result, result_proof = _read_verified(
-        queue / "results", job_id, key, "result")
-    if result_proof == "unverifiable" or (result_listed and result is None):
-        # A listed result that cannot be read is not an absent result and
-        # must never count as a completed job or fall back to a lease.
+                  now_epoch: float, *, listed: set[str]) -> dict:
+    """One job entry: terminal result first, release/lease evidence separately."""
+    def read(folder, kind):
+        return read_record(_bridge, queue, folder, job_id, key, kind, folder in listed)
+
+    def mark(folder, field=None, value=None):
+        return timestamp(queue / folder / (job_id + ".json"), field, value)
+
+    def refused(folder, detail, job_proof="not read", result_proof="absent"):
         return {"id": job_id, "outcome": "refused", "confirmed": False,
-                "detail": "result file listed or present but unverifiable: not "
-                          "evidence of any terminal state",
-                "proof": {"result": "unverifiable", "job": job_proof,
-                          "lease": "not read"}}
+                "detail": detail, "proof": {"result": result_proof, "job": job_proof,
+                                             "lease": "not read"}, **mark(folder)}
+
+    job, digest, job_proof = read("jobs", "job")
+    result, result_digest, result_proof = read("results", "result")
+    if result_proof == "unverifiable":
+        return refused("results", "result file unverifiable: not evidence of any terminal state",
+                       job_proof, result_proof)
+
+    # A release alone cannot establish completion; bind it to the exact
+    # authenticated result and request/claim. A bad release cannot erase a
+    # separately verified terminal result.
+    release, _, release_proof = read("releases", "release")
+    if result is None and release_proof != "absent":
+        return refused("releases", "release without verified result: not terminal evidence", job_proof)
+
     if result is not None:
         terminal = _result_terminal(result)
-        return {"id": job_id, "outcome": "finished", "confirmed": True,
-                "terminal": terminal,
-                "detail": f"verified terminal result ({terminal['outcome']})",
-                "proof": {"result": "signed", "job": job_proof,
-                          "lease": "not read"}}
+        # Keep the legacy fields, but never print arbitrary payload strings.
+        if terminal["status"] not in ("ok", "completed", "error", "failed", "timeout"):
+            terminal["status"] = None
+        if type(terminal["exitCode"]) is not int:
+            terminal["exitCode"] = None
+        entry = {"id": job_id, "outcome": "finished", "confirmed": True,
+                 "terminal": terminal,
+                 "detail": f"verified terminal result ({terminal['outcome']})",
+                 "proof": {"result": "signed", "job": job_proof, "lease": "not read"},
+                 **mark("results", "finished_at", result.get("finished_at"))}
+        if release_proof != "absent":
+            claim, _, lease_proof = read("claims", "claim")
+            valid = (lease_proof == "signed"
+                     and _claim.claim_matches(claim, job_id=job_id, job_envelope_sha256=digest)
+                     and release_matches(release, claim, job_id, digest, result_digest))
+            entry["release"] = {"state": "verified" if valid else "unverified",
+                                **mark("releases", "released_at",
+                                       release.get("released_at") if valid else None)}
+        return entry
+
     if job_proof == "unverifiable":
-        return {"id": job_id, "outcome": "refused", "confirmed": False,
-                "detail": "signed request unverifiable on this host: the "
-                          "present file is not evidence",
-                "proof": {"result": "absent", "job": "unverifiable",
-                          "lease": "not read"}}
+        return refused("jobs", "signed request unverifiable on this host: the present file is not evidence",
+                       job_proof)
     if job is None:
+        # Orphan auxiliary records do not establish ownership.
+        folder = next((name for name in ("claims", "starts") if name in listed), None)
+        if folder:
+            return refused(folder, "auxiliary record without verified request", job_proof)
         return {"id": job_id, "outcome": "unknown", "confirmed": False,
-                "detail": "no verified result and no signed request for this "
-                          "id: not evidence of any state",
-                "proof": {"result": "absent", "job": "absent",
-                          "lease": "not read"}}
-    digest = hashlib.sha256(
-        _bridge.read(str(queue / "jobs"), job_id)).hexdigest()
-    claim, lease_proof = _read_verified(
-        queue / "claims", job_id, key, "claim")
-    owner = None
+                "detail": "no verified result and no signed request for this id",
+                "proof": {"result": "absent", "job": "absent", "lease": "not read"},
+                **mark("jobs")}
+
+    claim, _, lease_proof = read("claims", "claim")
     waiting = (claim is not None and lease_proof == "signed"
                and _claim.claim_matches(claim, job_id=job_id,
                                         job_envelope_sha256=digest))
-    if waiting:
-        raw_owner = claim.get("owner") or {}
-        owner = {"instance": raw_owner.get("instance"),
-                 "pid": raw_owner.get("pid")}
-    deadline = _deadline_s(job)
+    if not waiting and lease_proof != "absent":
+        return refused("claims", "claim unverifiable or not bound to request", job_proof)
+    if not waiting and "starts" in listed:
+        return refused("starts", "start without verified claim", job_proof)
     entry = {"id": job_id, "confirmed": False,
              "proof": {"result": "absent", "job": "signed",
-                       "lease": ("signed" if waiting
-                                 else lease_proof)},
-             "deadlineS": deadline}
+                       "lease": "signed" if waiting else lease_proof},
+             "deadlineS": _deadline_s(job)}
     if not waiting:
-        entry.update({
-            "outcome": "unknown",
-            "detail": "signed request without a signed lease and without a "
-                      "verified result: not evidence the job is held, done "
-                      "or failed; re-read the SAME id, never resubmit it",
-        })
-        return entry
-    generation = claim.get("generation")
-    start, _ = _read_verified(queue / "starts", job_id, key, "start")
+        return {**entry, "outcome": "unknown",
+                "detail": "signed request without a signed lease and without a "
+                          "verified result: not evidence the job is held, done "
+                          "or failed; re-read the SAME id, never resubmit it",
+                **mark("jobs")}
+
+    owner = claim["owner"]
+    start, _, _ = read("starts", "start")
     start_ok = (
         isinstance(start, dict)
         and start.get("schema") == "lenovo-job-start/1"
         and start.get("job_envelope_sha256") == digest
         and isinstance(claim.get("resources"), list)
         and start.get("resources") == claim["resources"]
-        and start.get("generation") == generation
+        and start.get("generation") == claim["generation"]
         and isinstance(start.get("owner"), dict)
         and start["owner"].get("instance") == owner["instance"]
         and type(start["owner"].get("pid")) is int
         and start["owner"]["pid"] == owner["pid"]
-        and isinstance(start.get("child_pid"), int)
-        and not isinstance(start.get("child_pid"), bool)
-        and start["child_pid"] > 0)
+        and type(start.get("child_pid")) is int and start["child_pid"] > 0)
     alive = _proc.is_alive(owner["pid"])
-    claimed_at = claim.get("claimed_at")
+    claimed_at = iso_utc(claim.get("claimed_at"))
     entry.update({
         "outcome": "waiting",
-        "observedOwner": owner,
+        "observedOwner": {"instance": owner["instance"] if re.fullmatch(
+            r"[0-9a-f]{32}", owner["instance"]) else "redacted", "pid": owner["pid"]},
         "ownerAlive": alive,
         "startConfirmed": start_ok,
-        "claimedAt": claimed_at if isinstance(claimed_at, str) else None,
+        "claimedAt": claimed_at,
         "ageS": _age_s(claimed_at, now_epoch),
         "detail": "a signed lease holds this job (ownership, not liveness)"
                   + ("" if start_ok else "; start record unconfirmed")
                   + ("" if alive else "; owner process not observed alive"
                      + " (outcome still unknown, never success)"),
+        **(mark("starts", "started_at", start.get("started_at")) if start_ok
+           else mark("claims", "claimed_at", claimed_at)),
     })
     return entry
 
@@ -247,9 +258,14 @@ def build_snapshot(queue: Path | str, key: bytes,
     now_epoch = time.time() if now_epoch is None else float(now_epoch)
     snapshot: dict = {"schema": SNAPSHOT_SCHEMA, "at": _now_iso(),
                       "queue": os.fspath(queue)}
-    job_ids, jobs_note = _list_ids(queue / "jobs")
-    result_ids, results_note = _list_ids(queue / "results")
-    if jobs_note or results_note:
+    seen = {}
+    unreadable = False
+    for folder in ("jobs", "results", "claims", "starts", "releases"):
+        ids, note = _list_ids(queue / folder, optional=folder not in ("jobs", "results"))
+        unreadable |= note is not None
+        for job_id in ids:
+            seen.setdefault(job_id, set()).add(folder)
+    if unreadable:
         snapshot["connection"] = {
             "state": "lost",
             "detail": "queue dirs unreadable; nothing below is health evidence"}
@@ -261,40 +277,45 @@ def build_snapshot(queue: Path | str, key: bytes,
                                     "finished": 0, "refused": 0,
                                     "unknown": 0},
                          "active": [], "pending": [], "recent": [],
-                         "refused": [],
+                         "refused": [], "released": [], "releaseIssues": [],
+                         "recentUnreleased": [],
                          "recentNote": "queue unreadable: no recent data"})
         return snapshot
     snapshot["connection"] = {"state": "ok",
                               "detail": "queue dirs readable; states depend on "
                                         "verified evidence"}
-    result_set = set(result_ids)
     active, refused, unknown, finished = [], [], [], []
-    # Classify each observed ID exactly once, including result-only IDs.
-    # The display limit applies only to recent verified results, never counts.
-    for job_id in sorted(set(job_ids) | result_set):
+    # Classify each observed ID exactly once, including auxiliary-only IDs.
+    for job_id, listed in sorted(seen.items()):
         try:
-            entry = _classify_job(queue, job_id, key, now_epoch,
-                                  result_listed=job_id in result_set)
+            entry = _classify_job(queue, job_id, key, now_epoch, listed=listed)
         except Exception:
             entry = {"id": job_id, "outcome": "unknown", "confirmed": False,
                      "detail": "job could not be verified on this read: "
                                "not evidence of any state",
                      "proof": {"result": "not read", "job": "not read",
-                               "lease": "not read"}}
+                               "lease": "not read"},
+                     **timestamp(queue / sorted(listed)[0] / (job_id + ".json"))}
         ({"waiting": active, "unknown": unknown, "refused": refused,
           "finished": finished}.get(entry["outcome"], unknown)).append(entry)
 
     def result_order(entry):
-        try:
-            modified = (queue / "results" / (entry["id"] + ".json")).stat().st_mtime_ns
-        except OSError:
-            # The verified bytes were already observed; ordering is advisory.
-            modified = 0
-        return modified, entry["id"]
+        return entry["timestamp"] or "", entry["id"]
 
-    recent = [{"id": entry["id"], "outcome": entry["terminal"]["outcome"],
-               "confirmed": True, "terminal": entry["terminal"]}
-              for entry in sorted(finished, key=result_order, reverse=True)[:max(0, int(recent_limit))]]
+    def project(entry):
+        return {**{k: entry[k] for k in ("id", "confirmed", "terminal",
+                                         "timestamp", "timestampSource")},
+                "outcome": entry["terminal"]["outcome"],
+                **({"release": entry["release"]} if "release" in entry else {})}
+
+    ordered = [project(entry) for entry in sorted(finished, key=result_order, reverse=True)]
+    limit = max(0, int(recent_limit))
+    recent = ordered[:limit]
+    # Keep the legacy terminal counters and recent list. The table consumes
+    # separate disjoint lists so released results are never displayed twice.
+    released = [e for e in ordered if e.get("release", {}).get("state") == "verified"]
+    release_issues = [e for e in ordered if e.get("release", {}).get("state") == "unverified"]
+    recent_unreleased = [e for e in ordered if "release" not in e][:limit]
     # pending and unknown are compatibility names for the same unresolved group.
     counts = {"active": len(active), "pending": len(unknown),
               "finished": len(finished), "refused": len(refused),
@@ -303,7 +324,8 @@ def build_snapshot(queue: Path | str, key: bytes,
         "worker": _role_state(state_path, "worker", specs["worker"]),
         "cleaner": _role_state(state_path, "cleaner", specs["cleaner"]),
         "counts": counts, "active": active, "pending": unknown,
-        "refused": refused, "recent": recent})
+        "refused": refused, "recent": recent, "released": released,
+        "releaseIssues": release_issues, "recentUnreleased": recent_unreleased})
     return snapshot
 
 

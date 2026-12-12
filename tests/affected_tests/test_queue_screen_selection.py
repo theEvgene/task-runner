@@ -16,14 +16,20 @@ class QueueScreenSelectionTests(unittest.TestCase):
     def test_screen_inputs_select_only_the_actual_consumers(self):
         runtime = "tests/lenovo_worker/test_queue_screen.py"
         entry = "tests/lenovo_worker/test_queue_screen_entry.py"
+        dual = "tests/lenovo_worker/test_queue_table.py"
         cases = {
-            "scripts/lenovo_worker/queue_screen.py": {runtime},
-            "scripts/lenovo_worker/queue_status.py": {runtime},
-            "scripts/lan_bridge/wait.py": {runtime},
+            "scripts/lenovo_worker/queue_screen.py": {runtime, dual},
+            "scripts/lenovo_worker/queue_status.py": {runtime, dual},
+            "scripts/lenovo_worker/queue_evidence.py": {runtime, dual},
+            "scripts/lenovo_worker/queue_table.py": {runtime, dual},
+            "scripts/lenovo_worker/operator_config.py": {runtime, dual},
+            "scripts/lan_bridge/wait.py": {runtime, dual},
+            "scripts/lenovo_worker/Queue-Status.bat": {entry},
             "scripts/lenovo_worker/Show-Queue.bat": {entry},
             "docs/lenovo-queue-screen.md": {entry},
             "AGENTS.md": {entry},
             runtime: {runtime},
+            dual: {dual},
             entry: {entry},
         }
         # Use the actual launcher fixture and a minimal consuming test. The
@@ -48,7 +54,7 @@ class QueueScreenSelectionTests(unittest.TestCase):
                 unrelated.parent.mkdir(parents=True, exist_ok=True)
                 unrelated.write_text("import unittest\n", encoding="utf-8")
             for changed, expected in [*(([path], want) for path, want in cases.items()),
-                                      (list(cases), {runtime, entry}),
+                                      (list(cases), {runtime, dual, entry}),
                                       *(([path], {launcher}) for path in
                                         (launch_fixture, *launch_inputs))]:
                 with self.subTest(changed=changed):

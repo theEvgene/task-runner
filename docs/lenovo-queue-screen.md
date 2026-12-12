@@ -1,101 +1,119 @@
-# Lenovo queue/worker screen (read-only)
+# Queue-Status — Lenovo queue/worker screen (read-only)
 
-> Agent entry. Use ONLY this scenario when: the operator wants to watch the
-> existing signed queue and launcher roles without typing PowerShell reads.
-> Do NOT use it for: stopping/restarting the worker (issue #170, not built),
-> claim recovery (`docs/lenovo-job-recovery.md`), queue diagnosis
-> (`docs/runbook.md`), or any live-queue debugging without owner consent.
+> Agent entry: observe one or both existing signed queues and launcher roles.
+> Do NOT use it to start/stop/restart, retry, release ownership or recover jobs.
+> Use the existing operator guide (lenovo-worker-operator.md) for start/stop,
+> lenovo-job-recovery.md for owner-approved recovery and runbook.md for diagnosis.
 
-One local screen, refreshed automatically, over the EXISTING queue and the
-launcher state dir. Read-only: it never publishes, seals, deletes, kills,
-retries, recovers or sends anything.
+## Open it
 
-## Open it (one command on Lenovo)
+Double-click scripts\lenovo_worker\Queue-Status.bat (Show-Queue.bat remains
+a compatibility entry to the same CLI). Both accept an optional first argument
+for the absolute local config file; default is
+%LOCALAPPDATA%\task-runner\lenovo-worker.json.
 
-Double-click `scripts\lenovo_worker\Show-Queue.bat` (optional first arg: an
-alternate config path; default
-`%LOCALAPPDATA%\task-runner\lenovo-worker.json`, the same file the launcher
-uses). Or run directly:
-
-```powershell
+~~~powershell
 python scripts\lenovo_worker\queue_screen.py --config "$env:LOCALAPPDATA\task-runner\lenovo-worker.json"
-```
+~~~
 
-Useful flags: `--interval 5` (watch refresh seconds, 1..300),
-`--recent 10` (recent results shown, 0..50), `--once` (single snapshot),
-`--json` (machine-readable snapshot), or explicit
-`--queue/--key-file/--key-format/--state-dir` instead of `--config`.
-Stop the watch with Ctrl+C (the queue is untouched). Exit `0` = screen shown
-(even with connection lost: the loss itself is the result);
-exit `1` = unexpected screen error (the watch aborts; the queue is untouched);
-exit `2` = refused (bad config/key/args: nothing verifiable).
+The unified lenovo-worker-queues/1 configuration from the worker operator
+supplies primary and optional secondary queues, their separate keys and state
+directories. The viewer reuses its pure config normalization, never maps a
+share or starts a process. Do not mix single-queue override flags with a queue
+set. An invalid config or unusable key refuses rather than trusting records.
+Legacy config and explicit --queue/--key-file/--key-format/--state-dir still
+work, including custom legacy role bindings. Do not place keys in the share.
 
-## What the states mean
+Default text is one aligned Queue / Task ID / Status / Timestamp table.
+--interval 5 sets the delay between refreshes (1..300 seconds, default 5;
+scanning time also applies). The interactive VT console uses an alternate
+screen with in-place refresh and restores the cursor/buffer on Ctrl+C;
+Windows VT is enabled only on the current console and its prior mode restored.
+If output is redirected or VT unavailable, show one plain snapshot and a
+notice, never an appended stream of frames. --once explicitly prints a single
+snapshot. --json is always one JSON observation. --recent 10 bounds the
+recent finished jobs WITHOUT a release across both queues (0..50); all active,
+pending, released and refused/unverified-release rows are retained. The table
+may exceed a small terminal if the number of these rows is large.
 
-| Screen state                                   | Meaning                                                                                                          | Next step                               |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `waiting` (active)                             | signed lease holds the job: ownership, NOT liveness                                                              | re-read the SAME id; never resubmit it  |
-| `start UNCONFIRMED` / owner not observed alive | active job whose execution cannot be proven                                                                      | treat as unknown, never as success      |
-| `unknown` (pending)                            | signed request, no lease, no verified result                                                                     | re-read the SAME id; never resubmit     |
-| `refused`                                      | file present but unverifiable: not evidence of anything                                                          | ask the queue owner for the sealed file |
-| `finished <outcome>`                           | MAC-verified terminal result only (`success`, `worker_failure`, `worker_timeout`, `truncated`, `unknown_status`) | consume it, or re-run as a NEW id       |
-| `connection: lost`                             | queue dirs unreadable: nothing below is health evidence                                                          | check path/mount                        |
-| worker/cleaner `up`                            | pid alive with a matching command line                                                                           | none                                    |
-| worker/cleaner `stopped`                       | no record, or a provably dead pid (stale record)                                                                 | start via the launcher if needed        |
-| worker/cleaner `unknown`                       | ambiguous record, foreign command, or unprovable command line                                                    | verify, then remove that state file     |
+The header reports the viewer checkout's observed local HEAD (or unknown),
+not the deployed worker's revision or latest origin/main. Per-queue worker
+and cleaner health reuses the established role identity observations.
+For a common share primary owns the one cleaner; secondary displays that
+cleaner's state as shared only when no live/ambiguous secondary cleaner
+is observed. A missing or unreadable queue is labelled lost, not healthy.
 
-Missing data is never shown as healthy. Two lease-held jobs are listed
-side by side (the existing one-or-two-active bound); a third waits.
-The counters classify each observed ID once: active (verified lease),
-pending/unknown (no verified lease or terminal result), finished (verified
-result), or refused (unverifiable request/result). In JSON, pending and unknown
-are two names for the same group. The Refused section lists every refused ID;
---recent limits only the verified results shown, not the counters or refusals.
-Only the watched queue path, job ids, states, counts and timings appear on
-the screen or in `--json` — no command text, working directory, output, file
-content, key, password or host name.
+## Evidence and timestamps
 
-No automatic recovery, no retries, no telemetry: unconfirmed jobs stay
-unconfirmed until the worker seals a signed result or the manual recovery
-flow settles them.
+Every displayed task is identified by its queue label and 32-hex job ID.
+Do not collapse identical IDs in independent queues. UTC timestamps use
+the verified claimed_at, started_at, finished_at or released_at field
+appropriate to the state; missing/invalid dates use file mtime (explicitly
+labelled) or unknown. File times do not prove execution.
 
-## Local verification (fixtures, no network, no live queue)
+- Pending / unknown: no verified result or held lease. No execution claim.
+- Claimed / start unconfirmed: a signed claim bound to the exact job; not
+  execution liveness. A valid start additionally binds the generation, owner,
+  job digest and resource set. A dead/unobserved owner is always labelled
+  owner unconfirmed even with a valid start.
+- Finished / outcome: independently MAC-verified terminal result only.
+  Outcomes use the existing bridge classifier; unknown_status is not success.
+- Released / outcome: verified result and authenticated release bound to
+  the exact request and result envelope hashes, verified claim, generation,
+  owner and resource set. It is not a second job or authorization to retry.
+  Released rows are shown once, with release time and verified result outcome.
+- Refused / unverified: unverifiable result/request/claim or orphan auxiliary
+  evidence; release without verified result is never completion. If a
+  result is verified independently but release is unverified, keep the
+  terminal result and show release unverified, not Released.
 
-```text
-<python> -m unittest discover -s tests/lenovo_worker -p test_queue_screen.py -v
-<python> -m unittest discover -s tests/lenovo_worker -p test_queue_screen_entry.py -v
-<python> -m unittest discover -s tests/affected_tests -p test_queue_screen_selection.py -v
-node scripts/check-file-tokens.mjs
-```
+Missing auxiliary folders in older queues are allowed; unreadable folders
+produce connection lost. This is a read-only observation, not an atomic
+snapshot of a changing queue. No mutation, telemetry, retries or recovery.
 
-For shared worker/bridge changes, use the repository's affected-test selector
-and execute its exact `test_files`; the screen-only command above does not
-expand to the full worker suite.
+## Machine-readable compatibility and privacy
 
-The static entry fixture verifies launcher and index wiring without starting a
-worker. The selector regression verifies exact selection of the static and
-runtime test files, with no unrelated neighboring tests. The screen
-fixture depends only on signed queue inputs, not on worker launch or
-cleaner fixtures; launcher-only edits do not select the screen tests.
+Legacy single-queue invocation keeps lenovo-queue-status/1, original queue,
+connection, worker/cleaner, counts, active/pending/recent/refused fields,
+and their outcome vocabulary. Additive timestamp/timestampSource fields,
+released, releaseIssues and recentUnreleased arrays expose new evidence.
+Legacy finished counts include released terminal results; legacy recent is
+still bounded and includes them. The live table uses disjoint lists and
+the global recent limit to avoid displaying a released result twice.
+A queue-set config uses lenovo-queue-set-status/1 with revision and a queues
+object keyed by logical names, containing those compatible snapshots.
+A release issue does not erase independent verified result evidence.
 
-Covers (in `tests/lenovo_worker/test_queue_screen.py`): pending-as-unknown,
-active-as-waiting with unconfirmed start, two active jobs with confirmed
-starts bound to the exact job/claim, dead owner staying unknown, verified success/failure/timeout
-outcomes, unverifiable-result refusal, connection loss on a missing queue,
-stale pid as stopped, CLI `--once` output with privacy, and bad-key refusal.
+Text never prints queue or config paths. Legacy JSON retains its existing
+watched queue field. Neither format emits commands, working directories,
+outputs, return-file contents, key bytes or secrets. Arbitrary timestamp,
+owner and terminal-status strings are not echoed as display evidence.
+Errors are sanitized; no raw exception message is printed.
 
-Manual Lenovo acceptance (owner-controlled isolated queue only; not run by
-this agent):
+Exit 0 = snapshot shown (including explicitly lost connection), exit 1 =
+unexpected observation error, exit 2 = refused configuration/key/args.
+Read the current observation, never infer job success from exit 0.
 
-1. Record the deployed checkout SHA and the isolated queue configuration.
-   Use fixture jobs/results under a disposable key and queue; do not corrupt
-   or modify a live queue to create these examples.
-2. Run Show-Queue.bat with that config. Observe at least two refreshes; verify
-   pending/unknown, two lease-held jobs with unconfirmed/confirmed starts,
-   verified success/failure/timeout and a refused envelope. Compare the summary
-   and Refused section to the same observations from queue_screen.py --once
-   --json. Repeat with --recent 0: counts and refused IDs must stay the same.
-3. Stop with Ctrl+C; verify exit 0 and that the screen did not modify the
-   isolated queue. Record commands, observed counts, exit, revision and any
-   discrepancy in issue #169. Do not mark the manual criterion passed until
-   this evidence is collected.
+## Offline verification
+
+~~~text
+python -m unittest discover -s tests/lenovo_worker -p test_queue_screen.py -v
+python -m unittest discover -s tests/lenovo_worker -p test_queue_table.py -v
+python -m unittest discover -s tests/lenovo_worker -p test_queue_screen_entry.py -v
+python -m unittest discover -s tests/affected_tests -p test_queue_screen_selection.py -v
+~~~
+
+Fixtures use isolated temporary queues, ephemeral keys, local Git and
+terminal doubles; no Lenovo or corporate share access. The existing screen
+tests retain single-queue and role proof coverage. New cases prove dual
+rendering, release binding/negative cases, timestamp normalization and
+mtime fallback, global limit, owner ambiguity, privacy, refresh/restore and
+no queue writes. Static entry tests check both batch routes. The selector
+regression checks direct runtime consumers, static entry consumers and
+unrelated launcher exclusion. Run the existing full affected selector for
+the exact PR range and the file token guard on the review checkout.
+
+On a Dell Windows console, optionally run Queue-Status with the same
+disposable fixture config to observe two refreshes and Ctrl+C. Do not use
+a live queue to create these examples. No live Lenovo acceptance is
+required for #221. This does not claim #169 manual acceptance has run.
