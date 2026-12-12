@@ -12,8 +12,7 @@ import { reconcileComment } from "./jira_protocol/operations-comment.mjs";
 import { verifyCreatedEpic } from "./jira_protocol/operations-epic.mjs";
 import { verifyCreatedSubtask } from "./jira_protocol/operations-subtask.mjs";
 import {
-  assertEditOperationShape,
-  editConfirmation,
+  matchesEditPlan,
   editGuardMatches,
   readEditState,
 } from "./jira_protocol/operations-edit.mjs";
@@ -171,12 +170,8 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
   }
   if (plan.kind === "edit") {
     try {
-      const operation = assertEditOperationShape(plan.operation);
-      if (
-        editConfirmation(operation) !== plan.confirmation ||
-        operation.issueKey !== plan.args.issueKey ||
-        operation.expectedHash !== plan.args.expectedHash
-      )
+      const { operation } = plan;
+      if (!matchesEditPlan(plan))
         return {
           ...local,
           message:
@@ -190,17 +185,20 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
       );
       const latest = await this.status(id);
       if (latest.state !== "Unknown") return latest;
-      const guardMatches = editGuardMatches(
-        current.guard,
-        plan.guard ?? operation.guard
-      );
-      if (guardMatches && current.hash === plan.targetHash)
+      const guardMatches = editGuardMatches(current.guard, operation.guard);
+      if (
+        guardMatches &&
+        current.hash === operation.targetHash &&
+        (operation.changes.description === undefined ||
+          current.description === operation.changes.description) &&
+        checklist.every((field) => current.checklist[field] === null)
+      )
         return await publishResult(id, {
           op_id: id,
           state: "Completed",
           operation,
           confirmation: plan.confirmation,
-          targetHash: plan.targetHash,
+          targetHash: operation.targetHash,
           readback: {
             description: current.description,
             checklist: current.checklist,
@@ -213,7 +211,7 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
         ...latest,
         observation: {
           currentHash: current.hash,
-          targetHash: plan.targetHash,
+          targetHash: operation.targetHash,
           guardMatches,
         },
         message:

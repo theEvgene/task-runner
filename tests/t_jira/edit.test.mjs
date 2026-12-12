@@ -193,6 +193,14 @@ test("edit readback mismatch stays unknown and resume never replays", async () =
     const resumed = await store.resume("edit2", () => transport);
     assert.equal(resumed.state, "Unknown");
     assert.equal(resumed.observation.targetHash, plan.targetHash);
+    const path = join(dir, "edit2.plan.json");
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    saved.targetHash = saved.operation.expectedHash;
+    await writeFile(path, JSON.stringify(saved));
+    assert.equal(
+      (await store.resume("edit2", () => transport)).state,
+      "Unknown"
+    );
     assert.equal(transport.writes, 1);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -444,6 +452,14 @@ test("edit resume never completes when the guard drifted", async () => {
     const resumed = await store.resume("edit8", () => transport);
     assert.equal(resumed.state, "Unknown");
     assert.equal(resumed.observation.guardMatches, false);
+    const path = join(dir, "edit8.plan.json");
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    saved.guard.statusId = "5";
+    await writeFile(path, JSON.stringify(saved));
+    assert.equal(
+      (await store.resume("edit8", () => transport)).state,
+      "Unknown"
+    );
     assert.equal(transport.writes, 1);
   } finally {
     await rm(dir, { recursive: true, force: true });

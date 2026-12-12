@@ -21,7 +21,7 @@ import {
 import { assignIssue } from "./jira_protocol/operations-assign.mjs";
 import { flagIssue } from "./jira_protocol/operations-flag.mjs";
 import {
-  editConfirmation,
+  matchesEditPlan,
   editIssue,
   planEdit,
 } from "./jira_protocol/operations-edit.mjs";
@@ -270,12 +270,7 @@ export function operationStore(root) {
       if (plan.kind === "noop") return plan.receipt;
       if (digest !== plan.confirmation)
         throw new Error("Confirmation digest does not match");
-      if (
-        plan.kind === "edit" &&
-        (editConfirmation(plan.operation) !== plan.confirmation ||
-          plan.operation.issueKey !== plan.args.issueKey ||
-          plan.operation.expectedHash !== plan.args.expectedHash)
-      )
+      if (plan.kind === "edit" && !matchesEditPlan(plan))
         throw new Error("Edit plan does not match its confirmed scope");
       const claimPayload = {
         claimed: true,
@@ -434,7 +429,7 @@ export function operationStore(root) {
           return await finish(
             await editIssue(tracked, {
               ...plan.args,
-              expectedGuard: plan.guard ?? null,
+              expectedGuard: plan.operation.guard,
               confirm: digest,
             }),
             "Edit plan changed; create a new operation."

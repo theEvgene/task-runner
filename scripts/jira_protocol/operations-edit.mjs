@@ -17,6 +17,7 @@ const OPERATION_KEYS = [
   "guard",
   "issueKey",
   "kind",
+  "targetHash",
 ].sort();
 const CHANGE_KEYS = ["clearChecklist", "description"];
 
@@ -242,11 +243,14 @@ export function assertEditOperationShape(operation) {
     );
   assertIssueKey(operation.issueKey);
   assertExpectedHash(operation.expectedHash);
+  assertExpectedHash(operation.targetHash);
+  if (operation.targetHash === operation.expectedHash)
+    throw new JiraProtocolError("edit target matches the original hash");
   const guard = operation.guard;
   if (!guard || typeof guard !== "object" || Array.isArray(guard))
     throw new JiraProtocolError("edit plan guard has an unsupported shape");
   if (
-    guard.statusId !== null &&
+    Object.keys(guard).sort().join(",") !== "parentKey,statusId" ||
     !(typeof guard.statusId === "string" && /^[1-9]\d*$/.test(guard.statusId))
   )
     throw new JiraProtocolError(
@@ -277,6 +281,11 @@ export function assertEditOperationShape(operation) {
       "edit plan description has an unsupported shape"
     );
   if (changes.clearChecklist !== undefined) {
+    if (
+      !Array.isArray(changes.clearChecklist) ||
+      !changes.clearChecklist.length
+    )
+      throw new JiraProtocolError("edit requires a nonempty checklist array");
     const clear = normalizeChecklistFields(changes.clearChecklist);
     if (clear.length !== changes.clearChecklist.length)
       throw new JiraProtocolError("edit plan repeats a checklist field");
@@ -286,6 +295,18 @@ export function assertEditOperationShape(operation) {
 
 export function editConfirmation(operation) {
   return confirmationDigest(assertEditOperationShape(operation));
+}
+
+export function matchesEditPlan(plan) {
+  const { operation } = plan;
+  return (
+    editConfirmation(operation) === plan.confirmation &&
+    operation.issueKey === plan.args.issueKey &&
+    operation.expectedHash === plan.args.expectedHash &&
+    operation.targetHash === plan.targetHash &&
+    !!plan.guard &&
+    editGuardMatches(plan.guard, operation.guard)
+  );
 }
 
 export async function readEditState(transport, issueKey, checklistFields = []) {
@@ -310,15 +331,13 @@ export async function discoverEditMeta(
   const key = assertIssueKey(issueKey);
   const requested = normalizeReportFields(reportFields);
   const checklist = normalizeChecklistFields(checklistFields);
-  const [state, meta] = await Promise.all([
-    readEditState(transport, key, checklist),
-    getIssueEditMeta(transport, key),
-  ]);
+  const meta = await getIssueEditMeta(transport, key);
   for (const field of checklist)
     if (!isChecklistCandidate(field, meta[field]))
       throw new JiraProtocolError(
         `--checklist-field ${field} is not a checklist candidate in editmeta`
       );
+  const state = await readEditState(transport, key, checklist);
   const reported = [...new Set(["description", ...requested, ...checklist])];
   const fields = {};
   for (const field of reported) fields[field] = fieldEvidence(meta[field]);
@@ -363,10 +382,7 @@ export async function planEdit(
   if (description !== undefined && typeof description !== "string")
     throw new JiraProtocolError("description replacement must be text");
 
-  const [state, meta] = await Promise.all([
-    readEditState(transport, key, checklist),
-    getIssueEditMeta(transport, key),
-  ]);
+  const meta = await getIssueEditMeta(transport, key);
 
   // Only checklist candidates discovered in editmeta may be cleared.
   const unrelated = checklist.filter(
@@ -377,12 +393,12 @@ export async function planEdit(
       state: "Stale",
       message: `editmeta does not identify checklist candidates: ${unrelated.join(", ")}`,
       expectedHash: hash,
-      currentHash: state.hash,
       fields: Object.fromEntries(
         unrelated.map((field) => [field, fieldEvidence(meta[field])])
       ),
     };
 
+  const state = await readEditState(transport, key, checklist);
   // A caller-provided old hash binds the plan to the exact content it
   // observed. Any change since then is stale before a write is attempted.
   if (state.hash !== hash)
@@ -454,6 +470,7 @@ export async function planEdit(
     kind: "edit",
     issueKey: key,
     expectedHash: hash,
+    targetHash,
     guard: state.guard,
     changes: {
       ...(description !== undefined ? { description } : {}),

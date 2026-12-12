@@ -80,7 +80,7 @@ export const WORKFLOWS = Object.freeze([
     verification:
       "Plan refuses a changed expected hash, a non-writable editmeta field, or a changed status/parent; confirm reads back the exact description and empty checklist",
     recovery:
-      "Never replay; on Unknown run status then resume, which only reports the observed hash and never dispatches a second edit",
+      "status reports local state. On Unknown, resume reads Jira and completes only on an exact target and guard match without replaying the edit",
   },
   {
     name: "subtask-batch",

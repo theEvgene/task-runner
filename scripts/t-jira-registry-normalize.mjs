@@ -431,6 +431,8 @@ export async function validateCommandRequest(command, options) {
         options["description-file"],
         "description-file"
       );
+      if (!description.length)
+        throw new Error("--description-file must not be empty");
     } else if (options.description !== undefined) {
       description = String(options.description);
     }

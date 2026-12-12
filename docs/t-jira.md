@@ -118,15 +118,16 @@ The plan re-reads the issue and editmeta and refuses, before any mutation, a
 changed `--expected-hash`, an unrelated custom field, an unsupported
 editmeta/issue shape, or a status or parent that differs from the plan guard. It
 requires a `set` operation in editmeta for every target field. The confirmation
-digest binds the issue, the expected old hash, the exact changes, and the
+digest binds the issue, the old and target hashes, the exact changes, and the
 status/parent guard; `confirm` revalidates that digest and scope. After
 `PUT /rest/api/2/issue/{key}` the CLI requires the readback projection to
 include every planned field, verifies the description text exactly, and checks
 that every cleared checklist field reads back empty; a missing or unsupported
 readback field stays Unknown. Assignment, summary, and arbitrary field edits are
 outside the supported operation projection and are refused. On an unknown
-outcome, `status` and `resume` only report the observed hash and guard; `resume`
-never completes on a drifted guard and never dispatches a second edit.
+outcome, `status` reports local state. `resume` reads Jira and marks the edit
+Completed only if the confirmed target hash, changes and status/parent guard
+match. It never dispatches a second edit.
 
 ## Transport safety
 
