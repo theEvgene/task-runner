@@ -1,11 +1,9 @@
 """One-command Lenovo queue/worker screen (stdlib only).
 
-Reads the existing signed queue and launcher state and reprints the
-``queue_status`` screen every ``--interval`` seconds. Read-only: no stop,
-no restart, no retry, no recovery, no telemetry. Only the watched queue
-path, job ids, states, counts and timings appear in output: no command,
-working directory, command output, return-file content, key, password or
-host name.
+Reads the existing signed queues and launcher state in one Queue-Status
+table. Read-only: no stop, restart, retry, recovery or telemetry. Text
+uses logical queue names, job ids, states and timings only; the legacy
+single-queue JSON retains its watched queue field.
 
 Usage (one command on Lenovo, same config file as the launcher)::
 
@@ -27,7 +25,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -35,6 +32,10 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "lan_bridge"))
 
 import queue_status as model  # noqa: E402
+import queue_table as table  # noqa: E402
+import operator_config  # noqa: E402
+
+ROOT = HERE.parent.parent
 
 
 def _fail(message: str) -> int:
@@ -45,8 +46,8 @@ def _fail(message: str) -> int:
 def _load_config(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise ValueError(f"cannot read config: {error}")
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError("config-unavailable") from error
     if not isinstance(data, dict):
         raise ValueError("config must be a JSON object")
     return data
@@ -55,9 +56,9 @@ def _load_config(path: Path) -> dict:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="queue_screen.py",
-        description="Local auto-refreshing Lenovo queue/worker screen")
+        description="Queue-Status: local read-only single or dual queue table")
     parser.add_argument("--config", default=None,
-                        help="launcher JSON config (queueDir/keyFile/...)")
+                        help="legacy launcher JSON or lenovo-worker-queues/1 config")
     parser.add_argument("--queue", default=None)
     parser.add_argument("--key-file", default=None)
     parser.add_argument("--key-format", default=None,
@@ -66,7 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--interval", type=float, default=5.0,
                         help="refresh seconds for watch mode (1..300)")
     parser.add_argument("--recent", type=int, default=10,
-                        help="recent results shown (0..50)")
+                        help="recent finished without release, across queues (0..50)")
     parser.add_argument("--once", action="store_true",
                         help="print once instead of watching")
     parser.add_argument("--json", action="store_true",
@@ -74,12 +75,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def resolve(args: argparse.Namespace) -> tuple:
+def validate_options(args):
+    if (isinstance(args.interval, bool)
+            or not 1 <= float(args.interval) <= 300):
+        raise ValueError("interval must be within [1, 300] seconds")
+    if (isinstance(args.recent, bool)
+            or not 0 <= int(args.recent) <= 50):
+        raise ValueError("recent must be within [0, 50]")
+
+
+def resolve(args: argparse.Namespace, config=None) -> tuple:
     queue, key_file, key_format, state_dir = (
         args.queue, args.key_file, args.key_format, args.state_dir)
-    config = None
     if args.config:
-        config = _load_config(Path(args.config))
+        if config is None:
+            config = _load_config(Path(args.config))
         queue = queue or config.get("queueDir")
         key_file = key_file or config.get("keyFile")
         key_format = key_format or config.get("keyFormat", "raw")
@@ -90,12 +100,7 @@ def resolve(args: argparse.Namespace) -> tuple:
                          "(--queue/--key-file or --config)")
     if key_format not in ("raw", "base64"):
         raise ValueError("key_format must be raw or base64")
-    if (isinstance(args.interval, bool)
-            or not 1 <= float(args.interval) <= 300):
-        raise ValueError("interval must be within [1, 300] seconds")
-    if (isinstance(args.recent, bool)
-            or not 0 <= int(args.recent) <= 50):
-        raise ValueError("recent must be within [0, 50]")
+    validate_options(args)
     queue_path, key_path = Path(queue), Path(key_file)
     if config is not None:
         shared = config.get("sharedDir")
@@ -119,54 +124,92 @@ def resolve(args: argparse.Namespace) -> tuple:
             Path(state_dir) if state_dir else None, role_specs)
 
 
+def read_snapshot(queue, key, state_dir, recent, role_specs):
+    return model.build_snapshot(queue, key, state_dir, recent_limit=recent,
+                                role_specs=role_specs)
+
+
 def show_once(queue: Path, key: bytes, state_dir: Path | None,
               recent: int, as_json: bool,
               interval: float | None = None,
               role_specs: dict | None = None) -> None:
-    snapshot = model.build_snapshot(queue, key, state_dir,
-                                    recent_limit=int(recent),
-                                    role_specs=role_specs)
+    snapshot = read_snapshot(queue, key, state_dir, recent, role_specs)
     if as_json:
         print(model.snapshot_json(snapshot))
     else:
-        print(model.render_text(snapshot, interval_s=interval))
+        print(table.render_table({"primary": snapshot}, table.checkout_revision(ROOT),
+                                 recent, interval), end="")
+
+
+def configured_inputs(args, raw):
+    """Reuse the operator's pure config normalization, never its launch path."""
+    if any(v is not None for v in (args.queue, args.key_file, args.key_format, args.state_dir)):
+        raise ValueError("queue-set-config-does-not-accept-single-queue-overrides")
+    configs, _ = operator_config.normalized(raw, ROOT.resolve())
+    inputs = {}
+    for name, config in configs.items():
+        queue, key_file, state = map(Path, (config["queueDir"], config["keyFile"], config["stateDir"]))
+        specs = model._proc.role_identities(
+            config, worker_dir=Path(config["workerDir"]), queue=queue,
+            key_file=key_file, shared=Path(config["sharedDir"]),
+            trash=Path(config["trashDir"]), key_format=config["keyFormat"],
+            worker_cwd=Path(config["workerCwd"]))
+        key = model._bridge.load_key(str(key_file), config["keyFormat"], str(queue))
+        inputs[name] = (queue, key, state, specs)
+    return configs, inputs
+
+
+def set_snapshot(configs, inputs, recent):
+    snapshots = {name: read_snapshot(queue, key, state, recent, specs)
+                 for name, (queue, key, state, specs) in inputs.items()}
+    return table.combined(snapshots, configs, table.checkout_revision(ROOT))
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        queue, key_file, key_format, state_dir, role_specs = resolve(args)
-        key = model._bridge.load_key(
-            str(key_file), key_format, str(queue))
-    except ValueError as error:
-        return _fail(str(error))
-    except (OSError, model._bridge.BridgeError) as error:
-        return _fail(f"key unusable ({error}): check key file and queue path")
+        validate_options(args)
+        raw = _load_config(Path(args.config)) if args.config else None
+        multi = raw is not None and ("queues" in raw or "schema" in raw)
+        if multi:
+            configs, inputs = configured_inputs(args, raw)
+        else:
+            queue, key_file, key_format, state_dir, role_specs = resolve(args, raw)
+            key = model._bridge.load_key(str(key_file), key_format, str(queue))
+    except (ValueError, TypeError, KeyError, OSError, model._bridge.BridgeError):
+        return _fail("configuration or key unavailable/invalid")
     try:
+        if multi:
+            if args.json:
+                print(json.dumps(set_snapshot(configs, inputs, args.recent),
+                                 ensure_ascii=False, indent=2, sort_keys=True))
+                return 0
+            def frame():
+                snap = set_snapshot(configs, inputs, args.recent)
+                return table.render_table(snap["queues"], snap["revision"], args.recent,
+                                          None if args.once else args.interval)
+        else:
+            if args.once or args.json:
+                show_once(queue, key, state_dir, args.recent, args.json, role_specs=role_specs)
+                return 0
+            def frame():
+                snapshot = read_snapshot(queue, key, state_dir, args.recent, role_specs)
+                return table.render_table({"primary": snapshot}, table.checkout_revision(ROOT),
+                                          args.recent, args.interval)
         if args.once:
-            show_once(queue, key, state_dir, args.recent, args.json,
-                      role_specs=role_specs)
-            return 0
-        if args.json:
-            show_once(queue, key, state_dir, args.recent, True,
-                      role_specs=role_specs)
-            return 0
-        while True:
-            print("\n" + "=" * 72)
-            show_once(queue, key, state_dir, args.recent, False,
-                      interval=args.interval, role_specs=role_specs)
-            time.sleep(float(args.interval))
+            print(frame(), end="")
+        elif table.watch(frame, args.interval) is False:
+            print("continuous refresh unavailable; one snapshot shown", file=sys.stderr)
+        return 0
     except KeyboardInterrupt:
-        print("\nscreen stopped (queue untouched).")
+        print("screen stopped (queue untouched).", file=sys.stderr)
         return 0
-    except (OSError, model._bridge.BridgeError) as error:
-        # Queue vanished mid-watch: stay truthful, and let a re-run resume.
-        print(f"\nscreen lost the queue ({error}); re-run to resume.")
+    except (OSError, model._bridge.BridgeError):
+        print("screen lost the queue; re-run to resume.", file=sys.stderr)
         return 0
-    except Exception as error:
-        # An unexpected failure is not a queue observation: report it and
-        # fail instead of silently pretending the screen merely lost the queue.
-        print(f"screen error: {error}", file=sys.stderr)
+    except Exception:
+        # Never echo exception payloads, paths or private command diagnostics.
+        print("screen error: unexpected observation failure", file=sys.stderr)
         return 1
 
 

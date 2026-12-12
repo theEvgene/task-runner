@@ -408,14 +408,15 @@ class QueueScreenTests(unittest.TestCase):
     def test_unexpected_screen_error_exits_one(self) -> None:
         stderr = io.StringIO()
         boom = mock.patch.object(queue_screen, "show_once",
-                                 side_effect=RuntimeError("boom"))
+                                 side_effect=RuntimeError(SECRET_COMMAND))
         with boom, contextlib.redirect_stderr(stderr), \
                 contextlib.redirect_stdout(io.StringIO()):
             code = queue_screen.main(
                 ["--queue", os.fspath(self.queue), "--key-file",
                  os.fspath(self.key_file), "--once"])
         self.assertEqual(code, 1)
-        self.assertIn("screen error: boom", stderr.getvalue())
+        self.assertIn("screen error: unexpected observation failure", stderr.getvalue())
+        self.assertNotIn(SECRET_COMMAND, stderr.getvalue())
         self.assertNotIn("screen lost the queue", stderr.getvalue())
 
     def test_cli_once_prints_screen_and_bad_key_refuses(self) -> None:
