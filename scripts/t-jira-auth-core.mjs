@@ -10,7 +10,7 @@ const OPERATOR_GUIDANCE = {
   JIRA_AUTH_BUSY:
     "Wait for the Lenovo operator's active auth command. If the lock was abandoned, inspect it locally before retrying.",
   JIRA_AUTH_LOCAL_UNAVAILABLE:
-    "Verify the Lenovo worker identity and local memory broker before retrying auth-check.",
+    "Check the Lenovo worker identity and protected session directory, then retry after any login cooldown.",
   JIRA_AUTH_LOGIN_FAILED:
     "Inspect the approved login flow with the Lenovo operator before retrying auth-login.",
   JIRA_AUTH_PROVIDER_RESULT:

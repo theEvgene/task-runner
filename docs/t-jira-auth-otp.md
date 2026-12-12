@@ -46,8 +46,7 @@ actual non-secret parameters. Maintain normal host time synchronization.
 
 Without otp, the manual path stays unchanged. With otp and verified local
 activation, a network-backed command gets the existing valid local session
-(the durable encrypted profile-root file, or the legacy memory broker when the
-installed runtime does not ship the file-vault sibling) or performs one
+from the encrypted profile-root file or performs one
 on-demand login under the existing login lock.
 A competing process gets the existing typed JIRA_AUTH_BUSY refusal rather
 than a second concurrent login. Help, validate, local status and offline
@@ -88,17 +87,22 @@ The existing provider callback is used only for the already validated
 Totp challenges. Up to two requests per login; codes are generated only
 within a fresh reserved interval with at least five seconds remaining.
 
-The owner-only otp-state.json contains only the profile digest, pause flag
-and last reserved time. The existing lock serializes updates. First activation,
-profile changes, auth-close or failed login require explicit local auth-login
-before another automatic login; a normal worker restart or expiry alone
-does not. No session credentials are persisted. If a binding is replaced,
-run auth-login explicitly again to prove it. An abandoned lock requires
+The private `otp-state.json` holds the profile digest, pause flag, last
+reserved time and optional failure count and retry time. The login lock
+serializes updates. First activation, changed bindings, an explicit close
+and rejected or uncertain credential attempts require local `auth-login`.
+Existing pauses remain in force on upgrade. After a confirmed local startup
+or storage failure, previously enabled renewal remains available. After three
+consecutive infrastructure failures the next request can retry after five
+minutes. Further failures renew the delay. Success resets the counter.
+No timer sends credentials in the background.
+
+An abandoned lock requires
 inspection; do not remove it automatically. If persisting the pause fails
-during auth-close, the broker is still cleared (or a clear failure is
+during auth-close, the session file is still cleared (or a clear failure is
 reported), and the login lock is deliberately retained. Automatic and
 explicit login are blocked with JIRA_AUTH_BUSY until the operator inspects
-the lock, confirms broker clearance and repairs the protected state with
+the lock, confirms session removal and repairs the protected state with
 the pause set and last reservation preserved. Only then, with no active
 lock owner, may the operator remove the retained lock and run local
 auth-login explicitly.

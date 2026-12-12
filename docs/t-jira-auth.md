@@ -204,7 +204,7 @@ in-memory scopes, and no cookie is written to disk by the provider.
    observed cookie names are the only known contract.
 9. The core then performs GET /rest/api/2/myself on the same transport, checks
    the active account, and stores the session in the local session store: the
-   durable profile-root file, or the legacy memory broker when absent.
+   encrypted profile-root file.
 
 Stable failures: invalid or missing settings refuse before any request
 (`JIRA_AUTH_CONFIG`); origin/path mismatch, unknown step or redirect, invalid
@@ -261,9 +261,9 @@ provider expiry; a profile/config/key change, a 401 or a known login-page
 redirect invalidates access, and `auth-close` clears the file. Cookies and
 tokens never reach a checkout, the queue, SMB, Dell or a log.
 
-The memory broker (127.0.0.1 TLS-PSK AES-256-GCM, no plaintext fallback) remains
-only as the legacy path when the installed runtime does not ship the sibling;
-`durableVaultStatus()` reports `absent`, and a malformed module fails closed.
+Windows DPAPI encrypts `session.dpapi` for the current Windows user. The file
+module is required. Older installations used a memory broker. No cookies are
+imported from it or from `jira-cookie.txt`.
 Unknown response shapes must not be interpreted as successful login, and no
 remote login URL is followed.
 
@@ -326,8 +326,8 @@ Required Lenovo acceptance before enabling the mode as default:
 
 Remaining live inputs are exactly: the observed ID Hub login-page pathname, the
 Jira start/callback/landing pathnames, the configured account, the
-operator-owned password file, legacy broker port/key (only when the durable
-vault is not installed), worker PID file, and the recorded provider digest. For the current deployment, `https://twork.tbank.ru` with SPA
+operator-owned password file, legacy broker port/key (still required for
+profile compatibility), worker PID file, and the recorded provider digest. For the current deployment, `https://twork.tbank.ru` with SPA
 `apiBasePath` `/auth`, the legacy bridge action
 `https://twork.tinkoff.ru/auth/cookie/set` with one `SetCookieModel` field, the
 modern authorize callback path `/auth/connect/authorize/callback`, and the
