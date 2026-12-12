@@ -24,6 +24,8 @@ class RecordLifecycleTests(unittest.TestCase):
                      "binding": {"cwd": str(self.root)}}
         self.head = "a" * 40
         self.api = ow.Windows.__new__(ow.Windows)
+        self.api.k = Mock()
+        self.api.k.ResumeThread.return_value = 1
         self.record = {"pid": 12345, "marker": self.spec["marker"],
                        "command": self.spec["command"], "binding": self.spec["binding"],
                        "operator": {"schema": ow.SCHEMA, "created": 123,
@@ -38,41 +40,48 @@ class RecordLifecycleTests(unittest.TestCase):
     def stop(self):
         return self.api.stop(self.root, "worker", self.spec)
 
+    @contextmanager
+    def spawn_boundary(self, **kwargs):
+        with patch.object(ow.spawn, "create_job", return_value=303), \
+                patch.object(ow.spawn, "spawn", **kwargs) as create, \
+                patch.object(ow.job_tree, "terminate_job", return_value=True), \
+                patch.object(ow.job_tree, "close_job"):
+            yield create
+
     def test_spawn_failure_clears_only_own_marker_and_allows_retry(self):
-        with patch.object(ow.subprocess, "Popen", side_effect=FileNotFoundError("missing")):
-            with self.assertRaisesRegex(Refused, "role-spawn-failed"):
-                self.start()
-        self.assertFalse(self.marker.exists())
-        self.assertFalse(self.path.exists())
-        self.assertEqual(self.stop()["state"], "not-recorded")
-        with patch.object(ow.subprocess, "Popen", side_effect=OSError("retry")) as spawn:
-            with self.assertRaisesRegex(Refused, "role-spawn-failed"):
-                self.start()
-            spawn.assert_called_once()
-        self.assertFalse(self.marker.exists())
+        for error in (FileNotFoundError("missing"), OSError("retry")):
+            with self.spawn_boundary(side_effect=error) as create, \
+                    patch.object(self.api, "members", return_value=set()):
+                with self.assertRaisesRegex(Refused, "role-spawn-failed"):
+                    self.start()
+                create.assert_called_once()
+            self.assertFalse(self.marker.exists())
+            self.assertFalse(self.path.exists())
+            self.assertEqual(self.stop()["state"], "not-recorded")
 
     def test_log_open_failure_does_not_leave_incomplete_start(self):
         (self.root / "worker.log").mkdir()
-        with patch.object(ow.subprocess, "Popen") as spawn:
+        with patch.object(ow.spawn, "create_job") as create:
             with self.assertRaisesRegex(Refused, "role-spawn-failed"):
                 self.start()
-            spawn.assert_not_called()
+            create.assert_not_called()
         self.assertFalse(self.marker.exists())
 
     def test_post_spawn_failure_retains_incomplete_start(self):
-        child = Mock(pid=54321)
-        child.poll.return_value = None
-        @contextmanager
-        def unavailable(pid):
-            yield None
-        with patch.object(ow.subprocess, "Popen", return_value=child), \
-                patch.object(self.api, "process", side_effect=unavailable):
+        child = Mock(dwProcessId=54321, hProcess=101, hThread=102)
+        with self.spawn_boundary(return_value=child), \
+                patch.object(self.api, "alive", return_value=False), \
+                patch.object(ow.job_tree, "terminate_job", return_value=True) as kill:
             with self.assertRaisesRegex(Refused, "spawn-unverified"):
                 self.start()
-        child.kill.assert_called_once()
+            kill.assert_called_once_with(303)
         self.assertTrue(self.marker.exists())
-        with self.assertRaisesRegex(Refused, "incomplete-start"):
-            self.stop()
+        with patch.object(ow.spawn, "open_job", return_value=303), \
+                patch.object(self.api, "safe_job"), \
+                patch.object(self.api, "members", return_value={54321}):
+            with self.assertRaisesRegex(Refused, "incomplete-start"):
+                self.stop()
+        self.assertTrue(self.marker.exists())
 
     def test_verified_stop_retires_record_before_reused_pid_lookup(self):
         self.write_record()
@@ -97,26 +106,28 @@ class RecordLifecycleTests(unittest.TestCase):
             self.assertEqual(self.api.inspect(self.root, "worker", self.spec, self.head),
                              ("absent", None))
         new_pid = 54321
-        child = Mock(pid=new_pid)
+        child = Mock(dwProcessId=new_pid, hProcess=101, hThread=102)
 
-        @contextmanager
-        def new_process(pid):
-            self.assertEqual(pid, new_pid, "retired/recycled PID consulted")
-            yield 101
+        def handoff(source, job, target):
+            pending = json.loads(self.path.read_text(encoding="utf-8"))
+            journal = json.loads(self.marker.read_text(encoding="utf-8"))
+            self.assertEqual(pending["pid"], new_pid)
+            self.assertEqual(pending["operator"]["jobName"], journal["jobName"])
+            self.assertNotIn("jobHandle", pending["operator"])
+            self.api.k.ResumeThread.assert_not_called()
+            self.assertEqual((job, target), (303, 101))
+            return 202
 
-        self.api.k = Mock()
-        with patch.object(ow.subprocess, "Popen", return_value=child) as spawn, \
-                patch.object(self.api, "process", side_effect=new_process), \
+        with self.spawn_boundary(return_value=child) as create, \
+                patch.object(self.api, "process", side_effect=AssertionError("PID reopened")), \
                 patch.object(self.api, "safe_job"), \
                 patch.object(self.api, "members", return_value={new_pid}), \
-                patch.object(self.api, "duplicate", return_value=202), \
+                patch.object(self.api, "duplicate", side_effect=handoff), \
                 patch.object(self.api, "created", return_value=456), \
-                patch.object(self.api, "alive", return_value=True), \
-                patch.object(ow.job_tree, "contain", return_value=303), \
-                patch.object(ow.job_tree, "resume_process", return_value=True), \
-                patch.object(ow.job_tree, "close_job"):
+                patch.object(self.api, "alive", return_value=True):
             self.assertEqual(self.start(), {"state": "started", "pid": new_pid})
-        spawn.assert_called_once()
+        create.assert_called_once()
+        self.api.k.ResumeThread.assert_called_once_with(102)
         replacement = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(replacement["pid"], new_pid)
         self.assertEqual(replacement["operator"]["created"], 456)
@@ -334,6 +345,64 @@ class RecordLifecycleTests(unittest.TestCase):
                 self.stop()
         self.assertTrue(self.marker.exists())
         self.assertEqual(json.loads(self.path.read_text()), self.record)
+
+
+    def write_named_marker(self):
+        name = ow.spawn.new_name()
+        ow.spawn.publish(self.marker, ow.spawn.journal(name, self.spec))
+        return name
+
+    def test_pre_pid_crash_recovers_only_absent_or_empty_named_job(self):
+        for job in (0, 303):
+            with self.subTest(job=job):
+                name = self.write_named_marker()
+                with patch.object(ow.spawn, "open_job", return_value=job) as opened, \
+                        patch.object(self.api, "safe_job"), \
+                        patch.object(self.api, "members", return_value=set()), \
+                        patch.object(self.api, "process", side_effect=AssertionError("PID lookup")), \
+                        patch.object(ow.job_tree, "terminate_job") as kill:
+                    self.assertEqual(self.stop(), {"state": "not-recorded", "killedPids": []})
+                    opened.assert_called_once_with(self.api.k, name)
+                    kill.assert_not_called()
+                self.assertFalse(self.marker.exists())
+
+    def test_unobservable_named_job_or_mismatched_record_refuses(self):
+        name = self.write_named_marker()
+        with patch.object(ow.spawn, "open_job", side_effect=Refused("incomplete-job-unobservable")), \
+                patch.object(ow.job_tree, "terminate_job") as kill:
+            with self.assertRaisesRegex(Refused, "incomplete-job-unobservable"):
+                self.stop()
+            kill.assert_not_called()
+        self.write_record()
+        with patch.object(ow.spawn, "open_job") as opened:
+            with self.assertRaisesRegex(Refused, "role-identity-mismatch"):
+                self.stop()
+            opened.assert_not_called()
+        self.assertEqual(json.loads(self.marker.read_text())["jobName"], name)
+        self.assertEqual(json.loads(self.path.read_text()), self.record)
+
+    def test_pending_handle_handoff_can_stop_only_verified_single_root(self):
+        name = self.write_named_marker()
+        identity = self.record["operator"]
+        identity.update(schema=ow.spawn.ROLE_SCHEMA, jobName=name)
+        del identity["jobHandle"]
+        self.write_record()
+        with self.live_role() as members, \
+                patch.object(ow.spawn, "open_job", return_value=99) as opened, \
+                patch.object(ow.job_tree, "terminate_job", return_value=True) as kill:
+            members.side_effect = [{12345}, {12345, 65432}]
+            with self.assertRaisesRegex(Refused, "job-membership-unverified"):
+                self.stop()
+            kill.assert_not_called()
+            members.side_effect = [{12345}, {12345}, {12345}, set()]
+            self.assertEqual(self.stop(), {"state": "stopped", "pid": 12345,
+                                          "killedPids": [12345]})
+            kill.assert_called_once_with(99)
+            self.api.duplicate.assert_not_called()
+            self.assertEqual(opened.call_args.kwargs, {"terminate": True})
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(self.path.exists())
+
 
 
 if __name__ == "__main__":

@@ -16,12 +16,15 @@ class OperatorSelectionTests(unittest.TestCase):
         native = "tests/lenovo_worker/test_operator_windows.py"
         entry = "tests/lenovo_worker/test_worker_operator_entry.py"
         records = "tests/lenovo_worker/test_operator_record_lifecycle.py"
+        abi = "tests/lenovo_worker/test_operator_spawn.py"
+        crash = "tests/lenovo_worker/test_operator_spawn_crash.py"
         prefix = "scripts/lenovo_worker/"
         cases = {
             prefix + "launch.py": {core, native},
             prefix + "launch_lock.py": {core, native},
-            prefix + "operator_config.py": {core, native, records},
-            prefix + "operator_windows.py": {core, native, records},
+            prefix + "operator_config.py": {core, native, records, abi, crash},
+            prefix + "operator_windows.py": {core, native, records, crash},
+            prefix + "operator_spawn.py": {core, native, records, abi, crash},
             prefix + "worker_operator.py": {core, native},
             prefix + "Start-Worker.bat": {entry},
             prefix + "Stop-Worker.bat": {entry},
@@ -29,6 +32,7 @@ class OperatorSelectionTests(unittest.TestCase):
             "docs/lenovo-worker-operator.md": {entry},
             "AGENTS.md": {entry},
             core: {core}, native: {native}, entry: {entry}, records: {records},
+            abi: {abi}, crash: {crash},
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

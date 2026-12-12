@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lenovo_worker"))
 from operator_windows import Windows
 from operator_config import Refused
 import job_tree
+import operator_spawn as spawn
 import worker_operator as op
 
 WORKER = ROOT / "scripts/lenovo_worker/worker.py"
@@ -165,9 +166,10 @@ class NativeOperatorTests(unittest.TestCase):
                 api.stop(root, "worker", spec)
 
     def test_two_real_workers_progress_independently_and_force_stop(self):
+        import _winapi
         import lan_bridge
 
-        with tempfile.TemporaryDirectory(prefix="operator-dual-220-") as tmp:
+        with fixture_directory(prefix="operator-dual-220-") as tmp:
             root = Path(tmp).resolve()
             checkout = root / "checkout"
             worker_dir = checkout / "scripts" / "lenovo_worker"
@@ -215,17 +217,18 @@ class NativeOperatorTests(unittest.TestCase):
             path = root / "config.json"
             path.write_text(json.dumps(config), encoding="utf-8")
             api = Windows()
-            # Capture only test-owned Popen objects for failure cleanup.
-            # All native create/assign/resume/terminate operations stay real.
+            # Retain exact test-owned process handles for failure cleanup.
+            # All native creation-time containment and resume calls stay real.
             children = []
-            original_popen = subprocess.Popen
+            original_spawn = spawn.spawn
             def tracked(*args, **kwargs):
-                p = original_popen(*args, **kwargs)
-                if kwargs.get("creationflags", 0) & job_tree.CREATE_SUSPENDED:
-                    children.append(p)
-                return p
+                child = original_spawn(*args, **kwargs)
+                current = _winapi.GetCurrentProcess()
+                children.append(_winapi.DuplicateHandle(current, child.hProcess, current,
+                                                        0, False, 2))
+                return child
             try:
-                with patch.object(subprocess, "Popen", side_effect=tracked):
+                with patch.object(spawn, "spawn", side_effect=tracked):
                     first, code = op.execute("start", path, checkout=checkout, backend=api)
                     self.assertEqual(code, 0, first)
                     self.assertEqual(len(children), 3)
@@ -247,17 +250,20 @@ class NativeOperatorTests(unittest.TestCase):
                 self.assertEqual(payload["exit_code"], 0)
                 receipt, code = op.execute("stop", path, checkout=checkout, backend=api)
                 self.assertEqual(code, 0, receipt)
-                self.assertTrue(all(p.poll() is not None for p in children))
+                self.assertTrue(all(_winapi.WaitForSingleObject(h, 5000) == 0 for h in children))
                 self.assertEqual(receipt["queues"][0]["ownedUnknown"], [ids["primary"]])
                 self.assertEqual(receipt["queues"][1]["ownedUnknown"], [])
                 self.assertFalse(primary_result.exists())
             finally:
                 # The exact fixture-created handles are safe fallback cleanup,
                 # not part of the production stop path.
-                for p in children:
-                    if p.poll() is None:
-                        p.kill()
-                    p.wait(timeout=10)
+                for handle in children:
+                    try:
+                        if _winapi.WaitForSingleObject(handle, 0) == 258:
+                            _winapi.TerminateProcess(handle, 1)
+                        self.assertEqual(_winapi.WaitForSingleObject(handle, 10000), 0)
+                    finally:
+                        _winapi.CloseHandle(handle)
 
     def test_spawn_refusal_can_retry_without_manual_marker_cleanup(self):
         with tempfile.TemporaryDirectory(prefix="operator-retry-220-") as tmp:

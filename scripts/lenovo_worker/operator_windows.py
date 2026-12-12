@@ -1,7 +1,7 @@
 """Force-stop ownership for the Windows operator, not for individual jobs.
 
-A suspended role is assigned to a kill-on-close Job Object before any role
-code executes. Duplicate a non-inheritable handle into the role itself so
+A role is created suspended inside a kill-on-close Job Object. Before any
+role code runs, its recoverable identity is published under the state lock. Duplicate a non-inheritable handle into the role itself so
 the object survives the launcher exit. Stop reopens the *same process*,
 checks its creation time, executable, exact argv and membership in the
 duplicated job, then terminates that object (including nested job trees).
@@ -14,10 +14,10 @@ from ctypes import wintypes as W
 from contextlib import contextmanager
 import os
 from pathlib import Path
-import subprocess
 import time
 
 import job_tree
+import operator_spawn as spawn
 import proc
 from operator_config import Refused, need
 
@@ -45,6 +45,7 @@ class Windows:
         ):
             f = getattr(lib, name)
             f.argtypes, f.restype = args, result
+        spawn.configure(self.k)
 
     @contextmanager
     def process(self, pid):
@@ -115,8 +116,10 @@ class Windows:
 
     @contextmanager
     def verified(self, state_dir, role, spec):
-        incomplete = (state_dir / (role + ".starting")).exists()
-        record = proc.read_pid_file(state_dir / (role + ".pid"))
+        path = state_dir / (role + ".pid")
+        marker = state_dir / (role + ".starting")
+        record, incomplete, name = spawn.recover_marker(
+            self, marker, path, spec, proc.read_pid_file(path))
         if record is None:
             need(not incomplete, "incomplete-start")
             yield "absent", None, None, None
@@ -130,21 +133,33 @@ class Windows:
                     yield "stale", pid, None, record
                     return
                 identity = record.get("operator")
-                need(isinstance(identity, dict) and identity.get("schema") == SCHEMA, "legacy-role-unverified")
+                need(isinstance(identity, dict) and identity.get("schema") in (SCHEMA, spawn.ROLE_SCHEMA),
+                     "legacy-role-unverified")
+                if identity["schema"] == spawn.ROLE_SCHEMA:
+                    need(spawn.named_record(record, spec, identity.get("jobName")), "role-identity-mismatch")
                 need(record.get("marker") == spec["marker"]
                      and record.get("command") == spec["command"]
                      and record.get("binding") == spec["binding"], "role-identity-mismatch")
+                pending = (identity["schema"] == spawn.ROLE_SCHEMA and incomplete
+                           and name == identity.get("jobName") and "jobHandle" not in identity)
                 need(type(identity.get("created")) is int and identity["created"] == self.created(handle)
-                     and type(identity.get("jobHandle")) is int
-                     and 0 < identity["jobHandle"] < 2**63, "process-identity-mismatch")
+                     and (pending or spawn.valid_handle(identity.get("jobHandle"))), "process-identity-mismatch")
                 need(self.image(handle).samefile(spec["command"][0])
                      and self.argv(pid) == spec["command"] and self.alive(handle), "foreign-command")
-                job = self.duplicate(handle, identity["jobHandle"], self.k.GetCurrentProcess())
+                if pending:
+                    # PID is durable, but a crash may have interrupted the
+                    # non-inheritable handle handoff. The matching journal
+                    # names the exact job; still pin and verify the live root.
+                    job = spawn.open_job(self.k, name, terminate=True)
+                    need(job, "incomplete-start")
+                else:
+                    job = self.duplicate(handle, identity["jobHandle"], self.k.GetCurrentProcess())
                 self.safe_job(job)
                 inside = W.BOOL()
                 members = self.members(job)
                 need(self.k.IsProcessInJob(handle, job, C.byref(inside)) and inside.value
-                     and pid in members and os.getpid() not in members and self.alive(handle),
+                     and pid in members and os.getpid() not in members and self.alive(handle)
+                     and (not pending or members == {pid}),
                      "job-membership-unverified")
             # The verified job handle pins the target even if the root exits.
             # Release the process handle before waiting for job accounting.
@@ -171,57 +186,55 @@ class Windows:
             return {"state": "already-running", "pid": pid}
         if state == "stale":
             path.unlink()
-        with marker.open("x", encoding="utf-8"):
-            pass
-        child = None
-        job = None
-        completed = False
+        child = job = None
+        completed = published = False
         try:
             try:
                 with (state_dir / (role + ".log")).open("ab", buffering=0) as log:
-                    child = subprocess.Popen(spec["command"], cwd=str(cwd), stdin=subprocess.DEVNULL,
-                                             stdout=log, stderr=subprocess.STDOUT, close_fds=True,
-                                             creationflags=job_tree.CREATE_SUSPENDED |
-                                             job_tree.CREATE_NEW_PROCESS_GROUP | 0x00000008)
+                    name = spawn.new_name()
+                    job = spawn.create_job(self.k, name)
+                    spawn.publish(marker, spawn.journal(name, spec))
+                    published = True
+                    child = spawn.spawn(self.k, job, spec["command"], cwd, log)
             except (OSError, ValueError) as error:
-                # A normal CreateProcess refusal (or failure to open its log)
-                # precedes creation. Do not retain a false incomplete start.
-                # If Popen returned a child, or an unexpected record appeared,
-                # retain the marker and use the existing uncertainty cleanup.
-                if child is None:
+                # A refusal before a returned child is recoverable only when
+                # the newly created job is observed empty. Otherwise retain
+                # the journal and let the owned job cleanup run.
+                if published and child is None and not self.members(job):
                     need(not path.exists(), "role-record-appeared")
                     marker.unlink()
-                    raise Refused("role-spawn-failed") from error
-                raise
-            with self.process(child.pid) as handle:
-                need(handle, "spawn-unverified")
-                job = job_tree.contain(child.pid)
-                need(job, "role-job-containment-unavailable")
-                self.safe_job(job)
-                need(self.members(job) == {child.pid}, "job-membership-unverified")
-                remote = self.duplicate(self.k.GetCurrentProcess(), job, handle)
-                proc.write_pid_file(path, child.pid, spec["marker"],
-                                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), {
-                                        "command": spec["command"], "binding": spec["binding"],
-                                        "operator": {"schema": SCHEMA, "created": self.created(handle),
-                                                     "jobHandle": remote, "revision": revision}})
-                need(job_tree.resume_process(child.pid), "role-resume-unverified")
-                need(self.alive(handle), "role-exited")
+                if isinstance(error, Refused):
+                    raise
+                raise Refused("role-spawn-failed") from error
+            handle, pid = child.hProcess, child.dwProcessId
+            need(handle and self.alive(handle), "spawn-unverified")
+            self.safe_job(job)
+            need(self.members(job) == {pid}, "job-membership-unverified")
+            identity = {"schema": spawn.ROLE_SCHEMA, "created": self.created(handle),
+                        "jobName": name, "revision": revision}
+            record = {"pid": pid, "marker": spec["marker"], "command": spec["command"],
+                      "binding": spec["binding"], "operator": identity,
+                      "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            # No role-owned job handle can survive launcher death before this
+            # complete PID identity is atomically published.
+            spawn.publish(path, record)
+            remote = self.duplicate(self.k.GetCurrentProcess(), job, handle)
+            spawn.publish(path, {**record, "operator": {**identity, "jobHandle": remote}}, record)
+            need(self.k.ResumeThread(child.hThread) == 1, "role-resume-unverified")
+            need(self.alive(handle), "role-exited")
             marker.unlink()
             completed = True
-            return {"state": "started", "pid": child.pid}
+            return {"state": "started", "pid": pid}
         finally:
-            if not completed and child is not None:
-                # The exact Popen handle is owned by this invocation. Never
-                # dispatch a PID-only fallback; retain the incomplete marker.
-                try:
-                    if job:
-                        job_tree.terminate_job(job)
-                    if child.poll() is None:
-                        child.kill()
-                    child.wait(timeout=5)
-                except (OSError, subprocess.SubprocessError):
-                    pass
+            if not completed and job:
+                # Only this invocation's fresh, pinned job is a kill target.
+                # Retain any uncertain journal for verified recovery.
+                job_tree.terminate_job(job)
+                if child is not None:
+                    self.k.WaitForSingleObject(child.hProcess, 5000)
+            if child is not None:
+                self.k.CloseHandle(child.hThread)
+                self.k.CloseHandle(child.hProcess)
             if job:
                 job_tree.close_job(job)
 
@@ -236,6 +249,12 @@ class Windows:
         marker = state_dir / (role + ".starting")
         if marker.exists():
             need(termination_confirmed, "incomplete-start")
+            if "jobHandle" not in record["operator"]:
+                # An interrupted handoff needs its journal until the pending
+                # PID record is gone. An empty named job is recoverable again.
+                path.unlink()
+                marker.unlink()
+                return
             marker.unlink()
         path.unlink()
 
@@ -263,7 +282,8 @@ class Windows:
                 # A managed record's non-inherited, role-held kill-on-close
                 # handle closes on role exit; no PID is touched in either case.
                 identity = record.get("operator")
-                need(isinstance(identity, dict) and identity.get("schema") == SCHEMA
+                need(isinstance(identity, dict) and identity.get("schema") in (SCHEMA, spawn.ROLE_SCHEMA)
+                     and (identity["schema"] == SCHEMA or spawn.named_record(record, spec, identity.get("jobName")))
                      and type(identity.get("created")) is int and identity["created"] > 0
                      and type(identity.get("jobHandle")) is int and 0 < identity["jobHandle"] < 2**63
                      and record.get("marker") == spec["marker"]

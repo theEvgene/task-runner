@@ -7,7 +7,8 @@
 
 ## Setup and entry
 
-Use 64-bit Windows Python and a clean, attached Git checkout of task-runner.
+Use 64-bit Python on Windows 10/11 (or Server 2016 or later) and a clean,
+attached Git checkout of task-runner.
 Copy `scripts/lenovo_worker/config.queues.example.json` to the local
 `%LOCALAPPDATA%/task-runner/lenovo-worker.json`. Keep the actual config, key
 files, credentials and state outside the checkout and all shared queues.
@@ -83,30 +84,40 @@ file or mix unguarded older launcher revisions against the same state.
 
 ## Force stop and receipt
 
-Each new role is created suspended, placed in its own kill-on-close Windows
-Job Object using the existing containment helper, and receives one
-non-inheritable duplicated job handle. A local exclusive PID record binds
-the exact command/binding, process creation time, job handle and revision
-before resume. Keep state files private. Stop opens the recorded process,
-verifies its creation identity, executable and exact argv, duplicates the
-job handle and verifies root membership and containment limits. It terminates
-only that proven job, including nested child job objects, and checks that no
-members remain. No taskkill fallback, kill by marker/PID, global process scan
-or weakening of worker job ownership. Windows containment limitations refuse.
-A stale checkout does not prevent Stop from stopping its own verified roles.
-If a role is unproven, Stop skips/refuses it and continues with the other roles.
+Each new role is created suspended **inside** its unique kill-on-close
+Windows Job Object using the native creation-time job-list attribute.
+Only the standard input/output handles are inherited. Before creation, an
+atomic starting journal binds the fresh job name to the command and config.
+Before transferring a non-inheritable job handle to the role, an atomic
+pending PID record binds its creation identity. The completed record adds
+the transferred handle before the primary thread is resumed. Keep state
+files private. The old managed role record format is still supported.
+Stop verifies the exact process creation identity, executable and argv,
+duplicates the recorded job handle, and verifies membership and job limits.
+It terminates only the proven job and verifies that no members remain,
+including nested jobs. No PID-only kill, taskkill fallback, global process
+scan or weakening of worker job ownership. Unsupported containment refuses.
+A stale checkout does not prevent Stop from stopping its verified roles.
+If a role is unproven, Stop skips/refuses it and continues with other roles.
 A busy lock refuses the affected roles; other independently locked states
-still stop. With an incomplete-start marker, Stop may proceed only when the
-live recorded role and its Job Object pass all normal ownership checks.
-Start still refuses: identity alone does not establish that the role resumed.
-After verified empty-job readback, Stop removes the marker before the matching
-PID record under the state lock; if marker cleanup fails, the PID record and
-confirmed termination evidence are retained in a partial receipt.
-Missing, stale, mismatched or unobservable roles with a marker still refuse. A confirmed log-open/CreateProcess
-failure before a child exists removes only the newly created starting marker
-under the state lock, so the operator can correct the path and retry. Any
-post-spawn ambiguity retains that marker for the established recovery
-procedure, not deletion or takeover of an unproven owner.
+still stop.
+
+Under the state lock a matching new-format starting journal can be retired
+with its matching pending PID record if the named job is absent or observed
+empty. Before PID publication only the launcher holds the kill-on-close
+job handle, so abrupt launcher death cannot leave an uncontained role.
+A live pending record without the transferred handle permits Stop only
+after the normal identity and containment checks against the matching named
+job, which must contain exactly the suspended root. An interrupted resume
+with a completed record still permits verified Stop, not adoption by Start.
+Unobservable jobs, mismatched records, legacy incomplete markers without
+verified live roles, and nonempty jobs without matching PID identities
+refuse. Confirmed empty-job recovery retires a pending PID before its
+journal, so a crash during cleanup remains recoverable. For a completed
+record, verified Stop retains the record if marker cleanup fails.
+A log-open failure creates no journal; a creation refusal with observed
+empty fresh job removes the journal, allowing retry. Uncertain failures
+retain recovery evidence. No unverified process is terminated.
 After the verified job is empty, Stop retires its matching PID record under
 the state lock. A repeated Stop reports not-recorded (no PID is consulted);
 Start can create a fresh role even when the OS has reused the old PID.
@@ -150,6 +161,8 @@ No real Lenovo, remote share or credentials:
 python -m unittest discover -s tests/lenovo_worker -p test_worker_operator.py -v
 python -m unittest discover -s tests/lenovo_worker -p test_operator_windows.py -v
 python -m unittest discover -s tests/lenovo_worker -p test_operator_record_lifecycle.py -v
+python -m unittest discover -s tests/lenovo_worker -p test_operator_spawn.py -v
+python -m unittest discover -s tests/lenovo_worker -p test_operator_spawn_crash.py -v
 python -m unittest discover -s tests/lenovo_worker -p test_worker_operator_entry.py -v
 python -m unittest discover -s tests/affected_tests -p test_worker_operator_selection.py -v
 ~~~
@@ -157,7 +170,8 @@ python -m unittest discover -s tests/affected_tests -p test_worker_operator_sele
 The orchestration fixtures exercise real Git, config, legacy preflight and
 signed queue readback with a process-boundary double. Native Windows tests
 exercise actual suspended processes, nested Job Objects and foreign-identity
-refusal, plus independent real workers on disposable queues. They are
+refusal, abrupt launcher exit before PID publication and during handle
+handoff, plus independent real workers on disposable queues. They are
 skipped on non-Windows; never replace the native containment gate to get a
 pass. Run the existing affected-test selector for the final base/head range
 and the file-token guard; preserve applicable legacy launcher consumers.
