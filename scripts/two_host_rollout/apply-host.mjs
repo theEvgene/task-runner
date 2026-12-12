@@ -1,29 +1,6 @@
 #!/usr/bin/env node
-// One-host rollout step for issue #133. Runs locally on Dell and, via the
-// signed queue, on Lenovo with the identical argv.
-// When --is-latest true the script runs `git fetch -q origin` itself with the
-// host git credentials and requires target == fetched origin/main: freshness
-// is proven by that authenticated fetch/readback, never by trusting the
-// caller flag. A pinned older revision (--is-latest false) never fetches for
-// freshness and never claims to be latest.
-// Latest main: clean checkout, main ancestry, finish on branch main with
-// HEAD == origin/main == target, no detached HEAD. Older pinned revision:
-// clean checkout, detached HEAD at target, main ref untouched, never declared
-// current.
-// Ownership is preflighted against the working tree before any checkout
-// mutation (same bytes the installer hashes), the target blobs are proven
-// present first, and ownership is revalidated immediately after mutation;
-// local changes, foreign installs, and divergent commits are never
-// overwritten and no destructive git reset is attempted. Two managed
-// models are recognized with the same basis before any change (see
-// skills-assess.mjs): proven junctions into this checkout (they follow it
-// across revisions, no reinstall) and managed copies with a current
-// manifest and matching payload (proven stale copies are reinstalled
-// through the same installer after ownership is re-proven against the
-// pre-mutation runtime). Foreign links, changed copies, mixed models and
-// partial installs refuse before any overwrite. Post-mutation install
-// failures report the new HEAD readback instead of hiding the mutation.
-// Secrets never enter argv or receipts.
+// One-host rollout: authenticated fetch, ff-only/pinned checkout, ownership
+// preflight and final readback. See docs/two-host-rollout.md.
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -58,6 +35,8 @@ import {
   retireOwnedLegacyEntries,
 } from "../legacy-cli-jira-migration.mjs";
 
+import { applyWorkerHandoff, handoffToken } from "./worker-handoff.mjs";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
 const installer = join(repoRoot, "scripts", "install-cli-jira-skills.mjs");
@@ -65,7 +44,7 @@ const installer = join(repoRoot, "scripts", "install-cli-jira-skills.mjs");
 function usage(message) {
   process.stderr.write(`two-host-rollout apply-host: ${message}\n`);
   process.stderr.write(
-    "usage: apply-host.mjs --checkout <dir> --target-sha <sha> --is-latest true|false --skills-dir <dir> --receipt <file> [--origin-ref refs/remotes/origin/main] [--host-label dell|lenovo|unknown]\n"
+    "usage: apply-host.mjs --checkout <dir> --target-sha <sha> --is-latest true|false --skills-dir <dir> --receipt <file> [--origin-ref refs/remotes/origin/main] [--host-label dell|lenovo|unknown] [--worker-handoff <32hex>]\n"
   );
   process.exit(2);
 }
@@ -84,6 +63,7 @@ function parse(argv) {
         "--receipt",
         "--origin-ref",
         "--host-label",
+        "--worker-handoff",
       ].includes(key)
     ) {
       usage(`unknown argument: ${key}`);
@@ -135,6 +115,8 @@ try {
 } catch (error) {
   usage(error.message);
 }
+
+const restartToken = handoffToken(opts, hostLabel, isLatest, usage);
 
 const receipt = {
   schema: HOST_SCHEMA,
@@ -704,6 +686,14 @@ try {
 }
 const didUpdate =
   plan.action !== "already-current" || (legacyResult?.retired?.length ?? 0) > 0;
+// The last step runs only for an explicitly signed latest Lenovo request.
+if (restartToken) {
+  // Skills are already verified; a handoff refusal must not undo their migration.
+  legacyResult = null;
+  receipt.workerHandoff = applyWorkerHandoff(checkout, target, restartToken, "single");
+  if (receipt.workerHandoff.state !== "scheduled")
+    finishWithFreshReadback(1, "refused", "worker-handoff-failed", receipt.workerHandoff.reason);
+}
 finish(
   0,
   didUpdate ? "updated" : "already-current",

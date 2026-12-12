@@ -4,6 +4,7 @@
 // cleanliness rules, and managed skill state. No git, no network.
 import { readFileSync } from "node:fs";
 import { HOST_SCHEMA, SHA_RE } from "./lib.mjs";
+import { verifiedHandoff } from "./worker-handoff-contract.mjs";
 
 function usage(message) {
   process.stderr.write(`two-host-rollout verify-readback: ${message}\n`);
@@ -110,6 +111,12 @@ for (const [index, host] of hosts.entries()) {
         detail: `${label}: originMain != target`,
       })
     );
+    process.exit(1);
+  }
+  if (host.workerHandoff !== undefined &&
+      !(label === "lenovo" && host.host === "lenovo" && isLatest &&
+        verifiedHandoff(host.workerHandoff, { target, checkout: host.checkout }))) {
+    console.log(JSON.stringify({ verdict: "mismatch", reason: "worker-handoff-unverified" }));
     process.exit(1);
   }
   if (host.skills?.state !== "current") {

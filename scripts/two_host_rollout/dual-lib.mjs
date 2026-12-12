@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { verifiedHandoff } from "./worker-handoff-contract.mjs";
 // Pure dual-repo policy for issue #162 (includes #159). Two pinned SHAs,
 // four combos (Dell/ Lenovo x task-runner / PAT). No git, no fs, no network:
 // executables supply facts, tests supply fixtures.
@@ -178,6 +179,10 @@ export function verifyDualReceipt(dual, { taskRunnerTarget, patTarget, isLatest 
   if (!tr.ok) return tr;
   if (tr.refused)
     return { ok: true, refused: true, reason: tr.reason, detail: tr.detail };
+  if (dual.workerHandoff !== undefined &&
+      !(dual.host === "lenovo" && isLatest &&
+        verifiedHandoff(dual.workerHandoff, { target: trt, checkout: dual.checkout })))
+    return fail("worker-handoff-unverified", "Lenovo restart scheduling readback mismatch");
   const pat = verifyPatReceipt(dual.pat, { target: pt, checkout: dual.patCheckout });
   if (!pat.ok) return pat;
   return { ok: true, refused: false };

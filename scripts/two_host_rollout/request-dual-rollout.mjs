@@ -2,7 +2,7 @@
 // Dell side: build the dual-repo Lenovo job for issue #162. Files only:
 // one request JSON plus one command file for the standard signed client.
 // Never submits, never touches the queue, never carries secrets.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { DUAL_REQUEST_SCHEMA } from "./dual-lib.mjs";
@@ -111,6 +111,8 @@ const request = {
   patCheckout: opts["--lenovo-pat-checkout"],
   patSkillsDir: opts["--lenovo-pat-skills-dir"],
 };
+// A fresh nonce binds only this explicitly requested latest Lenovo handoff.
+if (request.isLatest) request.workerHandoff = randomBytes(16).toString("hex");
 const text = `${JSON.stringify(request)}\n`;
 const requestPath = join(shared, opts["--request-name"]);
 mkdirSync(shared, { recursive: true });
@@ -140,6 +142,7 @@ const argv = [
   "--host-label",
   "lenovo",
 ];
+if (request.workerHandoff) argv.push("--worker-handoff", request.workerHandoff);
 let command;
 try {
   command = buildForTransport(argv);

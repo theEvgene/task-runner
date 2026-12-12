@@ -173,3 +173,12 @@ authenticated fetch immediately before any authorized rollout.
 node --test tests/two_host_rollout/rollout-lib.test.mjs tests/two_host_rollout/rollout-scenario.test.mjs tests/two_host_rollout/apply-host.test.mjs tests/two_host_rollout/apply-host-skills.test.mjs tests/two_host_rollout/collect-result.test.mjs tests/two_host_rollout/diagnose-checkouts.test.mjs
 node scripts/check-file-tokens.mjs --all
 ```
+
+## Latest Lenovo worker handoff (#222)
+
+The latest signed request carries a unique restart nonce. After verified
+checkout and skills readback, Lenovo pins the revision, synchronizes
+Desktop\\Worker and schedules the independent one-shot restart. The signed
+result and release gate actual Stop/Start. Follow [Desktop Worker and
+restart evidence](lenovo-worker-desktop.md), including the first-deployment
+compatibility step, 25-second budget and separate restart receipt.
