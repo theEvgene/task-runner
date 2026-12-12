@@ -20,6 +20,7 @@ import {
 } from "./jira_protocol/operations-comment.mjs";
 import { assignIssue } from "./jira_protocol/operations-assign.mjs";
 import { flagIssue } from "./jira_protocol/operations-flag.mjs";
+import { editIssue, planEdit } from "./jira_protocol/operations-edit.mjs";
 import { createEpic } from "./jira_protocol/operations-epic.mjs";
 import { createSubtask } from "./jira_protocol/operations-subtask.mjs";
 
@@ -138,6 +139,21 @@ export function operationStore(root) {
         args
       );
       await publishPlan(id, { kind, args, confirmation: plan.confirmation });
+      return { op_id: id, ...plan };
+    },
+    async planEdit(id, transport, args) {
+      validateOpId(id);
+      const plan = await planEdit(transport, args);
+      if (plan.state !== "AwaitingConfirmation")
+        return { op_id: id, ...plan, next_actions: [] };
+      await publishPlan(id, {
+        kind: "edit",
+        args,
+        operation: plan.operation,
+        confirmation: plan.confirmation,
+        guard: plan.current,
+        targetHash: plan.targetHash,
+      });
       return { op_id: id, ...plan };
     },
     async planComment(id, args) {
@@ -401,6 +417,16 @@ export function operationStore(root) {
           return await finish(
             await operation(tracked, { ...plan.args, confirm: digest }),
             "Operation plan changed; create a new operation."
+          );
+        }
+        if (plan.kind === "edit") {
+          return await finish(
+            await editIssue(tracked, {
+              ...plan.args,
+              expectedGuard: plan.guard ?? null,
+              confirm: digest,
+            }),
+            "Edit plan changed; create a new operation."
           );
         }
         if (plan.kind === "comment") {

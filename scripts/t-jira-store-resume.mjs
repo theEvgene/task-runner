@@ -11,6 +11,7 @@ import {
 import { reconcileComment } from "./jira_protocol/operations-comment.mjs";
 import { verifyCreatedEpic } from "./jira_protocol/operations-epic.mjs";
 import { verifyCreatedSubtask } from "./jira_protocol/operations-subtask.mjs";
+import { editStateHash } from "./jira_protocol/operations-edit.mjs";
 import { JiraSessionError } from "./t-jira-session.mjs";
 
 export async function resumeOperation(id, makeTransport, read, publishResult) {
@@ -158,6 +159,61 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
         ...result,
         next_actions: [],
       });
+    } catch (error) {
+      if (error instanceof JiraSessionError) throw error;
+      return this.status(id);
+    }
+  }
+  if (plan.kind === "edit") {
+    try {
+      const checklist = plan.operation?.changes?.clearChecklist ?? [];
+      const transport = await makeTransport();
+      const state = await getIssueState(transport, plan.args.issueKey, [
+        "status",
+        "parent",
+        "description",
+        ...checklist,
+      ]);
+      const currentChecklist = {};
+      for (const field of checklist)
+        currentChecklist[field] = state.fields[field] ?? null;
+      const currentHash = editStateHash({
+        description: state.fields.description ?? null,
+        checklist: currentChecklist,
+      });
+      const statusId = state.fields.status?.id;
+      const parentKey = state.fields.parent?.key ?? null;
+      const guardMatches =
+        (statusId === undefined || statusId === null ? null : String(statusId)) ===
+          (plan.guard?.statusId ?? null) &&
+        (parentKey ?? null) === (plan.guard?.parentKey ?? null);
+      const latest = await this.status(id);
+      if (latest.state !== "Unknown") return latest;
+      if (guardMatches && currentHash === plan.targetHash)
+        return await publishResult(id, {
+          op_id: id,
+          state: "Completed",
+          operation: plan.operation,
+          confirmation: plan.confirmation,
+          targetHash: plan.targetHash,
+          readback: {
+            description: state.fields.description ?? null,
+            checklist: currentChecklist,
+          },
+          reconciliation: { verified: true, state: "success" },
+          writes: 0,
+          next_actions: [],
+        });
+      return {
+        ...latest,
+        observation: {
+          currentHash,
+          targetHash: plan.targetHash,
+          guardMatches,
+        },
+        message:
+          "Readback does not establish attribution; never replay the edit.",
+      };
     } catch (error) {
       if (error instanceof JiraSessionError) throw error;
       return this.status(id);

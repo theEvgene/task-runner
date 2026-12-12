@@ -159,6 +159,31 @@ test("unsafe values travel as base64 env parts and staged files rewrite to Lenov
   );
   assert.match(remote, /^\\\\lenovo\\share\\t-jira-staging\\/);
 
+  const description = join(dir, "description.md");
+  writeFileSync(description, "Replacement body");
+  const editStaged = [];
+  const edit = buildBridgeRequest({
+    command: "edit",
+    args: [
+      "--op-id",
+      "op2",
+      "--issue",
+      "LEL-1",
+      "--expected-hash",
+      "a".repeat(64),
+      "--description-file",
+      description,
+    ],
+    cfg,
+    opId: "op2",
+    stagedOut: editStaged,
+  });
+  assert.equal(editStaged.length, 1);
+  assert.match(
+    edit.parts.find((part) => String(part).includes("t-jira-staging")),
+    /^\\\\lenovo\\share\\t-jira-staging\\/
+  );
+
   assert.throws(
     () =>
       buildBridgeRequest({

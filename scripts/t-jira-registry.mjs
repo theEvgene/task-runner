@@ -55,7 +55,7 @@ export const WORKFLOWS = Object.freeze([
     summary:
       "Plan a write with --op-id, inspect AwaitingConfirmation + digest, then confirm once",
     steps: [
-      "t-jira <comment|create-backlog-issue|create-subtask|transition|transition-to-status|assign|flag> --op-id <OP_ID> ...",
+      "t-jira <comment|create-backlog-issue|create-subtask|transition|transition-to-status|assign|flag|edit> --op-id <OP_ID> ...",
       "Inspect state (AwaitingConfirmation) and digest; on MissingRequiredFields (exit 1), replan with a new --op-id",
       "t-jira confirm --op-id <OP_ID> --digest <CONFIRMATION>",
     ],
@@ -63,6 +63,21 @@ export const WORKFLOWS = Object.freeze([
       'confirm exits 0 only when state === "Completed" and readback confirms persistence',
     recovery:
       "Never replay blindly; on interruption or Unknown/Stale (exit 1), run status then resume",
+  },
+  {
+    name: "edit-description-checklist",
+    summary:
+      "Discover editmeta and replace an issue description or clear checklist fields only when the instance reports them writable",
+    steps: [
+      "t-jira edit-meta --issue <LEL-KEY> [--checklist-field customfield_<digits>]",
+      "t-jira edit --op-id <OP_ID> --issue <LEL-KEY> --expected-hash <HASH> (--description <TEXT> | --description-file <PATH>) [--clear-checklist customfield_<digits>]",
+      "Inspect AwaitingConfirmation plus the fresh status/parent/hash, then confirm once with the digest",
+      "t-jira confirm --op-id <OP_ID> --digest <CONFIRMATION>",
+    ],
+    verification:
+      "Plan refuses a changed expected hash, a non-writable editmeta field, or a changed status/parent; confirm reads back the exact description and empty checklist",
+    recovery:
+      "Never replay; on Unknown run status then resume, which only reports the observed hash and never dispatches a second edit",
   },
   {
     name: "subtask-batch",
@@ -300,6 +315,56 @@ export const REGISTRY = Object.freeze({
       }),
     },
     { twoPhase: true, workflows: ["two-phase-write"] }
+  ),
+  "edit-meta": cmd(
+    "Discover issue editmeta and the current description/checklist hash",
+    "read",
+    {
+      issue: ISSUE,
+      fields: opt(
+        "Comma-separated editmeta field ids to report",
+        "editmeta-field-list"
+      ),
+      "checklist-field": opt(
+        "Repeatable checklist custom field included in the current hash",
+        "custom-field-id",
+        { repeatable: true }
+      ),
+    },
+    { workflows: ["edit-description-checklist"] }
+  ),
+  edit: cmd(
+    "Plan a targeted description replacement or checklist clear",
+    "write-plan",
+    {
+      "op-id": OP_ID,
+      issue: ISSUE,
+      "expected-hash": opt(
+        "SHA-256 of the description+checklist state observed by edit-meta",
+        "sha256-hex",
+        { required: true, format: "^[0-9a-fA-F]{64}$" }
+      ),
+      description: opt("Replacement description text", "string"),
+      "description-file": opt(
+        "Local UTF-8 replacement description file",
+        "text-file"
+      ),
+      "clear-checklist": opt(
+        "Repeatable checklist custom field to clear",
+        "custom-field-id",
+        { repeatable: true }
+      ),
+    },
+    {
+      twoPhase: true,
+      constraints: [
+        "mutually_exclusive: --description vs --description-file",
+        "at_least_one_of: --description | --description-file | --clear-checklist",
+        "requires writable `set` editmeta evidence for every target field",
+        "no assignment, summary, or arbitrary field edits",
+      ],
+      workflows: ["edit-description-checklist", "two-phase-write"],
+    }
   ),
   confirm: cmd(
     "Confirm a planned write once by digest",

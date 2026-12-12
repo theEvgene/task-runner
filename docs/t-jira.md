@@ -87,6 +87,32 @@ submission.
    a write attempt. The receipt keeps `error.phase: "planning"` and
    `error.mutation: "not_attempted"`, exits `1`, and is cached as `no_mutation`.
 
+## Description and checklist edit
+
+`edit-meta --issue <LEL-KEY> [--fields <ids>] [--checklist-field customfield_<digits>]`
+is a read-only discovery step. It returns the issue's editmeta operations, the
+current description and checklist values, and a `currentHash`. Pass the same
+`--checklist-field` values you intend to clear, because the hash covers exactly
+`description` plus those fields.
+
+`edit` is a two-phase write for exactly two targets:
+
+```text
+t-jira edit --op-id <ID> --issue <LEL-KEY> --expected-hash <HASH> \
+  (--description <TEXT> | --description-file <PATH>) \
+  [--clear-checklist customfield_<digits> ...]
+```
+
+The plan re-reads the issue and editmeta, refuses a changed `--expected-hash`
+before any mutation, and requires a `set` operation in editmeta for every
+target field. It records the fresh status and parent; confirm re-reads them and
+fails stale if either changed. The confirmation digest covers the issue, the
+expected old hash, and the exact changes. After `PUT /rest/api/2/issue/{key}`
+the CLI verifies the description text exactly and that every cleared checklist
+field reads back empty. Assignment, summary, and arbitrary field edits are not
+part of this command. On an unknown outcome, `status` and `resume` only report
+the observed hash; `resume` never dispatches a second edit.
+
 ## Transport safety
 
 Dell renders the Lenovo argv once for the `powershell` dialect. Values that

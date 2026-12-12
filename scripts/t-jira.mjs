@@ -12,6 +12,7 @@ import { readCompactFields } from "./jira_protocol/read-fields.mjs";
 import { searchIssues } from "./jira_protocol/search.mjs";
 import { createReadExecutor } from "./jira_protocol/spirit-read.mjs";
 import { findSiblingIssues } from "./jira_protocol/siblings.mjs";
+import { discoverEditMeta } from "./jira_protocol/operations-edit.mjs";
 import { readChunk, saveLargeResult } from "./t-jira-chunks.mjs";
 import {
   REGISTRY,
@@ -369,6 +370,7 @@ try {
           "transition-to-status",
           "assign",
           "flag",
+          "edit",
           "confirm",
           "status",
           "resume",
@@ -448,6 +450,17 @@ try {
               action: validated.action,
               comment: validated.comment,
             });
+          } else if (command === "edit") {
+            result = await store.planEdit(validated.opId, transport, {
+              issueKey: validated.issueKey,
+              expectedHash: validated.expectedHash,
+              ...(validated.description !== undefined
+                ? { description: validated.description }
+                : {}),
+              ...(validated.clearChecklist !== undefined
+                ? { clearChecklist: validated.clearChecklist }
+                : {}),
+            });
           } else {
             result = await store.confirm(
               validated.opId,
@@ -496,6 +509,14 @@ try {
         result = await readCompactFields(transport, {
           issueKey: validated.issueKey,
           fields: validated.fields.join(","),
+        });
+        emit(result);
+      } else if (command === "edit-meta") {
+        const transport = await makeTransport(true);
+        result = await discoverEditMeta(transport, {
+          issueKey: validated.issueKey,
+          reportFields: validated.reportFields,
+          checklistFields: validated.checklistFields,
         });
         emit(result);
       }
@@ -572,7 +593,7 @@ try {
       ...authErrorFields(error),
       ...(bridgeDetails ? { details: bridgeDetails } : {}),
       ...((["transition", "transition-to-status"].includes(cmd) ||
-      (error instanceof JiraSessionError && ["create-subtask", "create-backlog-issue", "comment", "assign", "flag"].includes(cmd))) &&
+      (error instanceof JiraSessionError && ["create-subtask", "create-backlog-issue", "comment", "assign", "flag", "edit"].includes(cmd))) &&
       requestValidated
         ? { phase: "planning", mutation: "not_attempted" }
         : {}),

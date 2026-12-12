@@ -63,6 +63,7 @@ function stagingRoot(cfg) {
 const FILE_FLAGS = Object.freeze({
   comment: ["--fragments"],
   "create-subtask": ["--file"],
+  edit: ["--description-file"],
 });
 
 function stageFile({ command, flag, value, cfg, opId }) {

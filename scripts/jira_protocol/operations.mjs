@@ -27,3 +27,9 @@ export {
   verifyCreatedSubtask,
 } from "./operations-subtask.mjs";
 export { flagIssue } from "./operations-flag.mjs";
+export {
+  discoverEditMeta,
+  editIssue,
+  editStateHash,
+  planEdit,
+} from "./operations-edit.mjs";
