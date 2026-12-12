@@ -4,6 +4,7 @@
 import {
   createCipheriv,
   createDecipheriv,
+  createHash,
   hkdfSync,
   randomBytes,
   randomUUID,
@@ -215,6 +216,10 @@ export function fileVault(profile, state, now = Date.now) {
   const path = join(root, NAME);
   const lock = join(root, "login.lock");
   const guard = createLoginGuard(lock, state);
+  // A concurrent login may only reuse the rejected record. Mark that ID
+  // without touching a replacement or taking over the other process's lock.
+  const rejection = (id) =>
+    join(root, "rejected-" + createHash("sha256").update(id).digest("hex"));
   function remove() {
     try {
       unlinkSync(path);
@@ -247,7 +252,13 @@ export function fileVault(profile, state, now = Date.now) {
       throw required();
     }
     if (!recordValue(value, binding, now())) throw required();
-    return value;
+    try {
+      lstatSync(rejection(value.id));
+    } catch (error) {
+      if (error.code === "ENOENT") return value;
+      throw unavailable();
+    }
+    throw required();
   }
   return {
     load() {
@@ -283,7 +294,13 @@ export function fileVault(profile, state, now = Date.now) {
       // login and close, leaving any existing lock to its owner.
       try {
         writeFileSync(lock, "locked\n", { flag: "wx", mode: 0o600 });
-      } catch {
+      } catch (error) {
+        if (error.code !== "EEXIST") throw unavailable();
+        try {
+          writeFileSync(rejection(id), "", { flag: "wx", mode: 0o600 });
+        } catch (failure) {
+          if (failure.code !== "EEXIST") throw unavailable();
+        }
         return;
       }
       try {

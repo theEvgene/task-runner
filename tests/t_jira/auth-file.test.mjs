@@ -113,6 +113,24 @@ test(
 );
 
 test(
+  "a rejected session stays rejected when a concurrent login only reuses it",
+  { skip: !windows },
+  async (t) => {
+    const profile = { root: privateRoot(t), binding: BINDING, key: KEY };
+    const owner = fileVault(profile, null, clock);
+    const reader = fileVault(profile, null, clock);
+    await owner.exclusive(() => owner.save(session("old")));
+    await owner.exclusive(() => {
+      assert.equal(owner.load().id, "old");
+      reader.invalidate("old");
+    });
+    assert.throws(() => owner.load(), authRequired);
+    await owner.exclusive(() => owner.save(session("new")));
+    assert.equal(reader.load().id, "new");
+  }
+);
+
+test(
   "stale invalidation cannot race a replacement login",
   { skip: !windows },
   async (t) => {
