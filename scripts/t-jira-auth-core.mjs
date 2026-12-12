@@ -260,11 +260,30 @@ export function createSessionManager({
           }
         }
         const initial = epoch();
-        vault.beginLogin?.(reuse);
+        const started = vault.beginLogin?.(reuse);
+        // A proven local infrastructure fault must not permanently pause an
+        // already enabled renewal. Credential, binding and close paths never
+        // call this, so they keep the durable pause.
+        const restore = () => {
+          if (started?.enabled !== true) return;
+          try {
+            if (typeof started.restore === "function") started.restore();
+            else vault.finishLogin?.();
+          } catch {
+            // Fail closed: the original failure remains authoritative.
+          }
+        };
         let received;
         try {
           received = await provider();
         } catch (cause) {
+          // A provider startup fault is local infrastructure; a login-stage
+          // failure is a failed or uncertain credential attempt.
+          if (
+            cause?.code === "JIRA_AUTH_LOCAL_UNAVAILABLE" ||
+            cause?.stage === "provider-startup"
+          )
+            restore();
           fail(
             "JIRA_AUTH_LOGIN_FAILED",
             "Local login did not complete",
@@ -273,29 +292,54 @@ export function createSessionManager({
         }
         const value = sessionValues(received);
         await prove(value);
-        if (epoch() !== initial)
-          fail("JIRA_AUTH_WORKER_CHANGED", "Worker changed during login");
-        if (
-          received.expiresAt !== undefined &&
-          !Number.isSafeInteger(received.expiresAt)
-        )
-          fail(
-            "JIRA_AUTH_PROVIDER_RESULT",
-            "Login provider returned an invalid expiry"
+        let storing = false,
+          expiresAt;
+        try {
+          if (epoch() !== initial)
+            fail("JIRA_AUTH_WORKER_CHANGED", "Worker changed during login");
+          if (
+            received.expiresAt !== undefined &&
+            !Number.isSafeInteger(received.expiresAt)
+          )
+            fail(
+              "JIRA_AUTH_PROVIDER_RESULT",
+              "Login provider returned an invalid expiry"
+            );
+          expiresAt = Math.min(
+            now() + MAX_SESSION_MS,
+            received.expiresAt ?? Infinity
           );
-        const expiresAt = Math.min(
-          now() + MAX_SESSION_MS,
-          received.expiresAt ?? Infinity
-        );
-        if (!Number.isSafeInteger(expiresAt) || expiresAt <= now()) fail();
-        const id = randomUUID();
-        await vault.save({ ...value, id, epoch: initial, binding, expiresAt });
-        if (record().id !== id)
-          fail(
-            "JIRA_AUTH_LOCAL_UNAVAILABLE",
-            "Stored session could not be verified"
-          );
-        vault.finishLogin?.();
+          if (!Number.isSafeInteger(expiresAt) || expiresAt <= now()) fail();
+          const id = randomUUID();
+          storing = true;
+          await vault.save({
+            ...value,
+            id,
+            epoch: initial,
+            binding,
+            expiresAt,
+          });
+          if (record().id !== id)
+            fail(
+              "JIRA_AUTH_LOCAL_UNAVAILABLE",
+              "Stored session could not be verified"
+            );
+        } catch (error) {
+          if (storing || error?.code === "JIRA_AUTH_WORKER_CHANGED") restore();
+          throw error;
+        }
+        try {
+          vault.finishLogin?.();
+        } catch (error) {
+          // The verified session is already stored. Retry the local enable
+          // write once (bounded) before restoring or failing closed.
+          try {
+            vault.finishLogin?.();
+          } catch {
+            restore();
+            throw error;
+          }
+        }
         return {
           ok: true,
           outcome: "authenticated",

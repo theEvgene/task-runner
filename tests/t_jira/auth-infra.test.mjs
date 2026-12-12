@@ -1,0 +1,289 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  MAX_INFRA_RETRIES,
+  createLoginGuard,
+  otpState,
+} from "../../scripts/t-jira-auth-otp.mjs";
+import { managedTransport } from "../../scripts/t-jira-auth-auto.mjs";
+import {
+  ManagedAuthError,
+  createSessionManager,
+} from "../../scripts/t-jira-auth-core.mjs";
+
+const binding = "a".repeat(64);
+const read = { path: "/rest/api/2/myself" };
+const code = (expected) => (error) =>
+  error instanceof ManagedAuthError && error.code === expected;
+
+// Synthetic local state and session only. No broker, browser or live Jira.
+function harness(t) {
+  const dir = mkdtempSync(join(tmpdir(), "jira-auth-infra-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statePath = join(dir, "otp-state.json");
+  const lockPath = join(dir, "login.lock");
+  let saved = null,
+    epoch = "worker-1",
+    now = 100000,
+    providerMode = "ok",
+    verifyOk = true,
+    failSave = false,
+    gate = null,
+    providers = 0,
+    verifies = 0,
+    saves = 0;
+  const state = () => otpState(statePath, binding, () => {});
+  const manager = (automatic = true) => {
+    const current = state();
+    const guard = createLoginGuard(lockPath, current);
+    const result = createSessionManager({
+      vault: {
+        load: () => saved,
+        save: (value) => {
+          saves++;
+          if (failSave)
+            throw new ManagedAuthError(
+              "JIRA_AUTH_LOCAL_UNAVAILABLE",
+              "fixture save unavailable"
+            );
+          saved = value;
+        },
+        invalidate: (id) => {
+          if (saved?.id === id) saved = null;
+        },
+        clear: () =>
+          guard.clear(() => {
+            saved = null;
+          }),
+        exclusive: guard.exclusive,
+        beginLogin: (reuse) => current.begin(reuse),
+        finishLogin: () => current.enable(),
+      },
+      epoch: () => epoch,
+      binding,
+      account: "fixture",
+      now: () => now,
+      provider: async () => {
+        providers++;
+        if (providerMode === "blocked") await gate;
+        if (providerMode === "startup")
+          throw new ManagedAuthError(
+            "JIRA_AUTH_LOGIN_FAILED",
+            "fixture provider startup",
+            { stage: "provider-startup", reason: "config" }
+          );
+        if (providerMode === "credential")
+          throw Error("fixture credential detail");
+        if (providerMode === "epoch") epoch = "worker-2";
+        return { cookie: "fixture=synthetic" };
+      },
+      verify: async () => {
+        verifies++;
+        return verifyOk;
+      },
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ active: true }), { status: 200 }),
+    });
+    return { ...result, automatic };
+  };
+  return {
+    manager,
+    state: () => JSON.parse(readFileSync(statePath, "utf8")),
+    rewriteState: (value) =>
+      writeFileSync(statePath, JSON.stringify(value), "utf8"),
+    providers: () => providers,
+    verifies: () => verifies,
+    saves: () => saves,
+    mode: (value) => {
+      providerMode = value;
+    },
+    denyVerify: () => {
+      verifyOk = false;
+    },
+    failSave: (value) => {
+      failSave = value;
+    },
+    expire: () => {
+      now += 9 * 3600000;
+    },
+    block: () => {
+      let release;
+      gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      providerMode = "blocked";
+      return () => release();
+    },
+  };
+}
+
+async function activate(t) {
+  const h = harness(t);
+  await h.manager().login();
+  assert.equal(h.state().paused, false);
+  h.expire();
+  return h;
+}
+
+test("provider startup failure restores enabled renewal for the next command", async (t) => {
+  const h = await activate(t);
+  h.mode("startup");
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    code("JIRA_AUTH_LOGIN_FAILED")
+  );
+  assert.deepEqual(
+    {
+      paused: h.state().paused,
+      infraFailures: h.state().infraFailures,
+    },
+    { paused: false, infraFailures: 1 }
+  );
+  h.mode("ok");
+  const transport = await managedTransport(h.manager(), true);
+  assert.equal((await transport.request(read)).payload.active, true);
+  assert.equal(h.state().paused, false);
+  assert.equal(h.state().infraFailures, undefined);
+  assert.equal(h.providers(), 3);
+});
+
+test("session save failure after successful verification restores renewal", async (t) => {
+  const h = await activate(t);
+  const verified = h.verifies();
+  const saved = h.saves();
+  h.failSave(true);
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
+  );
+  assert.equal(h.verifies(), verified + 1);
+  assert.equal(h.saves(), saved + 1);
+  assert.deepEqual(
+    {
+      paused: h.state().paused,
+      infraFailures: h.state().infraFailures,
+    },
+    { paused: false, infraFailures: 1 }
+  );
+  h.failSave(false);
+  const transport = await managedTransport(h.manager(), true);
+  assert.equal((await transport.request(read)).payload.active, true);
+  assert.equal(h.state().paused, false);
+  assert.equal(h.state().infraFailures, undefined);
+});
+
+test("worker epoch change during login restores enabled renewal", async (t) => {
+  const h = await activate(t);
+  h.mode("epoch");
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    code("JIRA_AUTH_WORKER_CHANGED")
+  );
+  assert.deepEqual(
+    {
+      paused: h.state().paused,
+      infraFailures: h.state().infraFailures,
+    },
+    { paused: false, infraFailures: 1 }
+  );
+  h.mode("ok");
+  const transport = await managedTransport(h.manager(), true);
+  assert.equal((await transport.request(read)).payload.active, true);
+});
+
+test("failed credential attempt keeps the durable pause", async (t) => {
+  const h = await activate(t);
+  h.mode("credential");
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    (error) =>
+      code("JIRA_AUTH_LOGIN_FAILED")(error) &&
+      !error.message.includes("credential detail")
+  );
+  assert.deepEqual(
+    { paused: h.state().paused, infraFailures: h.state().infraFailures },
+    { paused: true, infraFailures: 1 }
+  );
+  const calls = h.providers();
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    code("JIRA_AUTH_PAUSED")
+  );
+  assert.equal(h.providers(), calls);
+});
+
+test("failed account proof keeps the durable pause", async (t) => {
+  const h = await activate(t);
+  h.denyVerify();
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    (error) =>
+      code("JIRA_AUTH_REQUIRED")(error) &&
+      error.stage === "proof" &&
+      error.reason === "verify"
+  );
+  assert.deepEqual(
+    { paused: h.state().paused, infraFailures: h.state().infraFailures },
+    { paused: true, infraFailures: 1 }
+  );
+  const calls = h.providers();
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    code("JIRA_AUTH_PAUSED")
+  );
+  assert.equal(h.providers(), calls);
+});
+
+test("binding mismatch and explicit close still pause", async (t) => {
+  const h = await activate(t);
+  h.rewriteState({ ...h.state(), binding: "b".repeat(64) });
+  const calls = h.providers();
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    code("JIRA_AUTH_PAUSED")
+  );
+  assert.equal(h.providers(), calls);
+
+  const other = await activate(t);
+  await other.manager().close();
+  assert.equal(other.state().paused, true);
+  await assert.rejects(
+    managedTransport(other.manager(), true),
+    code("JIRA_AUTH_PAUSED")
+  );
+});
+
+test("repeated infrastructure failures stop after the bounded budget", async (t) => {
+  const h = await activate(t);
+  h.mode("startup");
+  for (let attempt = 1; attempt <= MAX_INFRA_RETRIES; attempt++) {
+    await assert.rejects(
+      managedTransport(h.manager(), true),
+      code("JIRA_AUTH_LOGIN_FAILED")
+    );
+    assert.equal(h.state().infraFailures, attempt);
+    assert.equal(h.state().paused, attempt === MAX_INFRA_RETRIES);
+  }
+  const calls = h.providers();
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    code("JIRA_AUTH_PAUSED")
+  );
+  assert.equal(h.providers(), calls);
+  assert.equal(h.state().paused, true);
+});
+
+test("an infrastructure failure restores renewal only under the login lock", async (t) => {
+  const h = await activate(t);
+  const release = h.block();
+  const first = h.manager().login({ reuse: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(h.manager().login(), code("JIRA_AUTH_BUSY"));
+  release();
+  assert.equal((await first).verified, true);
+  assert.equal(h.state().paused, false);
+  assert.equal(h.state().infraFailures, undefined);
+});
