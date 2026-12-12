@@ -163,7 +163,8 @@ export function fileVault(profile, state, now = Date.now) {
   if (typeof binding !== "string" || !binding || binding.length > 128)
     throw config();
   const path = join(root, NAME);
-  const guard = createLoginGuard(join(root, "login.lock"), state);
+  const lock = join(root, "login.lock");
+  const guard = createLoginGuard(lock, state);
   function remove() {
     try {
       unlinkSync(path);
@@ -211,7 +212,7 @@ export function fileVault(profile, state, now = Date.now) {
       );
       const tmp = `${path}.${randomUUID()}.tmp`;
       try {
-        writeFileSync(tmp, sealed, { flag: "wx", mode: 0o600 });
+        writeFileSync(tmp, sealed, { flag: "wx", mode: 0o600, flush: true });
         if (native({ action: "private", root, path: tmp }) !== "private")
           throw unavailable();
         renameSync(tmp, path);
@@ -229,12 +230,18 @@ export function fileVault(profile, state, now = Date.now) {
     },
     invalidate(id) {
       if (typeof id !== "string" || !id) return;
+      // The response hook is synchronous. Serialize compare-and-delete with
+      // login and close, leaving any existing lock to its owner.
       try {
-        if (read().id !== id) return;
+        writeFileSync(lock, "locked\n", { flag: "wx", mode: 0o600 });
       } catch {
         return;
       }
-      remove();
+      try {
+        if (read().id === id) remove();
+      } finally {
+        unlinkSync(lock);
+      }
     },
     exclusive: guard.exclusive,
   };

@@ -91,6 +91,28 @@ process.stdout.write(JSON.stringify(fileVault({ root, binding }, null, () => ${N
 );
 
 test(
+  "stale invalidation cannot race a replacement login",
+  { skip: !windows },
+  async (t) => {
+    const root = privateRoot(t);
+    const profile = { root, binding: BINDING };
+    const writer = fileVault(profile, null, clock);
+    await writer.exclusive(() => writer.save(session("old")));
+    let attempt;
+    const reader = fileVault(profile, null, () => {
+      // Interleave after decryption, before the stale reader can unlink.
+      attempt = writer.exclusive(() => writer.save(session("new")));
+      return NOW;
+    });
+    reader.invalidate("old");
+    await assert.rejects(attempt, { code: "JIRA_AUTH_BUSY" });
+    await writer.exclusive(() => writer.save(session("new")));
+    writer.invalidate("old");
+    assert.equal(writer.load().id, "new");
+  }
+);
+
+test(
   "DPAPI vault keeps the login lock, conditional invalidate and close pause",
   { skip: !windows },
   async (t) => {
