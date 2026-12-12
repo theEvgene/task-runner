@@ -363,9 +363,19 @@ const patReceiptPath = join(tmp, "pat.receipt.json");
   // already-current AND a PAT run that changed nothing (mutation none).
   // Defer the handoff until BOTH repositories have verified readback.
   if (restartToken) {
-    receipt.workerHandoff = applyWorkerHandoff(checkout, trt, restartToken, "dual");
+    receipt.workerHandoff = applyWorkerHandoff(
+      checkout,
+      trt,
+      restartToken,
+      "dual"
+    );
     if (receipt.workerHandoff.state !== "scheduled")
-      finish(1, "refused", "worker-handoff-failed", receipt.workerHandoff.reason);
+      finish(
+        1,
+        "refused",
+        "worker-handoff-failed",
+        receipt.workerHandoff.reason
+      );
   }
   finish(0, verdict, verdict);
 }

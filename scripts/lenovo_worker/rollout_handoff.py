@@ -189,7 +189,9 @@ def run_restart(checkout, config_path, token, *, detached=independent, act=opera
         # scheduler delivery cannot overwrite it or dispatch a second restart.
         write_json(folder / "execution.json", {"token": token})
         receipt_owner = True
-        detached()
+        # Independence is relative to the worker jobs this restart will stop,
+        # never to the scheduler-owned Job Object that hosts every task.
+        detached(configs)
         end = ticket["expiresAt"]
         need(ticket["notBefore"] - DELAY <= clock() < end, "restart-window-expired")
         deadline = monotonic() + min(WINDOW, end - clock())

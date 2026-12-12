@@ -99,7 +99,7 @@ class HandoffTests(unittest.TestCase):
             claim = bridge.open_envelope((queue / "claims" / (self.job_id + ".json")).read_bytes(), self.keys["secondary"], "claim", self.job_id)
             self.publish("release", {**claim, "schema": "lenovo-job-release/1", "result_envelope_sha256": digest(raw)})
 
-    def run_ticket(self, *, detached=lambda: None, act=None):
+    def run_ticket(self, *, detached=lambda configs: None, act=None):
         def sleep(seconds):
             self.now += seconds
         def default_act(intent, path, checkout):
@@ -203,11 +203,22 @@ class HandoffTests(unittest.TestCase):
     def test_restart_requires_independent_process_and_current_revision(self):
         receipt = self.schedule()
         self.green(receipt)
-        def refuse():
+        def refuse(configs):
             raise Refused("restart-not-independent")
         result = self.run_ticket(detached=refuse)
         self.assertEqual(result["reason"], "restart-not-independent")
         self.assertEqual(self.actions, [])
+
+    def test_independence_is_checked_against_the_configured_role_records(self):
+        receipt = self.schedule()
+        self.green(receipt)
+        observed = []
+        result = self.run_ticket(detached=observed.append)
+        self.assertEqual(result["state"], "restarted", result)
+        self.assertEqual(set(observed[0]), {"primary", "secondary"})
+        for name in ("primary", "secondary"):
+            self.assertEqual(observed[0][name]["stateDir"],
+                             str(self.root / (name + "-state")))
 
     def test_stale_revision_refuses_start_and_scheduled_restart(self):
         receipt = self.schedule()

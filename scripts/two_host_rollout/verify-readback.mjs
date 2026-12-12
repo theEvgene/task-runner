@@ -113,10 +113,21 @@ for (const [index, host] of hosts.entries()) {
     );
     process.exit(1);
   }
-  if (host.workerHandoff !== undefined &&
-      !(label === "lenovo" && host.host === "lenovo" && isLatest &&
-        verifiedHandoff(host.workerHandoff, { target, checkout: host.checkout }))) {
-    console.log(JSON.stringify({ verdict: "mismatch", reason: "worker-handoff-unverified" }));
+  if (
+    host.workerHandoff !== undefined &&
+    !(
+      label === "lenovo" &&
+      host.host === "lenovo" &&
+      isLatest &&
+      verifiedHandoff(host.workerHandoff, { target, checkout: host.checkout })
+    )
+  ) {
+    console.log(
+      JSON.stringify({
+        verdict: "mismatch",
+        reason: "worker-handoff-unverified",
+      })
+    );
     process.exit(1);
   }
   if (host.skills?.state !== "current") {

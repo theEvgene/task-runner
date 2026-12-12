@@ -62,9 +62,17 @@ after BOTH repositories for a dual rollout), the Lenovo step:
 The handoff receipt (lenovo-worker-handoff/1) binds marker, shortcut readback,
 job ID, nonce and scheduled task. It is included in the original host result;
 the collector verifies it against the authenticated request. Scheduled is
-not proof that restart finished. The task confirms it is outside a Job
-Object, waits for the exact MAC-verified green result AND its signed release
-before stopping anything, and rechecks the config and revision. It uses
+not proof that restart finished. Task Scheduler runs every action inside its
+own scheduler Job Object, so the task instead proves it is outside a Job
+Object owned by any configured worker or cleaner role: it opens the named
+role jobs recorded in the configured state directories, requires both the
+recorded role PID and its own process to be absent from every one of them,
+and refuses restart-not-independent when a live role record cannot prove such
+a named job or any membership readback is unavailable. Descendants of a job
+member are themselves in that job, so this also covers the original worker's
+process tree. Only then does it wait for the exact MAC-verified green result
+AND its signed release before stopping anything, and rechecks the config and
+revision. It uses
 the noninteractive implementation behind Stop-Worker and Start-Worker, so
 both configured queues are force-stopped and restarted by the existing
 ownership checks. No extra confirmation or synthetic queue results.
@@ -85,6 +93,10 @@ No live Lenovo access is needed for review. Offline fixtures use disposable
 local Git repositories, temporary Desktop paths and signed queues with
 fixture-only keys. On Windows/Dell, also execute the native Shell Link COM
 and one-shot Task Scheduler fixtures; the latter launches only a harmless
-temporary action, never a production worker. Test exact files via the
-affected selector and record native timing/independence evidence; do not
-infer a native PASS from POSIX tests or scheduling doubles.
+temporary action, never a production worker. The native Job Object evidence
+must show both directions: a process inside the recorded worker job is
+refused as restart-not-independent, and a real scheduled action that is
+inside its own scheduler job is accepted and still completes after the
+worker job is terminated. Test exact files via the affected selector and
+record native timing/independence evidence; do not infer a native PASS from
+POSIX tests or scheduling doubles.

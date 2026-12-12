@@ -690,9 +690,19 @@ const didUpdate =
 if (restartToken) {
   // Skills are already verified; a handoff refusal must not undo their migration.
   legacyResult = null;
-  receipt.workerHandoff = applyWorkerHandoff(checkout, target, restartToken, "single");
+  receipt.workerHandoff = applyWorkerHandoff(
+    checkout,
+    target,
+    restartToken,
+    "single"
+  );
   if (receipt.workerHandoff.state !== "scheduled")
-    finishWithFreshReadback(1, "refused", "worker-handoff-failed", receipt.workerHandoff.reason);
+    finishWithFreshReadback(
+      1,
+      "refused",
+      "worker-handoff-failed",
+      receipt.workerHandoff.reason
+    );
 }
 finish(
   0,
