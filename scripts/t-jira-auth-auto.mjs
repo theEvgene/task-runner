@@ -22,7 +22,7 @@ export async function managedTransport(manager, readOnly = false) {
     }
   }
   let current = new JiraTransport(await options());
-  return {
+  const client = {
     get origin() {
       return current.origin;
     },
@@ -52,4 +52,18 @@ export async function managedTransport(manager, readOnly = false) {
       }
     },
   };
+  // FIFO Promise queue: one managed request at a time for single and batch
+  // plan, confirm, check and recovery. A rejected request still releases the
+  // queue and rejects its own caller; getters keep the client receiver.
+  let queue = Promise.resolve();
+  return new Proxy(client, {
+    get(target, key) {
+      if (key !== "request") return Reflect.get(target, key, target);
+      return (request) => {
+        const next = queue.then(() => target.request(request));
+        queue = next.catch(() => {});
+        return next;
+      };
+    },
+  });
 }
