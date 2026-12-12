@@ -10,6 +10,10 @@ One shortcut restores access to the EXISTING share and starts the worker
 (`scripts/lenovo_worker/worker.py`) and the cleaner
 (`scripts/lenovo_worker/cleaner.py`). Nothing is installed as autostart.
 
+For the new one- or two-queue operator with an identity-bound force stop and
+rollout check, use [Start-Worker / Stop-Worker](lenovo-worker-operator.md).
+This guide remains the legacy single-queue launch contract.
+
 ## Worker delivery (determined from this repo)
 
 This repository vendors no prebuilt worker binary and no service: the worker
@@ -189,7 +193,10 @@ local directory that must already exist for both spawned roles.
   real SMB mapping, and a multi-line file refuses.
 - One launch at a time: an exclusive state lock is held from before any
   inspection until after both pid files are written, and both roles are
-  inspected before either is spawned. A provably dead pid (stale, legacy, or
+  inspected before either is spawned. The shared OS guard serializes recovery
+  of an intact launch lock only for a provably absent owner; an unknown owner
+  is not reaped by age. Do not mix older launcher revisions on the same state.
+  A provably dead pid (stale, legacy, or
   changed config under a dead pid) is a safe reboot recovery: it is removed
   under the lock and the role is started fresh, so a reboot needs no manual
   cleanup and never duplicates a live process. Ambiguous pid state (live pid
