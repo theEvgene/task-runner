@@ -122,3 +122,42 @@ No test reaches Jira or a second host.
 ## Managed HTTP authentication (opt-in)
 
 See [managed HTTP login](t-jira-auth.md) for the local Lenovo provider contract, secure session storage and same-operation recovery. This route is experimental until operator-backed ID Hub acceptance; the current manual/Spirit selection remains unchanged by default.
+
+## Standby broker recovery after a worker epoch
+
+The opt-in managed/OTP route needs the standby memory broker
+(`task-runner-jira-standby`) running on Lenovo outside any worker job, once per
+worker epoch; a worker job's Job Object kills descendants when the job seals
+(see [local OTP setup](t-jira-auth-otp.md)). A concurrency readiness check can
+report `Ready` from the existing task registration while that task is
+unavailable after the worker epoch rotates. `Ready` is definition-level
+readiness only: it is not proof that the standby is serving or that a managed
+request will succeed.
+
+Recovery is one explicit, operator-authorized local action on Lenovo:
+
+```powershell
+Start-ScheduledTask -TaskName task-runner-jira-standby
+```
+
+Run it only in an interactive Lenovo operator session. Readiness output, a
+bridge call, or a worker job is never authorization for this start. Do not
+restart it from Dell or as part of a worker job, and do not create a second
+standby or a parallel broker.
+
+After the start, verify both readiness and authentication instead of assuming
+them: repeat the selected readiness check and run `t-jira auth-check`
+(`--mode lenovo-local` on Lenovo or `--mode bridge` from Dell), keeping only
+the returned `verified`/`expiresAt` or typed outcome. A started task, a `Ready`
+report, or a present session file alone is not auth evidence.
+
+The managed transport queues requests in call order within one client.
+Avoid concurrent commands against the same session. If you see
+`JIRA_AUTH_BUSY`, let the current operation finish. The default 600 s
+batch worker budget covers the whole job. A Dell wait can expire earlier.
+
+An interrupted or unknown managed request never gets a new write. Keep the
+original `--op-id` (and `job_id` when one was assigned) and use `status` then
+`resume`; `--job-id <32hex>` re-reads only a job this Dell state published for
+the same request. A planning 401 keeps `error.phase: "planning"` and
+`error.mutation: "not_attempted"`.

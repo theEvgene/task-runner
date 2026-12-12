@@ -66,6 +66,16 @@ The empty standby broker then serves `replace`, `load`, `clear` and
 and reuse sessions without forking a `--broker-child` inside a worker job. It
 exits on its own when the worker epoch ends and never persists a credential.
 
+When that broker is registered as the existing `task-runner-jira-standby`
+scheduled task, a readiness check can keep reporting `Ready` after a worker
+epoch while the task is not serving; `Ready` is definition-level readiness and
+not execution proof. Recovery is one explicit operator-authorized command on
+Lenovo, `Start-ScheduledTask -TaskName task-runner-jira-standby`, never a start
+from Dell, the signed queue, or a worker job, and never a second standby. Then
+re-verify readiness and run `auth-check`, keep managed requests serial, and
+recover unknown work by its original op-id without a new write; see
+[t-jira](t-jira.md#standby-broker-recovery-after-a-worker-epoch).
+
 OTPAuth 9.6.0 (MIT, upstream minified Node distribution, original blob
 1d2e2ed68e9b50531266bb54bf7d400ee92144dd; source-map comment omitted, full
 license appended) is shipped as a t-jira root module, so the existing

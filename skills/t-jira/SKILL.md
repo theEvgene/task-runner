@@ -27,3 +27,14 @@ Read operations run directly. For writes, create a plan with `--op-id`, inspect 
 Bridge receipts keep the Lenovo result and add `mode`, `job_id`, the original `op_id`, and canonical `links.issue`/`links.parent` URLs. File inputs are staged to the shared LAN folder; if the shared folders are not configured the call refuses with `input_staging_required`. Never put a cookie, token, or secret in arguments, staged files, or logs.
 
 Managed HTTP (opt-in): use `auth-login` locally on Lenovo for first proof (interactive without the optional approved OTP binding). With that binding, ordinary commands renew on demand; `auth-check` only checks and `auth-close` pauses renewal. See `docs/t-jira-auth.md`; never forward the login inputs through the queue. The shipped direct-HTTP provider performs the observed single-field legacy cookie handoff, a bounded login re-entry that only re-prompts for Totp, and the post-reentry second handoff only as a strict repeat of the authorize context already validated; it never repeats the password. For uncertain writes, status/resume the original operation after restoring access.
+
+## Standby broker after a worker epoch
+
+After a worker epoch changes, the existing Lenovo task `task-runner-jira-standby`
+can be `Ready` while the broker is offline. If the broker is absent, an authorized
+operator on Lenovo can run `Start-ScheduledTask -TaskName task-runner-jira-standby`.
+Do not launch a second broker or start it from a worker job. Verify that the
+task is running and repeat `auth-check`. Managed requests run serially per
+client. The default batch worker budget is 600 s. On timeout, use `status`
+then `resume` with the original `--op-id`. Never resubmit an uncertain write.
+See `docs/t-jira.md#standby-broker-recovery-after-a-worker-epoch`.
