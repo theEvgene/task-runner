@@ -17,8 +17,7 @@ const ASSIGNEE_LOGIN = /^[a-z0-9._@-]+$/i;
 
 function assigneeLogin(value) {
   if (typeof value === "string") return value;
-  if (value && typeof value === "object")
-    return value.name ?? value.key ?? null;
+  if (value && typeof value === "object") return value.name ?? null;
   return null;
 }
 
@@ -41,6 +40,8 @@ function assignmentBinding(state) {
 async function readAssignmentBinding(transport, key) {
   const state = await getIssueState(transport, key, ASSIGN_BINDING_FIELDS);
   const binding = assignmentBinding(state);
+  if (state.fields.assignee !== null && !binding.assignee)
+    throw new JiraProtocolError("issue state did not establish the assignee");
   if (!binding.statusId)
     throw new JiraProtocolError(
       "issue state readback did not report a status id"
@@ -59,8 +60,7 @@ async function mutateAssignment(transport, request) {
     return await transport.request(request);
   } catch (error) {
     // A rejected credential or permission (HTTP 401/403) was not applied.
-    // Recording that as pre-dispatch keeps the original operation recoverable
-    // without treating it as an unknown write.
+    // The request reached Jira, so the receipt must still show dispatch.
     if (error instanceof JiraProtocolError && [401, 403].includes(error.status))
       error.notApplied = true;
     throw error;

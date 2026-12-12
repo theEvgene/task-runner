@@ -164,7 +164,7 @@ test("legacy assignment still uses the captured Atlassian action", async () => {
 });
 
 for (const status of ["401", "403"])
-  test(`assignment HTTP ${status} fails pre-dispatch without replay`, async () => {
+  test(`assignment HTTP ${status} records server refusal without replay`, async () => {
     const { store, cleanup } = await mkStore(`assign-${status}-`);
     try {
       const { state, transport } = managedFixture();
@@ -184,7 +184,8 @@ for (const status of ["401", "403"])
         transport
       );
       assert.equal(failed.state, "Failed");
-      assert.equal(failed.preDispatch, true);
+      assert.equal(failed.preDispatch, false);
+      assert.equal(failed.notApplied, true);
       assert.equal(failed.httpStatus, Number(status));
       assert.equal(state.puts, 1);
       assert.equal(state.assignee, "old.user");

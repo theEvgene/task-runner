@@ -471,7 +471,10 @@ export function operationStore(root) {
           "Transition plan changed; create a new operation."
         );
       } catch (error) {
-        if (!dispatched || error?.notApplied === true) {
+        if (
+          !dispatched ||
+          (plan.kind === "assign" && error?.notApplied === true)
+        ) {
           const stale =
             error?.notApplied !== true &&
             error?.status === undefined &&
@@ -479,7 +482,8 @@ export function operationStore(root) {
           return await publishResult(id, {
             op_id: id,
             state: stale ? "Stale" : "Failed",
-            preDispatch: true,
+            preDispatch: !dispatched,
+            ...(dispatched ? { notApplied: true } : {}),
             ...(error?.status !== undefined
               ? { httpStatus: error.status }
               : {}),
