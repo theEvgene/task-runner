@@ -3,7 +3,7 @@
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 
 export async function managedTransport(manager, readOnly = false) {
-  if (!manager.automatic) return new JiraTransport(manager.options());
+  if (!manager.automatic) return serialClient(new JiraTransport(manager.options()));
   let loginUsed = false,
     retried = false;
   async function options() {
@@ -22,7 +22,7 @@ export async function managedTransport(manager, readOnly = false) {
     }
   }
   let current = new JiraTransport(await options());
-  const client = {
+  return serialClient({
     get origin() {
       return current.origin;
     },
@@ -51,7 +51,10 @@ export async function managedTransport(manager, readOnly = false) {
         return current.request(request);
       }
     },
-  };
+  });
+}
+
+function serialClient(client) {
   // FIFO Promise queue: one managed request at a time for single and batch
   // plan, confirm, check and recovery. A rejected request still releases the
   // queue and rejects its own caller; getters keep the client receiver.
