@@ -87,6 +87,48 @@ submission.
    a write attempt. The receipt keeps `error.phase: "planning"` and
    `error.mutation: "not_attempted"`, exits `1`, and is cached as `no_mutation`.
 
+## Assignment
+
+Managed sessions use the Jira Server assignee REST endpoint with the login
+name. Legacy sessions use the existing form token. Inspect the current
+assignee, parent and status in the plan before confirming. A changed value
+invalidates the plan. A server rejection after dispatch differs from a local
+failure before dispatch. Recover uncertain outcomes with the original ID.
+
+## Description and checklist edit
+
+`edit-meta --issue <LEL-KEY> [--fields <ids>] [--checklist-field customfield_<digits>]`
+is a read-only discovery step. It returns the issue's editmeta operations, the
+current description and checklist values, a `currentHash`, and
+`checklistCandidates` discovered from editmeta (optional string arrays named
+`Checklist`, excluding labels and text projections). Pass the same `--checklist-field`
+values you intend to clear, because the hash covers exactly `description` plus
+those fields. A requested checklist field that editmeta does not identify as a
+candidate is refused.
+
+`edit` is a two-phase write for exactly two targets:
+
+```text
+t-jira edit --op-id <ID> --issue <LEL-KEY> --expected-hash <HASH> \
+  (--description <TEXT> | --description-file <PATH>) \
+  [--clear-checklist customfield_<digits> ...]
+```
+
+The plan re-reads the issue and editmeta and refuses, before any mutation, a
+changed `--expected-hash`, an unrelated custom field, an unsupported
+editmeta/issue shape, or a status or parent that differs from the plan guard. It
+requires a `set` operation in editmeta for every target field. The confirmation
+digest binds the issue, the old and target hashes, the exact changes, and the
+status/parent guard; `confirm` revalidates that digest and scope. After
+`PUT /rest/api/2/issue/{key}` the CLI requires the readback projection to
+include every planned field, verifies the description text exactly, and checks
+that every cleared checklist field reads back empty; a missing or unsupported
+readback field stays Unknown. Assignment, summary, and arbitrary field edits are
+outside the supported operation projection and are refused. On an unknown
+outcome, `status` reports local state. `resume` reads Jira and marks the edit
+Completed only if the confirmed target hash, changes and status/parent guard
+match. It never dispatches a second edit.
+
 ## Transport safety
 
 Dell renders the Lenovo argv once for the `powershell` dialect. Values that

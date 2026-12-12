@@ -4,7 +4,12 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractIssue } from "./jira_protocol/extract.mjs";
 import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
-import { ManagedAuthError, authErrorFields, managedAuthActions, managedWriteReceipt } from "./t-jira-auth-core.mjs";
+import {
+  ManagedAuthError,
+  authErrorFields,
+  managedAuthActions,
+  managedWriteReceipt,
+} from "./t-jira-auth-core.mjs";
 import { managedManager } from "./t-jira-auth-local.mjs";
 import { managedTransport } from "./t-jira-auth-auto.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
@@ -12,6 +17,7 @@ import { readCompactFields } from "./jira_protocol/read-fields.mjs";
 import { searchIssues } from "./jira_protocol/search.mjs";
 import { createReadExecutor } from "./jira_protocol/spirit-read.mjs";
 import { findSiblingIssues } from "./jira_protocol/siblings.mjs";
+import { discoverEditMeta } from "./jira_protocol/operations-edit.mjs";
 import { readChunk, saveLargeResult } from "./t-jira-chunks.mjs";
 import {
   REGISTRY,
@@ -26,114 +32,7 @@ import {
   transportError,
 } from "./t-jira-bridge.mjs";
 import { buildHelp, formatHumanHelp } from "./t-jira-help.mjs";
-
-function sanitizeLogReason(value) {
-  let text = String(redactSecrets(String(value ?? "")))
-    .replace(/[\r\n\t]+/g, " ")
-    .trim();
-  text = text.replace(/\\\\[^\s'",;)}\]]+/g, "[PATH]");
-  text = text.replace(/[A-Za-z]:[\\/][^\s'",;)}\]]+/g, "[PATH]");
-  text = text.replace(
-    /(^|[\s'"=(])\/(?:[^\s'",;)}\]]+\/)+[^\s'",;)}\]]*/g,
-    "$1[PATH]"
-  );
-  text = text.replace(/\bhttps?:\/\/[^\s'"]+/gi, "[URL]");
-  text = text.replace(/(\{[^}]{40,}\}|\[[^\]]{40,}\])/g, "[BODY]");
-  return (text.length > 200 ? `${text.slice(0, 197)}...` : text) || null;
-}
-
-function classifyStateOutcome(command, result) {
-  if (!result || typeof result !== "object") {
-    return {
-      exitCode: 1,
-      state: null,
-      errorCode: "RUNTIME_ERROR",
-      errorReason: "Empty operation result",
-    };
-  }
-  const state = typeof result.state === "string" ? result.state : null;
-  if (result.error?.code === "JIRA_AUTH_REQUIRED")
-    return { exitCode: 1, state, errorCode: "JIRA_AUTH_REQUIRED", errorReason: "Managed Jira login required" };
-  if (state) {
-    const okStates =
-      command === "confirm"
-        ? ["Completed"]
-        : ["Completed", "AwaitingConfirmation"];
-    if (okStates.includes(state))
-      return { exitCode: 0, state, errorCode: null, errorReason: null };
-    if (state === "MissingRequiredFields") {
-      const ids = Array.isArray(result.model?.missingFields)
-        ? result.model.missingFields.map((f) => f?.id).filter(Boolean)
-        : [];
-      return {
-        exitCode: 1,
-        state,
-        errorCode: "MISSING_REQUIRED_FIELDS",
-        errorReason: sanitizeLogReason(
-          `Required Jira fields are missing${ids.length ? `: ${ids.join(", ")}` : ""}`
-        ),
-      };
-    }
-    if (state === "Stale")
-      return {
-        exitCode: 1,
-        state,
-        errorCode: "OPERATION_STALE",
-        errorReason: sanitizeLogReason(
-          result.message || "Operation plan is stale; create a new operation"
-        ),
-      };
-    if (state === "Unknown" || state === "UnknownOutcome")
-      return {
-        exitCode: 1,
-        state,
-        errorCode: "OPERATION_UNKNOWN",
-        errorReason: sanitizeLogReason(
-          result.message ||
-            "Operation outcome is unknown; inspect status or run resume"
-        ),
-      };
-    if (state === "Failed")
-      return {
-        exitCode: 1,
-        state,
-        errorCode: "OPERATION_FAILED",
-        errorReason: sanitizeLogReason(
-          result.message || result.error || "Operation failed"
-        ),
-      };
-    return {
-      exitCode: 1,
-      state,
-      errorCode: "UNEXPECTED_STATE",
-      errorReason: sanitizeLogReason(
-        result.message || `Unexpected operation state: ${state}`
-      ),
-    };
-  }
-  if (command === "search") {
-    const incomplete =
-      Array.isArray(result.results) &&
-      result.results.some((item) => !item?.completeness?.complete);
-    return incomplete
-      ? {
-          exitCode: 6,
-          state: null,
-          errorCode: "INCOMPLETE_RESULT",
-          errorReason: "One or more search terms returned incomplete results",
-        }
-      : { exitCode: 0, state: null, errorCode: null, errorReason: null };
-  }
-  if (result.completeness && result.completeness.comprehensive === false) {
-    return {
-      exitCode: 6,
-      state: null,
-      errorCode: "INCOMPLETE_RESULT",
-      errorReason: "Result completeness is partial or truncated",
-    };
-  }
-  return { exitCode: 0, state: null, errorCode: null, errorReason: null };
-}
+import { classifyStateOutcome, sanitizeLogReason } from "./t-jira-outcome.mjs";
 
 async function makeTransport(readOnly = false) {
   if (process.env.T_JIRA_HTTP_AUTH === "managed")
@@ -281,10 +180,19 @@ try {
     else console.log(formatHumanHelp(h));
   } else {
     const validated = await validateCommandRequest(command, options);
-    if (activeMode === "bridge" && ["auth-login", "auth-close"].includes(command))
-      throw transportError("JIRA_AUTH_LOCAL_ONLY", "Authentication changes require the Lenovo operator", {
-        nextActions: [{ kind: "operator", argv: [command, "--mode", "lenovo-local"] }],
-      });
+    if (
+      activeMode === "bridge" &&
+      ["auth-login", "auth-close"].includes(command)
+    )
+      throw transportError(
+        "JIRA_AUTH_LOCAL_ONLY",
+        "Authentication changes require the Lenovo operator",
+        {
+          nextActions: [
+            { kind: "operator", argv: [command, "--mode", "lenovo-local"] },
+          ],
+        }
+      );
     const relay =
       activeMode === "bridge" && !["workflows", "validate"].includes(command);
     let bridgeCfg = null;
@@ -316,9 +224,16 @@ try {
     } else if (["auth-login", "auth-check", "auth-close"].includes(command)) {
       requestValidated = true;
       if (process.env.T_JIRA_HTTP_AUTH !== "managed")
-        throw new ManagedAuthError("JIRA_AUTH_CONFIG", "Explicit managed HTTP mode is required");
+        throw new ManagedAuthError(
+          "JIRA_AUTH_CONFIG",
+          "Explicit managed HTTP mode is required"
+        );
       const manager = managedManager();
-      const action = { "auth-login": "login", "auth-check": "check", "auth-close": "close" }[command];
+      const action = {
+        "auth-login": "login",
+        "auth-check": "check",
+        "auth-close": "close",
+      }[command];
       const receipt = await manager[action]();
       loggedState = receipt.outcome;
       emit(receipt);
@@ -369,6 +284,7 @@ try {
           "transition-to-status",
           "assign",
           "flag",
+          "edit",
           "confirm",
           "status",
           "resume",
@@ -386,7 +302,9 @@ try {
         } else if (command === "status") {
           result = await store.status(validated.opId);
         } else if (command === "resume") {
-          result = await store.resume(validated.opId, () => makeTransport(true));
+          result = await store.resume(validated.opId, () =>
+            makeTransport(true)
+          );
         } else {
           const transport = await makeTransport();
           if (command === "create-subtask") {
@@ -448,6 +366,17 @@ try {
               action: validated.action,
               comment: validated.comment,
             });
+          } else if (command === "edit") {
+            result = await store.planEdit(validated.opId, transport, {
+              issueKey: validated.issueKey,
+              expectedHash: validated.expectedHash,
+              ...(validated.description !== undefined
+                ? { description: validated.description }
+                : {}),
+              ...(validated.clearChecklist !== undefined
+                ? { clearChecklist: validated.clearChecklist }
+                : {}),
+            });
           } else {
             result = await store.confirm(
               validated.opId,
@@ -456,7 +385,8 @@ try {
             );
             result = managedWriteReceipt(result, transport, validated.opId);
           }
-          if (transport.authRequired && command !== "confirm") throw new ManagedAuthError();
+          if (transport.authRequired && command !== "confirm")
+            throw new ManagedAuthError();
         }
         emit(result);
       } else if (command === "extract" || command === "siblings") {
@@ -498,6 +428,14 @@ try {
           fields: validated.fields.join(","),
         });
         emit(result);
+      } else if (command === "edit-meta") {
+        const transport = await makeTransport(true);
+        result = await discoverEditMeta(transport, {
+          issueKey: validated.issueKey,
+          reportFields: validated.reportFields,
+          checklistFields: validated.checklistFields,
+        });
+        emit(result);
       }
       const outcome = classifyStateOutcome(command, result);
       loggedState = outcome.state;
@@ -535,8 +473,13 @@ try {
     bridgeHint = error.hint;
     if (error instanceof ManagedAuthError) {
       let opId;
-      try { opId = validateOpId(rawArgs[rawArgs.indexOf("--op-id") + 1]); } catch {}
-      next_actions = managedAuthActions(error, ["confirm", "resume"].includes(cmd) ? opId : null);
+      try {
+        opId = validateOpId(rawArgs[rawArgs.indexOf("--op-id") + 1]);
+      } catch {}
+      next_actions = managedAuthActions(
+        error,
+        ["confirm", "resume"].includes(cmd) ? opId : null
+      );
     }
   } else if (missingOperation) {
     code = "OPERATION_NOT_FOUND";
@@ -572,7 +515,15 @@ try {
       ...authErrorFields(error),
       ...(bridgeDetails ? { details: bridgeDetails } : {}),
       ...((["transition", "transition-to-status"].includes(cmd) ||
-      (error instanceof JiraSessionError && ["create-subtask", "create-backlog-issue", "comment", "assign", "flag"].includes(cmd))) &&
+        (error instanceof JiraSessionError &&
+          [
+            "create-subtask",
+            "create-backlog-issue",
+            "comment",
+            "assign",
+            "flag",
+            "edit",
+          ].includes(cmd))) &&
       requestValidated
         ? { phase: "planning", mutation: "not_attempted" }
         : {}),
@@ -582,52 +533,53 @@ try {
   });
   process.exitCode = exitCode;
 } finally {
-  if (!skipLog) try {
-    const known = new Set([
-      "help",
-      "json",
-      ...Object.values(REGISTRY).flatMap((spec) => Object.keys(spec.options)),
-    ]);
-    const names = [];
-    for (let i = 0; i < rawArgs.length; i += 1) {
-      const arg = rawArgs[i];
-      if (!arg.startsWith("--")) continue;
-      const key = arg.slice(2);
-      if (known.has(key)) names.push(key);
+  if (!skipLog)
+    try {
+      const known = new Set([
+        "help",
+        "json",
+        ...Object.values(REGISTRY).flatMap((spec) => Object.keys(spec.options)),
+      ]);
+      const names = [];
+      for (let i = 0; i < rawArgs.length; i += 1) {
+        const arg = rawArgs[i];
+        if (!arg.startsWith("--")) continue;
+        const key = arg.slice(2);
+        if (known.has(key)) names.push(key);
+      }
+      const opIndex = rawArgs.indexOf("--op-id");
+      let opId = null;
+      if (opIndex >= 0 && opIndex + 1 < rawArgs.length) {
+        try {
+          opId = validateOpId(rawArgs[opIndex + 1]);
+        } catch {}
+      }
+      const exitCode = process.exitCode || 0;
+      const path =
+        process.env.T_JIRA_LOG_FILE ??
+        join(homedir(), ".config", "task-runner", "logs", "t-jira.jsonl");
+      mkdirSync(dirname(path), { recursive: true });
+      appendFileSync(
+        path,
+        JSON.stringify({
+          schema: "t-jira-log/1",
+          ts: new Date().toISOString(),
+          command: loggedCommand,
+          mode: activeMode,
+          args: names,
+          op_id: opId,
+          job_id: loggedJobId,
+          status: exitCode ? "error" : "success",
+          exit_code: exitCode,
+          state: loggedState,
+          error_code: exitCode ? (errorCode ?? "RUNTIME_ERROR") : null,
+          error_reason: exitCode
+            ? (sanitizeLogReason(errorReason) ?? "Operation did not succeed")
+            : null,
+          duration_ms: Date.now() - started,
+        }) + "\n"
+      );
+    } catch {
+      /* Logging must never change the operation result. */
     }
-    const opIndex = rawArgs.indexOf("--op-id");
-    let opId = null;
-    if (opIndex >= 0 && opIndex + 1 < rawArgs.length) {
-      try {
-        opId = validateOpId(rawArgs[opIndex + 1]);
-      } catch {}
-    }
-    const exitCode = process.exitCode || 0;
-    const path =
-      process.env.T_JIRA_LOG_FILE ??
-      join(homedir(), ".config", "task-runner", "logs", "t-jira.jsonl");
-    mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(
-      path,
-      JSON.stringify({
-        schema: "t-jira-log/1",
-        ts: new Date().toISOString(),
-        command: loggedCommand,
-        mode: activeMode,
-        args: names,
-        op_id: opId,
-        job_id: loggedJobId,
-        status: exitCode ? "error" : "success",
-        exit_code: exitCode,
-        state: loggedState,
-        error_code: exitCode ? (errorCode ?? "RUNTIME_ERROR") : null,
-        error_reason: exitCode
-          ? (sanitizeLogReason(errorReason) ?? "Operation did not succeed")
-          : null,
-        duration_ms: Date.now() - started,
-      }) + "\n"
-    );
-  } catch {
-    /* Logging must never change the operation result. */
-  }
 }

@@ -20,6 +20,11 @@ import {
 } from "./jira_protocol/operations-comment.mjs";
 import { assignIssue } from "./jira_protocol/operations-assign.mjs";
 import { flagIssue } from "./jira_protocol/operations-flag.mjs";
+import {
+  matchesEditPlan,
+  editIssue,
+  planEdit,
+} from "./jira_protocol/operations-edit.mjs";
 import { createEpic } from "./jira_protocol/operations-epic.mjs";
 import { createSubtask } from "./jira_protocol/operations-subtask.mjs";
 
@@ -140,6 +145,21 @@ export function operationStore(root) {
       await publishPlan(id, { kind, args, confirmation: plan.confirmation });
       return { op_id: id, ...plan };
     },
+    async planEdit(id, transport, args) {
+      validateOpId(id);
+      const plan = await planEdit(transport, args);
+      if (plan.state !== "AwaitingConfirmation")
+        return { op_id: id, ...plan, next_actions: [] };
+      await publishPlan(id, {
+        kind: "edit",
+        args,
+        operation: plan.operation,
+        confirmation: plan.confirmation,
+        guard: plan.operation.guard,
+        targetHash: plan.targetHash,
+      });
+      return { op_id: id, ...plan };
+    },
     async planComment(id, args) {
       validateOpId(id);
       const comment = planComment(args);
@@ -250,6 +270,8 @@ export function operationStore(root) {
       if (plan.kind === "noop") return plan.receipt;
       if (digest !== plan.confirmation)
         throw new Error("Confirmation digest does not match");
+      if (plan.kind === "edit" && !matchesEditPlan(plan))
+        throw new Error("Edit plan does not match its confirmed scope");
       const claimPayload = {
         claimed: true,
         ...(plan.kind === "target-status"
@@ -403,6 +425,16 @@ export function operationStore(root) {
             "Operation plan changed; create a new operation."
           );
         }
+        if (plan.kind === "edit") {
+          return await finish(
+            await editIssue(tracked, {
+              ...plan.args,
+              expectedGuard: plan.operation.guard,
+              confirm: digest,
+            }),
+            "Edit plan changed; create a new operation."
+          );
+        }
         if (plan.kind === "comment") {
           const prepared = await prepareComment(tracked, plan.args);
           await publish(id, "prepared", prepared);
@@ -445,14 +477,19 @@ export function operationStore(root) {
           "Transition plan changed; create a new operation."
         );
       } catch (error) {
-        if (!dispatched) {
+        if (
+          !dispatched ||
+          (plan.kind === "assign" && error?.notApplied === true)
+        ) {
           const stale =
+            error?.notApplied !== true &&
             error?.status === undefined &&
             STALE_PRE_DISPATCH.test(String(error?.message ?? ""));
           return await publishResult(id, {
             op_id: id,
             state: stale ? "Stale" : "Failed",
-            preDispatch: true,
+            preDispatch: !dispatched,
+            ...(dispatched ? { notApplied: true } : {}),
             ...(error?.status !== undefined
               ? { httpStatus: error.status }
               : {}),

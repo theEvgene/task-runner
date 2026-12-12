@@ -11,6 +11,11 @@ import {
 import { reconcileComment } from "./jira_protocol/operations-comment.mjs";
 import { verifyCreatedEpic } from "./jira_protocol/operations-epic.mjs";
 import { verifyCreatedSubtask } from "./jira_protocol/operations-subtask.mjs";
+import {
+  matchesEditPlan,
+  editGuardMatches,
+  readEditState,
+} from "./jira_protocol/operations-edit.mjs";
 import { JiraSessionError } from "./t-jira-session.mjs";
 
 export async function resumeOperation(id, makeTransport, read, publishResult) {
@@ -158,6 +163,60 @@ export async function resumeOperation(id, makeTransport, read, publishResult) {
         ...result,
         next_actions: [],
       });
+    } catch (error) {
+      if (error instanceof JiraSessionError) throw error;
+      return this.status(id);
+    }
+  }
+  if (plan.kind === "edit") {
+    try {
+      const { operation } = plan;
+      if (!matchesEditPlan(plan))
+        return {
+          ...local,
+          message:
+            "Edit plan no longer matches its confirmed digest and guard; create a new operation.",
+        };
+      const checklist = operation.changes.clearChecklist ?? [];
+      const current = await readEditState(
+        await makeTransport(),
+        operation.issueKey,
+        checklist
+      );
+      const latest = await this.status(id);
+      if (latest.state !== "Unknown") return latest;
+      const guardMatches = editGuardMatches(current.guard, operation.guard);
+      if (
+        guardMatches &&
+        current.hash === operation.targetHash &&
+        (operation.changes.description === undefined ||
+          current.description === operation.changes.description) &&
+        checklist.every((field) => current.checklist[field] === null)
+      )
+        return await publishResult(id, {
+          op_id: id,
+          state: "Completed",
+          operation,
+          confirmation: plan.confirmation,
+          targetHash: operation.targetHash,
+          readback: {
+            description: current.description,
+            checklist: current.checklist,
+          },
+          reconciliation: { verified: true, state: "success" },
+          writes: 0,
+          next_actions: [],
+        });
+      return {
+        ...latest,
+        observation: {
+          currentHash: current.hash,
+          targetHash: operation.targetHash,
+          guardMatches,
+        },
+        message:
+          "Readback does not establish attribution; never replay the edit.",
+      };
     } catch (error) {
       if (error instanceof JiraSessionError) throw error;
       return this.status(id);

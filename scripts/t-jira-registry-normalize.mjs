@@ -97,6 +97,46 @@ async function readJsonFile(filePath, optionName) {
   }
 }
 
+async function readTextFile(filePath, optionName) {
+  let text;
+  try {
+    text = await readFile(filePath, "utf8");
+  } catch {
+    throw new Error(`--${optionName} file is missing or unreadable`);
+  }
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function parseEditMetaFields(raw) {
+  const items = String(raw ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (items.length === 0)
+    throw new Error("--fields must list at least one editmeta field");
+  const fields = [];
+  for (const field of items) {
+    if (!/^(?:[a-z][a-z0-9_]*|customfield_\d+)$/i.test(field))
+      throw new Error(`--fields contains an invalid field id: ${field}`);
+    if (!fields.includes(field)) fields.push(field);
+  }
+  return fields;
+}
+
+function parseChecklistFields(raw) {
+  const values = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
+  const fields = [];
+  for (const value of values) {
+    const field = String(value ?? "")
+      .trim()
+      .toLowerCase();
+    if (!/^customfield_\d+$/.test(field))
+      throw new Error("checklist fields must be customfield_<digits>");
+    if (!fields.includes(field)) fields.push(field);
+  }
+  return fields;
+}
+
 export async function validateCommandRequest(command, options) {
   const spec = REGISTRY[command];
   if (!spec) throw new Error("Unknown command");
@@ -131,7 +171,8 @@ export async function validateCommandRequest(command, options) {
   for (const req of spec.required_options) {
     if (options[req] === undefined) throw new Error(`--${req} is required`);
   }
-  if (["workflows", "auth-login", "auth-check", "auth-close"].includes(command)) return {};
+  if (["workflows", "auth-login", "auth-check", "auth-close"].includes(command))
+    return {};
   if (command === "read-fields")
     return {
       issueKey: assertIssueKey(options.issue),
@@ -213,6 +254,14 @@ export async function validateCommandRequest(command, options) {
       ...(maxPages !== undefined ? { maxPages } : {}),
     };
   }
+
+  if (command === "edit-meta")
+    return {
+      issueKey: assertIssueKey(options.issue),
+      reportFields:
+        options.fields !== undefined ? parseEditMetaFields(options.fields) : [],
+      checklistFields: parseChecklistFields(options["checklist-field"]),
+    };
 
   const opId = validateOpId(options["op-id"]);
   if (command === "status" || command === "resume") return { opId };
@@ -359,6 +408,44 @@ export async function validateCommandRequest(command, options) {
       issueKey,
       action: options.action,
       comment: parseNonEmpty(options.comment, "comment"),
+    };
+  }
+  if (command === "edit") {
+    const issueKey = assertIssueKey(options.issue);
+    const expectedHash = String(options["expected-hash"] ?? "")
+      .trim()
+      .toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(expectedHash))
+      throw new Error("--expected-hash must be a 64-character hex digest");
+    if (
+      options.description !== undefined &&
+      options["description-file"] !== undefined
+    )
+      throw new Error(
+        "--description is mutually exclusive with --description-file"
+      );
+    const clearChecklist = parseChecklistFields(options["clear-checklist"]);
+    let description;
+    if (options["description-file"] !== undefined) {
+      description = await readTextFile(
+        options["description-file"],
+        "description-file"
+      );
+      if (!description.length)
+        throw new Error("--description-file must not be empty");
+    } else if (options.description !== undefined) {
+      description = String(options.description);
+    }
+    if (description === undefined && clearChecklist.length === 0)
+      throw new Error(
+        "edit requires --description, --description-file, or --clear-checklist"
+      );
+    return {
+      opId,
+      issueKey,
+      expectedHash,
+      ...(description !== undefined ? { description } : {}),
+      ...(clearChecklist.length ? { clearChecklist } : {}),
     };
   }
   throw new Error("Unknown command");

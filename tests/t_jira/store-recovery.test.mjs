@@ -225,6 +225,17 @@ test("missing auth, drift, missing required fields, concurrency, and crash-unkno
       async request(req) {
         if (req.path === "/rest/greenhopper/1.0/xboard/issue/details.json")
           return { payload: { key: "LEL-1", id: 1, isSubtask: false } };
+        if (!req.mutation && req.path === "/rest/api/2/issue/LEL-1")
+          return {
+            payload: {
+              key: "LEL-1",
+              fields: {
+                status: { id: "10206" },
+                assignee: null,
+                parent: null,
+              },
+            },
+          };
         if (req.mutation) assignWrites += 1;
         throw new Error(`unexpected ${req.path}`);
       },

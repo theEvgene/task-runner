@@ -10,7 +10,8 @@ export const EXIT_CODES = Object.freeze({
 export const WORKFLOWS = Object.freeze([
   {
     name: "managed-http-login",
-    summary: "Local login setup and opt-in automatic HTTP session recovery on Lenovo",
+    summary:
+      "Local login setup and opt-in automatic HTTP session recovery on Lenovo",
     steps: [
       "Configure T_JIRA_HTTP_AUTH=managed and the approved local profile on Lenovo; optional otp binding enables automatic recovery after the first verified auth-login",
       "t-jira auth-login --mode lenovo-local",
@@ -18,8 +19,10 @@ export const WORKFLOWS = Object.freeze([
       "On JIRA_AUTH_REQUIRED, restore login locally; for uncertain writes inspect status then resume the same op-id",
       "t-jira auth-close --mode lenovo-local",
     ],
-    verification: "Login/check return verified=true only after a same-transport account read",
-    recovery: "At most one on-demand automatic login per transport; auth-close and failed login pause renewal. Never replay a mutation; inspect a retained login lock before another attempt",
+    verification:
+      "Login/check return verified=true only after a same-transport account read",
+    recovery:
+      "At most one on-demand automatic login per transport; auth-close and failed login pause renewal. Never replay a mutation; inspect a retained login lock before another attempt",
   },
   {
     name: "discover-and-validate",
@@ -55,7 +58,7 @@ export const WORKFLOWS = Object.freeze([
     summary:
       "Plan a write with --op-id, inspect AwaitingConfirmation + digest, then confirm once",
     steps: [
-      "t-jira <comment|create-backlog-issue|create-subtask|transition|transition-to-status|assign|flag> --op-id <OP_ID> ...",
+      "t-jira <comment|create-backlog-issue|create-subtask|transition|transition-to-status|assign|flag|edit> --op-id <OP_ID> ...",
       "Inspect state (AwaitingConfirmation) and digest; on MissingRequiredFields (exit 1), replan with a new --op-id",
       "t-jira confirm --op-id <OP_ID> --digest <CONFIRMATION>",
     ],
@@ -63,6 +66,21 @@ export const WORKFLOWS = Object.freeze([
       'confirm exits 0 only when state === "Completed" and readback confirms persistence',
     recovery:
       "Never replay blindly; on interruption or Unknown/Stale (exit 1), run status then resume",
+  },
+  {
+    name: "edit-description-checklist",
+    summary:
+      "Discover editmeta and replace an issue description or clear checklist fields only when the instance reports them writable",
+    steps: [
+      "t-jira edit-meta --issue <LEL-KEY> [--checklist-field customfield_<digits>]",
+      "t-jira edit --op-id <OP_ID> --issue <LEL-KEY> --expected-hash <HASH> (--description <TEXT> | --description-file <PATH>) [--clear-checklist customfield_<digits>]",
+      "Inspect AwaitingConfirmation plus the fresh status/parent/hash, then confirm once with the digest",
+      "t-jira confirm --op-id <OP_ID> --digest <CONFIRMATION>",
+    ],
+    verification:
+      "Plan refuses a changed expected hash, a non-writable editmeta field, or a changed status/parent; confirm reads back the exact description and empty checklist",
+    recovery:
+      "status reports local state. On Unknown, resume reads Jira and completes only on an exact target and guard match without replaying the edit",
   },
   {
     name: "subtask-batch",
@@ -131,17 +149,34 @@ function cmd(
 }
 
 export const REGISTRY = Object.freeze({
-  "auth-login": cmd("Verify and save a managed HTTP login locally on Lenovo", "local", {}, {
-    constraints: ["Explicit Lenovo-local command; interactive unless approved otp binding configured; no bridge or credential arguments"],
-    workflows: ["managed-http-login"],
-  }),
-  "auth-check": cmd("Verify the current managed HTTP session using a safe read", "read", {}, {
-    workflows: ["managed-http-login"],
-  }),
-  "auth-close": cmd("Remove the local managed HTTP session", "local", {}, {
-    constraints: ["Lenovo-local only; no server-side logout claim"],
-    workflows: ["managed-http-login"],
-  }),
+  "auth-login": cmd(
+    "Verify and save a managed HTTP login locally on Lenovo",
+    "local",
+    {},
+    {
+      constraints: [
+        "Explicit Lenovo-local command; interactive unless approved otp binding configured; no bridge or credential arguments",
+      ],
+      workflows: ["managed-http-login"],
+    }
+  ),
+  "auth-check": cmd(
+    "Verify the current managed HTTP session using a safe read",
+    "read",
+    {},
+    {
+      workflows: ["managed-http-login"],
+    }
+  ),
+  "auth-close": cmd(
+    "Remove the local managed HTTP session",
+    "local",
+    {},
+    {
+      constraints: ["Lenovo-local only; no server-side logout claim"],
+      workflows: ["managed-http-login"],
+    }
+  ),
   extract: cmd(
     "Extract issue and immediate parent",
     "read",
@@ -300,6 +335,58 @@ export const REGISTRY = Object.freeze({
       }),
     },
     { twoPhase: true, workflows: ["two-phase-write"] }
+  ),
+  "edit-meta": cmd(
+    "Discover issue editmeta, checklist candidates, and the current hash",
+    "read",
+    {
+      issue: ISSUE,
+      fields: opt(
+        "Comma-separated editmeta field ids to report",
+        "editmeta-field-list"
+      ),
+      "checklist-field": opt(
+        "Repeatable checklist candidate included in the current hash",
+        "custom-field-id",
+        { repeatable: true }
+      ),
+    },
+    { workflows: ["edit-description-checklist"] }
+  ),
+  edit: cmd(
+    "Plan a targeted description replacement or checklist clear",
+    "write-plan",
+    {
+      "op-id": OP_ID,
+      issue: ISSUE,
+      "expected-hash": opt(
+        "SHA-256 of the description+checklist state observed by edit-meta",
+        "sha256-hex",
+        { required: true, format: "^[0-9a-fA-F]{64}$" }
+      ),
+      description: opt("Replacement description text", "string"),
+      "description-file": opt(
+        "Local UTF-8 replacement description file",
+        "text-file"
+      ),
+      "clear-checklist": opt(
+        "Repeatable checklist custom field to clear",
+        "custom-field-id",
+        { repeatable: true }
+      ),
+    },
+    {
+      twoPhase: true,
+      constraints: [
+        "mutually_exclusive: --description vs --description-file",
+        "at_least_one_of: --description | --description-file | --clear-checklist",
+        "checklist targets must be candidates discovered from editmeta",
+        "requires writable `set` editmeta evidence for every target field",
+        "confirmation digest binds the status/parent guard",
+        "no assignment, summary, or arbitrary field edits",
+      ],
+      workflows: ["edit-description-checklist", "two-phase-write"],
+    }
   ),
   confirm: cmd(
     "Confirm a planned write once by digest",
