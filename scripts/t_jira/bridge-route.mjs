@@ -18,6 +18,7 @@ import {
 import { fetchBridgeJob, runBridgeJob } from "./bridge-client.mjs";
 import {
   commandEntry,
+  isBatchJob,
   pendingJobId,
   readJobBinding,
   readRecord,
@@ -94,7 +95,12 @@ function classify(command, receipt, payload) {
     };
   const state = typeof receipt.state === "string" ? receipt.state : null;
   if (receipt.error?.code === "JIRA_AUTH_REQUIRED")
-    return { exitCode: 1, state, errorCode: "JIRA_AUTH_REQUIRED", errorReason: "Managed Jira login required" };
+    return {
+      exitCode: 1,
+      state,
+      errorCode: "JIRA_AUTH_REQUIRED",
+      errorReason: "Managed Jira login required",
+    };
   if (state) {
     const okStates = command === "confirm" ? ["Completed"] : [...OK_STATES];
     if (okStates.includes(state))
@@ -649,7 +655,9 @@ async function execute({
     opId && !recoveryCommand
       ? deriveJobId(opId, command, digest)
       : generateJobId();
+  const batch = isBatchJob(record, command, options);
   const entry = {
+    ...(batch ? { batch: true } : {}),
     op_id: opId,
     command,
     digest,
@@ -690,7 +698,10 @@ async function execute({
   if (opId) record = markEntry(record, command, entry, env, effectiveRoute);
 
   let response = runBridgeJob({
-    cfg,
+    cfg:
+      batch && cfg.use_default_job_timeout
+        ? { ...cfg, job_timeout_seconds: 600 }
+        : cfg,
     jobId: newJobId,
     parts: request.parts,
     env: request.env,

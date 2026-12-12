@@ -158,6 +158,15 @@ export function commandEntry(record, command) {
   return record?.commands?.[command] ?? null;
 }
 
+// Confirm and resume carry the operation ID without the original batch file.
+export function isBatchJob(record, command, options) {
+  if (command === "create-subtask") return options.file !== undefined;
+  return (
+    ["confirm", "resume"].includes(command) &&
+    commandEntry(record, "create-subtask")?.batch === true
+  );
+}
+
 export function withCommand(record, command, entry) {
   const base = record ?? {
     schema: RECORD_SCHEMA,
