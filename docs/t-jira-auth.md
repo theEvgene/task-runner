@@ -270,8 +270,9 @@ file stores magic, nonce, authentication tag and ciphertext, with the magic
 authenticated as additional data, and is replaced through an owner-only
 temporary file plus rename. The derived key is never written to disk, argv or a
 log; a wrong key, a foreign binding or any modified byte fails authentication
-and returns `JIRA_AUTH_REQUIRED`. There is no legacy decrypt path: a DPAPI-era
-`session.dpapi` blob is refused, so an upgrade requires one local `auth-login`.
+and returns `JIRA_AUTH_REQUIRED`. There is no legacy decrypt path. On upgrade,
+an enabled OTP profile can acquire a session on the next network request.
+An existing pause remains in effect until a successful local `auth-login`.
 The file module is required, and the profile root and session file keep their
 owner-only ACL check. Older installations used a memory broker. No cookies are
 imported from it or from `jira-cookie.txt`.
