@@ -325,7 +325,12 @@ export function createSessionManager({
               "Stored session could not be verified"
             );
         } catch (error) {
-          if (storing || error?.code === "JIRA_AUTH_WORKER_CHANGED") restore();
+          if (
+            storing ||
+            error?.code === "JIRA_AUTH_WORKER_CHANGED" ||
+            error?.code === "JIRA_AUTH_LOCAL_UNAVAILABLE"
+          )
+            restore();
           throw error;
         }
         try {

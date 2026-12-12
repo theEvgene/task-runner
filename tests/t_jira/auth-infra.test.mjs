@@ -62,7 +62,11 @@ function harness(t) {
         beginLogin: (reuse) => current.begin(reuse),
         finishLogin: () => current.enable(),
       },
-      epoch: () => epoch,
+      epoch: () => {
+        if (providerMode === "helper-down")
+          throw new ManagedAuthError("JIRA_AUTH_LOCAL_UNAVAILABLE");
+        return epoch;
+      },
       binding,
       account: "fixture",
       now: () => now,
@@ -82,6 +86,7 @@ function harness(t) {
       },
       verify: async () => {
         verifies++;
+        if (providerMode === "fail-after-proof") providerMode = "helper-down";
         return verifyOk;
       },
       fetchImpl: async () =>
@@ -175,6 +180,19 @@ test("session save failure after successful verification restores renewal", asyn
   const transport = await managedTransport(h.manager(), true);
   assert.equal((await transport.request(read)).payload.active, true);
   assert.equal(h.state().paused, false);
+  assert.equal(h.state().infraFailures, undefined);
+});
+
+test("worker validation outage after proof permits later renewal", async (t) => {
+  const h = await activate(t);
+  h.mode("fail-after-proof");
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
+  );
+  assert.equal(h.state().paused, false);
+  h.mode("ok");
+  await managedTransport(h.manager(), true);
   assert.equal(h.state().infraFailures, undefined);
 });
 
