@@ -1,9 +1,17 @@
-// DPAPI CurrentUser session vault: encrypted at rest, no broker and no
-// plaintext on disk, argv or logs.
-import { randomUUID } from "node:crypto";
+// AES-256-GCM session vault: encrypted at rest under the owner-only profile
+// root, with no OS data-protection API, no broker and no plaintext on disk,
+// argv or logs.
+import {
+  createCipheriv,
+  createDecipheriv,
+  hkdfSync,
+  randomBytes,
+  randomUUID,
+} from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   lstatSync,
+  readFileSync,
   realpathSync,
   renameSync,
   statSync,
@@ -19,8 +27,15 @@ import {
 import { helperEnv } from "./t-jira-auth-broker.mjs";
 import { createLoginGuard } from "./t-jira-auth-otp.mjs";
 
-const NAME = "session.dpapi";
+const NAME = "session.aesgcm";
 const LIMIT = 256 * 1024;
+// Stored layout: magic (8) | nonce (12) | tag (16) | ciphertext. The magic is
+// authenticated as additional data, so a legacy or foreign blob is refused
+// instead of being interpreted.
+const MAGIC = Buffer.from("TJAF2/1\n", "ascii");
+const NONCE = 12;
+const TAG = 16;
+const LABEL = "t-jira-auth-file/2 aes-256-gcm";
 const config = () =>
   new ManagedAuthError(
     "JIRA_AUTH_CONFIG",
@@ -32,12 +47,11 @@ const unavailable = () =>
     "Local Windows session vault unavailable"
   );
 const required = () => new ManagedAuthError();
-// All request data travels on stdin; the script is fixed, never interpolated.
-// Decrypted plaintext leaves this helper only on a pipe, never in argv.
+// Only the private-ACL assertion stays in PowerShell: Node cannot inspect a
+// Windows owner-only ACL directly. Encryption happens in this process.
 const NATIVE = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-Add-Type -AssemblyName System.Security
 $x = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function Assert-Private([string]$path) {
@@ -59,22 +73,6 @@ if ($x.action -eq 'private') {
   Assert-Private ([string]$x.root)
   Assert-Private ([string]$x.path)
   [Console]::Out.Write('private')
-} elseif ($x.action -eq 'protect') {
-  Assert-Private ([string]$x.root)
-  try {
-    $b = [Text.Encoding]::UTF8.GetBytes([string]$x.text)
-    $p = [Security.Cryptography.ProtectedData]::Protect($b, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
-  } catch { exit 1 }
-  [Console]::Out.Write([Convert]::ToBase64String($p))
-} elseif ($x.action -eq 'load') {
-  Assert-Private ([string]$x.root)
-  Assert-Private ([string]$x.path)
-  try {
-    $b = [IO.File]::ReadAllBytes([string]$x.path)
-    if ($b.Length -gt 262144) { exit 2 }
-    $u = [Security.Cryptography.ProtectedData]::Unprotect($b, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
-  } catch { exit 3 }
-  [Console]::Out.Write([Convert]::ToBase64String($u))
 } else { exit 2 }
 `;
 function native(input) {
@@ -104,10 +102,12 @@ function native(input) {
   );
   if (result.error || result.status !== 0) {
     if (result.status === 2) throw config();
-    if (result.status === 3) throw required();
     throw unavailable();
   }
   return result.stdout.trim();
+}
+function assertPrivate(root, path) {
+  if (native({ action: "private", root, path }) !== "private") throw config();
 }
 function privateRoot(value) {
   if (
@@ -123,6 +123,55 @@ function privateRoot(value) {
     return real;
   } catch {
     throw config();
+  }
+}
+// Domain-separated HKDF-SHA256: the owner-only profile key is the input keying
+// material, the profile binding is the salt and a fixed label is the info. A
+// wrong key or a foreign binding derives a different AES key, so the GCM tag
+// never verifies and the record is refused without a fallback.
+function vaultKey(profile, binding) {
+  const key = profile?.key;
+  if (!Buffer.isBuffer(key) || key.length !== 32) throw config();
+  return Buffer.from(
+    hkdfSync(
+      "sha256",
+      key,
+      Buffer.from(binding, "utf8"),
+      Buffer.from(`${LABEL}/record`, "utf8"),
+      32
+    )
+  );
+}
+function seal(key, text) {
+  const nonce = randomBytes(NONCE);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(MAGIC);
+  const body = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
+  return Buffer.concat([MAGIC, nonce, cipher.getAuthTag(), body]);
+}
+function open(key, raw) {
+  if (
+    raw.length < MAGIC.length + NONCE + TAG ||
+    raw.length > LIMIT ||
+    !raw.subarray(0, MAGIC.length).equals(MAGIC)
+  )
+    throw required();
+  try {
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      key,
+      raw.subarray(MAGIC.length, MAGIC.length + NONCE)
+    );
+    decipher.setAAD(MAGIC);
+    decipher.setAuthTag(
+      raw.subarray(MAGIC.length + NONCE, MAGIC.length + NONCE + TAG)
+    );
+    return Buffer.concat([
+      decipher.update(raw.subarray(MAGIC.length + NONCE + TAG)),
+      decipher.final(),
+    ]).toString("utf8");
+  } catch {
+    throw required();
   }
 }
 // The stored object is kept unchanged, including epoch: the caller decides
@@ -162,6 +211,7 @@ export function fileVault(profile, state, now = Date.now) {
   const binding = profile?.binding;
   if (typeof binding !== "string" || !binding || binding.length > 128)
     throw config();
+  const key = vaultKey(profile, binding);
   const path = join(root, NAME);
   const lock = join(root, "login.lock");
   const guard = createLoginGuard(lock, state);
@@ -182,13 +232,16 @@ export function fileVault(profile, state, now = Date.now) {
     }
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > LIMIT)
       throw required();
+    assertPrivate(root, path);
+    let raw;
+    try {
+      raw = readFileSync(path);
+    } catch {
+      throw required();
+    }
     let value;
     try {
-      value = JSON.parse(
-        Buffer.from(native({ action: "load", root, path }), "base64").toString(
-          "utf8"
-        )
-      );
+      value = JSON.parse(open(key, raw));
     } catch (error) {
       if (error instanceof ManagedAuthError) throw error;
       throw required();
@@ -206,15 +259,11 @@ export function fileVault(profile, state, now = Date.now) {
           "JIRA_AUTH_PROVIDER_RESULT",
           "Login provider returned an invalid session"
         );
-      const sealed = Buffer.from(
-        native({ action: "protect", root, text: JSON.stringify(value) }),
-        "base64"
-      );
+      const sealed = seal(key, JSON.stringify(value));
       const tmp = `${path}.${randomUUID()}.tmp`;
       try {
         writeFileSync(tmp, sealed, { flag: "wx", mode: 0o600, flush: true });
-        if (native({ action: "private", root, path: tmp }) !== "private")
-          throw unavailable();
+        assertPrivate(root, tmp);
         renameSync(tmp, path);
       } catch (error) {
         if (error instanceof ManagedAuthError) throw error;

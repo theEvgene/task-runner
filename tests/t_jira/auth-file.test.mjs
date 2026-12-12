@@ -21,6 +21,9 @@ import { fileVault } from "../../scripts/t-jira-auth-file.mjs";
 const windows = process.platform === "win32";
 const NOW = 1_700_000_000_000;
 const BINDING = "b".repeat(64);
+const KEY = Buffer.alloc(32, 0x5a);
+const OTHER_KEY = Buffer.alloc(32, 0x33);
+const FILE = "session.aesgcm";
 const MODULE = new URL("../../scripts/t-jira-auth-file.mjs", import.meta.url)
   .href;
 const session = (id = "session-1") => ({
@@ -54,15 +57,15 @@ const authRequired = (error) =>
   error instanceof ManagedAuthError && error.code === "JIRA_AUTH_REQUIRED";
 
 test(
-  "DPAPI vault keeps the saved session unchanged across a real process restart",
+  "AES-256-GCM vault keeps the saved session unchanged across a real process restart",
   { skip: !windows },
   async (t) => {
     const root = privateRoot(t);
-    const vault = fileVault({ root, binding: BINDING }, null, clock);
+    const vault = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
     const saved = session("11111111-1111-4111-8111-111111111111");
     await vault.save(saved);
     assert.deepEqual(vault.load(), saved);
-    const file = join(root, "session.dpapi");
+    const file = join(root, FILE);
     const raw = readFileSync(file);
     for (const secret of [
       "synthetic-restart-secret",
@@ -70,17 +73,18 @@ test(
       saved.id,
     ])
       assert.equal(raw.includes(secret), false);
-    // A second process can only read the session through DPAPI CurrentUser.
+    // A second process unlocks the same record from the profile key alone.
     const child = spawnSync(
       process.execPath,
       [
         "--input-type=module",
         "--eval",
         `import { fileVault } from ${JSON.stringify(MODULE)};
-const [root, binding] = process.argv.slice(1);
-process.stdout.write(JSON.stringify(fileVault({ root, binding }, null, () => ${NOW}).load()));`,
+const [root, binding, key] = process.argv.slice(1);
+process.stdout.write(JSON.stringify(fileVault({ root, binding, key: Buffer.from(key, "hex") }, null, () => ${NOW}).load()));`,
         root,
         BINDING,
+        KEY.toString("hex"),
       ],
       { encoding: "utf8" }
     );
@@ -91,11 +95,29 @@ process.stdout.write(JSON.stringify(fileVault({ root, binding }, null, () => ${N
 );
 
 test(
+  "AES-256-GCM vault seals each save with a fresh nonce",
+  { skip: !windows },
+  async (t) => {
+    const root = privateRoot(t);
+    const vault = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
+    const file = join(root, FILE);
+    const saved = session("session-nonce");
+    await vault.save(saved);
+    const first = readFileSync(file);
+    await vault.save(saved);
+    const second = readFileSync(file);
+    assert.equal(first.length, second.length);
+    assert.notEqual(first.equals(second), true);
+    assert.deepEqual(vault.load(), saved);
+  }
+);
+
+test(
   "stale invalidation cannot race a replacement login",
   { skip: !windows },
   async (t) => {
     const root = privateRoot(t);
-    const profile = { root, binding: BINDING };
+    const profile = { root, binding: BINDING, key: KEY };
     const writer = fileVault(profile, null, clock);
     await writer.exclusive(() => writer.save(session("old")));
     let attempt;
@@ -113,7 +135,7 @@ test(
 );
 
 test(
-  "DPAPI vault keeps the login lock, conditional invalidate and close pause",
+  "AES-256-GCM vault keeps the login lock, conditional invalidate and close pause",
   { skip: !windows },
   async (t) => {
     const root = privateRoot(t);
@@ -125,7 +147,7 @@ test(
         this.pauses++;
       },
     };
-    const vault = fileVault({ root, binding: BINDING }, state, clock);
+    const vault = fileVault({ root, binding: BINDING, key: KEY }, state, clock);
     const lock = join(root, "login.lock");
     await vault.exclusive(async () => {
       assert.equal(existsSync(lock), true);
@@ -160,30 +182,63 @@ test(
 );
 
 test(
-  "DPAPI vault rejects a foreign binding, tampering and leaves no temporary files",
+  "AES-256-GCM vault rejects a foreign binding, wrong key, tampering and legacy blobs",
   { skip: !windows },
   (t) => {
     const root = privateRoot(t);
-    const vault = fileVault({ root, binding: BINDING }, null, clock);
+    const profile = { root, binding: BINDING, key: KEY };
+    const vault = fileVault(profile, null, clock);
     vault.save(session("session-1"));
     vault.save(session("session-2"));
-    const file = join(root, "session.dpapi");
+    const file = join(root, FILE);
     assert.equal(
       readdirSync(root).filter((name) => name.includes(".tmp")).length,
       0
     );
     assert.equal(statSync(file).size > 0, true);
+    // A foreign binding derives a different key, and so does a wrong key.
     assert.throws(
-      () => fileVault({ root, binding: "c".repeat(64) }, null, clock).load(),
+      () =>
+        fileVault(
+          { root, binding: "c".repeat(64), key: KEY },
+          null,
+          clock
+        ).load(),
       authRequired
     );
-    writeFileSync(file, "not-a-dpapi-blob");
+    assert.throws(
+      () =>
+        fileVault(
+          { root, binding: BINDING, key: OTHER_KEY },
+          null,
+          clock
+        ).load(),
+      authRequired
+    );
+    // The key is mandatory: there is no unkeyed or OS-scoped fallback.
+    assert.throws(
+      () => fileVault({ root, binding: BINDING }, null, clock).load(),
+      { code: "JIRA_AUTH_CONFIG" }
+    );
+    // Any bit flip in nonce, tag or ciphertext fails the GCM authentication.
+    const intact = readFileSync(file);
+    for (const offset of [8, 12, intact.length - 1]) {
+      const tampered = Buffer.from(intact);
+      tampered[offset] ^= 0xff;
+      writeFileSync(file, tampered);
+      assert.throws(() => vault.load(), authRequired);
+    }
+    // A legacy DPAPI blob is refused outright instead of being decoded.
+    writeFileSync(
+      file,
+      Buffer.from("AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAA", "base64")
+    );
     assert.throws(() => vault.load(), authRequired);
   }
 );
 
 test(
-  "DPAPI vault backs one session manager without another login after restart",
+  "AES-256-GCM vault backs one session manager without another login after restart",
   { skip: !windows },
   async (t) => {
     const root = privateRoot(t);
@@ -196,7 +251,7 @@ test(
     let logins = 0;
     const manager = () =>
       createSessionManager({
-        vault: fileVault({ root, binding: BINDING }, state, clock),
+        vault: fileVault({ root, binding: BINDING, key: KEY }, state, clock),
         epoch: () => BINDING,
         binding: BINDING,
         account: "fixture",

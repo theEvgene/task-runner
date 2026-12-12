@@ -261,8 +261,19 @@ provider expiry; a profile/config/key change, a 401 or a known login-page
 redirect invalidates access, and `auth-close` clears the file. Cookies and
 tokens never reach a checkout, the queue, SMB, Dell or a log.
 
-Windows DPAPI encrypts `session.dpapi` for the current Windows user. The file
-module is required. Older installations used a memory broker. No cookies are
+`session.aesgcm` is sealed with AES-256-GCM from `node:crypto`, not with a
+Windows data-protection API. Each save derives a fresh 32-byte key by
+HKDF-SHA256 — the owner-only profile key is the input keying material, the
+profile binding is the salt, and a fixed `t-jira-auth-file/2 aes-256-gcm`
+label is the info string — then encrypts with a fresh random 96-bit nonce. The
+file stores magic, nonce, authentication tag and ciphertext, with the magic
+authenticated as additional data, and is replaced through an owner-only
+temporary file plus rename. The derived key is never written to disk, argv or a
+log; a wrong key, a foreign binding or any modified byte fails authentication
+and returns `JIRA_AUTH_REQUIRED`. There is no legacy decrypt path: a DPAPI-era
+`session.dpapi` blob is refused, so an upgrade requires one local `auth-login`.
+The file module is required, and the profile root and session file keep their
+owner-only ACL check. Older installations used a memory broker. No cookies are
 imported from it or from `jira-cookie.txt`.
 Unknown response shapes must not be interpreted as successful login, and no
 remote login URL is followed.
@@ -288,7 +299,10 @@ tests/t_jira/auth-broker.test.mjs tests/t_jira/auth-cli.test.mjs
 tests/t_jira/auth-recovery-store.test.mjs
 tests/t_jira/auth-idhub-handoff.test.mjs
 tests/t_jira/auth-idhub-handoff-refusal.test.mjs
-tests/t_jira/auth-file-vault.test.mjs. The ID Hub fixture drives the
+tests/t_jira/auth-file-vault.test.mjs tests/t_jira/auth-file.test.mjs. The
+last one exercises the real Windows ACL path, a second-process restart, a fresh
+nonce per save, and refusals for a wrong key, a foreign binding, a missing key,
+tampered bytes and a legacy DPAPI blob. The ID Hub fixture drives the
 full synthetic HTTP happy path (Jira redirect, login page query, get-state,
 EnterPassword, EnterTotp, server redirectUrl, OIDC form_post, callback, landing,
 cookie header) and the refusal boundaries (wrong origin/path, unknown step,
