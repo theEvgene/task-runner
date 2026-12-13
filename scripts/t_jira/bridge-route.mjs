@@ -15,7 +15,11 @@ import {
   generateJobId,
   requestDigest,
 } from "./bridge-argv.mjs";
-import { fetchBridgeJob, runBridgeJob } from "./bridge-client.mjs";
+import {
+  receiptFromPayload,
+  fetchBridgeJob,
+  runBridgeJob,
+} from "./bridge-client.mjs";
 import {
   commandEntry,
   isBatchJob,
@@ -158,35 +162,6 @@ function classify(command, receipt, payload) {
       errorReason: "Lenovo command exited non-zero without a typed receipt",
     };
   return { exitCode: 0, state: null, errorCode: null, errorReason: null };
-}
-
-function receiptFromPayload(payload, jobId) {
-  if (payload?.id && payload.id !== jobId)
-    throw new BridgeRouteError(
-      "bridge_result_id_mismatch",
-      "Signed result is not bound to the requested job id",
-      { exitCode: 1, details: { job_id: jobId, result_id: payload.id } }
-    );
-  const stdout = String(payload?.stdout ?? "").trim();
-  if (!stdout) {
-    const stderr = String(payload?.stderr ?? "")
-      .trim()
-      .slice(0, 300);
-    throw new BridgeRouteError(
-      "bridge_empty_stdout",
-      `Lenovo job produced no receipt${stderr ? `: ${stderr}` : ""}`,
-      { exitCode: 1, details: { job_id: jobId } }
-    );
-  }
-  try {
-    return JSON.parse(stdout);
-  } catch (error) {
-    throw new BridgeRouteError(
-      "bridge_invalid_receipt",
-      `Lenovo receipt is not valid JSON: ${error.message}`,
-      { exitCode: 1, details: { job_id: jobId } }
-    );
-  }
 }
 
 function cleanStaged(files) {
@@ -584,7 +559,7 @@ async function execute({
           ],
         }
       );
-    const receipt = receiptFromPayload(body.payload, jobId);
+    const receipt = receiptFromPayload(body.payload, jobId, binding.command);
     const shaped = shapeResult({
       command: binding.command,
       options,
@@ -623,7 +598,11 @@ async function execute({
         const shaped = shapeResult({
           command,
           options,
-          receipt: receiptFromPayload(body.payload, pending.entry.job_id),
+          receipt: receiptFromPayload(
+            body.payload,
+            pending.entry.job_id,
+            command
+          ),
           payload: body.payload,
           jobId: pending.entry.job_id,
           opId,
@@ -733,7 +712,7 @@ async function execute({
   const shaped = shapeResult({
     command,
     options,
-    receipt: receiptFromPayload(response.body.payload, newJobId),
+    receipt: receiptFromPayload(response.body.payload, newJobId, command),
     payload: response.body.payload,
     jobId: newJobId,
     opId,

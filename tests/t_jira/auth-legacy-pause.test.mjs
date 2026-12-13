@@ -542,3 +542,28 @@ test("confirmed preflight preserves safe refusal codes", async (t) => {
     );
   }
 });
+
+test("bridge login publishes only typed receipts", async () => {
+  const { receiptFromPayload } =
+    await import("../../scripts/t_jira/bridge-client.mjs");
+  const safe = {
+    ok: true,
+    outcome: "authenticated",
+    verified: true,
+    expiresAt: 1797089266413,
+  };
+  const read = (stdout) =>
+    receiptFromPayload(
+      { stdout, stderr: "914257", exit_code: 0, id: "job" },
+      "job",
+      "auth-login"
+    );
+  assert.deepEqual(read(JSON.stringify({ ...safe, extra: "914257" })), safe);
+  for (const bad of ["", "914257", "otpauth://totp/test?secret=fixture"])
+    assert.throws(
+      () => read(bad),
+      (e) =>
+        e.code === "bridge_invalid_receipt" &&
+        !JSON.stringify(e).includes("914257")
+    );
+});

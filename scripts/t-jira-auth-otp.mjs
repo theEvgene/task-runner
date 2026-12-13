@@ -489,7 +489,8 @@ export function otpSource({
 // and, when the installed runtime still uses it, the legacy memory broker. The
 // broker is only read; loading never starts it and never writes a session.
 export function legacySessionCheck(store, old) {
-  return () => firstActiveSession(store.load, old.load);
+  return () =>
+    firstActiveSession(store.loadForRecovery ?? store.load, old.load);
 }
 export async function clearBoth(clearFile, legacy) {
   try {

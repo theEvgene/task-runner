@@ -218,12 +218,13 @@ export function fileVault(profile, state, now = Date.now) {
       if (error.code !== "ENOENT") throw error;
     }
   }
-  function read() {
+  function read(strict = false) {
     recheck();
     let stat;
     try {
       stat = lstatSync(path);
     } catch (error) {
+      if (error.code === "ENOENT" && strict) return null;
       if (error.code === "ENOENT") throw required();
       throw unavailable();
     }
@@ -249,6 +250,12 @@ export function fileVault(profile, state, now = Date.now) {
       if (error instanceof ManagedAuthError) throw error;
       throw required();
     }
+    if (
+      strict &&
+      value?.expiresAt <= now() &&
+      recordValue(value, binding, value.expiresAt - 1)
+    )
+      return null;
     if (!recordValue(value, binding, now())) throw required();
     try {
       const current = lstatSync(path);
@@ -276,6 +283,13 @@ export function fileVault(profile, state, now = Date.now) {
   return {
     preflight() {
       recheck();
+    },
+    loadForRecovery() {
+      try {
+        return read(true);
+      } catch {
+        throw unavailable();
+      }
     },
     load() {
       return read();

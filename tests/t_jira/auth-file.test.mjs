@@ -620,6 +620,9 @@ test(
         mac: intact.mac.replace(/^./, (c) => (c === "0" ? "1" : "0")),
       })
     );
+    assert.throws(() => vault.loadForRecovery(), {
+      code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
+    });
     assert.throws(() => vault.load(), authRequired);
     // A legacy DPAPI/encrypted blob is refused instead of being decoded.
     writeFileSync(
