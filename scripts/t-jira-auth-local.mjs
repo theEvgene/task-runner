@@ -268,7 +268,7 @@ function readConfig(env) {
 export function checkSessionIsolation(store, other) {
   if (store && (inside(other, store) || inside(store, other))) configFail();
 }
-function workerEpoch(profile) {
+function workerPaths(profile) {
   const { root, workerPidFile } = profile;
   if (
     digest(bounded(profile.configPath, 16384)) !== profile.binding ||
@@ -301,6 +301,11 @@ function workerEpoch(profile) {
     )
       configFail();
   }
+  return { p, raw };
+}
+function workerEpoch(profile) {
+  const { root, workerPidFile } = profile;
+  const { p, raw } = workerPaths(profile);
   const started = native({
     action: "worker",
     pid: p.pid,
@@ -607,7 +612,7 @@ export function managedManager(env = process.env) {
     const locate = profile.sessionDirectory;
     profile.sessionDirectory = () => {
       profile.storeRoot = locate();
-      workerEpoch(profile);
+      workerPaths(profile);
       return profile.storeRoot;
     };
     const store = fileVault(profile, state);
