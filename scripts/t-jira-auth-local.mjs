@@ -269,7 +269,14 @@ function workerEpoch(profile) {
 // Durable epochs bind to the stable profile digest so a worker restart keeps
 // them; worker, config, key and ACL checks still run.
 export function durableEpoch(profile, validate = workerEpoch) {
-  validate(profile);
+  try {
+    validate(profile);
+  } catch (error) {
+    if (error instanceof ManagedAuthError) throw error;
+    // Files can disappear between readConfig and the post-login PID check.
+    // Never use a session without successful worker validation.
+    fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Worker validation unavailable");
+  }
   if (!/^[0-9a-f]{64}$/.test(profile?.binding ?? "")) configFail();
   return digest(`t-jira-auth-file-epoch/1\0${profile.binding}`);
 }

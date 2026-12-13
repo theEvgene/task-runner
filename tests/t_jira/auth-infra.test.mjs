@@ -1,4 +1,5 @@
 import childProcess from "node:child_process";
+import { durableEpoch } from "../../scripts/t-jira-auth-local.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import { runProvider } from "../../scripts/t-jira-auth-provider.mjs";
 import test from "node:test";
@@ -67,7 +68,9 @@ function harness(t) {
       },
       epoch: () => {
         if (providerMode === "helper-down")
-          throw new ManagedAuthError("JIRA_AUTH_LOCAL_UNAVAILABLE");
+          return durableEpoch({ binding }, () =>
+            readFileSync(join(dir, "worker.pid"))
+          );
         return epoch;
       },
       binding,
