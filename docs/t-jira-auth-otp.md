@@ -108,13 +108,12 @@ an explicit close records it first and writes the pause second, so a failed
 pause write can never leave a pause that still looks like a pre-upgrade one; a
 claim that already exists is re-validated and any malformed record fails closed.
 
-An enrollment file touched after the last issued step is refused with
-`JIRA_AUTH_CONFIG`: metadata cannot prove which seed produced that earlier code,
-so a replaced URI is treated as a new binding and needs a fresh local
-activation. Stop the automatic path, remove the private `otp-state.json` and
-`legacy-pause.json` as the operator, then run `auth-login --mode lenovo-local`
-once. The profile binding, issuer, label and owner-only ACL are re-verified on
-every login; a foreign or regenerated URI is never substituted silently.
+Only confirmed migration checks file creation, change and modification times
+against the last reserved step. Newer or missing metadata fails closed.
+Timestamps cannot establish historical seed identity. For a rotated enrollment
+verify the current file locally, retain both OTP state and the claim, then run
+`auth-login --mode lenovo-local`. This preserves the time-step reservation.
+Issuer, label, profile and owner-only ACL checks still apply.
 
 Every stored session requires an empty `session-valid-<digest>` file in
 the protected profile. A denial removes that session?s file even when the

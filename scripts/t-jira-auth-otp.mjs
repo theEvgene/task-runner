@@ -401,7 +401,9 @@ export function checkEnrollmentUnchanged(state, stat) {
   const issued = state.lastIssuedAt();
   if (
     issued > 0 &&
-    (!stat || !Number.isFinite(stat.mtimeMs) || stat.mtimeMs > issued)
+    [stat?.mtimeMs, stat?.ctimeMs, stat?.birthtimeMs].some(
+      (time) => !Number.isFinite(time) || time <= 0 || time > issued
+    )
   )
     throw invalid();
 }

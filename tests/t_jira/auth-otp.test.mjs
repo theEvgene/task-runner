@@ -114,9 +114,15 @@ test("an enrollment file touched after the last issued step is refused", (t) => 
   state.begin(false);
   checkEnrollmentUnchanged(state, { mtimeMs: 10 ** 15 });
   state.reserve(60000);
-  checkEnrollmentUnchanged(state, { mtimeMs: 60000 });
-  checkEnrollmentUnchanged(state, { mtimeMs: 59999 });
-  for (const stat of [{ mtimeMs: 60000.5 }, { mtimeMs: NaN }, undefined])
+  const original = { mtimeMs: 60000, ctimeMs: 59999, birthtimeMs: 59998 };
+  checkEnrollmentUnchanged(state, original);
+  for (const stat of [
+    undefined,
+    {},
+    ...Object.keys(original).flatMap((key) =>
+      [NaN, 0, 60001].map((time) => ({ ...original, [key]: time }))
+    ),
+  ])
     assert.throws(
       () => checkEnrollmentUnchanged(state, stat),
       code("JIRA_AUTH_CONFIG")
