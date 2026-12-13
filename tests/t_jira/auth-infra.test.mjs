@@ -1,5 +1,8 @@
 import childProcess from "node:child_process";
-import { durableEpoch, localPreflight } from "../../scripts/t-jira-auth-local.mjs";
+import {
+  durableEpoch,
+  localPreflight,
+} from "../../scripts/t-jira-auth-local.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import { runProvider } from "../../scripts/t-jira-auth-provider.mjs";
 import test from "node:test";
@@ -39,7 +42,13 @@ function harness(t) {
     providers = 0,
     verifies = 0,
     saves = 0;
-  const state = () => otpState(statePath, binding, () => {}, () => now);
+  const state = () =>
+    otpState(
+      statePath,
+      binding,
+      () => {},
+      () => now
+    );
   const manager = (automatic = true) => {
     const current = state();
     const guard = createLoginGuard(lockPath, current);
@@ -48,6 +57,13 @@ function harness(t) {
         load: () => saved,
         save: (value) => {
           saves++;
+          if (failSave === "offline") {
+            assert.equal(JSON.parse(readFileSync(statePath)).paused, false);
+            throw new ManagedAuthError(
+              "JIRA_AUTH_LOCAL_UNAVAILABLE",
+              "offline"
+            );
+          }
           if (failSave)
             throw new ManagedAuthError(
               "JIRA_AUTH_LOCAL_UNAVAILABLE",
@@ -56,6 +72,7 @@ function harness(t) {
           saved = value;
         },
         invalidate: (id) => {
+          if (providerMode === "deny-revoke") throw Error("offline");
           if (saved?.id === id) saved = null;
         },
         clear: () =>
@@ -93,13 +110,17 @@ function harness(t) {
         if (providerMode === "epoch") epoch = "worker-2";
         return { cookie: "fixture=synthetic" };
       },
-      verify: async () => {
+      verify: async (options) => {
+        if (providerMode === "deny-revoke")
+          await options.fetchImpl(options.origin, {});
         verifies++;
         if (providerMode === "fail-after-proof") providerMode = "helper-down";
         return verifyOk;
       },
       fetchImpl: async () =>
-        new Response(JSON.stringify({ active: true }), { status: 200 }),
+        new Response(JSON.stringify({ active: true }), {
+          status: providerMode === "deny-revoke" ? 401 : 200,
+        }),
     });
     return { ...result, automatic };
   };
@@ -145,17 +166,41 @@ async function activate(t) {
   return h;
 }
 
+test("renewal is restored before a profile outage during save", async (t) => {
+  const h = await activate(t);
+  h.failSave("offline");
+  await assert.rejects(
+    h.manager().login({ reuse: true }),
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
+  );
+  h.failSave(false);
+  assert.equal((await h.manager().login({ reuse: true })).verified, true);
+});
+
+test("check reports storage failure when revoking a denied session", async (t) => {
+  const h = harness(t);
+  await h.manager(false).login();
+  h.mode("deny-revoke");
+  await assert.rejects(
+    h.manager().check(),
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
+  );
+});
+
 test("provider fork failure preserves a safe startup diagnostic", async (t) => {
   const fork = t.mock.method(childProcess, "fork", () => {
     throw Object.assign(new Error("fixture"), { code: "EAGAIN" });
   });
   syncBuiltinESMExports();
   try {
-    await assert.rejects(runProvider({}, () => {}), {
-      code: "JIRA_AUTH_LOGIN_FAILED",
-      stage: "provider-startup",
-      reason: "startup",
-    });
+    await assert.rejects(
+      runProvider({}, () => {}),
+      {
+        code: "JIRA_AUTH_LOGIN_FAILED",
+        stage: "provider-startup",
+        reason: "startup",
+      }
+    );
   } finally {
     fork.mock.restore();
     syncBuiltinESMExports();

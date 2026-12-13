@@ -234,7 +234,12 @@ export function createSessionManager({
   async function prove(value) {
     try {
       if ((await verify(options(value), account)) !== true) fail();
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof ManagedAuthError &&
+        error.code === "JIRA_AUTH_LOCAL_UNAVAILABLE"
+      )
+        fail(error.code, "Session storage unavailable during verification");
       fail("JIRA_AUTH_REQUIRED", "Jira account/session verification failed", {
         stage: "proof",
         reason: "verify",
@@ -313,6 +318,9 @@ export function createSessionManager({
           );
           if (!Number.isSafeInteger(expiresAt) || expiresAt <= now()) fail();
           const id = randomUUID();
+          // Persist retry eligibility while still holding the login lock.
+          // A failed session write may also take the state directory offline.
+          if (started?.enabled) started.restore?.();
           storing = true;
           await vault.save({
             ...value,
