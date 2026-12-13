@@ -3,8 +3,18 @@ import assert from "node:assert/strict";
 import {
   checkProfileInput,
   clearBoth,
+  decodeEnrollment,
+  localPreflight,
   durableEpoch,
 } from "../../scripts/t-jira-auth-local.mjs";
+
+test("malformed enrollment bytes fail as config during preflight", () => {
+  assert.throws(
+    () => localPreflight(() => decodeEnrollment(Buffer.from([255]))),
+    { code: "JIRA_AUTH_CONFIG" }
+  );
+  assert.equal(decodeEnrollment(Buffer.from("fixture\r\n")), "fixture");
+});
 
 test("profile inputs cannot overlap managed files", () => {
   for (const name of [

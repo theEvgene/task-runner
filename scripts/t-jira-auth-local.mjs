@@ -127,6 +127,15 @@ const BASE_KEYS = [
   "schema",
   "workerPidFile",
 ];
+export function decodeEnrollment(bytes) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true })
+      .decode(bytes)
+      .replace(/\r?\n$/, "");
+  } catch {
+    configFail();
+  }
+}
 export function checkProfileInput(path) {
   const check = (name) => {
     if (
@@ -594,9 +603,9 @@ export function managedManager(env = process.env) {
           const callback = state
             ? otpSource({
                 otp: parseBinding(
-                  new TextDecoder("utf-8", { fatal: true })
-                    .decode(bounded(privateFile(root, profile.otp.file), 4096))
-                    .replace(/\r?\n$/, ""),
+                  decodeEnrollment(
+                    bounded(privateFile(root, profile.otp.file), 4096)
+                  ),
                   profile.otp
                 ),
                 state,
