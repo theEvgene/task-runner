@@ -217,39 +217,20 @@ export function fileVault(profile, state, now = Date.now) {
   const path = join(root, NAME);
   const lock = join(root, "login.lock");
   const guard = createLoginGuard(lock, state);
-  // A concurrent login may only reuse the rejected record. Mark that ID
-  // without touching a replacement or taking over the other process's lock.
-  const rejection = (id) =>
-    join(root, "rejected-" + createHash("sha256").update(id).digest("hex"));
-  function pruneRejections(currentId) {
-    // Login and close hold the writer lock. Never prune the current ID,
-    // even if a concurrent response rejected it just after the rename.
-    const keep = currentId && rejection(currentId);
+  // Every login creates a fresh UUID. Revocation needs no free space and
+  // never touches a replacement, even when another process holds login.lock.
+  const permit = (id) =>
+    join(root, "session-valid-" + createHash("sha256").update(id).digest("hex"));
+  function prune(currentId) {
+    const keep = currentId && permit(currentId);
     try {
       for (const name of readdirSync(root)) {
-        if (!/^rejected-[a-f0-9]{64}$/.test(name)) continue;
+        if (!/^session-valid-[a-f0-9]{64}$/.test(name)) continue;
         const marker = join(root, name);
         if (marker !== keep) unlinkSync(marker);
       }
     } catch {
-      // Stale markers cannot match a new UUID. Retry on the next save.
-    }
-  }
-  function mutate(work) {
-    const gate = join(root, "session-write.lock");
-    for (let attempt = 0; ; attempt++) {
-      try {
-        writeFileSync(gate, "locked\n", { flag: "wx", mode: 0o600 });
-        break;
-      } catch (error) {
-        if (error.code !== "EEXIST" || attempt >= 100) throw unavailable();
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-      }
-    }
-    try {
-      return work();
-    } finally {
-      unlinkSync(gate);
+      // Old permits cannot match a new UUID. Retry on the next save.
     }
   }
   function remove() {
@@ -286,25 +267,15 @@ export function fileVault(profile, state, now = Date.now) {
     }
     if (!recordValue(value, binding, now())) throw required();
     try {
-      lstatSync(rejection(value.id));
-      throw required();
-    } catch (error) {
-      if (error instanceof ManagedAuthError) throw error;
-      if (error.code !== "ENOENT") throw unavailable();
-    }
-    // A concurrent save replaces this file and prunes older rejection
-    // markers. If that happened after the marker check above, the ciphertext
-    // opened earlier is stale: returning it would revive a session whose
-    // replacement already pruned it. Re-read and require the exact bytes.
-    try {
-      stat = lstatSync(path);
+      const current = lstatSync(path);
       if (
-        !stat.isFile() ||
-        stat.isSymbolicLink() ||
-        stat.size > LIMIT ||
+        !current.isFile() ||
+        current.size !== raw.length ||
         !readFileSync(path).equals(raw)
       )
         throw required();
+      const marker = lstatSync(permit(value.id));
+      if (!marker.isFile() || marker.size !== 0) throw required();
     } catch (error) {
       if (error instanceof ManagedAuthError) throw error;
       if (error.code === "ENOENT") throw required();
@@ -327,8 +298,14 @@ export function fileVault(profile, state, now = Date.now) {
       try {
         writeFileSync(tmp, sealed, { flag: "wx", mode: 0o600, flush: true });
         assertPrivate(root, tmp);
-        mutate(() => renameSync(tmp, path));
-        pruneRejections(value.id);
+        writeFileSync(permit(value.id), "", { flag: "wx", mode: 0o600 });
+        try {
+          renameSync(tmp, path);
+        } catch (error) {
+          unlinkSync(permit(value.id));
+          throw error;
+        }
+        prune(value.id);
       } catch (error) {
         if (error instanceof ManagedAuthError) throw error;
         throw unavailable();
@@ -341,29 +318,16 @@ export function fileVault(profile, state, now = Date.now) {
     clear() {
       return guard.clear(() => {
         remove();
-        pruneRejections();
+        prune();
       });
     },
     invalidate(id) {
       if (typeof id !== "string" || !id) return;
-      // Never re-read or delete a possibly newer session on a denial.
-      // A fresh login always generates a new UUID and prunes old markers.
       try {
-        writeFileSync(rejection(id), "", { flag: "wx", mode: 0o600 });
-        return;
+        unlinkSync(permit(id));
       } catch (error) {
-        if (error.code === "EEXIST") return;
+        if (error.code !== "ENOENT") throw unavailable();
       }
-      // A reuse login may hold login.lock without replacing the record.
-      // Serialize this fallback only with the actual replacement on disk.
-      mutate(() => {
-        try {
-          if (read().id === id) remove();
-        } catch (error) {
-          if (error.code !== "JIRA_AUTH_REQUIRED") throw error;
-        }
-      });
-      throw unavailable();
     },
     exclusive: guard.exclusive,
   };

@@ -107,6 +107,7 @@ test(
     const saved = session("session-nonce");
     await vault.save(saved);
     const first = readFileSync(file);
+    await vault.exclusive(() => vault.clear());
     await vault.save(saved);
     const second = readFileSync(file);
     assert.equal(first.length, second.length);
@@ -130,7 +131,7 @@ test(
     assert.throws(() => owner.load(), authRequired);
     await owner.exclusive(() => owner.save(session("new")));
     assert.equal(reader.load().id, "new");
-    assert.deepEqual(readdirSync(profile.root), ["session.aesgcm"]);
+    assert.equal(readdirSync(profile.root).length, 2);
     await owner.exclusive(() => reader.invalidate("new"));
     await owner.exclusive(() => owner.clear());
     assert.deepEqual(readdirSync(profile.root), []);
@@ -175,10 +176,9 @@ test(
     const writer = fileVault(profile, null, clock);
     const reader = fileVault(profile, null, clock);
     await writer.save(session("old"));
-    reader.invalidate("old");
     const marker = join(
       root,
-      "rejected-" + createHash("sha256").update("old").digest("hex")
+      "session-valid-" + createHash("sha256").update("old").digest("hex")
     );
     assert.equal(existsSync(marker), true);
     const lstat = fs.lstatSync;
@@ -211,57 +211,47 @@ test(
     const root = privateRoot(t);
     const vault = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
     await vault.exclusive(() => vault.save(session("old")));
-    const lock = join(root, "session-write.lock");
-    writeFileSync(lock, "locked\n", { flag: "wx" });
-    await assert.rejects(vault.exclusive(() => vault.save(session("new"))), {
-      code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
+    const rename = t.mock.method(fs, "renameSync", () => {
+      throw Object.assign(new Error("locked"), { code: "EBUSY" });
     });
-    assert.equal(vault.load().id, "old");
-    assert.equal(existsSync(lock), true);
-    unlinkSync(lock);
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(vault.exclusive(() => vault.save(session("new"))), {
+        code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
+      });
+      assert.equal(vault.load().id, "old");
+    } finally {
+      rename.mock.restore();
+      syncBuiltinESMExports();
+    }
     await vault.exclusive(() => vault.save(session("new")));
     assert.equal(vault.load().id, "new");
   }
 );
 
 test(
-  "a failed rejection marker write fails closed and preserves a newer session",
+  "disk quota exhaustion cannot prevent revocation during concurrent reuse",
   { skip: !windows },
   async (t) => {
     const root = privateRoot(t);
     const vault = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
     await vault.save(session("old"));
-    const write = fs.writeFileSync;
-    const mocked = t.mock.method(fs, "writeFileSync", (target, ...args) => {
-      if (String(target).includes("rejected-"))
-        throw Object.assign(new Error("denied"), { code: "EACCES" });
-      return write(target, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      assert.throws(() => vault.invalidate("old"), {
-        code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
+    await vault.exclusive(() => {
+      const write = t.mock.method(fs, "writeFileSync", () => {
+        throw Object.assign(new Error("full"), { code: "ENOSPC" });
       });
-      assert.throws(() => vault.load(), authRequired);
-      assert.deepEqual(readdirSync(root), []);
-      await vault.save(session("old"));
-      await vault.exclusive(() => {
-        assert.throws(() => vault.invalidate("old"), {
-          code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
-        });
-        assert.throws(() => vault.load(), authRequired);
-      });
-      // The fallback deletes only the rejected record, never a replacement.
-      await vault.save(session("old"));
-      await vault.save(session("new"));
-      assert.throws(() => vault.invalidate("old"), {
-        code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
-      });
-      assert.equal(vault.load().id, "new");
-    } finally {
-      mocked.mock.restore();
       syncBuiltinESMExports();
-    }
+      try {
+        vault.invalidate("old");
+        assert.throws(() => vault.load(), authRequired);
+      } finally {
+        write.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+    await vault.save(session("new"));
+    vault.invalidate("old");
+    assert.equal(vault.load().id, "new");
   }
 );
 

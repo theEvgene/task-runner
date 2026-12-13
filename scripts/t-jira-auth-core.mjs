@@ -222,7 +222,7 @@ export function createSessionManager({
             try {
               vault.invalidate(value.id);
             } catch {
-              /* Do not hide the auth failure. */
+              fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Session revocation failed");
             }
           }
           fail();
