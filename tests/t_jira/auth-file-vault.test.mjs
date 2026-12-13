@@ -1,4 +1,6 @@
 import test from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import {
   checkProfileInput,
@@ -106,6 +108,34 @@ const session = (id = "session-1") => ({
   atlToken: "synthetic-atl-secret",
 });
 const clock = () => NOW;
+test(
+  "late invalidation during permit pruning is idempotent",
+  { skip: !windows },
+  (t) => {
+    const root = mkdtempSync(join(process.env.LOCALAPPDATA, "txt-prune-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const store = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
+    store.save(session("first"));
+    const remove = fs.unlinkSync;
+    let raced = false;
+    const hook = t.mock.method(fs, "unlinkSync", (path) => {
+      if (!raced && path.includes("session-valid-")) {
+        raced = true;
+        store.invalidate("first");
+      }
+      return remove(path);
+    });
+    syncBuiltinESMExports();
+    try {
+      store.save(session("next"));
+    } finally {
+      hook.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(raced, true);
+    assert.equal(store.load().id, "next");
+  }
+);
 test(
   "generation changes during final readback abort replacement",
   { skip: !windows },

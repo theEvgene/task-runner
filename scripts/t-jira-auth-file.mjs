@@ -151,7 +151,12 @@ export function fileVault(profile, state, now = Date.now) {
       for (const name of readdirSync(root)) {
         if (!/^session-valid-[a-f0-9]{64}$/.test(name)) continue;
         const marker = join(root, name);
-        if (marker !== keep) unlinkSync(marker);
+        if (marker === keep) continue;
+        try {
+          unlinkSync(marker);
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+        }
       }
     } catch {
       throw unavailable();
