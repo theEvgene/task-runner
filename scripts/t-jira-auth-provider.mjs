@@ -37,6 +37,7 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
       done = false,
       prompting = false,
       received = false,
+      submitted = false,
       candidate,
       failure;
     function finish(ok, value, detail) {
@@ -86,9 +87,17 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
           candidate = msg.value;
           return;
         }
+        if (msg?.type === "login" && !prompting && !received && !failure) {
+          // The child only reports this once it passes the secret to the
+          // adapter. From here on a provider-startup claim cannot be trusted as
+          // a pre-credential infrastructure fault.
+          submitted = true;
+          return;
+        }
         if (msg?.type === "failure" && !prompting && !received && !failure) {
           const detail = failureDetail(msg);
-          if (!detail) finish(false);
+          if (!detail || (submitted && detail.stage === "provider-startup"))
+            finish(false);
           else failure = detail;
           return;
         }
@@ -166,6 +175,10 @@ async function providerChild() {
       if (!secret || /[\r\n\0]/.test(secret)) throw startup("config");
       const mod = await import(pathToFileURL(adapter).href);
       stage = "login";
+      // Announce the transition before the secret is handed to the adapter.
+      try {
+        process.send({ type: "login" });
+      } catch {}
       const result = await mod.login({
         account,
         password: secret,
@@ -180,9 +193,20 @@ async function providerChild() {
       );
     } catch (failure) {
       // A second-party adapter's malformed detail is dropped by the same
-      // allowlist the parent applies on reception.
+      // allowlist the parent applies on reception. After credential submission
+      // an adapter may not claim a pre-credential startup fault, because that
+      // would restore paused renewal for a failed or uncertain login.
       const detail = authDiagnostic(failure?.detail);
-      report(stage === "login" ? detail : { stage: "provider-startup", reason: detail?.reason ?? "startup" });
+      report(
+        stage === "login"
+          ? detail?.stage === "provider-startup"
+            ? null
+            : detail
+          : {
+              stage: "provider-startup",
+              reason: detail?.reason ?? "startup",
+            }
+      );
     }
   });
 }

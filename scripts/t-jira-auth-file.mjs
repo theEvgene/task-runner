@@ -270,11 +270,30 @@ export function fileVault(profile, state, now = Date.now) {
     if (!recordValue(value, binding, now())) throw required();
     try {
       lstatSync(rejection(value.id));
+      throw required();
     } catch (error) {
-      if (error.code === "ENOENT") return value;
+      if (error instanceof ManagedAuthError) throw error;
+      if (error.code !== "ENOENT") throw unavailable();
+    }
+    // A concurrent save replaces this file and prunes older rejection
+    // markers. If that happened after the marker check above, the ciphertext
+    // opened earlier is stale: returning it would revive a session whose
+    // replacement already pruned it. Re-read and require the exact bytes.
+    try {
+      stat = lstatSync(path);
+      if (
+        !stat.isFile() ||
+        stat.isSymbolicLink() ||
+        stat.size > LIMIT ||
+        !readFileSync(path).equals(raw)
+      )
+        throw required();
+    } catch (error) {
+      if (error instanceof ManagedAuthError) throw error;
+      if (error.code === "ENOENT") throw required();
       throw unavailable();
     }
-    throw required();
+    return value;
   }
   return {
     load() {
@@ -314,9 +333,41 @@ export function fileVault(profile, state, now = Date.now) {
       // A fresh login always generates a new UUID and prunes old markers.
       try {
         writeFileSync(rejection(id), "", { flag: "wx", mode: 0o600 });
+        return;
       } catch (error) {
-        if (error.code !== "EEXIST") throw unavailable();
+        if (error.code === "EEXIST") return;
       }
+      // The durable rejection cannot be recorded. Fail closed: take the
+      // writer lock so a replacement login cannot interleave, then delete the
+      // stored record only when it is still the rejected session. A newer
+      // session is preserved, and its own login pruned the old marker.
+      let owned = false;
+      try {
+        writeFileSync(lock, "locked\n", { flag: "wx", mode: 0o600 });
+        owned = true;
+      } catch {}
+      if (owned) {
+        try {
+          let current;
+          try {
+            current = read();
+          } catch (error) {
+            if (
+              !(
+                error instanceof ManagedAuthError &&
+                error.code === "JIRA_AUTH_REQUIRED"
+              )
+            )
+              throw error;
+          }
+          if (current?.id === id) remove();
+        } finally {
+          try {
+            unlinkSync(lock);
+          } catch {}
+        }
+      }
+      throw unavailable();
     },
     exclusive: guard.exclusive,
   };

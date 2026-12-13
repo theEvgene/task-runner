@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdtempSync,
@@ -162,6 +163,78 @@ test(
       reader.invalidate("old");
     });
     assert.equal(writer.load().id, "new");
+  }
+);
+
+test(
+  "pruning during replacement cannot revive the old ciphertext",
+  { skip: !windows },
+  async (t) => {
+    const root = privateRoot(t);
+    const profile = { root, binding: BINDING, key: KEY };
+    const writer = fileVault(profile, null, clock);
+    const reader = fileVault(profile, null, clock);
+    await writer.save(session("old"));
+    reader.invalidate("old");
+    const marker = join(
+      root,
+      "rejected-" + createHash("sha256").update("old").digest("hex")
+    );
+    assert.equal(existsSync(marker), true);
+    const lstat = fs.lstatSync;
+    let replaced = false;
+    const stat = t.mock.method(fs, "lstatSync", (target, ...args) => {
+      if (!replaced && String(target) === marker) {
+        replaced = true;
+        // A replacement login prunes the old marker after the reader has
+        // already decrypted the old file.
+        writer.save(session("new"));
+      }
+      return lstat(target, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => reader.load(), authRequired);
+    } finally {
+      stat.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(replaced, true);
+    assert.equal(reader.load().id, "new");
+  }
+);
+
+test(
+  "a failed rejection marker write fails closed and preserves a newer session",
+  { skip: !windows },
+  async (t) => {
+    const root = privateRoot(t);
+    const vault = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
+    await vault.save(session("old"));
+    const write = fs.writeFileSync;
+    const mocked = t.mock.method(fs, "writeFileSync", (target, ...args) => {
+      if (String(target).includes("rejected-"))
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return write(target, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => vault.invalidate("old"), {
+        code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
+      });
+      assert.throws(() => vault.load(), authRequired);
+      assert.deepEqual(readdirSync(root), []);
+      // The fallback deletes only the rejected record, never a replacement.
+      await vault.save(session("old"));
+      await vault.save(session("new"));
+      assert.throws(() => vault.invalidate("old"), {
+        code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
+      });
+      assert.equal(vault.load().id, "new");
+    } finally {
+      mocked.mock.restore();
+      syncBuiltinESMExports();
+    }
   }
 );
 

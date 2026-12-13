@@ -1,13 +1,11 @@
 # Managed HTTP login on Lenovo (opt-in)
 
 Status: opt-in slice for #211/#212/#214. The session lifecycle, durable
-profile-root session file, legacy memory broker and a direct-HTTP ID Hub
-provider are implemented and covered by offline fixtures, including the
-observed first-party legacy cookie handoff and the bounded login re-entry. No
-real login, credential use or corporate request has happened in this change.
-Until the reviewed provider copy, the observed profile and the Lenovo acceptance
-below pass, the existing manual mode stays the supported route and the only
-default.
+profile-root file, legacy memory broker and direct-HTTP ID Hub provider are
+implemented and covered by offline fixtures. No real login, credential use or
+corporate request has happened in this change. Until the reviewed provider, the
+observed profile and the Lenovo acceptance below pass, manual mode stays the
+only default.
 
 ## One route
 
@@ -294,32 +292,14 @@ dumps of the trusted host.
 ## Verification and handoff
 
 Offline (no browser, network, credentials or corporate endpoint):
-node --test tests/t_jira/auth-idhub.test.mjs tests/t_jira/auth-lifecycle.test.mjs
-tests/t_jira/auth-broker.test.mjs tests/t_jira/auth-cli.test.mjs
-tests/t_jira/auth-recovery-store.test.mjs
-tests/t_jira/auth-idhub-handoff.test.mjs
-tests/t_jira/auth-idhub-handoff-refusal.test.mjs
-tests/t_jira/auth-file-vault.test.mjs tests/t_jira/auth-file.test.mjs. The
-last one exercises the real Windows ACL path, a second-process restart, a fresh
-nonce per save, and refusals for a wrong key, a foreign binding, a missing key,
-tampered bytes and a legacy DPAPI blob. The ID Hub fixture drives the
-full synthetic HTTP happy path (Jira redirect, login page query, get-state,
-EnterPassword, EnterTotp, server redirectUrl, OIDC form_post, callback, landing,
-cookie header) and the refusal boundaries (wrong origin/path, unknown step,
-invalid code, foreign form_post action/shape, missing callback/landing/cookie,
-invalid settings, unexpected response shapes). The handoff fixtures add the
-observed bridge success path, the exact single-field bridge POST without modern
-cookies, the bounded login re-entry with a confirmed Totp state and no password
-repeat, authoritative per-host cookie scoping, and refusals for hostile forms,
-duplicate fields, foreign bridge targets, unexpected statuses or cookie counts,
-a third bridge, and the legacy host as a login/API origin. The two-handoff
-fixture runs the legacy bridge twice: the observed seven-key absolute first
-answer, then the post-re-entry answer as an absolute or root-relative repeat of
-the same authorize context, and refusals for an absent, foreign, extra-key or
-mismatched second answer, each under its own stage and reason.
-Run node scripts/t-jira-auth-eval.mjs [prior-eval.json] explicitly for
-a synthetic five-step lifecycle/recovery comparison. It counts calls,
-verified steps and writes without contacting corporate endpoints.
+`node --test tests/t_jira`. The fixtures cover the real Windows ACL path,
+cross-process restart, a fresh nonce per save, wrong-key/foreign-binding/tamper/
+legacy refusals, the full synthetic ID Hub happy path and refusal boundaries,
+per-host cookie scoping, the observed legacy bridge, the bounded login re-entry,
+the two-handoff answers with their fixed stage/reason refusals, and hostile
+form/origin/status cases. Run node scripts/t-jira-auth-eval.mjs [prior-eval.json]
+explicitly for a synthetic five-step lifecycle/recovery comparison; it counts
+calls, verified steps and writes without contacting corporate endpoints.
 
 Required Lenovo acceptance before enabling the mode as default:
 

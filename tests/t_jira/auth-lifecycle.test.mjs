@@ -67,13 +67,35 @@ test("local provider process uses explicit file, protected OTP callback and disc
   let prompts=0; const config={account:"fixture",adapter,password,sha:createHash("sha256").update(readFileSync(adapter)).digest("hex")};
   const value = await runProvider(config, async () => { prompts++; return "123456"; }, {timeoutMs:5000});
   assert.equal(value.cookie,"JSESSIONID=synthetic-cookie"); assert.equal(prompts,1);
-  await assert.rejects(runProvider({...config,sha:"0".repeat(64)}, async () => { throw Error("must not prompt"); }, {timeoutMs:5000}), e=>e.code==="JIRA_AUTH_LOGIN_FAILED" && !e.message.includes("synthetic"));
+  await assert.rejects(runProvider({...config,sha:"0".repeat(64)}, async () => { throw Error("must not prompt"); }, {timeoutMs:5000}), e=>e.code==="JIRA_AUTH_LOGIN_FAILED" && e.stage==="provider-startup" && !e.message.includes("synthetic"));
 });
 test("provider cancellation never returns credentials", async t=>{
   const dir=mkdtempSync(join(tmpdir(),"auth-cancel-")); t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const adapter=join(dir,"provider.mjs"),password=join(dir,"password.txt");
   writeFileSync(password,"synthetic-password");writeFileSync(adapter,"export async function login({requestOtp}) { await requestOtp(); return {cookie:'JSESSIONID=unused'}; }");
   await assert.rejects(runProvider({account:"fixture",adapter,password,sha:createHash("sha256").update(readFileSync(adapter)).digest("hex")},async()=>{throw Error("cancel");},{timeoutMs:5000}), e=>e.code==="JIRA_AUTH_LOGIN_FAILED");
+});
+
+test("adapter cannot claim provider-startup after credential submission", async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"auth-startup-")); t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const adapter=join(dir,"provider.mjs"),password=join(dir,"password.txt");
+  writeFileSync(password,"synthetic-password");
+  const config={account:"fixture",adapter,password};
+  const generic=e=>e.code==="JIRA_AUTH_LOGIN_FAILED" && e.stage===undefined;
+  writeFileSync(adapter,`export async function login() {
+    const failure = new Error("synthetic");
+    failure.detail = {stage:"provider-startup",reason:"config"};
+    throw failure;
+  }`);
+  config.sha=createHash("sha256").update(readFileSync(adapter)).digest("hex");
+  await assert.rejects(runProvider(config,async()=>"123456",{timeoutMs:5000}),generic);
+  // A raw message from adapter code must not restore pre-credential trust.
+  writeFileSync(adapter,`export function login() {
+    process.send({type:"failure",diagnostic:{stage:"provider-startup",reason:"config"}});
+    return new Promise(()=>{});
+  }`);
+  config.sha=createHash("sha256").update(readFileSync(adapter)).digest("hex");
+  await assert.rejects(runProvider(config,async()=>"123456",{timeoutMs:5000}),generic);
 });
 
 test("worker changed during login refuses publication", async () => {
