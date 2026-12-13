@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import {
   checkProfileInput,
+  checkSessionIsolation,
   clearBoth,
   decodeEnrollment,
   localPreflight,
@@ -108,6 +109,18 @@ const session = (id = "session-1") => ({
   atlToken: "synthetic-atl-secret",
 });
 const clock = () => NOW;
+test("Documents session directory must be disjoint from worker paths", () => {
+  const store = join("Documents", "performance", "task-runner", "jira-auth");
+  for (const other of [
+    store,
+    join("Documents", "performance"),
+    join(store, "queue"),
+  ])
+    assert.throws(() => checkSessionIsolation(store, other), {
+      code: "JIRA_AUTH_CONFIG",
+    });
+  checkSessionIsolation(store, join("Documents", "worker"));
+});
 test(
   "late invalidation during permit pruning is idempotent",
   { skip: !windows },

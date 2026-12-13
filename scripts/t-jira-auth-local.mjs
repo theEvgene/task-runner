@@ -265,6 +265,9 @@ function readConfig(env) {
     key,
   };
 }
+export function checkSessionIsolation(store, other) {
+  if (store && (inside(other, store) || inside(store, other))) configFail();
+}
 function workerEpoch(profile) {
   const { root, workerPidFile } = profile;
   if (
@@ -290,6 +293,7 @@ function workerEpoch(profile) {
     Boolean
   )) {
     const resolved = realpathSync(other);
+    checkSessionIsolation(profile.storeRoot, resolved);
     if (
       inside(resolved, root) ||
       inside(root, resolved) ||
@@ -600,6 +604,12 @@ export function managedManager(env = process.env) {
           privateFile(root, path)
         )
       : null;
+    const locate = profile.sessionDirectory;
+    profile.sessionDirectory = () => {
+      profile.storeRoot = locate();
+      workerEpoch(profile);
+      return profile.storeRoot;
+    };
     const store = fileVault(profile, state);
     // Close both generations under the same lock during an upgrade.
     const clearFile = store.clear;
