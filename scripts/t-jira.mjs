@@ -92,7 +92,7 @@ function parse(argv, state) {
       continue;
     }
     if (!command || !Object.hasOwn(allowedSpec, key))
-      throw new Error(`Unknown option ${optionName(token)}`);
+      throw new Error(`Unknown option --<option>`);
     const optSpec = allowedSpec[key];
     if (optSpec.type === "flag") {
       if (Object.hasOwn(options, key))

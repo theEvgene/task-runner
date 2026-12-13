@@ -9,6 +9,7 @@ import { runProvider } from "./t-jira-auth-provider.mjs";
 import { parseIdHubSettings } from "./t-jira-auth-idhub.mjs";
 import {
   wireRecovery,
+  recoverySnapshot,
   createLoginGuard,
   otpProfile,
   otpState,
@@ -614,9 +615,7 @@ export function managedManager(env = process.env) {
       return profile.storeRoot;
     };
     const store = fileVault(profile, state);
-    wireRecovery(store, vault(profile, null), state, () =>
-      statSync(privateFile(root, profile.otp.file))
-    );
+    wireRecovery(store, vault(profile, null), state);
     const manager = createSessionManager({
       vault: store,
       epoch: () => durableEpoch(profile),
@@ -624,7 +623,7 @@ export function managedManager(env = process.env) {
       binding,
       account: c.account,
       loginPages: c.loginPages,
-      provider: async () => {
+      provider: async ({ confirmLegacyPause }) => {
         if (!state && (!process.stdin.isTTY || !process.stderr.isTTY))
           configFail();
         const { adapter, password, callback } = localPreflight(() => {
@@ -639,7 +638,11 @@ export function managedManager(env = process.env) {
           if (state) {
             const file = privateFile(root, profile.otp.file);
             const otp = parseBinding(
-              decodeEnrollment(bounded(file, 4096)),
+              decodeEnrollment(
+                confirmLegacyPause
+                  ? recoverySnapshot(file, state)
+                  : bounded(file, 4096)
+              ),
               profile.otp
             );
             callback = otpSource({ otp, state });

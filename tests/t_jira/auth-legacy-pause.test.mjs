@@ -14,6 +14,7 @@ import {
   claimLegacyPause,
   createLoginGuard,
   wireRecovery,
+  recoverySnapshot,
   otpState,
 } from "../../scripts/t-jira-auth-otp.mjs";
 import { legacySessionCheck } from "../../scripts/t-jira-auth-local.mjs";
@@ -502,7 +503,7 @@ test("a manual profile and a reuse request refuse the confirmation", async (t) =
   assert.equal(existsSync(f.claimPath), false);
 });
 
-test("installed close clears both stores and only migration checks enrollment age", async () => {
+test("installed close clears both stores and only migration checks enrollment age", async (t) => {
   const calls = [];
   const store = { clear: () => calls.push("file"), load: () => null };
   const old = { clear: () => calls.push("broker"), load: () => null };
@@ -511,8 +512,18 @@ test("installed close clears both stores and only migration checks enrollment ag
     begin: (reuse) => calls.push(reuse),
     claimLegacyPause: () => calls.push("claim"),
   };
-  wireRecovery(store, old, state, () => ({ mtimeMs: 61000 }));
-  assert.throws(() => store.claimLegacyPause(), { code: "JIRA_AUTH_CONFIG" });
+  wireRecovery(store, old, state);
+  const file = sandbox(t).statePath;
+  writeFileSync(file, "snapshot");
+  assert.equal(
+    recoverySnapshot(file, {
+      lastIssuedAt: () => Date.now() + 1000,
+    }).toString(),
+    "snapshot"
+  );
+  assert.throws(() => recoverySnapshot(file, state), {
+    code: "JIRA_AUTH_CONFIG",
+  });
   store.beginLogin(false);
   store.beginLogin(true);
   await store.clear();

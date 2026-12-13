@@ -3,6 +3,9 @@ import {
   readFileSync,
   writeFileSync,
   lstatSync,
+  openSync,
+  closeSync,
+  fstatSync,
   renameSync,
   unlinkSync,
 } from "node:fs";
@@ -374,6 +377,26 @@ export function firstActiveSession(...loaders) {
 // After a code has been issued, a touched enrollment file may hold a different
 // seed. Its metadata cannot prove which seed produced an earlier code, so any
 // doubt is a typed configuration refusal until a fresh local activation.
+export function recoverySnapshot(file, state) {
+  const fd = openSync(file, "r");
+  try {
+    const before = fstatSync(fd);
+    if (!before.isFile() || before.size > 4096) throw invalid();
+    checkEnrollmentUnchanged(state, before);
+    const data = readFileSync(fd);
+    const after = fstatSync(fd);
+    if (
+      data.length !== before.size ||
+      after.size !== before.size ||
+      after.mtimeMs !== before.mtimeMs ||
+      after.ctimeMs !== before.ctimeMs
+    )
+      throw invalid();
+    return data;
+  } finally {
+    closeSync(fd);
+  }
+}
 export function checkEnrollmentUnchanged(state, stat) {
   const issued = state.lastIssuedAt();
   if (
@@ -468,7 +491,7 @@ export async function clearBoth(clearFile, legacy) {
   }
 }
 
-export function wireRecovery(store, old, state, enrollmentStat) {
+export function wireRecovery(store, old, state) {
   const clearFile = store.clear;
   store.clear = () => clearBoth(clearFile, old);
   if (!state) return;
@@ -476,7 +499,6 @@ export function wireRecovery(store, old, state, enrollmentStat) {
   store.finishLogin = () => state.enable();
   store.claimLegacyPause = () =>
     claimLegacyPause(legacySessionCheck(store, old), () => {
-      checkEnrollmentUnchanged(state, enrollmentStat());
       state.claimLegacyPause();
     });
 }

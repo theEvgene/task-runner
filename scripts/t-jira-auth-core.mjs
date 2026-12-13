@@ -298,7 +298,7 @@ export function createSessionManager({
         };
         let received;
         try {
-          received = await provider();
+          received = await provider({ confirmLegacyPause });
         } catch (cause) {
           // A provider startup fault is local infrastructure; a login-stage
           // failure is a failed or uncertain credential attempt.
