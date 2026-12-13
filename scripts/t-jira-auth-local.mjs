@@ -266,17 +266,17 @@ function workerEpoch(profile) {
   if (digest(bounded(workerPidFile, 65536)) !== digest(raw)) configFail();
   return digest(JSON.stringify([p.pid, started, digest(raw)]));
 }
-// Durable epochs bind to the stable profile digest so a worker restart keeps
-// them; worker, config, key and ACL checks still run.
-export function durableEpoch(profile, validate = workerEpoch) {
+// Keep synchronous preflight I/O separate from a potentially submitted login.
+export function localPreflight(check) {
   try {
-    validate(profile);
+    return check();
   } catch (error) {
     if (error instanceof ManagedAuthError) throw error;
-    // Files can disappear between readConfig and the post-login PID check.
-    // Never use a session without successful worker validation.
-    fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Worker validation unavailable");
+    fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Local validation unavailable");
   }
+}
+export function durableEpoch(profile, validate = workerEpoch) {
+  localPreflight(() => validate(profile));
   if (!/^[0-9a-f]{64}$/.test(profile?.binding ?? "")) configFail();
   return digest(`t-jira-auth-file-epoch/1\0${profile.binding}`);
 }
@@ -566,24 +566,27 @@ export function managedManager(env = process.env) {
       provider: async () => {
         if (!state && (!process.stdin.isTTY || !process.stderr.isTTY))
           configFail();
-        const adapter = privateFile(root, c.providerFile),
-          password = privateFile(root, c.passwordFile);
-        if (
-          !adapter.toLowerCase().endsWith(".mjs") ||
-          digest(bounded(adapter, 1024 * 1024)) !== c.providerSha256
-        )
-          configFail();
-        const callback = state
-          ? otpSource({
-              otp: parseBinding(
-                new TextDecoder("utf-8", { fatal: true })
-                  .decode(bounded(privateFile(root, profile.otp.file), 4096))
-                  .replace(/\r?\n$/, ""),
-                profile.otp
-              ),
-              state,
-            })
-          : requestOtp;
+        const { adapter, password, callback } = localPreflight(() => {
+          const adapter = privateFile(root, c.providerFile),
+            password = privateFile(root, c.passwordFile);
+          if (
+            !adapter.toLowerCase().endsWith(".mjs") ||
+            digest(bounded(adapter, 1024 * 1024)) !== c.providerSha256
+          )
+            configFail();
+          const callback = state
+            ? otpSource({
+                otp: parseBinding(
+                  new TextDecoder("utf-8", { fatal: true })
+                    .decode(bounded(privateFile(root, profile.otp.file), 4096))
+                    .replace(/\r?\n$/, ""),
+                  profile.otp
+                ),
+                state,
+              })
+            : requestOtp;
+          return { adapter, password, callback };
+        });
         return runProvider(
           {
             account: c.account,

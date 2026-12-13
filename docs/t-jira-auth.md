@@ -262,11 +262,10 @@ redirect invalidates access, and `auth-close` clears the file. Cookies and
 tokens never reach a checkout, the queue, SMB, Dell or a log.
 
 `session.aesgcm` is sealed with AES-256-GCM from `node:crypto`, not with a
-Windows data-protection API. Each save derives a fresh 32-byte key by
-HKDF-SHA256 — the owner-only profile key is the input keying material, the
-profile binding is the salt, and a fixed `t-jira-auth-file/2 aes-256-gcm`
-label is the info string — then encrypts with a fresh random 96-bit nonce. The
-file stores magic, nonce, authentication tag and ciphertext, with the magic
+Windows data-protection API. HKDF-SHA256 derives a stable 32-byte key from the
+private profile key, the profile binding as salt and the fixed info string
+`t-jira-auth-file/2 aes-256-gcm/record`. Every save uses a fresh random
+96-bit nonce. The file stores magic, nonce, authentication tag and ciphertext, with the magic
 authenticated as additional data, and is replaced through an owner-only
 temporary file plus rename. The derived key is never written to disk, argv or a
 log; a wrong key, a foreign binding or any modified byte fails authentication

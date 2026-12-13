@@ -1,5 +1,5 @@
 import childProcess from "node:child_process";
-import { durableEpoch } from "../../scripts/t-jira-auth-local.mjs";
+import { durableEpoch, localPreflight } from "../../scripts/t-jira-auth-local.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import { runProvider } from "../../scripts/t-jira-auth-provider.mjs";
 import test from "node:test";
@@ -78,6 +78,8 @@ function harness(t) {
       now: () => now,
       provider: async () => {
         providers++;
+        if (providerMode === "missing-file")
+          localPreflight(() => readFileSync(join(dir, "provider.mjs")));
         if (providerMode === "blocked") await gate;
         if (providerMode === "startup")
           throw new ManagedAuthError(
@@ -157,6 +159,19 @@ test("provider fork failure preserves a safe startup diagnostic", async (t) => {
     fork.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+test("prelaunch file outage allows renewal after recovery", async (t) => {
+  const h = await activate(t);
+  h.mode("missing-file");
+  await assert.rejects(
+    managedTransport(h.manager(), true),
+    code("JIRA_AUTH_LOGIN_FAILED")
+  );
+  assert.equal(h.state().paused, false);
+  h.mode("ok");
+  await managedTransport(h.manager(), true);
+  assert.equal(h.state().infraFailures, undefined);
 });
 
 test("provider startup failure restores enabled renewal for the next command", async (t) => {
