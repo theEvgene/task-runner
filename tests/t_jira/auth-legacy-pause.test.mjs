@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import {
   claimLegacyPause,
   createLoginGuard,
+  wireRecovery,
   otpState,
 } from "../../scripts/t-jira-auth-otp.mjs";
 import { legacySessionCheck } from "../../scripts/t-jira-auth-local.mjs";
@@ -499,4 +500,21 @@ test("a manual profile and a reuse request refuse the confirmation", async (t) =
   );
   assert.equal(f.counts(), 0);
   assert.equal(existsSync(f.claimPath), false);
+});
+
+test("installed close clears both stores and only migration checks enrollment age", async () => {
+  const calls = [];
+  const store = { clear: () => calls.push("file"), load: () => null };
+  const old = { clear: () => calls.push("broker"), load: () => null };
+  const state = {
+    lastIssuedAt: () => 60000,
+    begin: (reuse) => calls.push(reuse),
+    claimLegacyPause: () => calls.push("claim"),
+  };
+  wireRecovery(store, old, state, () => ({ mtimeMs: 61000 }));
+  assert.throws(() => store.claimLegacyPause(), { code: "JIRA_AUTH_CONFIG" });
+  store.beginLogin(false);
+  store.beginLogin(true);
+  await store.clear();
+  assert.deepEqual(calls, [false, true, "file", "broker"]);
 });

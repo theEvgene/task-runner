@@ -236,7 +236,7 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
   // An existing record stays authoritative, so the file is create-only; a
   // colliding or pre-existing record must still be a valid claim, otherwise
   // the state fails closed instead of re-authorizing an old pause.
-  function claim() {
+  function claim(exclusive = false) {
     const stamp = now();
     try {
       writeFileSync(
@@ -249,6 +249,7 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
       );
     } catch (error) {
       if (error.code !== "EEXIST") throw unavailable();
+      if (exclusive) throw legacyIneligible();
       if (!claimed()) throw unavailable();
       return;
     }
@@ -336,7 +337,7 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
         claimed()
       )
         throw legacyIneligible();
-      claim();
+      claim(true);
     },
     lastIssuedAt() {
       return read().lastIssuedAt;
@@ -451,4 +452,31 @@ export function otpSource({
       active = false;
     }
   };
+}
+
+// A confirmed recovery must see both visible stores: the readable session file
+// and, when the installed runtime still uses it, the legacy memory broker. The
+// broker is only read; loading never starts it and never writes a session.
+export function legacySessionCheck(store, old) {
+  return () => firstActiveSession(store.load, old.load);
+}
+export async function clearBoth(clearFile, legacy) {
+  try {
+    await clearFile();
+  } finally {
+    await legacy.clear();
+  }
+}
+
+export function wireRecovery(store, old, state, enrollmentStat) {
+  const clearFile = store.clear;
+  store.clear = () => clearBoth(clearFile, old);
+  if (!state) return;
+  store.beginLogin = (reuse) => state.begin(reuse);
+  store.finishLogin = () => state.enable();
+  store.claimLegacyPause = () =>
+    claimLegacyPause(legacySessionCheck(store, old), () => {
+      checkEnrollmentUnchanged(state, enrollmentStat());
+      state.claimLegacyPause();
+    });
 }
