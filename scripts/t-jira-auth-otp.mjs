@@ -5,6 +5,7 @@ import {
   lstatSync,
   openSync,
   closeSync,
+  fsyncSync,
   fstatSync,
   renameSync,
   unlinkSync,
@@ -242,14 +243,19 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
   function claim(exclusive = false) {
     const stamp = now();
     try {
-      writeFileSync(
-        claimPath,
-        JSON.stringify({
-          schema: CLAIM_SCHEMA,
-          claimedAt: Number.isSafeInteger(stamp) && stamp > 0 ? stamp : 0,
-        }),
-        { flag: "wx", mode: 0o600 }
-      );
+      const fd = openSync(claimPath, "wx", 0o600);
+      try {
+        writeFileSync(
+          fd,
+          JSON.stringify({
+            schema: CLAIM_SCHEMA,
+            claimedAt: Number.isSafeInteger(stamp) && stamp > 0 ? stamp : 0,
+          })
+        );
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
     } catch (error) {
       if (error.code !== "EEXIST") throw unavailable();
       if (exclusive) throw legacyIneligible();
