@@ -291,6 +291,7 @@ function sessionFixture(t) {
         logins++;
         // The single use must already be durable before the provider runs.
         assert.equal(existsSync(s.claimPath), true);
+        if (failLogin instanceof Error) throw failLogin;
         if (failLogin) throw Error("synthetic credential detail");
         return { cookie: "fixture=synthetic" };
       },
@@ -308,8 +309,8 @@ function sessionFixture(t) {
   return {
     ...s,
     create,
-    fail: () => {
-      failLogin = true;
+    fail: (cause = true) => {
+      failLogin = cause;
     },
     failLegacyBroker: () => {
       failLegacy = true;
@@ -528,4 +529,16 @@ test("installed close clears both stores and only migration checks enrollment ag
   store.beginLogin(true);
   await store.clear();
   assert.deepEqual(calls, [false, true, "file", "broker"]);
+});
+
+test("confirmed preflight preserves safe refusal codes", async (t) => {
+  for (const reason of ["JIRA_AUTH_CONFIG", "JIRA_AUTH_LOCAL_UNAVAILABLE"]) {
+    const f = sessionFixture(t);
+    f.write(legacyState());
+    f.fail(new ManagedAuthError(reason, "fixture detail"));
+    await assert.rejects(
+      f.create().login({ confirmLegacyPause: true }),
+      (e) => code(reason)(e) && !e.message.includes("fixture detail")
+    );
+  }
 });

@@ -155,14 +155,12 @@ unchanged managed login and same-transport account proof. This is not a new
 transport and it does not relax the origin, TLS, provider, proof, worker or
 confirmation gates.
 
-Under the existing login lock the revision verifies, in this order, that the
-optional OTP profile is configured, that `otp-state.json` exists and matches
-the current profile binding, that it is paused, that `lastIssuedAt` is positive
-(enrollment really issued a code), that no claim record exists and that no
-valid session is active in either the readable session file or the legacy
-memory broker (read only; the broker is never started). A missing, corrupt,
-changed, uninitialized or manual profile is refused, as is a profile that
-already holds a session in either store.
+Under the login lock, confirmed recovery requires an OTP profile. It checks
+the readable session file and then the legacy broker without starting it.
+An active session or a store error stops recovery before pause eligibility is
+checked. The stored pause must match the profile and have a positive
+`lastIssuedAt` and no previous claim. Enrollment validation follows the claim,
+so a preflight failure also consumes this attempt.
 
 The single use is the private create-only `legacy-pause.json` beside
 `otp-state.json`. It stores only the schema and a timestamp, no credential or

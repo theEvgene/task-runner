@@ -300,6 +300,12 @@ export function createSessionManager({
         try {
           received = await provider({ confirmLegacyPause });
         } catch (cause) {
+          if (confirmLegacyPause && cause instanceof ManagedAuthError) {
+            if (cause.code === "JIRA_AUTH_CONFIG")
+              fail(cause.code, "Invalid local recovery configuration");
+            if (cause.code === "JIRA_AUTH_LOCAL_UNAVAILABLE")
+              fail(cause.code, "Local recovery unavailable");
+          }
           // A provider startup fault is local infrastructure; a login-stage
           // failure is a failed or uncertain credential attempt.
           if (
