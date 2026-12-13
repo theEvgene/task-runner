@@ -114,6 +114,7 @@ function harness(t) {
         return { cookie: "fixture=synthetic" };
       },
       verify: async (options) => {
+        if (providerMode === "close-check") await manager().close();
         if (providerMode === "deny-revoke")
           await options.fetchImpl(options.origin, {});
         verifies++;
@@ -206,6 +207,13 @@ for (const [mode, expected] of [
       assert.equal((await h.manager().login({ reuse: true })).verified, true);
     }
   );
+
+test("check cannot confirm a session closed during proof", async (t) => {
+  const h = harness(t);
+  await h.manager(false).login();
+  h.mode("close-check");
+  await assert.rejects(h.manager().check(), code("JIRA_AUTH_REQUIRED"));
+});
 
 test("provider fork failure preserves a safe startup diagnostic", async (t) => {
   const fork = t.mock.method(childProcess, "fork", () => {

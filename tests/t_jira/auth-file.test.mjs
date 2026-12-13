@@ -205,6 +205,29 @@ test(
 );
 
 test(
+  "pending record cannot be read before final worker validation",
+  { skip: !windows },
+  (t) => {
+    const profile = { root: privateRoot(t), binding: BINDING, key: KEY };
+    const vault = fileVault(profile, null, clock);
+    const reader = fileVault(profile, null, clock);
+    let visible;
+    assert.throws(() =>
+      vault.save(session("pending"), () => {
+        try {
+          visible = reader.load();
+        } catch (error) {
+          visible = error.code;
+        }
+        throw Error("worker rotated");
+      })
+    );
+    assert.equal(visible, "JIRA_AUTH_REQUIRED");
+    assert.throws(() => reader.load(), { code: "JIRA_AUTH_REQUIRED" });
+  }
+);
+
+test(
   "an interrupted replacement preserves the previous file until operator recovery",
   { skip: !windows },
   async (t) => {
@@ -216,9 +239,12 @@ test(
     });
     syncBuiltinESMExports();
     try {
-      await assert.rejects(vault.exclusive(() => vault.save(session("new"))), {
-        code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
-      });
+      await assert.rejects(
+        vault.exclusive(() => vault.save(session("new"))),
+        {
+          code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
+        }
+      );
       assert.equal(vault.load().id, "old");
     } finally {
       rename.mock.restore();

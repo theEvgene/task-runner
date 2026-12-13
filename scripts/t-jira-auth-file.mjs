@@ -243,7 +243,7 @@ export function fileVault(profile, state, now = Date.now) {
       if (error.code !== "ENOENT") throw unavailable();
     }
   }
-  function read() {
+  function read(pendingId) {
     let stat;
     try {
       stat = lstatSync(path);
@@ -277,6 +277,7 @@ export function fileVault(profile, state, now = Date.now) {
         !readFileSync(path).equals(raw)
       )
         throw required();
+      if (pendingId !== undefined && pendingId === value.id) return value;
       const marker = lstatSync(permit(value.id));
       if (!marker.isFile() || marker.size !== 0) throw required();
     } catch (error) {
@@ -301,15 +302,13 @@ export function fileVault(profile, state, now = Date.now) {
       try {
         writeFileSync(tmp, sealed, { flag: "wx", mode: 0o600, flush: true });
         assertPrivate(root, tmp);
+        renameSync(tmp, path);
+        // The new UUID remains unreadable until this final commit point.
+        if (read(value.id).id !== value.id) throw unavailable();
+        beforePublish?.();
         writeFileSync(permit(value.id), "", { flag: "wx", mode: 0o600 });
-        try {
-          beforePublish?.();
-          renameSync(tmp, path);
-        } catch (error) {
-          unlinkSync(permit(value.id));
-          throw error;
-        }
         prune(value.id);
+        return { publishedId: value.id };
       } catch (error) {
         if (error instanceof ManagedAuthError) throw error;
         throw unavailable();

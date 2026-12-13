@@ -325,7 +325,7 @@ export function createSessionManager({
               fail("JIRA_AUTH_WORKER_CHANGED", "Worker changed during login");
           };
           checkWorker();
-          await vault.save(
+          const publication = await vault.save(
             {
               ...value,
               id,
@@ -335,17 +335,18 @@ export function createSessionManager({
             },
             checkWorker
           );
-          try {
-            if (record().id !== id)
-              fail(
-                "JIRA_AUTH_LOCAL_UNAVAILABLE",
-                "Stored session could not be verified"
-              );
-            checkWorker();
-          } catch (error) {
-            vault.invalidate?.(id);
-            throw error;
-          }
+          if (publication?.publishedId !== id)
+            try {
+              if (record().id !== id)
+                fail(
+                  "JIRA_AUTH_LOCAL_UNAVAILABLE",
+                  "Stored session could not be verified"
+                );
+              checkWorker();
+            } catch (error) {
+              vault.invalidate?.(id);
+              throw error;
+            }
         } catch (error) {
           if (
             storing ||
@@ -378,7 +379,7 @@ export function createSessionManager({
     async check() {
       const saved = record();
       await prove(saved);
-      if (epoch() !== saved.epoch) fail();
+      if (record().id !== saved.id) fail();
       return {
         ok: true,
         outcome: "authenticated",
