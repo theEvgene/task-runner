@@ -100,8 +100,13 @@ export function createLoginGuard(path, state) {
   return {
     async exclusive(fn) {
       try {
-        writeFileSync(path, "locked\n", { flag: "wx", mode: 0o600 });
-      } catch {
+        writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        if (error.code !== "EEXIST")
+          throw new ManagedAuthError(
+            "JIRA_AUTH_LOCAL_UNAVAILABLE",
+            "Local authentication lock unavailable"
+          );
         throw new ManagedAuthError(
           "JIRA_AUTH_BUSY",
           "Local authentication operation is locked; inspect before retrying"
@@ -127,9 +132,14 @@ export function createLoginGuard(path, state) {
   };
 }
 
+// Automatic renewal is retried only while a verified login can still succeed.
+// The bound stops a persistent local infrastructure fault from looping.
+export const MAX_INFRA_RETRIES = 3;
+
 // All writes happen under the existing cross-process login lock. This file
-// contains only a configuration digest, pause flag and last reserved time.
-export function otpState(path, binding, checkPrivate) {
+// contains only a configuration digest, pause flag, last reserved time and an
+// optional bounded count of unfinished automatic attempts.
+export function otpState(path, binding, checkPrivate, now = Date.now) {
   function read() {
     try {
       const st = lstatSync(path);
@@ -139,30 +149,55 @@ export function otpState(path, binding, checkPrivate) {
       const bytes = readFileSync(path);
       if (bytes.length > 2048) throw unavailable();
       const value = JSON.parse(bytes.toString("utf8"));
+      const keys = value ? Object.keys(value).sort().join() : "";
       if (
         !value ||
-        Object.keys(value).sort().join() !== "binding,lastIssuedAt,paused" ||
+        (keys !== "binding,lastIssuedAt,paused" &&
+          keys !== "binding,infraFailures,lastIssuedAt,paused" &&
+          keys !== "binding,infraFailures,lastIssuedAt,paused,retryAt") ||
+        (value.retryAt !== undefined &&
+          (!Number.isSafeInteger(value.retryAt) ||
+            value.retryAt < 0 ||
+            value.infraFailures !== MAX_INFRA_RETRIES)) ||
         !/^[0-9a-f]{64}$/.test(value.binding) ||
         typeof value.paused !== "boolean" ||
         !Number.isSafeInteger(value.lastIssuedAt) ||
-        value.lastIssuedAt < -1
+        value.lastIssuedAt < -1 ||
+        (value.infraFailures !== undefined &&
+          (!Number.isSafeInteger(value.infraFailures) ||
+            value.infraFailures < 0 ||
+            value.infraFailures > MAX_INFRA_RETRIES))
       )
         throw unavailable();
       return {
         binding,
         paused: value.binding !== binding || value.paused,
         lastIssuedAt: value.lastIssuedAt,
+        infraFailures: value.infraFailures ?? 0,
+        retryAt: value.retryAt,
       };
     } catch (error) {
       if (error.code === "ENOENT")
-        return { binding, paused: true, lastIssuedAt: -1 };
+        return { binding, paused: true, lastIssuedAt: -1, infraFailures: 0 };
       throw unavailable();
     }
   }
   function save(value) {
     const tmp = `${path}.${randomUUID()}.tmp`;
     try {
-      writeFileSync(tmp, JSON.stringify(value), { flag: "wx", mode: 0o600 });
+      writeFileSync(
+        tmp,
+        JSON.stringify({
+          binding: value.binding,
+          lastIssuedAt: value.lastIssuedAt,
+          paused: value.paused,
+          retryAt: value.infraFailures ? value.retryAt : undefined,
+          ...(value.infraFailures > 0
+            ? { infraFailures: value.infraFailures }
+            : {}),
+        }),
+        { flag: "wx", mode: 0o600 }
+      );
       checkPrivate(tmp);
       renameSync(tmp, path);
     } catch {
@@ -177,13 +212,37 @@ export function otpState(path, binding, checkPrivate) {
     begin(automatic) {
       const value = read();
       if (automatic && value.paused) throw paused();
-      save({ ...value, paused: true });
+      if (automatic && value.retryAt > now())
+        throw new ManagedAuthError(
+          "JIRA_AUTH_LOCAL_UNAVAILABLE",
+          "Automatic login deferred after local failures; retry later"
+        );
+      const infraFailures = automatic
+        ? Math.min(value.infraFailures + 1, MAX_INFRA_RETRIES)
+        : 0;
+      save({ ...value, paused: true, infraFailures, retryAt: undefined });
+      const enabled = !value.paused;
+      return {
+        enabled,
+        // After the initial burst, allow one on-demand probe per cooldown.
+        restore() {
+          if (!enabled) return false;
+          const current = read();
+          const exhausted = current.infraFailures >= MAX_INFRA_RETRIES;
+          save({
+            ...current,
+            paused: false,
+            retryAt: exhausted ? now() + 5 * 60_000 : undefined,
+          });
+          return true;
+        },
+      };
     },
     enable() {
-      save({ ...read(), paused: false });
+      save({ ...read(), paused: false, infraFailures: 0 });
     },
     pause() {
-      save({ ...read(), paused: true });
+      save({ ...read(), paused: true, infraFailures: 0 });
     },
     lastIssuedAt() {
       return read().lastIssuedAt;

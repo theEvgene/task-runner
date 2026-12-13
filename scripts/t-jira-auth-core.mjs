@@ -10,7 +10,7 @@ const OPERATOR_GUIDANCE = {
   JIRA_AUTH_BUSY:
     "Wait for the Lenovo operator's active auth command. If the lock was abandoned, inspect it locally before retrying.",
   JIRA_AUTH_LOCAL_UNAVAILABLE:
-    "Verify the Lenovo worker identity and local memory broker before retrying auth-check.",
+    "Check the Lenovo worker identity and protected session directory, then retry after any login cooldown.",
   JIRA_AUTH_LOGIN_FAILED:
     "Inspect the approved login flow with the Lenovo operator before retrying auth-login.",
   JIRA_AUTH_PROVIDER_RESULT:
@@ -168,6 +168,7 @@ export function loginResponse(response, requestUrl, loginPages) {
 export function createSessionManager({
   vault,
   epoch,
+  generation = epoch,
   binding,
   account,
   provider,
@@ -221,7 +222,7 @@ export function createSessionManager({
             try {
               vault.invalidate(value.id);
             } catch {
-              /* Do not hide the auth failure. */
+              fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Session revocation failed");
             }
           }
           fail();
@@ -233,7 +234,12 @@ export function createSessionManager({
   async function prove(value) {
     try {
       if ((await verify(options(value), account)) !== true) fail();
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof ManagedAuthError &&
+        error.code === "JIRA_AUTH_LOCAL_UNAVAILABLE"
+      )
+        fail(error.code, "Session storage unavailable during verification");
       fail("JIRA_AUTH_REQUIRED", "Jira account/session verification failed", {
         stage: "proof",
         reason: "verify",
@@ -259,12 +265,32 @@ export function createSessionManager({
             if (error.code !== "JIRA_AUTH_REQUIRED") throw error;
           }
         }
-        const initial = epoch();
-        vault.beginLogin?.(reuse);
+        const initial = generation();
+        const sessionEpoch = generation === epoch ? initial : epoch();
+        const started = vault.beginLogin?.(reuse);
+        // A proven local infrastructure fault must not permanently pause an
+        // already enabled renewal. Credential, binding and close paths never
+        // call this, so they keep the durable pause.
+        const restore = () => {
+          if (started?.enabled !== true) return;
+          try {
+            if (typeof started.restore === "function") started.restore();
+            else vault.finishLogin?.();
+          } catch {
+            // Fail closed: the original failure remains authoritative.
+          }
+        };
         let received;
         try {
           received = await provider();
         } catch (cause) {
+          // A provider startup fault is local infrastructure; a login-stage
+          // failure is a failed or uncertain credential attempt.
+          if (
+            cause?.code === "JIRA_AUTH_LOCAL_UNAVAILABLE" ||
+            cause?.stage === "provider-startup"
+          )
+            restore();
           fail(
             "JIRA_AUTH_LOGIN_FAILED",
             "Local login did not complete",
@@ -273,29 +299,76 @@ export function createSessionManager({
         }
         const value = sessionValues(received);
         await prove(value);
-        if (epoch() !== initial)
-          fail("JIRA_AUTH_WORKER_CHANGED", "Worker changed during login");
-        if (
-          received.expiresAt !== undefined &&
-          !Number.isSafeInteger(received.expiresAt)
-        )
-          fail(
-            "JIRA_AUTH_PROVIDER_RESULT",
-            "Login provider returned an invalid expiry"
+        let storing = false,
+          expiresAt;
+        try {
+          if (
+            received.expiresAt !== undefined &&
+            !Number.isSafeInteger(received.expiresAt)
+          )
+            fail(
+              "JIRA_AUTH_PROVIDER_RESULT",
+              "Login provider returned an invalid expiry"
+            );
+          expiresAt = Math.min(
+            now() + MAX_SESSION_MS,
+            received.expiresAt ?? Infinity
           );
-        const expiresAt = Math.min(
-          now() + MAX_SESSION_MS,
-          received.expiresAt ?? Infinity
-        );
-        if (!Number.isSafeInteger(expiresAt) || expiresAt <= now()) fail();
-        const id = randomUUID();
-        await vault.save({ ...value, id, epoch: initial, binding, expiresAt });
-        if (record().id !== id)
-          fail(
-            "JIRA_AUTH_LOCAL_UNAVAILABLE",
-            "Stored session could not be verified"
+          if (!Number.isSafeInteger(expiresAt) || expiresAt <= now()) fail();
+          const id = randomUUID();
+          // Persist retry eligibility while still holding the login lock.
+          // A failed session write may also take the state directory offline.
+          if (started?.enabled) started.restore?.();
+          storing = true;
+          const checkWorker = () => {
+            if (generation() !== initial)
+              fail("JIRA_AUTH_WORKER_CHANGED", "Worker changed during login");
+          };
+          checkWorker();
+          const publication = await vault.save(
+            {
+              ...value,
+              id,
+              epoch: sessionEpoch,
+              binding,
+              expiresAt,
+            },
+            checkWorker
           );
-        vault.finishLogin?.();
+          if (publication?.publishedId !== id)
+            try {
+              if (record().id !== id)
+                fail(
+                  "JIRA_AUTH_LOCAL_UNAVAILABLE",
+                  "Stored session could not be verified"
+                );
+              checkWorker();
+            } catch (error) {
+              vault.invalidate?.(id);
+              throw error;
+            }
+        } catch (error) {
+          if (
+            storing ||
+            error?.code === "JIRA_AUTH_WORKER_CHANGED" ||
+            error?.code === "JIRA_AUTH_LOCAL_UNAVAILABLE"
+          )
+            restore();
+          throw error;
+        }
+        try {
+          vault.finishLogin?.();
+        } catch (error) {
+          // The verified session is already stored. Retry the local enable
+          // write once (bounded) before restoring or failing closed.
+          try {
+            vault.finishLogin?.();
+          } catch {
+            restore();
+            throw error;
+          }
+        }
+        if (expiresAt <= now()) fail();
         return {
           ok: true,
           outcome: "authenticated",
@@ -307,7 +380,7 @@ export function createSessionManager({
     async check() {
       const saved = record();
       await prove(saved);
-      if (epoch() !== saved.epoch) fail();
+      if (record().id !== saved.id) fail();
       return {
         ok: true,
         outcome: "authenticated",

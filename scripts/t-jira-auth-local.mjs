@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { fork, spawn, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, relative, isAbsolute, sep } from "node:path";
+import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runProvider } from "./t-jira-auth-provider.mjs";
 import { parseIdHubSettings } from "./t-jira-auth-idhub.mjs";
@@ -16,6 +16,8 @@ import {
 import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 import { callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
+
+import { fileVault, privateAclScript } from "./t-jira-auth-file.mjs";
 
 const fail = (code, message) => {
   throw new ManagedAuthError(code, message);
@@ -58,27 +60,7 @@ function bounded(path, limit) {
   return bytes;
 }
 // All request data travels on stdin. The script is fixed, never interpolated.
-const NATIVE = String.raw`
-$ErrorActionPreference = 'Stop'
-Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1')
-$x = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-function Assert-Private([string]$path) {
-  $d = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
-  if ($d.DriveType -ne [IO.DriveType]::Fixed) { exit 2 }
-  $acl = Get-Acl -LiteralPath $path
-  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) { exit 2 }
-  $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-  if ($null -eq $descriptor.DiscretionaryAcl -or
-      -not ($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) { exit 2 }
-  foreach ($rule in $acl.Access) {
-    if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) {
-      $allowed = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
-      if ($allowed -notin @($sid,'S-1-5-18','S-1-5-32-544')) { exit 2 }
-    }
-  }
-}
-if ($x.action -eq 'private') {
+const NATIVE = String.raw`${privateAclScript}if ($x.action -eq 'private') {
   Assert-Private ([string]$x.path)
   [Console]::Out.Write($x.action)
 } elseif ($x.action -eq 'worker') {
@@ -145,6 +127,33 @@ const BASE_KEYS = [
   "schema",
   "workerPidFile",
 ];
+export function decodeEnrollment(bytes) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true })
+      .decode(bytes)
+      .replace(/\r?\n$/, "");
+  } catch {
+    configFail();
+  }
+}
+export function checkProfileInput(path) {
+  const check = (name) => {
+    if (
+      /^(session\.aesgcm|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json)$/i.test(
+        basename(name)
+          .split(":")[0]
+          .replace(/[. ]+$/, "")
+      )
+    )
+      configFail();
+  };
+  check(path);
+  try {
+    check(realpathSync.native(path));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
 function readConfig(env) {
   if (
     process.platform !== "win32" ||
@@ -204,6 +213,14 @@ function readConfig(env) {
   }
   const otp = keys.includes("otp") ? otpProfile(c.otp) : undefined;
   if (otp && !idHub) configFail();
+  for (const input of [
+    path,
+    c.passwordFile,
+    c.providerFile,
+    c.brokerKeyFile,
+    ...(otp ? [otp.file] : []),
+  ])
+    checkProfileInput(input);
   const workerPidFile = localPath(c.workerPidFile);
   if (!/[\\/]worker\.pid$/i.test(workerPidFile)) configFail();
   privatePath(workerPidFile);
@@ -263,6 +280,20 @@ function workerEpoch(profile) {
   if (!/^\d{10,20}$/.test(started)) configFail();
   if (digest(bounded(workerPidFile, 65536)) !== digest(raw)) configFail();
   return digest(JSON.stringify([p.pid, started, digest(raw)]));
+}
+// Keep synchronous preflight I/O separate from a potentially submitted login.
+export function localPreflight(check) {
+  try {
+    return check();
+  } catch (error) {
+    if (error instanceof ManagedAuthError) throw error;
+    fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Local validation unavailable");
+  }
+}
+export function durableEpoch(profile, validate = workerEpoch) {
+  localPreflight(() => validate(profile));
+  if (!/^[0-9a-f]{64}$/.test(profile?.binding ?? "")) configFail();
+  return digest(`t-jira-auth-file-epoch/1\0${profile.binding}`);
 }
 function launchBroker(profile, record) {
   return new Promise((resolve, reject) => {
@@ -527,6 +558,13 @@ export function requestOtp(
     input.resume();
   });
 }
+export async function clearBoth(clearFile, legacy) {
+  try {
+    await clearFile();
+  } finally {
+    await legacy.clear();
+  }
+}
 export function managedManager(env = process.env) {
   try {
     const profile = readConfig(env),
@@ -536,38 +574,45 @@ export function managedManager(env = process.env) {
           privateFile(root, path)
         )
       : null;
-    const store = vault(profile, state);
+    const store = fileVault(profile, state);
+    // Close both generations under the same lock during an upgrade.
+    const clearFile = store.clear;
+    store.clear = () => clearBoth(clearFile, vault(profile, null));
     if (state) {
       store.beginLogin = (reuse) => state.begin(reuse);
       store.finishLogin = () => state.enable();
     }
     const manager = createSessionManager({
       vault: store,
-      epoch: () => workerEpoch(profile),
+      epoch: () => durableEpoch(profile),
+      generation: () => localPreflight(() => workerEpoch(profile)),
       binding,
       account: c.account,
       loginPages: c.loginPages,
       provider: async () => {
         if (!state && (!process.stdin.isTTY || !process.stderr.isTTY))
           configFail();
-        const adapter = privateFile(root, c.providerFile),
-          password = privateFile(root, c.passwordFile);
-        if (
-          !adapter.toLowerCase().endsWith(".mjs") ||
-          digest(bounded(adapter, 1024 * 1024)) !== c.providerSha256
-        )
-          configFail();
-        const callback = state
-          ? otpSource({
-              otp: parseBinding(
-                new TextDecoder("utf-8", { fatal: true })
-                  .decode(bounded(privateFile(root, profile.otp.file), 4096))
-                  .replace(/\r?\n$/, ""),
-                profile.otp
-              ),
-              state,
-            })
-          : requestOtp;
+        const { adapter, password, callback } = localPreflight(() => {
+          const adapter = privateFile(root, c.providerFile),
+            password = privateFile(root, c.passwordFile);
+          if (
+            !adapter.toLowerCase().endsWith(".mjs") ||
+            digest(bounded(adapter, 1024 * 1024)) !== c.providerSha256
+          )
+            configFail();
+          const callback = state
+            ? otpSource({
+                otp: parseBinding(
+                  decodeEnrollment(
+                    bounded(privateFile(root, profile.otp.file), 4096)
+                  ),
+                  profile.otp
+                ),
+                state,
+              })
+            : requestOtp;
+          return { adapter, password, callback };
+        });
         return runProvider(
           {
             account: c.account,

@@ -71,3 +71,16 @@ test("a runtime without the signed queue leaves out optional helpers", (t) => {
   assert.ok(!installed.includes("scripts/dell_lan/shell_command.py"));
   assert.deepEqual(installed, Object.keys(collectTJiraSources(paths)).sort());
 });
+
+test("the durable session module is packaged with the Jira runtime", () => {
+  const sources = collectTJiraSources([
+    "skills/t-jira/SKILL.md",
+    "scripts/t-jira.mjs",
+    "scripts/t-jira-auth-local.mjs",
+    "scripts/t-jira-auth-file.mjs",
+    "scripts/unrelated.py",
+  ]);
+  assert.ok(sources["scripts/t-jira-auth-local.mjs"]);
+  assert.ok(sources["scripts/t-jira-auth-file.mjs"]);
+  assert.equal(sources["scripts/unrelated.py"], undefined);
+});

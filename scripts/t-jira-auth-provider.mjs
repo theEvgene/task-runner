@@ -12,7 +12,11 @@ import {
 } from "./t-jira-auth-core.mjs";
 import { helperEnv } from "./t-jira-auth-broker.mjs";
 const error = (detail) =>
-  new ManagedAuthError("JIRA_AUTH_LOGIN_FAILED", "Local login did not complete", detail);
+  new ManagedAuthError(
+    "JIRA_AUTH_LOGIN_FAILED",
+    "Local login did not complete",
+    detail
+  );
 const startup = (reason = "startup") =>
   Object.assign(error(), { detail: { stage: "provider-startup", reason } });
 // The only failure message accepted from a child: exactly one enumerated stage,
@@ -37,6 +41,7 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
       done = false,
       prompting = false,
       received = false,
+      submitted = false,
       candidate,
       failure;
     function finish(ok, value, detail) {
@@ -54,10 +59,14 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
       if (ok) resolve(value);
       else reject(error(detail));
     }
+    function launchFailure() {
+      // Once a process exists, credential submission may already have begun.
+      finish(false, undefined, child?.pid ? undefined : startup().detail);
+    }
     function send(value) {
       if (!done)
         child.send(value, (e) => {
-          if (e) finish(false);
+          if (e) launchFailure();
         });
     }
     try {
@@ -67,12 +76,13 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
         windowsHide: true,
         env: helperEnv(),
       });
-      child.once("error", () => finish(false));
+      child.once("error", launchFailure);
       child.once("exit", (code, signal) => {
         if (received && code === 0 && !signal) return finish(true, candidate);
         // A reported failure counts only when that child then exits abnormally:
         // a clean exit, a signal or a missing failure stays generic.
-        const detail = failure && !received && !signal && code !== 0 ? failure : undefined;
+        const detail =
+          failure && !received && !signal && code !== 0 ? failure : undefined;
         finish(false, undefined, detail);
       });
       child.on("message", async (msg) => {
@@ -82,9 +92,17 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
           candidate = msg.value;
           return;
         }
+        if (msg?.type === "login" && !prompting && !received && !failure) {
+          // The child only reports this once it passes the secret to the
+          // adapter. From here on a provider-startup claim cannot be trusted as
+          // a pre-credential infrastructure fault.
+          submitted = true;
+          return;
+        }
         if (msg?.type === "failure" && !prompting && !received && !failure) {
           const detail = failureDetail(msg);
-          if (!detail) finish(false);
+          if (!detail || (submitted && detail.stage === "provider-startup"))
+            finish(false);
           else failure = detail;
           return;
         }
@@ -106,7 +124,7 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
       timer = setTimeout(() => finish(false), timeoutMs);
       send({ type: "start", config });
     } catch {
-      finish(false);
+      launchFailure();
     }
   });
 }
@@ -144,7 +162,10 @@ async function providerChild() {
     try {
       if (msg?.type !== "start") throw error();
       const { account, adapter, password, sha, settings } = msg.config;
-      if (statSync(adapter).size > 1024 * 1024 || statSync(password).size > 16384)
+      if (
+        statSync(adapter).size > 1024 * 1024 ||
+        statSync(password).size > 16384
+      )
         throw startup("integrity");
       if (settings !== undefined && JSON.stringify(settings).length > 16384)
         throw startup("config");
@@ -162,25 +183,50 @@ async function providerChild() {
       if (!secret || /[\r\n\0]/.test(secret)) throw startup("config");
       const mod = await import(pathToFileURL(adapter).href);
       stage = "login";
+      // Announce the transition before the secret is handed to the adapter.
+      try {
+        process.send({ type: "login" });
+      } catch {}
       const result = await mod.login({
         account,
         password: secret,
         requestOtp,
         settings,
       });
-      if (result?.expiresAt !== undefined && !Number.isSafeInteger(result.expiresAt))
+      if (
+        result?.expiresAt !== undefined &&
+        !Number.isSafeInteger(result.expiresAt)
+      )
         throw error();
       process.send(
-        { type: "result", value: { ...sessionValues(result), expiresAt: result.expiresAt } },
+        {
+          type: "result",
+          value: { ...sessionValues(result), expiresAt: result.expiresAt },
+        },
         () => process.exit(0)
       );
     } catch (failure) {
       // A second-party adapter's malformed detail is dropped by the same
-      // allowlist the parent applies on reception.
+      // allowlist the parent applies on reception. After credential submission
+      // an adapter may not claim a pre-credential startup fault, because that
+      // would restore paused renewal for a failed or uncertain login.
       const detail = authDiagnostic(failure?.detail);
-      report(stage === "login" ? detail : { stage: "provider-startup", reason: detail?.reason ?? "startup" });
+      report(
+        stage === "login"
+          ? detail?.stage === "provider-startup"
+            ? null
+            : detail
+          : {
+              stage: "provider-startup",
+              reason: detail?.reason ?? "startup",
+            }
+      );
     }
   });
 }
-if (process.argv[2] === "--provider-child" && process.send &&
-    realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await providerChild();
+if (
+  process.argv[2] === "--provider-child" &&
+  process.send &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+)
+  await providerChild();
