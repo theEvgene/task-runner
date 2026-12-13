@@ -17,7 +17,12 @@ import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 import { callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
 
-import { fileVault, privateAclScript } from "./t-jira-auth-file.mjs";
+import { fileVault } from "./t-jira-auth-file.mjs";
+import {
+  documentsDirectory,
+  privateAclScript,
+  sessionRootFrom,
+} from "./t-jira-auth-storage.mjs";
 
 const fail = (code, message) => {
   throw new ManagedAuthError(code, message);
@@ -138,15 +143,20 @@ export function decodeEnrollment(bytes) {
 }
 export function checkProfileInput(path) {
   const check = (name) => {
+    const base = basename(name)
+      .split(":")[0]
+      .replace(/[. ]+$/, "");
     if (
-      /^(session\.aesgcm|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json)$/i.test(
-        basename(name)
-          .split(":")[0]
-          .replace(/[. ]+$/, "")
-      )
+      /^(session\.aesgcm|session\.txt|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json)$/i.test(
+        base
+      ) ||
+      /^\.git$/i.test(base)
     )
       configFail();
   };
+  for (const part of String(path ?? "").split(/[\\/]/)) {
+    if (/^\.git$/i.test(part)) configFail();
+  }
   check(path);
   try {
     check(realpathSync.native(path));
@@ -167,6 +177,19 @@ function readConfig(env) {
   if (!inside(local, root) || inside(repo, root) || inside(root, repo))
     configFail();
   privatePath(root);
+  const sessionDirectory = () => {
+    const documents = documentsDirectory();
+    const storeRoot = sessionRootFrom(documents);
+    if (
+      !inside(documents, storeRoot) ||
+      inside(repo, documents) ||
+      inside(repo, storeRoot) ||
+      inside(storeRoot, repo) ||
+      storeRoot.toLowerCase() === root.toLowerCase()
+    )
+      configFail();
+    return storeRoot;
+  };
   const path = privateFile(root, env.T_JIRA_AUTH_CONFIG);
   const raw = bounded(path, 16384),
     c = JSON.parse(raw.toString("utf8"));
@@ -221,26 +244,29 @@ function readConfig(env) {
     ...(otp ? [otp.file] : []),
   ])
     checkProfileInput(input);
-  const workerPidFile = localPath(c.workerPidFile);
-  if (!/[\\/]worker\.pid$/i.test(workerPidFile)) configFail();
-  privatePath(workerPidFile);
   const keyPath = privateFile(root, c.brokerKeyFile);
   const key = bounded(keyPath, 32);
   if (key.length !== 32) configFail();
   return {
     root,
+    sessionDirectory,
     c,
     idHub,
     otp,
     binding: digest(raw),
-    workerPidFile,
     configPath: path,
     keyPath,
     key,
   };
 }
-function workerEpoch(profile) {
-  const { root, workerPidFile } = profile;
+export function checkSessionIsolation(store, other) {
+  if (store && (inside(other, store) || inside(store, other))) configFail();
+}
+function workerPaths(profile) {
+  const { root } = profile;
+  const workerPidFile = localPath(profile.c.workerPidFile);
+  if (!/[\\/]worker\.pid$/i.test(workerPidFile)) configFail();
+  privatePath(workerPidFile);
   if (
     digest(bounded(profile.configPath, 16384)) !== profile.binding ||
     !bounded(profile.keyPath, 32).equals(profile.key)
@@ -264,6 +290,7 @@ function workerEpoch(profile) {
     Boolean
   )) {
     const resolved = realpathSync(other);
+    checkSessionIsolation(profile.storeRoot, resolved);
     if (
       inside(resolved, root) ||
       inside(root, resolved) ||
@@ -271,6 +298,11 @@ function workerEpoch(profile) {
     )
       configFail();
   }
+  return { p, raw, workerPidFile };
+}
+function workerEpoch(profile) {
+  const { root } = profile;
+  const { p, raw, workerPidFile } = workerPaths(profile);
   const started = native({
     action: "worker",
     pid: p.pid,
@@ -574,6 +606,18 @@ export function managedManager(env = process.env) {
           privateFile(root, path)
         )
       : null;
+    const locate = profile.sessionDirectory;
+    profile.sessionDirectory = () => {
+      profile.storeRoot = locate();
+      try {
+        workerPaths(profile);
+      } catch (error) {
+        if (!(error instanceof ManagedAuthError))
+          profile.cleanupRoot = profile.storeRoot;
+        throw error;
+      }
+      return profile.storeRoot;
+    };
     const store = fileVault(profile, state);
     // Close both generations under the same lock during an upgrade.
     const clearFile = store.clear;
@@ -650,6 +694,7 @@ export function managedManager(env = process.env) {
       },
       async login(options) {
         try {
+          store.preflight();
           return await manager.login(options);
         } catch (e) {
           return safe(e);

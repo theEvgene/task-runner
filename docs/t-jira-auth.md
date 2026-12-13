@@ -1,11 +1,11 @@
 # Managed HTTP login on Lenovo (opt-in)
 
 Status: opt-in slice for #211/#212/#214. The session lifecycle, durable
-profile-root file, legacy memory broker and direct-HTTP ID Hub provider are
-implemented and covered by offline fixtures. No real login, credential use or
-corporate request has happened in this change. Until the reviewed provider, the
-observed profile and the Lenovo acceptance below pass, manual mode stays the
-only default.
+owner-only readable session file, legacy memory broker and direct-HTTP ID Hub
+provider are implemented and covered by offline fixtures. No real login,
+credential use or corporate request has happened in this change. Until the
+reviewed provider, the observed profile and the Lenovo acceptance below pass,
+manual mode stays the only default.
 
 ## One route
 
@@ -43,7 +43,14 @@ the operating system and code running as the same user remain trusted; this
 is not a sandbox against malicious code in that account. The worker's
 owner-protected worker.pid from the normal launcher is required and must be
 outside the shared folder/queue. No copying secrets into a checkout, queue,
-SMB share or Dell profile. The adapter does not change Windows ACLs.
+SMB share or Dell profile. The adapter does not change Windows ACLs on the
+profile files.
+
+The managed session is separate from the profile. The storage module creates
+`<user Documents>\performance\task-runner\jira-auth` when needed and resets its
+DACL to the current user alone before writing `session.txt`; it refuses a
+linked directory, a linked session file and any Git-backed path. Do not
+pre-create that directory as a junction or inside a checkout.
 
 Keep the config, provider, password and broker key as direct children of
 `%LOCALAPPDATA%\task-runner\jira-auth`. The config accepts exactly the keys
@@ -202,7 +209,7 @@ in-memory scopes, and no cookie is written to disk by the provider.
    observed cookie names are the only known contract.
 9. The core then performs GET /rest/api/2/myself on the same transport, checks
    the active account, and stores the session in the local session store: the
-   encrypted profile-root file.
+   owner-only readable JSON file authenticated by the profile key.
 
 Stable failures: invalid or missing settings refuse before any request
 (`JIRA_AUTH_CONFIG`); origin/path mismatch, unknown step or redirect, invalid
@@ -249,30 +256,30 @@ cookies, and clean up its own sockets and process resources on cancellation.
 
 ## Durable session and recovery
 
-The Windows default is a durable session file: the sibling
-`scripts/t-jira-auth-file.mjs` exports `fileVault(profile, state)`, which keeps
-an encrypted file under the owner-protected profile root. The adapter still
-validates worker PID/creation time/owner, profile binding, key and private ACLs,
-then binds the record to a stable profile epoch, so a normal worker restart keeps
-an unexpired session. Expiry stays bounded to eight hours or the earlier
-provider expiry; a profile/config/key change, a 401 or a known login-page
-redirect invalidates access, and `auth-close` clears the file. Cookies and
-tokens never reach a checkout, the queue, SMB, Dell or a log.
+The Windows default is a durable, readable session file: the sibling
+`scripts/t-jira-auth-storage.mjs` resolves
+`<user Documents>\performance\task-runner\jira-auth\session.txt`, creates that
+directory when it is missing and applies a strict current-user-only DACL before
+any plaintext is written. The file is owned by the current user; no inherited or
+foreign allow entry is kept. A linked directory, a linked `session.txt`, a path
+containing `.git`, or a path below an existing Git worktree is refused. The
+adapter also validates worker PID/creation time/owner, profile binding, key and
+the broader profile-root ACL, then binds the record to a stable profile epoch, so
+a normal worker restart keeps an unexpired session. Expiry stays bounded to eight
+hours or the earlier provider expiry; a profile/config/key change, a 401 or a
+known login-page redirect invalidates access, and `auth-close` clears the file.
+Cookies and tokens never reach a checkout, the queue, SMB, Dell or a log.
 
-`session.aesgcm` is sealed with AES-256-GCM from `node:crypto`, not with a
-Windows data-protection API. HKDF-SHA256 derives a stable 32-byte key from the
-private profile key, the profile binding as salt and the fixed info string
-`t-jira-auth-file/2 aes-256-gcm/record`. Every save uses a fresh random
-96-bit nonce. The file stores magic, nonce, authentication tag and ciphertext, with the magic
-authenticated as additional data, and is replaced through an owner-only
-temporary file plus rename. The derived key is never written to disk, argv or a
-log; a wrong key, a foreign binding or any modified byte fails authentication
-and returns `JIRA_AUTH_REQUIRED`. There is no legacy decrypt path. On upgrade,
-an enabled OTP profile can acquire a session on the next network request.
-An existing pause remains in effect until a successful local `auth-login`.
-The file module is required, and the profile root and session file keep their
-owner-only ACL check. Older installations used a memory broker. No cookies are
-imported from it or from `jira-cookie.txt`.
+Session files contain readable JSON. A domain-separated HMAC-SHA256 with the
+profile key authenticates the record, binding and expiry. Anyone who can read
+the file can use the cookie. Keep it out of backups and cloud sync.
+The writer checks the empty temporary file DACL before writing, flushing
+and renaming it. Save and close remove interrupted temporary files.
+Malformed or modified records return JIRA_AUTH_REQUIRED. No cookies are
+imported from session.aesgcm, the memory broker or jira-cookie.txt.
+On upgrade an enabled profile can renew on demand. A paused profile needs
+a successful local auth-login. Locks and permits stay in the profile root.
+
 Unknown response shapes must not be interpreted as successful login, and no
 remote login URL is followed.
 
@@ -293,8 +300,9 @@ dumps of the trusted host.
 
 Offline (no browser, network, credentials or corporate endpoint):
 `node --test tests/t_jira`. The fixtures cover the real Windows ACL path,
-cross-process restart, a fresh nonce per save, wrong-key/foreign-binding/tamper/
-legacy refusals, the full synthetic ID Hub happy path and refusal boundaries,
+owner-only tightening, linked/Git path refusals, cross-process restart,
+readable JSON/HMAC round-trip, wrong-key/foreign-binding/tamper/legacy
+refusals, the full synthetic ID Hub happy path and refusal boundaries,
 per-host cookie scoping, the observed legacy bridge, the bounded login re-entry,
 the two-handoff answers with their fixed stage/reason refusals, and hostile
 form/origin/status cases. Run node scripts/t-jira-auth-eval.mjs [prior-eval.json]
@@ -311,8 +319,9 @@ Required Lenovo acceptance before enabling the mode as default:
    child IPC under the actual worker account, actual login/check and reuse
    across separate CLI calls from Lenovo and Dell. Record revision, outcome,
    verified status and sanitized errors. Verify logout/expiry still need a new
-   explicit login, while the durable file vault keeps an unexpired session
-   across a normal worker restart. For the opt-in, follow the OTP procedure.
+   explicit login, while the owner-only readable session file keeps an unexpired
+   session across a normal worker restart. For the opt-in, follow the OTP
+   procedure.
 3. On an authorized disposable Jira issue, verify interrupted-write readback
    with the original operation ID and no second dispatch. Verify the complete
    affected selector, repository tests, and independent review. The live

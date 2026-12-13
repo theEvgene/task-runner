@@ -46,7 +46,8 @@ actual non-secret parameters. Maintain normal host time synchronization.
 
 Without otp, the manual path stays unchanged. With otp and verified local
 activation, a network-backed command gets the existing valid local session
-from the encrypted profile-root file or performs one
+from the owner-only readable session file under
+`Documents\performance\task-runner\jira-auth\session.txt` or performs one
 on-demand login under the existing login lock.
 A competing process gets the existing typed JIRA_AUTH_BUSY refusal rather
 than a second concurrent login. Help, validate, local status and offline
@@ -55,9 +56,10 @@ a renewal command.
 
 On Lenovo, `t-jira --mode bridge` commands run under the worker's strict Job
 Object containment, which kills any child process when the job seals. The
-durable file vault needs no standby task and keeps an unexpired session across
-a normal worker restart. Only when the installed runtime still uses the legacy
-memory broker, start that broker once per worker epoch, outside that job:
+readable owner-only session file needs no standby task and keeps an unexpired
+session across a normal worker restart. Only when the installed runtime still
+uses the legacy memory broker, start that broker once per worker epoch, outside
+that job:
 
 ```
 $env:T_JIRA_AUTH_CONFIG='<profile>'

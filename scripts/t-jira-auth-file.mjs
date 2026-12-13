@@ -1,24 +1,18 @@
-// AES-256-GCM session vault: encrypted at rest under the owner-only profile
-// root, with no OS data-protection API, no broker and no plaintext on disk,
-// argv or logs.
+// Readable managed session file: plain JSON owned by the current Windows user,
+// authenticated with the profile key. Encryption was superseded by explicit
+// user decision; no plaintext is written before the owner-only ACL assertion.
+import { createHash, randomUUID } from "node:crypto";
 import {
-  createCipheriv,
-  createDecipheriv,
-  createHash,
-  hkdfSync,
-  randomBytes,
-  randomUUID,
-} from "node:crypto";
-import { spawnSync } from "node:child_process";
-import {
+  closeSync,
+  fstatSync,
+  fsyncSync,
   lstatSync,
+  openSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
-  statSync,
   unlinkSync,
-  writeFileSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
@@ -26,158 +20,38 @@ import {
   MAX_SESSION_MS,
   sessionValues,
 } from "./t-jira-auth-core.mjs";
-import { helperEnv } from "./t-jira-auth-broker.mjs";
 import { createLoginGuard } from "./t-jira-auth-otp.mjs";
+import {
+  MAX_STORE_BYTES,
+  SESSION_FILE,
+  assertOwnerOnly,
+  checkStorePath,
+  decodeSession,
+  encodeSession,
+  hasSessionDirectory,
+  protectTemporary,
+  resolvePrivateDirectory,
+  resolveSessionStore,
+} from "./t-jira-auth-storage.mjs";
 
-const NAME = "session.aesgcm";
-const LIMIT = 256 * 1024;
-// Stored layout: magic (8) | nonce (12) | tag (16) | ciphertext. The magic is
-// authenticated as additional data, so a legacy or foreign blob is refused
-// instead of being interpreted.
-const MAGIC = Buffer.from("TJAF2/1\n", "ascii");
-const NONCE = 12;
-const TAG = 16;
-const LABEL = "t-jira-auth-file/2 aes-256-gcm";
+export { privateAclScript } from "./t-jira-auth-storage.mjs";
+
 const config = () =>
   new ManagedAuthError(
     "JIRA_AUTH_CONFIG",
-    "Local Windows session vault is not configured"
+    "Local Windows session store is not configured"
   );
 const unavailable = () =>
   new ManagedAuthError(
     "JIRA_AUTH_LOCAL_UNAVAILABLE",
-    "Local Windows session vault unavailable"
+    "Local Windows session store unavailable"
   );
 const required = () => new ManagedAuthError();
-// Only the private-ACL assertion stays in PowerShell: Node cannot inspect a
-// Windows owner-only ACL directly. Encryption happens in this process.
-export const privateAclScript = String.raw`
-$ErrorActionPreference = 'Stop'
-Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1'))
-Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1'))
-$x = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-function Assert-Private([string]$path) {
-  $d = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
-  if ($d.DriveType -ne [IO.DriveType]::Fixed) { exit 2 }
-  $acl = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $path
-  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) { exit 2 }
-  $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-  if ($null -eq $descriptor.DiscretionaryAcl -or
-      -not ($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) { exit 2 }
-  foreach ($rule in $acl.Access) {
-    if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) {
-      $allowed = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
-      if ($allowed -notin @($sid,'S-1-5-18','S-1-5-32-544')) { exit 2 }
-    }
-  }
-}
-`;
-const NATIVE = String.raw`${privateAclScript}if ($x.action -eq 'private') {
-  Assert-Private ([string]$x.root)
-  Assert-Private ([string]$x.path)
-  [Console]::Out.Write('private')
-} else { exit 2 }
-`;
-function native(input) {
-  const exe = join(
-    process.env.SystemRoot ?? "C:\\Windows",
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe"
-  );
-  const result = spawnSync(
-    exe,
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-EncodedCommand",
-      Buffer.from(NATIVE, "utf16le").toString("base64"),
-    ],
-    {
-      input: Buffer.from(JSON.stringify(input), "utf8").toString("base64"),
-      encoding: "utf8",
-      timeout: 15000,
-      maxBuffer: 4 * 1024 * 1024,
-      windowsHide: true,
-      env: helperEnv(),
-    }
-  );
-  if (result.error || result.status !== 0) {
-    if (result.status === 2) throw config();
-    throw unavailable();
-  }
-  return result.stdout.trim();
-}
-function assertPrivate(root, path) {
-  if (native({ action: "private", root, path }) !== "private") throw config();
-}
-function privateRoot(value) {
-  if (
-    process.platform !== "win32" ||
-    typeof value !== "string" ||
-    !/^[A-Za-z]:[\\/]/.test(value)
-  )
-    throw config();
-  try {
-    const real = realpathSync(value);
-    if (!/^[A-Za-z]:[\\/]/.test(real) || !statSync(real).isDirectory())
-      throw config();
-    return real;
-  } catch {
-    throw config();
-  }
-}
-// Domain-separated HKDF-SHA256: the owner-only profile key is the input keying
-// material, the profile binding is the salt and a fixed label is the info. A
-// wrong key or a foreign binding derives a different AES key, so the GCM tag
-// never verifies and the record is refused without a fallback.
-function vaultKey(profile, binding) {
-  const key = profile?.key;
-  if (!Buffer.isBuffer(key) || key.length !== 32) throw config();
-  return Buffer.from(
-    hkdfSync(
-      "sha256",
-      key,
-      Buffer.from(binding, "utf8"),
-      Buffer.from(`${LABEL}/record`, "utf8"),
-      32
-    )
-  );
-}
-function seal(key, text) {
-  const nonce = randomBytes(NONCE);
-  const cipher = createCipheriv("aes-256-gcm", key, nonce);
-  cipher.setAAD(MAGIC);
-  const body = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
-  return Buffer.concat([MAGIC, nonce, cipher.getAuthTag(), body]);
-}
-function open(key, raw) {
-  if (
-    raw.length < MAGIC.length + NONCE + TAG ||
-    raw.length > LIMIT ||
-    !raw.subarray(0, MAGIC.length).equals(MAGIC)
-  )
-    throw required();
-  try {
-    const decipher = createDecipheriv(
-      "aes-256-gcm",
-      key,
-      raw.subarray(MAGIC.length, MAGIC.length + NONCE)
-    );
-    decipher.setAAD(MAGIC);
-    decipher.setAuthTag(
-      raw.subarray(MAGIC.length + NONCE, MAGIC.length + NONCE + TAG)
-    );
-    return Buffer.concat([
-      decipher.update(raw.subarray(MAGIC.length + NONCE + TAG)),
-      decipher.final(),
-    ]).toString("utf8");
-  } catch {
-    throw required();
-  }
-}
+const samePath = (left, right) =>
+  typeof left === "string" &&
+  typeof right === "string" &&
+  left.replace(/\//g, "\\").toLowerCase() ===
+    right.replace(/\//g, "\\").toLowerCase();
 // The stored object is kept unchanged, including epoch: the caller decides
 // whether the durable session still belongs to the current worker.
 function recordValue(value, binding, now) {
@@ -210,13 +84,59 @@ function recordValue(value, binding, now) {
     return false;
   }
 }
+function sessionPath(store) {
+  const path = join(store, SESSION_FILE);
+  try {
+    if (lstatSync(path).isSymbolicLink()) throw config();
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  return path;
+}
 export function fileVault(profile, state, now = Date.now) {
-  const root = privateRoot(profile?.root);
+  let store, path, identity, initError;
+  try {
+    const candidate = profile?.sessionDirectory
+      ? profile.sessionDirectory()
+      : (profile?.storeRoot ?? profile?.root);
+    store = resolveSessionStore(candidate);
+    path = sessionPath(store);
+    identity = lstatSync(store, { bigint: true });
+  } catch (error) {
+    if (!profile?.sessionDirectory) throw error;
+    // Keep profile-side revocation available even if Documents is offline.
+    initError = config();
+  }
+  const root =
+    store && samePath(store, profile?.root)
+      ? store
+      : resolvePrivateDirectory(profile?.root);
   const binding = profile?.binding;
   if (typeof binding !== "string" || !binding || binding.length > 128)
     throw config();
-  const key = vaultKey(profile, binding);
-  const path = join(root, NAME);
+  const key = profile?.key;
+  if (!Buffer.isBuffer(key) || key.length !== 32) throw config();
+  function recheck() {
+    if (initError) throw initError;
+    checkStorePath(store);
+    const current = lstatSync(store, { bigint: true });
+    if (identity.ino !== current.ino || identity.dev !== current.dev)
+      throw config();
+  }
+  function cleanInterrupted() {
+    recheck();
+    for (const name of readdirSync(store)) {
+      if (
+        !/^session\.txt\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/.test(
+          name
+        )
+      )
+        continue;
+      const tmp = join(store, name);
+      if (!lstatSync(tmp).isFile()) throw config();
+      unlinkSync(tmp);
+    }
+  }
   const lock = join(root, "login.lock");
   const guard = createLoginGuard(lock, state);
   // Every login creates a fresh UUID. Revocation needs no free space and
@@ -232,20 +152,74 @@ export function fileVault(profile, state, now = Date.now) {
       for (const name of readdirSync(root)) {
         if (!/^session-valid-[a-f0-9]{64}$/.test(name)) continue;
         const marker = join(root, name);
-        if (marker !== keep) unlinkSync(marker);
+        if (marker === keep) continue;
+        try {
+          unlinkSync(marker);
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+        }
       }
     } catch {
-      // Old permits cannot match a new UUID. Retry on the next save.
+      throw unavailable();
     }
   }
   function remove() {
+    recheck();
     try {
       unlinkSync(path);
     } catch (error) {
       if (error.code !== "ENOENT") throw unavailable();
     }
   }
-  function read(pendingId) {
+  function clearDocuments() {
+    if (initError && profile.cleanupRoot) {
+      // Offline worker paths allow removal only. Never create or change ACLs.
+      store = profile.cleanupRoot;
+      if (!hasSessionDirectory(store)) return;
+      assertOwnerOnly(store);
+      identity = lstatSync(store, { bigint: true });
+      path = sessionPath(store);
+      try {
+        const info = lstatSync(path);
+        if (!info.isFile() || info.nlink !== 1 || info.size > MAX_STORE_BYTES)
+          throw config();
+        assertOwnerOnly(path);
+        if (decodeSession(readFileSync(path), key).binding !== binding)
+          throw config();
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      const saved = initError;
+      try {
+        initError = undefined;
+        remove();
+        cleanInterrupted();
+      } finally {
+        initError = saved;
+      }
+      return;
+    }
+    remove();
+    cleanInterrupted();
+  }
+  function clearLegacy() {
+    const old = join(root, "session.aesgcm");
+    try {
+      const info = lstatSync(old);
+      if (
+        !info.isFile() ||
+        info.nlink !== 1 ||
+        info.size > MAX_STORE_BYTES ||
+        !readFileSync(old).subarray(0, 8).equals(Buffer.from("TJAF2/1\n"))
+      )
+        throw config();
+      unlinkSync(old);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  function read() {
+    recheck();
     let stat;
     try {
       stat = lstatSync(path);
@@ -253,9 +227,14 @@ export function fileVault(profile, state, now = Date.now) {
       if (error.code === "ENOENT") throw required();
       throw unavailable();
     }
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > LIMIT)
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      stat.isSymbolicLink() ||
+      stat.size > MAX_STORE_BYTES
+    )
       throw required();
-    assertPrivate(root, path);
+    assertOwnerOnly(store, path);
     let raw;
     try {
       raw = readFileSync(path);
@@ -265,7 +244,7 @@ export function fileVault(profile, state, now = Date.now) {
     }
     let value;
     try {
-      value = JSON.parse(open(key, raw));
+      value = decodeSession(raw, key);
     } catch (error) {
       if (error instanceof ManagedAuthError) throw error;
       throw required();
@@ -279,9 +258,14 @@ export function fileVault(profile, state, now = Date.now) {
         !readFileSync(path).equals(raw)
       )
         throw required();
-      if (pendingId !== undefined && pendingId === value.id) return value;
       const marker = lstatSync(permit(value.id));
       if (!marker.isFile() || marker.size !== 0) throw required();
+      // Interrupted replacement may leave two permits. Neither is trusted.
+      const live = readdirSync(root).filter((name) =>
+        /^session-valid-[a-f0-9]{64}$/.test(name)
+      );
+      if (live.length !== 1 || join(root, live[0]) !== permit(value.id))
+        throw required();
     } catch (error) {
       if (error instanceof ManagedAuthError) throw error;
       if (error.code === "ENOENT") throw required();
@@ -290,6 +274,9 @@ export function fileVault(profile, state, now = Date.now) {
     return value;
   }
   return {
+    preflight() {
+      recheck();
+    },
     load() {
       return read();
     },
@@ -299,32 +286,87 @@ export function fileVault(profile, state, now = Date.now) {
           "JIRA_AUTH_PROVIDER_RESULT",
           "Login provider returned an invalid session"
         );
-      const sealed = seal(key, JSON.stringify(value));
+      const bytes = encodeSession(value, key);
       const tmp = `${path}.${randomUUID()}.tmp`;
+      let fd;
       try {
-        writeFileSync(tmp, sealed, { flag: "wx", mode: 0o600, flush: true });
-        assertPrivate(root, tmp);
-        renameSync(tmp, path);
-        // The new UUID remains unreadable until this final commit point.
-        if (read(value.id).id !== value.id) throw unavailable();
+        cleanInterrupted();
+        fd = openSync(tmp, "wx", 0o600);
+        // The file exists but is still empty: assert the owner-only ACL before
+        // any plaintext reaches it.
+        protectTemporary(store, tmp);
+        recheck();
+        const handle = fstatSync(fd, { bigint: true });
+        const entry = lstatSync(tmp, { bigint: true });
+        if (
+          handle.nlink !== 1n ||
+          handle.ino !== entry.ino ||
+          handle.dev !== entry.dev
+        )
+          throw config();
+        if (writeSync(fd, bytes) !== bytes.length) throw unavailable();
+        fsyncSync(fd);
+        closeSync(fd);
+        fd = undefined;
+        try {
+          if (lstatSync(path).isSymbolicLink()) throw config();
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+        }
+        recheck();
+        assertOwnerOnly(store, tmp);
+        if (!readFileSync(tmp).equals(bytes)) throw unavailable();
         beforePublish?.();
-        if (value.expiresAt <= now()) throw required();
-        writeFileSync(permit(value.id), "", { flag: "wx", mode: 0o600 });
+        assertOwnerOnly(store, tmp);
+        recheck();
+        const final = lstatSync(tmp, { bigint: true });
+        if (
+          final.ino !== handle.ino ||
+          final.dev !== handle.dev ||
+          final.nlink !== 1n ||
+          !readFileSync(tmp).equals(bytes)
+        )
+          throw unavailable();
+        const marker = permit(value.id);
+        closeSync(openSync(marker, "wx", 0o600));
+        try {
+          // Bracket the final ACL and byte readback with generation proofs.
+          beforePublish?.();
+          recheck();
+          if (value.expiresAt <= now()) throw required();
+          renameSync(tmp, path);
+        } catch (error) {
+          unlinkSync(marker);
+          throw error;
+        }
         prune(value.id);
         return { publishedId: value.id };
       } catch (error) {
         if (error instanceof ManagedAuthError) throw error;
         throw unavailable();
       } finally {
+        if (fd !== undefined) {
+          try {
+            closeSync(fd);
+          } catch {}
+        }
         try {
+          recheck();
           unlinkSync(tmp);
         } catch {}
       }
     },
     clear() {
       return guard.clear(() => {
-        remove();
-        prune();
+        let failure;
+        for (const action of [prune, clearLegacy, clearDocuments]) {
+          try {
+            action();
+          } catch (error) {
+            failure ??= error;
+          }
+        }
+        if (failure) throw failure;
       });
     },
     invalidate(id) {

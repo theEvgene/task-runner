@@ -169,8 +169,8 @@ See [managed HTTP login](t-jira-auth.md) for the local Lenovo provider contract,
 ## Standby broker recovery after a worker epoch
 
 This recovery applies only to the legacy memory broker. When the installed
-runtime ships the durable file vault, an unexpired session survives a normal
-worker restart and no standby task is needed.
+runtime ships the owner-only readable session file, an unexpired session
+survives a normal worker restart and no standby task is needed.
 
 The opt-in managed/OTP route needs the standby memory broker
 (`task-runner-jira-standby`) running on Lenovo outside any worker job, once per
