@@ -310,23 +310,12 @@ export function fileVault(profile, state, now = Date.now) {
     },
     invalidate(id) {
       if (typeof id !== "string" || !id) return;
-      // The response hook is synchronous. Serialize compare-and-delete with
-      // login and close, leaving any existing lock to its owner.
+      // Never re-read or delete a possibly newer session on a denial.
+      // A fresh login always generates a new UUID and prunes old markers.
       try {
-        writeFileSync(lock, "locked\n", { flag: "wx", mode: 0o600 });
+        writeFileSync(rejection(id), "", { flag: "wx", mode: 0o600 });
       } catch (error) {
         if (error.code !== "EEXIST") throw unavailable();
-        try {
-          writeFileSync(rejection(id), "", { flag: "wx", mode: 0o600 });
-        } catch (failure) {
-          if (failure.code !== "EEXIST") throw unavailable();
-        }
-        return;
-      }
-      try {
-        if (read().id === id) remove();
-      } finally {
-        unlinkSync(lock);
       }
     },
     exclusive: guard.exclusive,

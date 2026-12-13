@@ -144,16 +144,23 @@ test(
     const profile = { root, binding: BINDING, key: KEY };
     const writer = fileVault(profile, null, clock);
     await writer.exclusive(() => writer.save(session("old")));
-    let attempt;
-    const reader = fileVault(profile, null, () => {
-      // Interleave after decryption, before the stale reader can unlink.
-      attempt = writer.exclusive(() => writer.save(session("new")));
-      return NOW;
+    const reader = fileVault(profile, null, clock);
+    const read = t.mock.method(fs, "readFileSync", () => {
+      throw Object.assign(new Error("locked"), { code: "EBUSY" });
     });
-    reader.invalidate("old");
-    await assert.rejects(attempt, { code: "JIRA_AUTH_BUSY" });
-    await writer.exclusive(() => writer.save(session("new")));
-    writer.invalidate("old");
+    syncBuiltinESMExports();
+    try {
+      reader.invalidate("old");
+      assert.equal(read.mock.callCount(), 0);
+    } finally {
+      read.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.throws(() => writer.load(), authRequired);
+    await writer.exclusive(() => {
+      writer.save(session("new"));
+      reader.invalidate("old");
+    });
     assert.equal(writer.load().id, "new");
   }
 );
