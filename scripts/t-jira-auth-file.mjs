@@ -28,6 +28,7 @@ import {
   checkStorePath,
   decodeSession,
   encodeSession,
+  protectTemporary,
   resolvePrivateDirectory,
   resolveSessionStore,
 } from "./t-jira-auth-storage.mjs";
@@ -155,7 +156,7 @@ export function fileVault(profile, state, now = Date.now) {
       if (error.code !== "ENOENT") throw unavailable();
     }
   }
-  function read(pendingId, verifyAcl = true) {
+  function read(pendingId) {
     recheck();
     let stat;
     try {
@@ -171,7 +172,7 @@ export function fileVault(profile, state, now = Date.now) {
       stat.size > MAX_STORE_BYTES
     )
       throw required();
-    if (verifyAcl) assertOwnerOnly(store, path);
+    assertOwnerOnly(store, path);
     let raw;
     try {
       raw = readFileSync(path);
@@ -223,7 +224,7 @@ export function fileVault(profile, state, now = Date.now) {
         fd = openSync(tmp, "wx", 0o600);
         // The file exists but is still empty: assert the owner-only ACL before
         // any plaintext reaches it.
-        assertOwnerOnly(store, tmp);
+        protectTemporary(store, tmp);
         recheck();
         const handle = fstatSync(fd, { bigint: true });
         const entry = lstatSync(tmp, { bigint: true });
@@ -246,7 +247,7 @@ export function fileVault(profile, state, now = Date.now) {
         renameSync(tmp, path);
         // The new UUID remains unreadable until this final commit point. The
         // renamed file carries the temporary file's already-asserted ACL.
-        if (read(value.id, false).id !== value.id) throw unavailable();
+        if (read(value.id).id !== value.id) throw unavailable();
         beforePublish?.();
         recheck();
         if (value.expiresAt <= now()) throw required();

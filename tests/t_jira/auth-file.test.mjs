@@ -137,6 +137,7 @@ test(
     vault.save(session("acl-session"));
     for (const target of [root, join(root, FILE)]) {
       const acl = allowSids(target);
+      assert.equal(acl.protected, true);
       assert.deepEqual(acl.sids, [acl.sid]);
     }
     assert.equal(
@@ -271,6 +272,7 @@ $sids = @($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForE
 [Console]::Out.Write((ConvertTo-Json -Compress @{
   sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   sids = $sids
+  protected = $acl.AreAccessRulesProtected -and -not ($acl.Access | Where-Object IsInherited)
 }))
 `;
   const exe = join(
@@ -295,7 +297,7 @@ $sids = @($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForE
   );
   assert.equal(result.status, 0, result.stderr);
   const parsed = JSON.parse(result.stdout);
-  return { sid: parsed.sid, sids: [].concat(parsed.sids ?? []) };
+  return { ...parsed, sids: [].concat(parsed.sids ?? []) };
 }
 
 test(

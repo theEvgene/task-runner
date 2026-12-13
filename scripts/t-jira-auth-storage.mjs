@@ -34,6 +34,7 @@ const required = () => new ManagedAuthError();
 // directory and the temporary file pass Assert-OwnerOnly.
 export const privateAclScript = String.raw`
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1'))
 Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1'))
 $x = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
@@ -42,14 +43,16 @@ function Assert-Fixed([string]$path) {
   $d = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
   if ($d.DriveType -ne [IO.DriveType]::Fixed) { exit 2 }
 }
-function Get-AllowSids([string]$path) {
+function Get-AllowSids([string]$path, [bool]$protected = $false) {
   $acl = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $path
+  if ($protected -and -not $acl.AreAccessRulesProtected) { exit 2 }
   if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) { return $null }
   $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
   if ($null -eq $descriptor.DiscretionaryAcl -or
       -not ($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) { return $null }
   $sids = @()
   foreach ($rule in $acl.Access) {
+    if ($protected -and $rule.IsInherited) { exit 2 }
     if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) {
       $sids += $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
     }
@@ -66,7 +69,7 @@ function Assert-Private([string]$path) {
 }
 function Assert-OwnerOnly([string]$path) {
   Assert-Fixed $path
-  $sids = Get-AllowSids $path
+  $sids = Get-AllowSids $path $true
   if ($null -eq $sids -or $sids.Count -eq 0) { exit 2 }
   foreach ($allowed in $sids) {
     if ($allowed -ne $sid) { exit 2 }
@@ -104,6 +107,12 @@ const NATIVE = String.raw`${privateAclScript}if ($x.action -eq 'private') {
   [Console]::Out.Write('private')
 } elseif ($x.action -eq 'owner') {
   foreach ($path in $x.paths) { Assert-OwnerOnly ([string]$path) }
+  [Console]::Out.Write('private')
+} elseif ($x.action -eq 'temporary') {
+  Assert-OwnerOnly ([string]$x.root)
+  $p = [string]$x.path
+  if (-not [IO.File]::Exists($p) -or ([IO.FileInfo]::new($p)).Length -ne 0) { exit 2 }
+  Set-OwnerOnly $p
   [Console]::Out.Write('private')
 } elseif ($x.action -eq 'store') {
   $p = [string]$x.path
@@ -252,6 +261,9 @@ export function sessionRootFrom(documents) {
 }
 export function assertOwnerOnly(...paths) {
   if (native({ action: "owner", paths }) !== "private") throw config();
+}
+export function protectTemporary(root, path) {
+  if (native({ action: "temporary", root, path }) !== "private") throw config();
 }
 // Explicit field order makes the MAC independent of stored key order and
 // immune to prototype-key tricks in a parsed object.
