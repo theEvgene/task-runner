@@ -308,6 +308,7 @@ export function fileVault(profile, state, now = Date.now) {
         // The new UUID remains unreadable until this final commit point.
         if (read(value.id).id !== value.id) throw unavailable();
         beforePublish?.();
+        if (value.expiresAt <= now()) throw required();
         writeFileSync(permit(value.id), "", { flag: "wx", mode: 0o600 });
         prune(value.id);
         return { publishedId: value.id };

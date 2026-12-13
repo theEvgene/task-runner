@@ -39,6 +39,32 @@ const session = (id = "session-1") => ({
 });
 const clock = () => NOW;
 
+test(
+  "expiry during final validation prevents publication",
+  { skip: !windows },
+  (t) => {
+    let time = NOW;
+    const root = privateRoot(t);
+    const vault = fileVault(
+      { root, binding: BINDING, key: KEY },
+      null,
+      () => time
+    );
+    const saved = session();
+    assert.throws(
+      () =>
+        vault.save(saved, () => {
+          time = saved.expiresAt;
+        }),
+      { code: "JIRA_AUTH_REQUIRED" }
+    );
+    assert.equal(
+      readdirSync(root).some((name) => name.startsWith("session-valid-")),
+      false
+    );
+  }
+);
+
 function privateRoot(t) {
   const root = mkdtempSync(join(process.env.LOCALAPPDATA, "t-jira-auth-file-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

@@ -368,6 +368,7 @@ export function createSessionManager({
             throw error;
           }
         }
+        if (expiresAt <= now()) fail();
         return {
           ok: true,
           outcome: "authenticated",
