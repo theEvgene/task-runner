@@ -81,3 +81,46 @@ test("a changed profile binding changes the saved epoch and a failed validation 
     durableEpoch({ binding: "not-a-digest" }, () => "worker")
   );
 });
+import { fileVault } from "../../scripts/t-jira-auth-file.mjs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
+import { join } from "node:path";
+const windows = process.platform === "win32";
+const NOW = 1_700_000_000_000;
+const BINDING = "b".repeat(64);
+const KEY = Buffer.alloc(32, 0x5a);
+
+const FILE = "session.txt";
+
+const session = (id = "session-1") => ({
+  id,
+  binding: BINDING,
+  epoch: BINDING,
+  expiresAt: NOW + 3_600_000,
+  cookie: "JSESSIONID=synthetic-restart-secret",
+  atlToken: "synthetic-atl-secret",
+});
+const clock = () => NOW;
+test(
+  "close clears interrupted writes and a new checkout blocks save",
+  { skip: !windows },
+  async (t) => {
+    const root = mkdtempSync(join(process.env.LOCALAPPDATA, "txt-close-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const vault = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
+    const tmp = join(root, FILE + ".12345678-1234-4123-a123-123456789abc.tmp");
+    writeFileSync(tmp, "fixture");
+    const old = join(root, "session.aesgcm");
+    writeFileSync(old, "TJAF2/1\nfixture");
+    await vault.exclusive(() => vault.clear());
+    assert.equal(existsSync(tmp), false);
+    assert.equal(existsSync(old), false);
+    mkdirSync(join(root, ".git"));
+    assert.throws(() => vault.save(session()), { code: "JIRA_AUTH_CONFIG" });
+  }
+);

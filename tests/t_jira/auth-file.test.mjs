@@ -44,21 +44,6 @@ const session = (id = "session-1") => ({
   atlToken: "synthetic-atl-secret",
 });
 const clock = () => NOW;
-test(
-  "close clears interrupted writes and a new checkout blocks save",
-  { skip: !windows },
-  async (t) => {
-    const root = privateRoot(t);
-    const vault = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
-    const tmp = join(root, FILE + ".12345678-1234-4123-a123-123456789abc.tmp");
-    writeFileSync(tmp, "fixture");
-    await vault.exclusive(() => vault.clear());
-    assert.equal(existsSync(tmp), false);
-    mkdirSync(join(root, ".git"));
-    assert.throws(() => vault.save(session()), { code: "JIRA_AUTH_CONFIG" });
-  }
-);
-
 test("the readable JSON envelope authenticates the record and rejects edits", () => {
   const record = session("envelope");
   const raw = encodeSession(record, KEY);
@@ -459,6 +444,7 @@ test(
     const profile = { root: privateRoot(t), binding: BINDING, key: KEY };
     const vault = fileVault(profile, null, clock);
     const reader = fileVault(profile, null, clock);
+    vault.save(session("previous"));
     let visible;
     assert.throws(() =>
       vault.save(session("pending"), () => {
@@ -470,8 +456,8 @@ test(
         throw Error("worker rotated");
       })
     );
-    assert.equal(visible, "JIRA_AUTH_REQUIRED");
-    assert.throws(() => reader.load(), { code: "JIRA_AUTH_REQUIRED" });
+    assert.equal(visible.id, "previous");
+    assert.equal(reader.load().id, "previous");
   }
 );
 

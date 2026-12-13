@@ -156,7 +156,23 @@ export function fileVault(profile, state, now = Date.now) {
       if (error.code !== "ENOENT") throw unavailable();
     }
   }
-  function read(pendingId) {
+  function clearLegacy() {
+    const old = join(root, "session.aesgcm");
+    try {
+      const info = lstatSync(old);
+      if (
+        !info.isFile() ||
+        info.nlink !== 1 ||
+        info.size > MAX_STORE_BYTES ||
+        !readFileSync(old).subarray(0, 8).equals(Buffer.from("TJAF2/1\n"))
+      )
+        throw config();
+      unlinkSync(old);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  function read() {
     recheck();
     let stat;
     try {
@@ -196,7 +212,6 @@ export function fileVault(profile, state, now = Date.now) {
         !readFileSync(path).equals(raw)
       )
         throw required();
-      if (pendingId !== undefined && pendingId === value.id) return value;
       const marker = lstatSync(permit(value.id));
       if (!marker.isFile() || marker.size !== 0) throw required();
     } catch (error) {
@@ -244,14 +259,27 @@ export function fileVault(profile, state, now = Date.now) {
           if (error.code !== "ENOENT") throw error;
         }
         recheck();
-        renameSync(tmp, path);
-        // The new UUID remains unreadable until this final commit point. The
-        // renamed file carries the temporary file's already-asserted ACL.
-        if (read(value.id).id !== value.id) throw unavailable();
+        assertOwnerOnly(store, tmp);
+        if (!readFileSync(tmp).equals(bytes)) throw unavailable();
         beforePublish?.();
         recheck();
-        if (value.expiresAt <= now()) throw required();
-        closeSync(openSync(permit(value.id), "wx", 0o600));
+        const final = lstatSync(tmp, { bigint: true });
+        if (
+          final.ino !== handle.ino ||
+          final.dev !== handle.dev ||
+          final.nlink !== 1n ||
+          !readFileSync(tmp).equals(bytes)
+        )
+          throw unavailable();
+        const marker = permit(value.id);
+        closeSync(openSync(marker, "wx", 0o600));
+        try {
+          if (value.expiresAt <= now()) throw required();
+          renameSync(tmp, path);
+        } catch (error) {
+          unlinkSync(marker);
+          throw error;
+        }
         prune(value.id);
         return { publishedId: value.id };
       } catch (error) {
@@ -274,6 +302,7 @@ export function fileVault(profile, state, now = Date.now) {
         remove();
         prune();
         cleanInterrupted();
+        clearLegacy();
       });
     },
     invalidate(id) {
