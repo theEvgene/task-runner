@@ -76,6 +76,11 @@ _JIRA_LAUNCHER = "scripts/t-jira.mjs"
 _HOST_APPLIER = "scripts/two_host_rollout/apply-host.mjs"
 _OBSERVER_LIVE_IMPORTS = {"scripts/t_gitlab/gitlab_client.py", "scripts/t_gitlab/models.py"}
 FIXTURE_INPUTS = {
+    # #222: these tests consume a fake launcher path/argv, not the file bytes.
+    "tests/two_host_rollout/worker-handoff.test.mjs": {"scripts/lenovo_worker/rollout_handoff.py"},
+    "tests/lenovo_worker/test_desktop_worker.py": {
+        "scripts/lenovo_worker/Start-Worker.bat", "scripts/lenovo_worker/Launch-Worker.bat",
+    },
     "tests/lan_bridge/test_producer_timeout_contract.py": _OBSERVER_LIVE_IMPORTS,
     "tests/pipeline_observer/test_cli_e2e.py": _OBSERVER_LIVE_IMPORTS,
     "tests/pipeline_observer/test_worker.py": _OBSERVER_LIVE_IMPORTS,

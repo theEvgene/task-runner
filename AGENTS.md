@@ -25,6 +25,7 @@ Externally invoked agents start here explicitly; this repo assumes no global aut
 - Check readiness for one selected Dell-to-Lenovo scenario -> `docs/readiness.md` + `scripts/readiness/check.py`.
 - Run exactly one bounded host-bound check (Dell local or consented Lenovo) with a real exit and one receipt -> `docs/selected-check.md` + `scripts/readiness/selected.py`.
 - Start or force-stop the explicitly configured Lenovo queue set (one or two independent queues; verified owned process trees only) -> `docs/lenovo-worker-operator.md` (`Start-Worker.bat` / `Stop-Worker.bat`). Legacy single-queue launch -> `docs/lenovo-worker-shortcut.md`.
+- Install the three Lenovo Desktop Worker shortcuts or inspect the verified latest-rollout restart handoff -> `docs/lenovo-worker-desktop.md` (`scripts/lenovo_worker/desktop_worker.py`).
 - Watch one or both Lenovo signed queues and role health in a read-only live table (no stop/restart/retry) -> `scripts/lenovo_worker/Queue-Status.bat` (legacy `scripts/lenovo_worker/Show-Queue.bat`) + `docs/lenovo-queue-screen.md`.
 - Recover one retained owned/unknown Lenovo job with an evidence-gated Windows exe (dry-run, then canonical-worker settle, no queue mutation except via the worker) -> `docs/lenovo-job-recovery.md`.
 - Import the first verified copy of a remote branch with no Lenovo checkout -> `docs/first-import.md`.

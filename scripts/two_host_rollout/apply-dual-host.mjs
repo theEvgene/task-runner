@@ -27,6 +27,8 @@ import { fileURLToPath } from "node:url";
 import { DUAL_HOST_SCHEMA, verifyDualReceipt } from "./dual-lib.mjs";
 import { SHA_RE, assertNoSecrets, parseHostLabel } from "./lib.mjs";
 
+import { applyWorkerHandoff, handoffToken } from "./worker-handoff.mjs";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
 const trApply = join(repoRoot, "scripts", "two_host_rollout", "apply-host.mjs");
@@ -34,7 +36,7 @@ const trApply = join(repoRoot, "scripts", "two_host_rollout", "apply-host.mjs");
 function usage(message) {
   process.stderr.write(`two-host-rollout apply-dual-host: ${message}\n`);
   process.stderr.write(
-    "usage: apply-dual-host.mjs --checkout <dir> --target-sha <sha> --is-latest true|false --skills-dir <dir> --pat-checkout <dir> --pat-sha <sha> --pat-skills-dir <dir> --receipt <file> [--pat-codex-dir <dir> --pat-opencode-dir <dir> --pat-practices-dir <dir> --pat-rollout-script <file> --origin-ref <ref> --host-label dell|lenovo|unknown]\n"
+    "usage: apply-dual-host.mjs --checkout <dir> --target-sha <sha> --is-latest true|false --skills-dir <dir> --pat-checkout <dir> --pat-sha <sha> --pat-skills-dir <dir> --receipt <file> [--pat-codex-dir <dir> --pat-opencode-dir <dir> --pat-practices-dir <dir> --pat-rollout-script <file> --origin-ref <ref> --host-label dell|lenovo|unknown] [--worker-handoff <32hex>]\n"
   );
   process.exit(2);
 }
@@ -60,6 +62,7 @@ for (let i = 0; i < raw.length; i += 2) {
       "--pat-rollout-script",
       "--origin-ref",
       "--host-label",
+      "--worker-handoff",
     ].includes(key)
   ) {
     usage(`unknown argument: ${key}`);
@@ -115,6 +118,8 @@ try {
 } catch (error) {
   usage(error.message);
 }
+
+const restartToken = handoffToken(opts, hostLabel, isLatest, usage);
 
 const receipt = {
   schema: DUAL_HOST_SCHEMA,
@@ -356,5 +361,21 @@ const patReceiptPath = join(tmp, "pat.receipt.json");
       : "updated";
   // PAT has no already-current verdict: combined already-current needs TR
   // already-current AND a PAT run that changed nothing (mutation none).
+  // Defer the handoff until BOTH repositories have verified readback.
+  if (restartToken) {
+    receipt.workerHandoff = applyWorkerHandoff(
+      checkout,
+      trt,
+      restartToken,
+      "dual"
+    );
+    if (receipt.workerHandoff.state !== "scheduled")
+      finish(
+        1,
+        "refused",
+        "worker-handoff-failed",
+        receipt.workerHandoff.reason
+      );
+  }
   finish(0, verdict, verdict);
 }

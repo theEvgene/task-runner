@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import stat
 import sys
 from itertools import combinations
 from pathlib import Path
@@ -16,6 +17,7 @@ COMMON = {"sharedDir", "trashDir", "smb", "python", "workerCwd",
           "workerPoll", "cleanerInterval"}
 QUEUE = {"queueDir", "keyFile", "keyFormat", "stateDir"}
 SHA = re.compile(r"[0-9a-f]{40}")
+REVISION_SCHEMA = "lenovo-worker-revision/1"
 
 
 class Refused(ValueError):
@@ -132,6 +134,10 @@ def verify_filesystem_layout(configs):
                  "local-layout-overlap")
 
 
+def current_marker_path(checkout):
+    return checkout.parent / (checkout.name + ".worker-revision.json")
+
+
 def revision(checkout, marker=None):
     def git(*args, refusal="checkout-unverified"):
         p = subprocess.run(["git", "-C", str(checkout), *args], capture_output=True,
@@ -145,6 +151,14 @@ def revision(checkout, marker=None):
     branch = git("symbolic-ref", "--short", "HEAD", refusal="checkout-detached-or-unverified")
     need(SHA.fullmatch(head) and branch and not git("status", "--porcelain"), "checkout-dirty-or-unverified")
     if marker is None:
+        candidate = current_marker_path(checkout)
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            marker = candidate
+    if marker is None:
         candidates = [p for pattern in ("rollout-*.receipt.json", "dual-rollout-*.receipt.json")
                       for p in checkout.parent.glob(pattern) if p.is_file()]
         if candidates:
@@ -153,15 +167,21 @@ def revision(checkout, marker=None):
             marker = ordered[0][1]
     result = {"head": head, "branch": branch, "rolloutMarker": "absent"}
     if marker is not None:
+        info = marker.lstat()
+        need(stat.S_ISREG(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400,
+             "rollout-marker-unverified")
         receipt = read_json(marker)
         if receipt.get("schema") == "two-host-dual-host/1":
             need(receipt.get("verdict") in ("updated", "already-current"), "rollout-stale")
             receipt = receipt.get("taskRunner")
-        need(isinstance(receipt, dict) and receipt.get("schema") == "two-host-rollout-host/1"
+        need(isinstance(receipt, dict) and receipt.get("schema") in ("two-host-rollout-host/1", REVISION_SCHEMA)
              and receipt.get("verdict") in ("updated", "already-current")
              and receipt.get("head") == head == receipt.get("targetSha")
              and receipt.get("branch") == branch and receipt.get("clean") is True
              and isinstance(receipt.get("checkout"), str)
              and Path(receipt["checkout"]).resolve() == checkout, "rollout-stale")
+        if receipt["schema"] == REVISION_SCHEMA:
+            need(branch == "main" and receipt.get("originMain") == head
+                 and git("rev-parse", "--verify", "refs/remotes/origin/main") == head, "rollout-stale")
         result["rolloutMarker"] = "verified"
     return result

@@ -175,3 +175,10 @@ handoff, plus independent real workers on disposable queues. They are
 skipped on non-Windows; never replace the native containment gate to get a
 pass. Run the existing affected-test selector for the final base/head range
 and the file-token guard; preserve applicable legacy launcher consumers.
+
+## Desktop installation and rollout integration
+
+The supported Desktop\\Worker folder contains the three Latin-named Start,
+Stop and Queue Status links. Use [the installer and restart workflow](lenovo-worker-desktop.md).
+A dedicated current-revision marker is checked before historical rollout
+receipts; a scheduled restart uses this same noninteractive operator.

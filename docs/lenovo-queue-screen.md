@@ -117,3 +117,9 @@ On a Dell Windows console, optionally run Queue-Status with the same
 disposable fixture config to observe two refreshes and Ctrl+C. Do not use
 a live queue to create these examples. No live Lenovo acceptance is
 required for #221. This does not claim #169 manual acceptance has run.
+
+## Desktop entry
+
+Use the third shortcut, 3 - Queue Status, under Desktop\\Worker. See the
+[three-shortcut installer](lenovo-worker-desktop.md); Queue Status remains
+read-only, and never starts or stops a worker.

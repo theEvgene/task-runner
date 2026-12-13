@@ -88,3 +88,10 @@ node scripts/check-file-tokens.mjs --all
 
 Fixture runs prove the contracts offline only; a live rollout is proven
 solely by the four verified receipts, never by fixtures.
+
+## Lenovo worker handoff (#222)
+
+For latest signed requests, the worker handoff runs only after BOTH
+Task-runner and PAT receipts verify. It pins the Task-runner revision,
+refreshes Desktop\\Worker and schedules a restart gated by the full dual
+signed result and release. See [Desktop Worker and restart evidence](lenovo-worker-desktop.md).

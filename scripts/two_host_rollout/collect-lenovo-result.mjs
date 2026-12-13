@@ -30,6 +30,8 @@ import {
   resolvePython,
 } from "./bridge.mjs";
 
+import { requestedHandoff, verifiedHandoff } from "./worker-handoff-contract.mjs";
+
 const SCHEMA = "two-host-rollout-lenovo-collect/1";
 
 const opts = {};
@@ -201,6 +203,20 @@ if (!checked.ok) {
   });
 }
 
+// The signed command, not the presence of a receipt field, requests handoff.
+try {
+  const token = requestedHandoff(command);
+  if (!checked.refused && (token || checked.receipt.workerHandoff !== undefined) &&
+      !(token && isLatest && checked.receipt.host === "lenovo" &&
+        ["completed", "ok"].includes(fetched.payload.status) && fetched.payload.exit_code === 0 &&
+        verifiedHandoff(checked.receipt.workerHandoff, {
+        target: target, checkout: checked.receipt.checkout, token: token ?? undefined,
+        jobId: opts["--job-id"],
+      }))) throw new Error("worker-handoff-unverified");
+} catch {
+  report(1, { schema: SCHEMA, verdict: "mismatch", reason: "worker-handoff-unverified",
+    jobId: opts["--job-id"], nextAction: "reconcile the same rollout; do not retry an unknown restart" });
+}
 mkdirSync(dirname(outPath), { recursive: true });
 writeFileSync(outPath, `${JSON.stringify(checked.receipt, null, 2)}\n`);
 report(0, {
