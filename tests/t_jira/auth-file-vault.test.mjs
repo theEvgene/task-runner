@@ -107,6 +107,18 @@ const session = (id = "session-1") => ({
 });
 const clock = () => NOW;
 test(
+  "ambiguous permits after an interruption cannot revive a restored session",
+  { skip: !windows },
+  (t) => {
+    const root = mkdtempSync(join(process.env.LOCALAPPDATA, "txt-permit-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const store = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
+    store.save(session());
+    writeFileSync(join(root, "session-valid-" + "c".repeat(64)), "");
+    assert.throws(() => store.load(), { code: "JIRA_AUTH_REQUIRED" });
+  }
+);
+test(
   "close revokes the profile even when Documents cannot open",
   { skip: !windows },
   async (t) => {

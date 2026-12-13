@@ -154,8 +154,7 @@ export function fileVault(profile, state, now = Date.now) {
         if (marker !== keep) unlinkSync(marker);
       }
     } catch {
-      if (!currentId) throw unavailable();
-      // Old permits cannot match a new UUID. Retry on the next save.
+      throw unavailable();
     }
   }
   function remove() {
@@ -224,6 +223,12 @@ export function fileVault(profile, state, now = Date.now) {
         throw required();
       const marker = lstatSync(permit(value.id));
       if (!marker.isFile() || marker.size !== 0) throw required();
+      // Interrupted replacement may leave two permits. Neither is trusted.
+      const live = readdirSync(root).filter((name) =>
+        /^session-valid-[a-f0-9]{64}$/.test(name)
+      );
+      if (live.length !== 1 || join(root, live[0]) !== permit(value.id))
+        throw required();
     } catch (error) {
       if (error instanceof ManagedAuthError) throw error;
       if (error.code === "ENOENT") throw required();
@@ -275,6 +280,7 @@ export function fileVault(profile, state, now = Date.now) {
         assertOwnerOnly(store, tmp);
         if (!readFileSync(tmp).equals(bytes)) throw unavailable();
         beforePublish?.();
+        assertOwnerOnly(store, tmp);
         recheck();
         const final = lstatSync(tmp, { bigint: true });
         if (
