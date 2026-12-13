@@ -218,12 +218,13 @@ export function fileVault(profile, state, now = Date.now) {
       if (error.code !== "ENOENT") throw error;
     }
   }
-  function read() {
+  function read(strict = false) {
     recheck();
     let stat;
     try {
       stat = lstatSync(path);
     } catch (error) {
+      if (error.code === "ENOENT" && strict) return null;
       if (error.code === "ENOENT") throw required();
       throw unavailable();
     }
@@ -249,6 +250,12 @@ export function fileVault(profile, state, now = Date.now) {
       if (error instanceof ManagedAuthError) throw error;
       throw required();
     }
+    if (
+      strict &&
+      value?.expiresAt <= now() &&
+      recordValue(value, binding, value.expiresAt - 1)
+    )
+      return null;
     if (!recordValue(value, binding, now())) throw required();
     try {
       const current = lstatSync(path);
@@ -258,12 +265,13 @@ export function fileVault(profile, state, now = Date.now) {
         !readFileSync(path).equals(raw)
       )
         throw required();
-      const marker = lstatSync(permit(value.id));
-      if (!marker.isFile() || marker.size !== 0) throw required();
       // Interrupted replacement may leave two permits. Neither is trusted.
       const live = readdirSync(root).filter((name) =>
         /^session-valid-[a-f0-9]{64}$/.test(name)
       );
+      if (strict && live.length === 0) return null;
+      const marker = lstatSync(permit(value.id));
+      if (!marker.isFile() || marker.size !== 0) throw required();
       if (live.length !== 1 || join(root, live[0]) !== permit(value.id))
         throw required();
     } catch (error) {
@@ -276,6 +284,13 @@ export function fileVault(profile, state, now = Date.now) {
   return {
     preflight() {
       recheck();
+    },
+    loadForRecovery() {
+      try {
+        return read(true);
+      } catch {
+        throw unavailable();
+      }
     },
     load() {
       return read();

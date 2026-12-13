@@ -4,9 +4,12 @@ import { fork, spawn, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+export { clearBoth, legacySessionCheck } from "./t-jira-auth-otp.mjs";
 import { runProvider } from "./t-jira-auth-provider.mjs";
 import { parseIdHubSettings } from "./t-jira-auth-idhub.mjs";
 import {
+  wireRecovery,
+  recoverySnapshot,
   createLoginGuard,
   otpProfile,
   otpState,
@@ -147,7 +150,7 @@ export function checkProfileInput(path) {
       .split(":")[0]
       .replace(/[. ]+$/, "");
     if (
-      /^(session\.aesgcm|session\.txt|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json)$/i.test(
+      /^(session\.aesgcm|session\.txt|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json|legacy-pause\.json)$/i.test(
         base
       ) ||
       /^\.git$/i.test(base)
@@ -590,13 +593,6 @@ export function requestOtp(
     input.resume();
   });
 }
-export async function clearBoth(clearFile, legacy) {
-  try {
-    await clearFile();
-  } finally {
-    await legacy.clear();
-  }
-}
 export function managedManager(env = process.env) {
   try {
     const profile = readConfig(env),
@@ -619,13 +615,7 @@ export function managedManager(env = process.env) {
       return profile.storeRoot;
     };
     const store = fileVault(profile, state);
-    // Close both generations under the same lock during an upgrade.
-    const clearFile = store.clear;
-    store.clear = () => clearBoth(clearFile, vault(profile, null));
-    if (state) {
-      store.beginLogin = (reuse) => state.begin(reuse);
-      store.finishLogin = () => state.enable();
-    }
+    wireRecovery(store, vault(profile, null), state);
     const manager = createSessionManager({
       vault: store,
       epoch: () => durableEpoch(profile),
@@ -633,7 +623,7 @@ export function managedManager(env = process.env) {
       binding,
       account: c.account,
       loginPages: c.loginPages,
-      provider: async () => {
+      provider: async ({ confirmLegacyPause }) => {
         if (!state && (!process.stdin.isTTY || !process.stderr.isTTY))
           configFail();
         const { adapter, password, callback } = localPreflight(() => {
@@ -644,17 +634,27 @@ export function managedManager(env = process.env) {
             digest(bounded(adapter, 1024 * 1024)) !== c.providerSha256
           )
             configFail();
-          const callback = state
-            ? otpSource({
-                otp: parseBinding(
-                  decodeEnrollment(
-                    bounded(privateFile(root, profile.otp.file), 4096)
-                  ),
-                  profile.otp
-                ),
-                state,
-              })
-            : requestOtp;
+          let callback;
+          if (state) {
+            const file = privateFile(root, profile.otp.file);
+            const otp = parseBinding(
+              decodeEnrollment(
+                confirmLegacyPause
+                  ? recoverySnapshot(
+                      file,
+                      state,
+                      profile.configPath,
+                      profile.otp.file,
+                      env.T_JIRA_AUTH_CONFIG
+                    )
+                  : bounded(file, 4096)
+              ),
+              profile.otp
+            );
+            callback = otpSource({ otp, state });
+          } else {
+            callback = requestOtp;
+          }
           return { adapter, password, callback };
         });
         return runProvider(

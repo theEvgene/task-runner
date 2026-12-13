@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Secret, TOTP } from "../../scripts/t-jira-otpauth-vendor.mjs";
 import {
+  checkEnrollmentUnchanged,
   createLoginGuard,
   parseBinding,
   otpProfile,
@@ -104,6 +105,28 @@ test("two challenges reserve fresh time steps, across separate login callbacks t
     "paused",
   ]);
   assert.ok(!saved.includes(reference.secret.base32));
+});
+
+test("an enrollment file touched after the last issued step is refused", (t) => {
+  const state = fixture(t).state();
+  // Before the first issued code any metadata is acceptable: activation is the
+  // step that binds this exact file.
+  state.begin(false);
+  checkEnrollmentUnchanged(state, { mtimeMs: 10 ** 15 });
+  state.reserve(60000);
+  const original = { mtimeMs: 60000, ctimeMs: 59999, birthtimeMs: 59998 };
+  checkEnrollmentUnchanged(state, original);
+  for (const stat of [
+    undefined,
+    {},
+    ...Object.keys(original).flatMap((key) =>
+      [NaN, 0, 60001].map((time) => ({ ...original, [key]: time }))
+    ),
+  ])
+    assert.throws(
+      () => checkEnrollmentUnchanged(state, stat),
+      code("JIRA_AUTH_CONFIG")
+    );
 });
 
 test("near-expiry interval and abort do not return a stale code", async (t) => {

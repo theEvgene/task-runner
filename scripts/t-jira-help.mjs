@@ -5,7 +5,13 @@ export function buildHelp(command) {
   if (command) {
     const spec = REGISTRY[command];
     const args = Object.entries(spec.options)
-      .map(([k, s]) => (s.required ? `--${k} <value>` : `[--${k} <value>]`))
+      .map(([k, s]) =>
+        s.type === "flag"
+          ? `[--${k}]`
+          : s.required
+            ? `--${k} <value>`
+            : `[--${k} <value>]`
+      )
       .join(" ");
     return {
       usage: `t-jira ${command}${args ? ` ${args}` : ""} [--json]`,
@@ -26,7 +32,7 @@ export function buildHelp(command) {
       "3. Two-phase writes: plan with `--op-id`, inspect `AwaitingConfirmation`, confirm once via `confirm`.",
       "4. Recovery: never replay blindly; on interruption/Unknown/Stale run `status --op-id <id>` then `resume`.",
       "5. From Dell use `--mode bridge` (the installed launcher selects it). Keep the original `--op-id`; original JOBID recovery uses `--job-id <32hex>`.",
-      "6. Managed HTTP: on Lenovo use `auth-login` for initial proof; an optional approved otp binding enables on-demand login. `auth-check` checks; `auth-close` pauses. See managed-http-login; no credentials through the bridge.",
+      "6. Managed HTTP: on Lenovo use `auth-login` for initial proof; an optional approved otp binding enables on-demand login. `auth-check` checks; `auth-close` pauses. `auth-login --confirm-legacy-pause` is the one-time confirmed recovery of a pre-upgrade pause (bridge or local); unconfirmed bridge login stays refused. See managed-http-login; no credentials through the bridge.",
     ].join("\n"),
     exit_codes: EXIT_CODES,
     modes: MODES,

@@ -250,7 +250,12 @@ export function createSessionManager({
     options() {
       return options(record());
     },
-    async login({ reuse = false } = {}) {
+    async login({ reuse = false, confirmLegacyPause = false } = {}) {
+      if (reuse && confirmLegacyPause)
+        fail(
+          "JIRA_AUTH_CONFIG",
+          "Legacy pause recovery cannot reuse a stored session"
+        );
       return vault.exclusive(async () => {
         if (reuse) {
           try {
@@ -267,6 +272,17 @@ export function createSessionManager({
         }
         const initial = generation();
         const sessionEpoch = generation === epoch ? initial : epoch();
+        // One operator confirmation may resume a pause recorded before this
+        // revision. The profile facts are verified and the single use is
+        // recorded here, under the login lock and before any provider work.
+        if (confirmLegacyPause) {
+          if (typeof vault.claimLegacyPause !== "function")
+            fail(
+              "JIRA_AUTH_CONFIG",
+              "Legacy pause recovery is unavailable for this profile"
+            );
+          vault.claimLegacyPause();
+        }
         const started = vault.beginLogin?.(reuse);
         // A proven local infrastructure fault must not permanently pause an
         // already enabled renewal. Credential, binding and close paths never
@@ -282,8 +298,14 @@ export function createSessionManager({
         };
         let received;
         try {
-          received = await provider();
+          received = await provider({ confirmLegacyPause });
         } catch (cause) {
+          if (confirmLegacyPause && cause instanceof ManagedAuthError) {
+            if (cause.code === "JIRA_AUTH_CONFIG")
+              fail(cause.code, "Invalid local recovery configuration");
+            if (cause.code === "JIRA_AUTH_LOCAL_UNAVAILABLE")
+              fail(cause.code, "Local recovery unavailable");
+          }
           // A provider startup fault is local infrastructure; a login-stage
           // failure is a failed or uncertain credential attempt.
           if (

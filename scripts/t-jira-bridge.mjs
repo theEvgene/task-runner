@@ -55,11 +55,11 @@ export function parseTransportFlags(rawArgs) {
           `Duplicate option ${token}`
         );
       sawMode = true;
+      // Never echo the supplied value: an argv value may be a code or URI.
       if (!modes.includes(value))
         throw transportError(
           "invalid_transport_flag",
-          `--mode must be one of ${modes.join("|")}`,
-          { details: { mode: value } }
+          `--mode must be one of ${modes.join("|")}`
         );
       mode = value;
     } else {
@@ -72,8 +72,7 @@ export function parseTransportFlags(rawArgs) {
       if (!/^[0-9a-f]{32}$/.test(value))
         throw transportError(
           "invalid_transport_flag",
-          "--job-id must be a 32-hex signed job id",
-          { details: { job_id: value } }
+          "--job-id must be a 32-hex signed job id"
         );
       jobId = value;
     }

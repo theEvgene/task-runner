@@ -17,6 +17,7 @@ export const WORKFLOWS = Object.freeze([
       "t-jira auth-login --mode lenovo-local",
       "t-jira auth-check --mode bridge",
       "On JIRA_AUTH_REQUIRED, restore login locally; for uncertain writes inspect status then resume the same op-id",
+      "A pause recorded before this revision, with no active session, is recoverable once: t-jira auth-login --mode bridge --confirm-legacy-pause (or locally with the same flag)",
       "t-jira auth-close --mode lenovo-local",
     ],
     verification:
@@ -152,10 +153,17 @@ export const REGISTRY = Object.freeze({
   "auth-login": cmd(
     "Verify and save a managed HTTP login locally on Lenovo",
     "local",
-    {},
+    {
+      "confirm-legacy-pause": opt(
+        "Confirm the single-use recovery of a pre-upgrade OTP pause",
+        "flag"
+      ),
+    },
     {
       constraints: [
-        "Explicit Lenovo-local command; interactive unless approved otp binding configured; no bridge or credential arguments",
+        "Explicit Lenovo-local command; interactive unless approved otp binding configured; no credential arguments",
+        "--mode bridge is allowed only with --confirm-legacy-pause and forwards no profile input",
+        "Confirmed recovery needs a previously enrolled matching OTP profile paused before this revision, a positive lastIssuedAt and no active session in either local store; the single use is recorded before the provider and a replay is refused",
       ],
       workflows: ["managed-http-login"],
     }

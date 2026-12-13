@@ -164,7 +164,7 @@ No test reaches Jira or a second host.
 
 ## Managed HTTP authentication (opt-in)
 
-See [managed HTTP login](t-jira-auth.md) for the local Lenovo provider contract, secure session storage and same-operation recovery. This route is experimental until operator-backed ID Hub acceptance; the current manual/Spirit selection remains unchanged by default.
+See [managed HTTP login](t-jira-auth.md) for the local Lenovo provider contract, secure session storage and same-operation recovery. This route is experimental until operator-backed ID Hub acceptance; the current manual/Spirit selection remains unchanged by default. A pause recorded before the OTP slice can be resumed once with `t-jira auth-login --mode bridge --confirm-legacy-pause` (see [single-use recovery](t-jira-auth-otp.md#single-use-recovery-of-a-pre-upgrade-pause)); unconfirmed bridge login and every bridge `auth-close` stay refused.
 
 ## Standby broker recovery after a worker epoch
 

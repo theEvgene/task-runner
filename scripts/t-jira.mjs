@@ -53,6 +53,14 @@ function preScanTargetCommand(tokens) {
   return undefined;
 }
 
+// A malformed token may carry a credential or enrollment URI after "=" or as
+// an unexpected positional value. Report only a bounded option-shaped prefix so
+// no argv value ever reaches stdout, the log or an error reason.
+function optionName(token) {
+  const name = String(token).slice(2).split("=")[0];
+  return /^[a-z][a-z0-9-]{0,63}$/.test(name) ? `--${name}` : "--<option>";
+}
+
 function parse(argv, state) {
   let command;
   if (argv[0] && !argv[0].startsWith("--")) command = argv.shift();
@@ -79,21 +87,27 @@ function parse(argv, state) {
     const key = token.slice(2);
     if (key === "help" || key === "json") {
       if (Object.hasOwn(options, key))
-        throw new Error(`Duplicate option ${token}`);
+        throw new Error(`Duplicate option ${optionName(token)}`);
       options[key] = true;
       continue;
     }
     if (!command || !Object.hasOwn(allowedSpec, key))
-      throw new Error(`Unknown option ${token}`);
+      throw new Error(`Unknown option --<option>`);
     const optSpec = allowedSpec[key];
+    if (optSpec.type === "flag") {
+      if (Object.hasOwn(options, key))
+        throw new Error(`Duplicate option ${optionName(token)}`);
+      options[key] = true;
+      continue;
+    }
     if (!argv.length || argv[0].startsWith("--"))
-      throw new Error(`Missing value for ${token}`);
+      throw new Error(`Missing value for ${optionName(token)}`);
     const value = argv.shift();
     if (optSpec.repeatable) {
       options[key] = [...(options[key] ?? []), value];
     } else {
       if (Object.hasOwn(options, key))
-        throw new Error(`Duplicate option ${token}`);
+        throw new Error(`Duplicate option ${optionName(token)}`);
       options[key] = value;
     }
   }
@@ -182,7 +196,8 @@ try {
     const validated = await validateCommandRequest(command, options);
     if (
       activeMode === "bridge" &&
-      ["auth-login", "auth-close"].includes(command)
+      ["auth-login", "auth-close"].includes(command) &&
+      !(command === "auth-login" && options["confirm-legacy-pause"] === true)
     )
       throw transportError(
         "JIRA_AUTH_LOCAL_ONLY",
@@ -234,7 +249,12 @@ try {
         "auth-check": "check",
         "auth-close": "close",
       }[command];
-      const receipt = await manager[action]();
+      const receipt =
+        command === "auth-login"
+          ? await manager.login({
+              confirmLegacyPause: options["confirm-legacy-pause"] === true,
+            })
+          : await manager[action]();
       loggedState = receipt.outcome;
       emit(receipt);
     } else if (command === "read-chunk") {
@@ -549,7 +569,7 @@ try {
       }
       const opIndex = rawArgs.indexOf("--op-id");
       let opId = null;
-      if (opIndex >= 0 && opIndex + 1 < rawArgs.length) {
+      if (requestValidated && opIndex >= 0 && opIndex + 1 < rawArgs.length) {
         try {
           opId = validateOpId(rawArgs[opIndex + 1]);
         } catch {}

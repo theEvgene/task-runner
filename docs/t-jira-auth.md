@@ -28,8 +28,10 @@ manual mode stays the only default.
   unchanged. When the separate #209 executor migration lands, integrate the
   managed mode at its shared HTTP executor factory before merging this PR.
 - Run t-jira auth-close --mode lenovo-local to clear the local session. This
-  is not a claim of server-side logout. Login and close are never relayed by
-  t-jira's Dell bridge. For opt-in, approved TOTP enrollment and on-demand
+  is not a claim of server-side logout. An unconfirmed login and every close
+  are never relayed by t-jira's Dell bridge; the only relayed login is the
+  explicit once-only recovery of a pre-upgrade pause with
+  `--confirm-legacy-pause`. For opt-in, approved TOTP enrollment and on-demand
   renewal, see [local OTP setup](t-jira-auth-otp.md). Without it, login is interactive.
 
 ## Local profile and custody

@@ -28,6 +28,7 @@ test("profile inputs cannot overlap managed files", () => {
     "session-valid-" + "a".repeat(64),
     "login.lock",
     "otp-state.json",
+    "legacy-pause.json",
   ])
     assert.throws(() => checkProfileInput(name), { code: "JIRA_AUTH_CONFIG" });
   checkProfileInput("otp.uri");

@@ -26,12 +26,9 @@ function parseHelperOutput(result) {
   try {
     return JSON.parse(stdout);
   } catch {
-    const stderr = String(result.stderr ?? "")
-      .trim()
-      .slice(0, 300);
     throw new BridgeRouteError(
       "bridge_helper_failed",
-      `Signed bridge helper returned unreadable output${stderr ? `: ${stderr}` : ""}`,
+      "Signed bridge helper returned unreadable output",
       {
         details: {
           exit_code: result.status,
@@ -67,7 +64,7 @@ export function callBridgeHelper({
   if (result.error) {
     throw new BridgeRouteError(
       "bridge_helper_failed",
-      `Signed bridge helper did not start: ${result.error.message}`
+      "Signed bridge helper did not start"
     );
   }
   if (result.signal) {
@@ -135,4 +132,79 @@ export function fetchBridgeJob({
       poll_seconds: pollSeconds ?? cfg.poll_seconds,
     },
   });
+}
+
+export function receiptFromPayload(payload, jobId, command) {
+  if (command === "auth-login") {
+    let r;
+    try {
+      r = JSON.parse(payload?.stdout);
+    } catch {}
+    if (payload?.id === jobId && !r?.op_id && !r?.operation) {
+      if (
+        r?.ok === true &&
+        r.outcome === "authenticated" &&
+        r.verified === true &&
+        Number.isSafeInteger(r.expiresAt) &&
+        r.expiresAt > 1000000000000 &&
+        payload.exit_code === 0
+      )
+        return {
+          ok: true,
+          outcome: "authenticated",
+          verified: true,
+          expiresAt: r.expiresAt,
+        };
+      if (
+        r?.ok === false &&
+        typeof r.error?.code === "string" &&
+        /^JIRA_AUTH_(CONFIG|PAUSED|BUSY|LOCAL_UNAVAILABLE|LOGIN_FAILED|WORKER_CHANGED|PROVIDER_RESULT|REQUIRED)$/.test(
+          r.error.code
+        )
+      )
+        return {
+          ok: false,
+          next_actions: [],
+          error: {
+            code: r.error.code,
+            message:
+              r.error.code === "JIRA_AUTH_PAUSED"
+                ? "Legacy pause recovery is not eligible"
+                : "Managed login refused on Lenovo",
+          },
+        };
+    }
+    throw new BridgeRouteError(
+      "bridge_invalid_receipt",
+      "Invalid managed login receipt",
+      { exitCode: 1, details: { job_id: jobId } }
+    );
+  }
+
+  if (payload?.id && payload.id !== jobId)
+    throw new BridgeRouteError(
+      "bridge_result_id_mismatch",
+      "Signed result is not bound to the requested job id",
+      { exitCode: 1, details: { job_id: jobId, result_id: payload.id } }
+    );
+  const stdout = String(payload?.stdout ?? "").trim();
+  if (!stdout) {
+    const stderr = String(payload?.stderr ?? "")
+      .trim()
+      .slice(0, 300);
+    throw new BridgeRouteError(
+      "bridge_empty_stdout",
+      `Lenovo job produced no receipt${stderr ? `: ${stderr}` : ""}`,
+      { exitCode: 1, details: { job_id: jobId } }
+    );
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch (error) {
+    throw new BridgeRouteError(
+      "bridge_invalid_receipt",
+      `Lenovo receipt is not valid JSON: ${error.message}`,
+      { exitCode: 1, details: { job_id: jobId } }
+    );
+  }
 }
