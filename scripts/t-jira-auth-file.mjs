@@ -4,6 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   openSync,
@@ -24,6 +25,7 @@ import {
   MAX_STORE_BYTES,
   SESSION_FILE,
   assertOwnerOnly,
+  checkStorePath,
   decodeSession,
   encodeSession,
   resolvePrivateDirectory,
@@ -103,6 +105,27 @@ export function fileVault(profile, state, now = Date.now) {
   const key = profile?.key;
   if (!Buffer.isBuffer(key) || key.length !== 32) throw config();
   const path = sessionPath(store);
+  const identity = lstatSync(store, { bigint: true });
+  function recheck() {
+    checkStorePath(store);
+    const current = lstatSync(store, { bigint: true });
+    if (identity.ino !== current.ino || identity.dev !== current.dev)
+      throw config();
+  }
+  function cleanInterrupted() {
+    recheck();
+    for (const name of readdirSync(store)) {
+      if (
+        !/^session\.txt\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/.test(
+          name
+        )
+      )
+        continue;
+      const tmp = join(store, name);
+      if (!lstatSync(tmp).isFile()) throw config();
+      unlinkSync(tmp);
+    }
+  }
   const lock = join(root, "login.lock");
   const guard = createLoginGuard(lock, state);
   // Every login creates a fresh UUID. Revocation needs no free space and
@@ -125,6 +148,7 @@ export function fileVault(profile, state, now = Date.now) {
     }
   }
   function remove() {
+    recheck();
     try {
       unlinkSync(path);
     } catch (error) {
@@ -132,6 +156,7 @@ export function fileVault(profile, state, now = Date.now) {
     }
   }
   function read(pendingId, verifyAcl = true) {
+    recheck();
     let stat;
     try {
       stat = lstatSync(path);
@@ -139,7 +164,12 @@ export function fileVault(profile, state, now = Date.now) {
       if (error.code === "ENOENT") throw required();
       throw unavailable();
     }
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_STORE_BYTES)
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      stat.isSymbolicLink() ||
+      stat.size > MAX_STORE_BYTES
+    )
       throw required();
     if (verifyAcl) assertOwnerOnly(store, path);
     let raw;
@@ -189,11 +219,21 @@ export function fileVault(profile, state, now = Date.now) {
       const tmp = `${path}.${randomUUID()}.tmp`;
       let fd;
       try {
+        cleanInterrupted();
         fd = openSync(tmp, "wx", 0o600);
         // The file exists but is still empty: assert the owner-only ACL before
         // any plaintext reaches it.
-        assertOwnerOnly(tmp);
-        writeSync(fd, bytes);
+        assertOwnerOnly(store, tmp);
+        recheck();
+        const handle = fstatSync(fd, { bigint: true });
+        const entry = lstatSync(tmp, { bigint: true });
+        if (
+          handle.nlink !== 1n ||
+          handle.ino !== entry.ino ||
+          handle.dev !== entry.dev
+        )
+          throw config();
+        if (writeSync(fd, bytes) !== bytes.length) throw unavailable();
         fsyncSync(fd);
         closeSync(fd);
         fd = undefined;
@@ -202,11 +242,13 @@ export function fileVault(profile, state, now = Date.now) {
         } catch (error) {
           if (error.code !== "ENOENT") throw error;
         }
+        recheck();
         renameSync(tmp, path);
         // The new UUID remains unreadable until this final commit point. The
         // renamed file carries the temporary file's already-asserted ACL.
         if (read(value.id, false).id !== value.id) throw unavailable();
         beforePublish?.();
+        recheck();
         if (value.expiresAt <= now()) throw required();
         closeSync(openSync(permit(value.id), "wx", 0o600));
         prune(value.id);
@@ -221,6 +263,7 @@ export function fileVault(profile, state, now = Date.now) {
           } catch {}
         }
         try {
+          recheck();
           unlinkSync(tmp);
         } catch {}
       }
@@ -229,6 +272,7 @@ export function fileVault(profile, state, now = Date.now) {
       return guard.clear(() => {
         remove();
         prune();
+        cleanInterrupted();
       });
     },
     invalidate(id) {

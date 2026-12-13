@@ -170,6 +170,10 @@ function assertNoGit(path) {
     current = parent;
   }
 }
+export function checkStorePath(path) {
+  assertNoLinks(path);
+  assertNoGit(path);
+}
 function nearestExisting(path) {
   let current = path;
   for (;;) {

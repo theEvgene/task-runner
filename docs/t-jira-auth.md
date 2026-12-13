@@ -270,20 +270,16 @@ hours or the earlier provider expiry; a profile/config/key change, a 401 or a
 known login-page redirect invalidates access, and `auth-close` clears the file.
 Cookies and tokens never reach a checkout, the queue, SMB, Dell or a log.
 
-Encryption was explicitly superseded by the user, so `session.txt` is readable
-pretty-printed JSON: a `t-jira-session-file/1` envelope with the record and a
-SHA-256 HMAC keyed by the profile key (domain-separated with
-`t-jira-session-file/1`). The HMAC protects integrity, binding and expiry; it is
-not encryption and does not hide the cookie from the current user. Every save
-creates an empty owner-only temporary file, asserts its DACL, writes the JSON,
-flushes and replaces `session.txt` by rename. A wrong key, a foreign binding, an
-edited record or MAC, a malformed envelope and the legacy encrypted blob all
-return `JIRA_AUTH_REQUIRED`; the legacy `session.aesgcm` file is neither read nor
-migrated. On upgrade, an enabled OTP profile can acquire a session on the next
-network request. An existing pause remains in effect until a successful local
-`auth-login`. The profile root, lock and permit files keep their existing
-owner-protected checks and locations. Older installations used a memory broker.
-No cookies are imported from it or from `jira-cookie.txt`.
+Session files contain readable JSON. A domain-separated HMAC-SHA256 with the
+profile key authenticates the record, binding and expiry. Anyone who can read
+the file can use the cookie. Keep it out of backups and cloud sync.
+The writer checks the empty temporary file DACL before writing, flushing
+and renaming it. Save and close remove interrupted temporary files.
+Malformed or modified records return JIRA_AUTH_REQUIRED. No cookies are
+imported from session.aesgcm, the memory broker or jira-cookie.txt.
+On upgrade an enabled profile can renew on demand. A paused profile needs
+a successful local auth-login. Locks and permits stay in the profile root.
+
 Unknown response shapes must not be interpreted as successful login, and no
 remote login URL is followed.
 
