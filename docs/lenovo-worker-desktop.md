@@ -9,10 +9,10 @@ configured workers. Install or refresh the Desktop shortcuts independently:
 The installer obtains the current Windows Desktop through the Shell API.
 It creates exactly these three links in Desktop\\Worker:
 
-| Shortcut | Target in this checkout |
-| --- | --- |
+| Shortcut             | Target in this checkout                |
+| -------------------- | -------------------------------------- |
 | 1 - Start Worker.lnk | scripts/lenovo_worker/Start-Worker.bat |
-| 2 - Stop Worker.lnk | scripts/lenovo_worker/Stop-Worker.bat |
+| 2 - Stop Worker.lnk  | scripts/lenovo_worker/Stop-Worker.bat  |
 | 3 - Queue Status.lnk | scripts/lenovo_worker/Queue-Status.bat |
 
 All three have an empty argument string and the canonical local checkout

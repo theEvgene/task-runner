@@ -180,9 +180,13 @@ class AffectedTestsSelectorTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
         out = json.loads(proc.stdout)
-        suite, = out["selected_suites"]
-        self.assertEqual(suite["id"], "tests/t_gitlab")
-        self.assertIn("tests/t_gitlab/test_followup_inline_diff.py", suite["test_files"])
+        suites = {suite["id"]: suite for suite in out["selected_suites"]}
+        # scripts/t_gitlab/diff_parser.py also reaches tests/t_git through
+        # scripts/t_git/pair_adapter.py, so both suites are selected.
+        self.assertEqual(sorted(suites), ["tests/t_git", "tests/t_gitlab"])
+        self.assertIn(
+            "tests/t_gitlab/test_followup_inline_diff.py", suites["tests/t_gitlab"]["test_files"]
+        )
         self.assertNotIn("results", out)
 
     def test_cli_runs_selected_test_and_propagates_its_exit(self) -> None:
