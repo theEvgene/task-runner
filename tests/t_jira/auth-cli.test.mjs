@@ -115,6 +115,7 @@ test("malformed auth arguments never echo a synthetic code or enrollment URI", (
     }
     // A positional value and a missing option value are never echoed either.
     assert.equal(f.call(["auth-login", "--otp-" + secret]).code, 2);
+    assert.equal(f.call(["auth-login", "--op-id", secret]).code, 2);
     const positional = f.call(["auth-login", secret]);
     assert.equal(positional.code, 2);
     assert.equal(positional.body.error.message, "Unexpected argument");

@@ -546,7 +546,9 @@ async function execute({
         body?.error?.code === "bridge_wait_timeout"
           ? "BRIDGE_WAIT_TIMEOUT"
           : "bridge_fetch_failed",
-        body?.error?.message ?? "Cannot read the original signed job",
+        command === "auth-login"
+          ? "Cannot read the original signed job"
+          : (body?.error?.message ?? "Cannot read the original signed job"),
         {
           exitCode: status === 3 ? 1 : 2,
           details: { job_id: jobId },
@@ -705,7 +707,9 @@ async function execute({
   if (response.status !== 0 || response.body?.ok !== true)
     throw new BridgeRouteError(
       "bridge_transport_refused",
-      response.body?.error?.message ?? "Signed bridge refused the job",
+      command === "auth-login"
+        ? "Signed bridge refused the job"
+        : (response.body?.error?.message ?? "Signed bridge refused the job"),
       { exitCode: 2, details: { job_id: newJobId } }
     );
 

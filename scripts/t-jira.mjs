@@ -569,7 +569,7 @@ try {
       }
       const opIndex = rawArgs.indexOf("--op-id");
       let opId = null;
-      if (opIndex >= 0 && opIndex + 1 < rawArgs.length) {
+      if (requestValidated && opIndex >= 0 && opIndex + 1 < rawArgs.length) {
         try {
           opId = validateOpId(rawArgs[opIndex + 1]);
         } catch {}

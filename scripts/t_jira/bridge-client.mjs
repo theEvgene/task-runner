@@ -26,12 +26,9 @@ function parseHelperOutput(result) {
   try {
     return JSON.parse(stdout);
   } catch {
-    const stderr = String(result.stderr ?? "")
-      .trim()
-      .slice(0, 300);
     throw new BridgeRouteError(
       "bridge_helper_failed",
-      `Signed bridge helper returned unreadable output${stderr ? `: ${stderr}` : ""}`,
+      "Signed bridge helper returned unreadable output",
       {
         details: {
           exit_code: result.status,
@@ -67,7 +64,7 @@ export function callBridgeHelper({
   if (result.error) {
     throw new BridgeRouteError(
       "bridge_helper_failed",
-      `Signed bridge helper did not start: ${result.error.message}`
+      "Signed bridge helper did not start"
     );
   }
   if (result.signal) {
@@ -167,9 +164,13 @@ export function receiptFromPayload(payload, jobId, command) {
       )
         return {
           ok: false,
+          next_actions: [],
           error: {
             code: r.error.code,
-            message: "Managed login refused on Lenovo",
+            message:
+              r.error.code === "JIRA_AUTH_PAUSED"
+                ? "Legacy pause recovery is not eligible"
+                : "Managed login refused on Lenovo",
           },
         };
     }
