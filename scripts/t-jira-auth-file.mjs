@@ -293,6 +293,9 @@ export function fileVault(profile, state, now = Date.now) {
         const marker = permit(value.id);
         closeSync(openSync(marker, "wx", 0o600));
         try {
+          // Bracket the final ACL and byte readback with generation proofs.
+          beforePublish?.();
+          recheck();
           if (value.expiresAt <= now()) throw required();
           renameSync(tmp, path);
         } catch (error) {

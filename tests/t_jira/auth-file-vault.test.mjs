@@ -107,6 +107,24 @@ const session = (id = "session-1") => ({
 });
 const clock = () => NOW;
 test(
+  "generation changes during final readback abort replacement",
+  { skip: !windows },
+  (t) => {
+    const root = mkdtempSync(join(process.env.LOCALAPPDATA, "txt-generation-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const store = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
+    store.save(session("first"));
+    let checks = 0;
+    assert.throws(() =>
+      store.save(session("replacement"), () => {
+        if (++checks === 2) throw Error("changed");
+      })
+    );
+    assert.equal(checks, 2);
+    assert.equal(store.load().id, "first");
+  }
+);
+test(
   "ambiguous permits after an interruption cannot revive a restored session",
   { skip: !windows },
   (t) => {
