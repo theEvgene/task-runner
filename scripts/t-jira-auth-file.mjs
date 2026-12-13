@@ -170,6 +170,37 @@ export function fileVault(profile, state, now = Date.now) {
       if (error.code !== "ENOENT") throw unavailable();
     }
   }
+  function clearDocuments() {
+    if (initError && profile.cleanupRoot) {
+      // Offline worker paths allow removal only. Never create or change ACLs.
+      store = profile.cleanupRoot;
+      checkStorePath(store);
+      assertOwnerOnly(store);
+      identity = lstatSync(store, { bigint: true });
+      path = sessionPath(store);
+      try {
+        const info = lstatSync(path);
+        if (!info.isFile() || info.nlink !== 1 || info.size > MAX_STORE_BYTES)
+          throw config();
+        assertOwnerOnly(path);
+        if (decodeSession(readFileSync(path), key).binding !== binding)
+          throw config();
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      const saved = initError;
+      try {
+        initError = undefined;
+        remove();
+        cleanInterrupted();
+      } finally {
+        initError = saved;
+      }
+      return;
+    }
+    remove();
+    cleanInterrupted();
+  }
   function clearLegacy() {
     const old = join(root, "session.aesgcm");
     try {
@@ -327,7 +358,7 @@ export function fileVault(profile, state, now = Date.now) {
     clear() {
       return guard.clear(() => {
         let failure;
-        for (const action of [prune, clearLegacy, remove, cleanInterrupted]) {
+        for (const action of [prune, clearLegacy, clearDocuments]) {
           try {
             action();
           } catch (error) {

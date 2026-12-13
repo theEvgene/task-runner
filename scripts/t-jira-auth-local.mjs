@@ -177,8 +177,6 @@ function readConfig(env) {
   if (!inside(local, root) || inside(repo, root) || inside(root, repo))
     configFail();
   privatePath(root);
-  // The readable session lives under the user's Documents tree, away from the
-  // profile, the checkout and any Git worktree.
   const sessionDirectory = () => {
     const documents = documentsDirectory();
     const storeRoot = sessionRootFrom(documents);
@@ -612,7 +610,13 @@ export function managedManager(env = process.env) {
     const locate = profile.sessionDirectory;
     profile.sessionDirectory = () => {
       profile.storeRoot = locate();
-      workerPaths(profile);
+      try {
+        workerPaths(profile);
+      } catch (error) {
+        if (!(error instanceof ManagedAuthError))
+          profile.cleanupRoot = profile.storeRoot;
+        throw error;
+      }
       return profile.storeRoot;
     };
     const store = fileVault(profile, state);

@@ -109,6 +109,30 @@ const session = (id = "session-1") => ({
   atlToken: "synthetic-atl-secret",
 });
 const clock = () => NOW;
+test(
+  "offline worker storage permits cleanup only",
+  { skip: !windows },
+  async (t) => {
+    const root = mkdtempSync(join(process.env.LOCALAPPDATA, "txt-clean-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const profile = { root, binding: BINDING, key: KEY };
+    fileVault(profile, null, clock).save(session());
+    const offline = fileVault(
+      {
+        ...profile,
+        cleanupRoot: root,
+        sessionDirectory() {
+          throw Error("offline");
+        },
+      },
+      null,
+      clock
+    );
+    await offline.exclusive(() => offline.clear());
+    assert.equal(existsSync(join(root, FILE)), false);
+    assert.throws(() => offline.preflight(), { code: "JIRA_AUTH_CONFIG" });
+  }
+);
 test("Documents session directory must be disjoint from worker paths", () => {
   const store = join("Documents", "performance", "task-runner", "jira-auth");
   for (const other of [

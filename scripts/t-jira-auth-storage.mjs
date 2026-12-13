@@ -51,6 +51,10 @@ function Get-AllowSids([string]$path, [bool]$protected = $false) {
   if ($null -eq $descriptor.DiscretionaryAcl -or
       -not ($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) { return $null }
   $sids = @()
+  foreach ($ace in $descriptor.DiscretionaryAcl) {
+    if ($ace.AceType -notin @([Security.AccessControl.AceType]::AccessAllowed,[Security.AccessControl.AceType]::AccessDenied)) { exit 2 }
+    if ($protected -and ($ace.IsInherited -or $ace.SecurityIdentifier.Value -ne $sid)) { exit 2 }
+  }
   foreach ($rule in $acl.Access) {
     if ($protected -and $rule.IsInherited) { exit 2 }
     if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) {
