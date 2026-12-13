@@ -54,10 +54,14 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
       if (ok) resolve(value);
       else reject(error(detail));
     }
+    function launchFailure() {
+      // Once a process exists, credential submission may already have begun.
+      finish(false, undefined, child?.pid ? undefined : startup().detail);
+    }
     function send(value) {
       if (!done)
         child.send(value, (e) => {
-          if (e) finish(false);
+          if (e) launchFailure();
         });
     }
     try {
@@ -67,7 +71,7 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
         windowsHide: true,
         env: helperEnv(),
       });
-      child.once("error", () => finish(false));
+      child.once("error", launchFailure);
       child.once("exit", (code, signal) => {
         if (received && code === 0 && !signal) return finish(true, candidate);
         // A reported failure counts only when that child then exits abnormally:
@@ -106,7 +110,7 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
       timer = setTimeout(() => finish(false), timeoutMs);
       send({ type: "start", config });
     } catch {
-      finish(false);
+      launchFailure();
     }
   });
 }

@@ -1,3 +1,6 @@
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { runProvider } from "../../scripts/t-jira-auth-provider.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -135,6 +138,23 @@ async function activate(t) {
   h.expire();
   return h;
 }
+
+test("provider fork failure preserves a safe startup diagnostic", async (t) => {
+  const fork = t.mock.method(childProcess, "fork", () => {
+    throw Object.assign(new Error("fixture"), { code: "EAGAIN" });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(runProvider({}, () => {}), {
+      code: "JIRA_AUTH_LOGIN_FAILED",
+      stage: "provider-startup",
+      reason: "startup",
+    });
+  } finally {
+    fork.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test("provider startup failure restores enabled renewal for the next command", async (t) => {
   const h = await activate(t);
