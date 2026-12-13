@@ -100,8 +100,13 @@ export function createLoginGuard(path, state) {
   return {
     async exclusive(fn) {
       try {
-        writeFileSync(path, "locked\n", { flag: "wx", mode: 0o600 });
-      } catch {
+        writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        if (error.code !== "EEXIST")
+          throw new ManagedAuthError(
+            "JIRA_AUTH_LOCAL_UNAVAILABLE",
+            "Local authentication lock unavailable"
+          );
         throw new ManagedAuthError(
           "JIRA_AUTH_BUSY",
           "Local authentication operation is locked; inspect before retrying"

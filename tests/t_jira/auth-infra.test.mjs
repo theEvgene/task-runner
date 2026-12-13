@@ -215,6 +215,16 @@ test("check cannot confirm a session closed during proof", async (t) => {
   await assert.rejects(h.manager().check(), code("JIRA_AUTH_REQUIRED"));
 });
 
+test("missing lock directory is a storage error, not contention", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "jira-lock-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const guard = createLoginGuard(join(dir, "absent", "login.lock"));
+  await assert.rejects(
+    guard.exclusive(() => {}),
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
+  );
+});
+
 test("provider fork failure preserves a safe startup diagnostic", async (t) => {
   const fork = t.mock.method(childProcess, "fork", () => {
     throw Object.assign(new Error("fixture"), { code: "EAGAIN" });
