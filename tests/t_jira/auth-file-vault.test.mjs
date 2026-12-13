@@ -1,6 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { durableEpoch } from "../../scripts/t-jira-auth-local.mjs";
+import { clearBoth, durableEpoch } from "../../scripts/t-jira-auth-local.mjs";
+
+test("upgrade close clears legacy state even on file failure and propagates errors", async () => {
+  const calls = [];
+  const legacy = { clear: () => calls.push("legacy") };
+  await clearBoth(() => calls.push("file"), legacy);
+  await assert.rejects(
+    clearBoth(() => Promise.reject(Error("file")), legacy),
+    /file/
+  );
+  await assert.rejects(
+    clearBoth(() => calls.push("file"), {
+      clear: () => Promise.reject(Error("broker")),
+    }),
+    /broker/
+  );
+  assert.deepEqual(calls, ["file", "legacy", "legacy", "file"]);
+});
 
 const profile = {
   binding: "a".repeat(64),

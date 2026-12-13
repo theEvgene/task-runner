@@ -12,7 +12,11 @@ import {
 } from "./t-jira-auth-core.mjs";
 import { helperEnv } from "./t-jira-auth-broker.mjs";
 const error = (detail) =>
-  new ManagedAuthError("JIRA_AUTH_LOGIN_FAILED", "Local login did not complete", detail);
+  new ManagedAuthError(
+    "JIRA_AUTH_LOGIN_FAILED",
+    "Local login did not complete",
+    detail
+  );
 const startup = (reason = "startup") =>
   Object.assign(error(), { detail: { stage: "provider-startup", reason } });
 // The only failure message accepted from a child: exactly one enumerated stage,
@@ -77,7 +81,8 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
         if (received && code === 0 && !signal) return finish(true, candidate);
         // A reported failure counts only when that child then exits abnormally:
         // a clean exit, a signal or a missing failure stays generic.
-        const detail = failure && !received && !signal && code !== 0 ? failure : undefined;
+        const detail =
+          failure && !received && !signal && code !== 0 ? failure : undefined;
         finish(false, undefined, detail);
       });
       child.on("message", async (msg) => {
@@ -157,7 +162,10 @@ async function providerChild() {
     try {
       if (msg?.type !== "start") throw error();
       const { account, adapter, password, sha, settings } = msg.config;
-      if (statSync(adapter).size > 1024 * 1024 || statSync(password).size > 16384)
+      if (
+        statSync(adapter).size > 1024 * 1024 ||
+        statSync(password).size > 16384
+      )
         throw startup("integrity");
       if (settings !== undefined && JSON.stringify(settings).length > 16384)
         throw startup("config");
@@ -185,10 +193,16 @@ async function providerChild() {
         requestOtp,
         settings,
       });
-      if (result?.expiresAt !== undefined && !Number.isSafeInteger(result.expiresAt))
+      if (
+        result?.expiresAt !== undefined &&
+        !Number.isSafeInteger(result.expiresAt)
+      )
         throw error();
       process.send(
-        { type: "result", value: { ...sessionValues(result), expiresAt: result.expiresAt } },
+        {
+          type: "result",
+          value: { ...sessionValues(result), expiresAt: result.expiresAt },
+        },
         () => process.exit(0)
       );
     } catch (failure) {
@@ -210,5 +224,9 @@ async function providerChild() {
     }
   });
 }
-if (process.argv[2] === "--provider-child" && process.send &&
-    realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await providerChild();
+if (
+  process.argv[2] === "--provider-child" &&
+  process.send &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+)
+  await providerChild();

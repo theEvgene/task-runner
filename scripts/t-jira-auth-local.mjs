@@ -543,6 +543,13 @@ export function requestOtp(
     input.resume();
   });
 }
+export async function clearBoth(clearFile, legacy) {
+  try {
+    await clearFile();
+  } finally {
+    await legacy.clear();
+  }
+}
 export function managedManager(env = process.env) {
   try {
     const profile = readConfig(env),
@@ -553,6 +560,9 @@ export function managedManager(env = process.env) {
         )
       : null;
     const store = fileVault(profile, state);
+    // Close both generations under the same lock during an upgrade.
+    const clearFile = store.clear;
+    store.clear = () => clearBoth(clearFile, vault(profile, null));
     if (state) {
       store.beginLogin = (reuse) => state.begin(reuse);
       store.finishLogin = () => state.enable();
