@@ -70,6 +70,7 @@ function harness(t) {
               "fixture save unavailable"
             );
           saved = value;
+          if (providerMode === "rotate-save") epoch = "worker-2";
         },
         invalidate: (id) => {
           if (providerMode === "deny-revoke") throw Error("offline");
@@ -85,6 +86,8 @@ function harness(t) {
       },
       epoch: () => binding,
       generation: () => {
+        if (providerMode === "rotated")
+          throw new ManagedAuthError("JIRA_AUTH_CONFIG", "PID changed");
         if (providerMode === "helper-down")
           return durableEpoch({ binding }, () =>
             readFileSync(join(dir, "worker.pid"))
@@ -114,6 +117,7 @@ function harness(t) {
         if (providerMode === "deny-revoke")
           await options.fetchImpl(options.origin, {});
         verifies++;
+        if (providerMode === "rotate-proof") providerMode = "rotated";
         if (providerMode === "fail-after-proof") providerMode = "helper-down";
         return verifyOk;
       },
@@ -186,6 +190,22 @@ test("check reports storage failure when revoking a denied session", async (t) =
     code("JIRA_AUTH_LOCAL_UNAVAILABLE")
   );
 });
+
+for (const [mode, expected] of [
+  ["rotate-proof", "JIRA_AUTH_CONFIG"],
+  ["rotate-save", "JIRA_AUTH_WORKER_CHANGED"],
+])
+  test(
+    mode + " rejects in-flight login and permits later renewal",
+    async (t) => {
+      const h = await activate(t);
+      h.mode(mode);
+      await assert.rejects(h.manager().login({ reuse: true }), code(expected));
+      h.mode("ok");
+      assert.throws(() => h.manager().options(), code("JIRA_AUTH_REQUIRED"));
+      assert.equal((await h.manager().login({ reuse: true })).verified, true);
+    }
+  );
 
 test("provider fork failure preserves a safe startup diagnostic", async (t) => {
   const fork = t.mock.method(childProcess, "fork", () => {

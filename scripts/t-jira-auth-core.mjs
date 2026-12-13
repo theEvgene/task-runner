@@ -302,8 +302,6 @@ export function createSessionManager({
         let storing = false,
           expiresAt;
         try {
-          if (generation() !== initial)
-            fail("JIRA_AUTH_WORKER_CHANGED", "Worker changed during login");
           if (
             received.expiresAt !== undefined &&
             !Number.isSafeInteger(received.expiresAt)
@@ -322,18 +320,32 @@ export function createSessionManager({
           // A failed session write may also take the state directory offline.
           if (started?.enabled) started.restore?.();
           storing = true;
-          await vault.save({
-            ...value,
-            id,
-            epoch: sessionEpoch,
-            binding,
-            expiresAt,
-          });
-          if (record().id !== id)
-            fail(
-              "JIRA_AUTH_LOCAL_UNAVAILABLE",
-              "Stored session could not be verified"
-            );
+          const checkWorker = () => {
+            if (generation() !== initial)
+              fail("JIRA_AUTH_WORKER_CHANGED", "Worker changed during login");
+          };
+          checkWorker();
+          await vault.save(
+            {
+              ...value,
+              id,
+              epoch: sessionEpoch,
+              binding,
+              expiresAt,
+            },
+            checkWorker
+          );
+          try {
+            if (record().id !== id)
+              fail(
+                "JIRA_AUTH_LOCAL_UNAVAILABLE",
+                "Stored session could not be verified"
+              );
+            checkWorker();
+          } catch (error) {
+            vault.invalidate?.(id);
+            throw error;
+          }
         } catch (error) {
           if (
             storing ||

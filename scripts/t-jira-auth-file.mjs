@@ -220,7 +220,10 @@ export function fileVault(profile, state, now = Date.now) {
   // Every login creates a fresh UUID. Revocation needs no free space and
   // never touches a replacement, even when another process holds login.lock.
   const permit = (id) =>
-    join(root, "session-valid-" + createHash("sha256").update(id).digest("hex"));
+    join(
+      root,
+      "session-valid-" + createHash("sha256").update(id).digest("hex")
+    );
   function prune(currentId) {
     const keep = currentId && permit(currentId);
     try {
@@ -287,7 +290,7 @@ export function fileVault(profile, state, now = Date.now) {
     load() {
       return read();
     },
-    save(value) {
+    save(value, beforePublish) {
       if (!recordValue(value, binding, now()))
         throw new ManagedAuthError(
           "JIRA_AUTH_PROVIDER_RESULT",
@@ -300,6 +303,7 @@ export function fileVault(profile, state, now = Date.now) {
         assertPrivate(root, tmp);
         writeFileSync(permit(value.id), "", { flag: "wx", mode: 0o600 });
         try {
+          beforePublish?.();
           renameSync(tmp, path);
         } catch (error) {
           unlinkSync(permit(value.id));
