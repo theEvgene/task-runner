@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { runProvider } from "./t-jira-auth-provider.mjs";
 import { parseIdHubSettings } from "./t-jira-auth-idhub.mjs";
 import {
+  claimLegacyPause,
   createLoginGuard,
   otpProfile,
   otpState,
@@ -147,7 +148,7 @@ export function checkProfileInput(path) {
       .split(":")[0]
       .replace(/[. ]+$/, "");
     if (
-      /^(session\.aesgcm|session\.txt|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json)$/i.test(
+      /^(session\.aesgcm|session\.txt|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json|legacy-pause\.json)$/i.test(
         base
       ) ||
       /^\.git$/i.test(base)
@@ -625,6 +626,8 @@ export function managedManager(env = process.env) {
     if (state) {
       store.beginLogin = (reuse) => state.begin(reuse);
       store.finishLogin = () => state.enable();
+      store.claimLegacyPause = () =>
+        claimLegacyPause(store.load, () => state.claimLegacyPause());
     }
     const manager = createSessionManager({
       vault: store,

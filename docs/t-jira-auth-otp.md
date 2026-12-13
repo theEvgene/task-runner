@@ -93,7 +93,11 @@ The private `otp-state.json` holds the profile digest, pause flag, last
 reserved time and optional failure count and retry time. The login lock
 serializes updates. First activation, changed bindings, an explicit close
 and rejected or uncertain credential attempts require local `auth-login`.
-Existing pauses remain in force on upgrade. After a confirmed local startup
+Existing pauses remain in force on upgrade; a pause recorded before this
+revision may be resumed once by the explicitly confirmed recovery
+`auth-login --confirm-legacy-pause` (see
+[single-use recovery](t-jira-auth-otp.md#single-use-recovery-of-a-pre-upgrade-pause)).
+After a confirmed local startup
 or storage failure, previously enabled renewal remains available. After three
 consecutive infrastructure failures the next request can retry after five
 minutes. Further failures renew the delay. Success resets the counter.
@@ -121,6 +125,51 @@ replayed. Recover the original op-id with status/resume; resume is readback.
 A second denial or failed renewal returns the typed failure. There is no
 background login loop. The approved provider, proof, origin/TLS gates,
 manual path and broker boundaries remain in force.
+
+## Single-use recovery of a pre-upgrade pause
+
+A pause recorded by a revision before this one has no claim record. Only such a
+pause may be resumed once by an explicit operator confirmation:
+
+```text
+t-jira auth-login --mode bridge --confirm-legacy-pause
+```
+
+The installed Dell launcher routes that one command over the existing signed
+transport; the same flag works locally with `--mode lenovo-local`. The request
+carries only the confirmation flag: no password, OTP, enrollment URI, profile
+path, cookie or other profile input crosses the queue, and Lenovo runs the
+unchanged managed login and same-transport account proof. This is not a new
+transport and it does not relax the origin, TLS, provider, proof, worker or
+confirmation gates.
+
+Under the existing login lock the revision verifies, in this order, that the
+optional OTP profile is configured, that `otp-state.json` exists and matches
+the current profile binding, that it is paused, that `lastIssuedAt` is positive
+(enrollment really issued a code), that no claim record exists and that no
+valid session is active. A missing, corrupt, changed, uninitialized or manual
+profile is refused, as is a profile that already holds a session.
+
+The single use is the private create-only `legacy-pause.json` beside
+`otp-state.json`. It stores only the schema and a timestamp, no credential or
+binding, and is written under the lock before the provider runs. A replay is
+refused even when the first attempt failed, was interrupted, or a later
+`auth-close` paused the profile again. Every new pause and every new login
+attempt of this revision records the same claim, so an explicit close and a
+failed attempt are never legacy-recoverable.
+
+Refusals stay typed and sanitized: `JIRA_AUTH_PAUSED` for an ineligible,
+already spent or unnecessary recovery, `JIRA_AUTH_CONFIG` for a manual or
+unavailable profile and `JIRA_AUTH_LOCAL_UNAVAILABLE` for corrupt or
+unreadable local state. There is no automatic retry and no fallback to a local
+profile from the bridge. An unconfirmed `auth-login --mode bridge` and any
+`auth-close` through the bridge stay refused; the ordinary local
+`auth-login --mode lenovo-local` remains the recovery path in every case.
+
+Focused offline coverage: `node --test tests/t_jira/auth-legacy-pause.test.mjs`
+(state and manager contract) and the confirmed/unconfirmed bridge routing tests
+in `tests/t_jira/auth-cli.test.mjs`. Live Lenovo acceptance still requires the
+real binding and an actual pre-upgrade state file.
 
 ## Verification
 

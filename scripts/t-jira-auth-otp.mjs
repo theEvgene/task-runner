@@ -7,6 +7,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { TOTP, URI } from "./t-jira-otpauth-vendor.mjs";
 import { ManagedAuthError } from "./t-jira-auth-core.mjs";
@@ -31,6 +32,15 @@ const otpFailed = () =>
     stage: "otp-request",
     reason: "otp",
   });
+// One typed refusal covers every ineligible confirmed recovery: no profile,
+// no matching state, a changed binding, no code ever issued, an active pause
+// created after this revision, or an already spent single use. The operator
+// keeps the ordinary local auth-login path in every case.
+const legacyIneligible = () =>
+  new ManagedAuthError(
+    "JIRA_AUTH_PAUSED",
+    "Legacy pause recovery is not eligible for this profile"
+  );
 
 export function otpProfile(value) {
   if (
@@ -136,11 +146,20 @@ export function createLoginGuard(path, state) {
 // The bound stops a persistent local infrastructure fault from looping.
 export const MAX_INFRA_RETRIES = 3;
 
+// The claim file is not a credential and holds no profile input. Its presence
+// records that this revision has already started a login attempt or created a
+// pause, so a pause of that generation never qualifies as a legacy pause.
+const CLAIM_FILE = "legacy-pause.json";
+const CLAIM_SCHEMA = "t-jira-auth-legacy-pause/1";
+
 // All writes happen under the existing cross-process login lock. This file
 // contains only a configuration digest, pause flag, last reserved time and an
 // optional bounded count of unfinished automatic attempts.
 export function otpState(path, binding, checkPrivate, now = Date.now) {
-  function read() {
+  const claimPath = join(dirname(path), CLAIM_FILE);
+  // The stored object, unchanged. A pause written before this revision has no
+  // claim record; one written here always does.
+  function stored() {
     try {
       const st = lstatSync(path);
       if (!st.isFile() || st.isSymbolicLink() || st.size > 2048)
@@ -169,18 +188,68 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
             value.infraFailures > MAX_INFRA_RETRIES))
       )
         throw unavailable();
-      return {
-        binding,
-        paused: value.binding !== binding || value.paused,
-        lastIssuedAt: value.lastIssuedAt,
-        infraFailures: value.infraFailures ?? 0,
-        retryAt: value.retryAt,
-      };
+      return value;
     } catch (error) {
-      if (error.code === "ENOENT")
-        return { binding, paused: true, lastIssuedAt: -1, infraFailures: 0 };
+      if (error.code === "ENOENT") return null;
       throw unavailable();
     }
+  }
+  function read() {
+    const value = stored();
+    if (!value)
+      return { binding, paused: true, lastIssuedAt: -1, infraFailures: 0 };
+    return {
+      binding,
+      paused: value.binding !== binding || value.paused,
+      lastIssuedAt: value.lastIssuedAt,
+      infraFailures: value.infraFailures ?? 0,
+      retryAt: value.retryAt,
+    };
+  }
+  // Presence is the whole claim; a corrupt record still means fail closed.
+  function claimed() {
+    try {
+      const st = lstatSync(claimPath);
+      if (!st.isFile() || st.isSymbolicLink() || st.size > 256)
+        throw unavailable();
+      checkPrivate(claimPath);
+      const bytes = readFileSync(claimPath);
+      if (bytes.length > 256) throw unavailable();
+      const value = JSON.parse(bytes.toString("utf8"));
+      if (
+        !value ||
+        typeof value !== "object" ||
+        Array.isArray(value) ||
+        Object.keys(value).sort().join() !== "claimedAt,schema" ||
+        value.schema !== CLAIM_SCHEMA ||
+        !Number.isSafeInteger(value.claimedAt) ||
+        value.claimedAt < 0
+      )
+        throw unavailable();
+      return true;
+    } catch (error) {
+      if (error.code === "ENOENT") return false;
+      throw unavailable();
+    }
+  }
+  // Durably record the single use (or the new pause) before any provider work.
+  // An existing record stays authoritative, so the file is create-only.
+  function claim() {
+    const stamp = now();
+    try {
+      writeFileSync(
+        claimPath,
+        JSON.stringify({
+          schema: CLAIM_SCHEMA,
+          claimedAt: Number.isSafeInteger(stamp) && stamp > 0 ? stamp : 0,
+        }),
+        { flag: "wx", mode: 0o600 }
+      );
+    } catch (error) {
+      if (error.code !== "EEXIST") throw unavailable();
+      return;
+    }
+    checkPrivate(claimPath);
   }
   function save(value) {
     const tmp = `${path}.${randomUUID()}.tmp`;
@@ -221,6 +290,7 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
         ? Math.min(value.infraFailures + 1, MAX_INFRA_RETRIES)
         : 0;
       save({ ...value, paused: true, infraFailures, retryAt: undefined });
+      claim();
       const enabled = !value.paused;
       return {
         enabled,
@@ -243,6 +313,24 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
     },
     pause() {
       save({ ...read(), paused: true, infraFailures: 0 });
+      // An explicit close is a new pause and never legacy-recoverable.
+      claim();
+    },
+    // Verify the pre-upgrade pause and spend its single use. Callers hold the
+    // login lock; the record is written before the provider runs, so a replay,
+    // a later close or a failed attempt can never reach the provider again.
+    claimLegacyPause() {
+      const value = stored();
+      if (
+        !value ||
+        value.binding !== binding ||
+        value.paused !== true ||
+        !Number.isSafeInteger(value.lastIssuedAt) ||
+        value.lastIssuedAt <= 0 ||
+        claimed()
+      )
+        throw legacyIneligible();
+      claim();
     },
     lastIssuedAt() {
       return read().lastIssuedAt;
@@ -254,6 +342,28 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
       save({ ...value, lastIssuedAt: time });
     },
   };
+}
+
+// A confirmed recovery needs no active session and spends its durable single
+// use in the state store before the provider runs. The loader keeps its own
+// typed refusal; only the ordinary missing-session refusal is absorbed.
+export function claimLegacyPause(load, claim) {
+  let active = null;
+  try {
+    active = load();
+  } catch (error) {
+    if (
+      !(error instanceof ManagedAuthError) ||
+      error.code !== "JIRA_AUTH_REQUIRED"
+    )
+      throw error;
+  }
+  if (active)
+    throw new ManagedAuthError(
+      "JIRA_AUTH_PAUSED",
+      "An active managed session already exists; legacy pause recovery is unnecessary"
+    );
+  claim();
 }
 
 // One callback per login. Reserve the interval before returning any code.

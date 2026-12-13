@@ -86,6 +86,12 @@ function parse(argv, state) {
     if (!command || !Object.hasOwn(allowedSpec, key))
       throw new Error(`Unknown option ${token}`);
     const optSpec = allowedSpec[key];
+    if (optSpec.type === "flag") {
+      if (Object.hasOwn(options, key))
+        throw new Error(`Duplicate option ${token}`);
+      options[key] = true;
+      continue;
+    }
     if (!argv.length || argv[0].startsWith("--"))
       throw new Error(`Missing value for ${token}`);
     const value = argv.shift();
@@ -182,7 +188,8 @@ try {
     const validated = await validateCommandRequest(command, options);
     if (
       activeMode === "bridge" &&
-      ["auth-login", "auth-close"].includes(command)
+      ["auth-login", "auth-close"].includes(command) &&
+      !(command === "auth-login" && options["confirm-legacy-pause"] === true)
     )
       throw transportError(
         "JIRA_AUTH_LOCAL_ONLY",
@@ -234,7 +241,12 @@ try {
         "auth-check": "check",
         "auth-close": "close",
       }[command];
-      const receipt = await manager[action]();
+      const receipt =
+        command === "auth-login"
+          ? await manager.login({
+              confirmLegacyPause: options["confirm-legacy-pause"] === true,
+            })
+          : await manager[action]();
       loggedState = receipt.outcome;
       emit(receipt);
     } else if (command === "read-chunk") {
