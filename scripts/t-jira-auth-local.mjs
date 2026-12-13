@@ -640,7 +640,7 @@ export function managedManager(env = process.env) {
             const otp = parseBinding(
               decodeEnrollment(
                 confirmLegacyPause
-                  ? recoverySnapshot(file, state)
+                  ? recoverySnapshot(file, state, profile.configPath)
                   : bounded(file, 4096)
               ),
               profile.otp

@@ -265,12 +265,13 @@ export function fileVault(profile, state, now = Date.now) {
         !readFileSync(path).equals(raw)
       )
         throw required();
-      const marker = lstatSync(permit(value.id));
-      if (!marker.isFile() || marker.size !== 0) throw required();
       // Interrupted replacement may leave two permits. Neither is trusted.
       const live = readdirSync(root).filter((name) =>
         /^session-valid-[a-f0-9]{64}$/.test(name)
       );
+      if (strict && live.length === 0) return null;
+      const marker = lstatSync(permit(value.id));
+      if (!marker.isFile() || marker.size !== 0) throw required();
       if (live.length !== 1 || join(root, live[0]) !== permit(value.id))
         throw required();
     } catch (error) {

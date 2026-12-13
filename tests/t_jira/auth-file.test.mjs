@@ -366,6 +366,7 @@ test(
     assert.equal(reader.load().id, "new");
     assert.equal(readdirSync(profile.root).length, 2);
     await owner.exclusive(() => reader.invalidate("new"));
+    assert.equal(owner.loadForRecovery(), null);
     await owner.exclusive(() => owner.clear());
     assert.deepEqual(readdirSync(profile.root), []);
   }

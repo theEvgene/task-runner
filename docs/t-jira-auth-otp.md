@@ -108,7 +108,7 @@ an explicit close records it first and writes the pause second, so a failed
 pause write can never leave a pause that still looks like a pre-upgrade one; a
 claim that already exists is re-validated and any malformed record fails closed.
 
-Only confirmed migration checks file creation, change and modification times
+Only confirmed migration checks profile and enrollment file creation, change and modification times
 against the last reserved step. Newer or missing metadata fails closed.
 Timestamps cannot establish historical seed identity. For a rotated enrollment
 verify the current file locally, retain both OTP state and the claim, then run

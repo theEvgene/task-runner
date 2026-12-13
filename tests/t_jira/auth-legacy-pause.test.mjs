@@ -522,6 +522,9 @@ test("installed close clears both stores and only migration checks enrollment ag
     }).toString(),
     "snapshot"
   );
+  assert.throws(() => recoverySnapshot(file, state, file), {
+    code: "JIRA_AUTH_CONFIG",
+  });
   assert.throws(() => recoverySnapshot(file, state), {
     code: "JIRA_AUTH_CONFIG",
   });

@@ -383,7 +383,8 @@ export function firstActiveSession(...loaders) {
 // After a code has been issued, a touched enrollment file may hold a different
 // seed. Its metadata cannot prove which seed produced an earlier code, so any
 // doubt is a typed configuration refusal until a fresh local activation.
-export function recoverySnapshot(file, state) {
+export function recoverySnapshot(file, state, configPath) {
+  if (configPath) checkEnrollmentUnchanged(state, lstatSync(configPath));
   const fd = openSync(file, "r");
   try {
     const before = fstatSync(fd);
