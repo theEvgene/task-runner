@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   existsSync,
+  symlinkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -15,6 +16,7 @@ import {
   createLoginGuard,
   wireRecovery,
   recoverySnapshot,
+  directRecoveryFile,
   otpState,
 } from "../../scripts/t-jira-auth-otp.mjs";
 import { legacySessionCheck } from "../../scripts/t-jira-auth-local.mjs";
@@ -569,4 +571,15 @@ test("bridge login publishes only typed receipts", async () => {
         e.code === "bridge_invalid_receipt" &&
         !JSON.stringify(e).includes("914257")
     );
+});
+
+test("migration rejects an enrollment accessed through a redirected directory", (t) => {
+  const { dir, statePath } = sandbox(t);
+  writeFileSync(statePath, "fixture");
+  const link = join(dir, "alias");
+  symlinkSync(dir, link, "junction");
+  assert.throws(
+    () => directRecoveryFile(statePath, join(link, "otp-state.json")),
+    code("JIRA_AUTH_CONFIG")
+  );
 });

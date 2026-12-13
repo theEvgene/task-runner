@@ -640,7 +640,13 @@ export function managedManager(env = process.env) {
             const otp = parseBinding(
               decodeEnrollment(
                 confirmLegacyPause
-                  ? recoverySnapshot(file, state, profile.configPath)
+                  ? recoverySnapshot(
+                      file,
+                      state,
+                      profile.configPath,
+                      profile.otp.file,
+                      env.T_JIRA_AUTH_CONFIG
+                    )
                   : bounded(file, 4096)
               ),
               profile.otp

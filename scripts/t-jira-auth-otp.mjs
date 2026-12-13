@@ -1,3 +1,4 @@
+import { normalize } from "node:path";
 // Approved local TOTP enrollment and non-secret attempt state. No CLI exposes codes.
 import {
   readFileSync,
@@ -383,12 +384,31 @@ export function firstActiveSession(...loaders) {
 // After a code has been issued, a touched enrollment file may hold a different
 // seed. Its metadata cannot prove which seed produced an earlier code, so any
 // doubt is a typed configuration refusal until a fresh local activation.
-export function recoverySnapshot(file, state, configPath) {
+export function directRecoveryFile(file, configured) {
+  const stat = lstatSync(configured);
+  if (
+    !stat.isFile() ||
+    stat.isSymbolicLink() ||
+    stat.nlink !== 1 ||
+    file.toLowerCase() !== normalize(configured).toLowerCase()
+  )
+    throw invalid();
+}
+export function recoverySnapshot(
+  file,
+  state,
+  configPath,
+  configured = file,
+  originalConfig = configPath
+) {
+  directRecoveryFile(file, configured);
+  if (configPath) directRecoveryFile(configPath, originalConfig);
   if (configPath) checkEnrollmentUnchanged(state, lstatSync(configPath));
   const fd = openSync(file, "r");
   try {
     const before = fstatSync(fd);
-    if (!before.isFile() || before.size > 4096) throw invalid();
+    if (!before.isFile() || before.nlink !== 1 || before.size > 4096)
+      throw invalid();
     checkEnrollmentUnchanged(state, before);
     const data = readFileSync(fd);
     const after = fstatSync(fd);
