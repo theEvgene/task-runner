@@ -642,7 +642,6 @@ export function managedManager(env = process.env) {
           return await manager.close();
         } catch (e) {
           return safe(e);
-
         }
       },
     };
