@@ -12,6 +12,7 @@ import {
 import { spawnSync } from "node:child_process";
 import {
   lstatSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -220,6 +221,20 @@ export function fileVault(profile, state, now = Date.now) {
   // without touching a replacement or taking over the other process's lock.
   const rejection = (id) =>
     join(root, "rejected-" + createHash("sha256").update(id).digest("hex"));
+  function pruneRejections(currentId) {
+    // Login and close hold the writer lock. Never prune the current ID,
+    // even if a concurrent response rejected it just after the rename.
+    const keep = currentId && rejection(currentId);
+    try {
+      for (const name of readdirSync(root)) {
+        if (!/^rejected-[a-f0-9]{64}$/.test(name)) continue;
+        const marker = join(root, name);
+        if (marker !== keep) unlinkSync(marker);
+      }
+    } catch {
+      // Stale markers cannot match a new UUID. Retry on the next save.
+    }
+  }
   function remove() {
     try {
       unlinkSync(path);
@@ -241,8 +256,9 @@ export function fileVault(profile, state, now = Date.now) {
     let raw;
     try {
       raw = readFileSync(path);
-    } catch {
-      throw required();
+    } catch (error) {
+      if (error.code === "ENOENT") throw required();
+      throw unavailable();
     }
     let value;
     try {
@@ -276,6 +292,7 @@ export function fileVault(profile, state, now = Date.now) {
         writeFileSync(tmp, sealed, { flag: "wx", mode: 0o600, flush: true });
         assertPrivate(root, tmp);
         renameSync(tmp, path);
+        pruneRejections(value.id);
       } catch (error) {
         if (error instanceof ManagedAuthError) throw error;
         throw unavailable();
@@ -286,7 +303,10 @@ export function fileVault(profile, state, now = Date.now) {
       }
     },
     clear() {
-      return guard.clear(remove);
+      return guard.clear(() => {
+        remove();
+        pruneRejections();
+      });
     },
     invalidate(id) {
       if (typeof id !== "string" || !id) return;

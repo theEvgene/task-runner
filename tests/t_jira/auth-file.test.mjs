@@ -1,4 +1,6 @@
 import test from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -127,6 +129,10 @@ test(
     assert.throws(() => owner.load(), authRequired);
     await owner.exclusive(() => owner.save(session("new")));
     assert.equal(reader.load().id, "new");
+    assert.deepEqual(readdirSync(profile.root), ["session.aesgcm"]);
+    await owner.exclusive(() => reader.invalidate("new"));
+    await owner.exclusive(() => owner.clear());
+    assert.deepEqual(readdirSync(profile.root), []);
   }
 );
 
@@ -282,6 +288,19 @@ test(
         fetchImpl: async () => new Response(null, { status: 200 }),
       });
     assert.equal((await manager().login()).outcome, "authenticated");
+    const read = t.mock.method(fs, "readFileSync", () => {
+      throw Object.assign(new Error("locked"), { code: "EBUSY" });
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(manager().login({ reuse: true }), {
+        code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
+      });
+      assert.equal(logins, 1);
+    } finally {
+      read.mock.restore();
+      syncBuiltinESMExports();
+    }
     assert.equal(logins, 1);
     const restarted = manager();
     assert.equal((await restarted.check()).outcome, "authenticated");
