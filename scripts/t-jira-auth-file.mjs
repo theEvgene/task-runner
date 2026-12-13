@@ -93,21 +93,30 @@ function sessionPath(store) {
   return path;
 }
 export function fileVault(profile, state, now = Date.now) {
-  const candidate = profile?.storeRoot ?? profile?.root;
-  // Resolve and tighten the session root first: when tests or a legacy profile
-  // use one directory for both roles, the stricter ACL is already in place.
-  const store = resolveSessionStore(candidate);
-  const root = samePath(candidate, profile?.root)
-    ? store
-    : resolvePrivateDirectory(profile?.root);
+  let store, path, identity, initError;
+  try {
+    const candidate = profile?.sessionDirectory
+      ? profile.sessionDirectory()
+      : (profile?.storeRoot ?? profile?.root);
+    store = resolveSessionStore(candidate);
+    path = sessionPath(store);
+    identity = lstatSync(store, { bigint: true });
+  } catch (error) {
+    if (!profile?.sessionDirectory) throw error;
+    // Keep profile-side revocation available even if Documents is offline.
+    initError = config();
+  }
+  const root =
+    store && samePath(store, profile?.root)
+      ? store
+      : resolvePrivateDirectory(profile?.root);
   const binding = profile?.binding;
   if (typeof binding !== "string" || !binding || binding.length > 128)
     throw config();
   const key = profile?.key;
   if (!Buffer.isBuffer(key) || key.length !== 32) throw config();
-  const path = sessionPath(store);
-  const identity = lstatSync(store, { bigint: true });
   function recheck() {
+    if (initError) throw initError;
     checkStorePath(store);
     const current = lstatSync(store, { bigint: true });
     if (identity.ino !== current.ino || identity.dev !== current.dev)
@@ -145,6 +154,7 @@ export function fileVault(profile, state, now = Date.now) {
         if (marker !== keep) unlinkSync(marker);
       }
     } catch {
+      if (!currentId) throw unavailable();
       // Old permits cannot match a new UUID. Retry on the next save.
     }
   }
@@ -222,6 +232,9 @@ export function fileVault(profile, state, now = Date.now) {
     return value;
   }
   return {
+    preflight() {
+      recheck();
+    },
     load() {
       return read();
     },
@@ -299,10 +312,15 @@ export function fileVault(profile, state, now = Date.now) {
     },
     clear() {
       return guard.clear(() => {
-        remove();
-        prune();
-        cleanInterrupted();
-        clearLegacy();
+        let failure;
+        for (const action of [prune, clearLegacy, remove, cleanInterrupted]) {
+          try {
+            action();
+          } catch (error) {
+            failure ??= error;
+          }
+        }
+        if (failure) throw failure;
       });
     },
     invalidate(id) {

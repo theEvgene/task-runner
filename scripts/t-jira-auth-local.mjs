@@ -179,16 +179,19 @@ function readConfig(env) {
   privatePath(root);
   // The readable session lives under the user's Documents tree, away from the
   // profile, the checkout and any Git worktree.
-  const documents = documentsDirectory();
-  const storeRoot = sessionRootFrom(documents);
-  if (
-    !inside(documents, storeRoot) ||
-    inside(repo, documents) ||
-    inside(repo, storeRoot) ||
-    inside(storeRoot, repo) ||
-    storeRoot.toLowerCase() === root.toLowerCase()
-  )
-    configFail();
+  const sessionDirectory = () => {
+    const documents = documentsDirectory();
+    const storeRoot = sessionRootFrom(documents);
+    if (
+      !inside(documents, storeRoot) ||
+      inside(repo, documents) ||
+      inside(repo, storeRoot) ||
+      inside(storeRoot, repo) ||
+      storeRoot.toLowerCase() === root.toLowerCase()
+    )
+      configFail();
+    return storeRoot;
+  };
   const path = privateFile(root, env.T_JIRA_AUTH_CONFIG);
   const raw = bounded(path, 16384),
     c = JSON.parse(raw.toString("utf8"));
@@ -251,7 +254,7 @@ function readConfig(env) {
   if (key.length !== 32) configFail();
   return {
     root,
-    storeRoot,
+    sessionDirectory,
     c,
     idHub,
     otp,
@@ -673,6 +676,7 @@ export function managedManager(env = process.env) {
       },
       async login(options) {
         try {
+          store.preflight();
           return await manager.login(options);
         } catch (e) {
           return safe(e);

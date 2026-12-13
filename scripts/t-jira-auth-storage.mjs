@@ -77,6 +77,8 @@ function Assert-OwnerOnly([string]$path) {
 }
 function Set-OwnerOnly([string]$path) {
   Assert-Fixed $path
+  $previous = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $path
+  if ($previous.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) { exit 2 }
   $sidObject = [Security.Principal.WindowsIdentity]::GetCurrent().User
   if ([IO.Directory]::Exists($path)) {
     $acl = [Security.AccessControl.DirectorySecurity]::new()
@@ -114,9 +116,11 @@ const NATIVE = String.raw`${privateAclScript}if ($x.action -eq 'private') {
   if (-not [IO.File]::Exists($p) -or ([IO.FileInfo]::new($p)).Length -ne 0) { exit 2 }
   Set-OwnerOnly $p
   [Console]::Out.Write('private')
+} elseif ($x.action -eq 'fixed') {
+  Assert-Fixed ([string]$x.path)
+  [Console]::Out.Write('fixed')
 } elseif ($x.action -eq 'store') {
   $p = [string]$x.path
-  if (-not (Test-Path -LiteralPath $p)) { [void](New-Item -ItemType Directory -Path $p -Force) }
   Set-OwnerOnly $p
   [Console]::Out.Write('private')
 } elseif ($x.action -eq 'documents') {
@@ -223,6 +227,7 @@ export function resolveSessionStore(value) {
     const existing = nearestExisting(target);
     assertNoLinks(existing);
     assertNoGit(existing);
+    if (native({ action: "fixed", path: existing }) !== "fixed") throw config();
     mkdirSync(target, { recursive: true });
     assertNoLinks(target);
     assertNoGit(target);

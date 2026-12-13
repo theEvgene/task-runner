@@ -107,6 +107,39 @@ const session = (id = "session-1") => ({
 });
 const clock = () => NOW;
 test(
+  "close revokes the profile even when Documents cannot open",
+  { skip: !windows },
+  async (t) => {
+    const root = mkdtempSync(join(process.env.LOCALAPPDATA, "txt-revoke-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const profile = { root, binding: BINDING, key: KEY };
+    const active = fileVault(profile, null, clock);
+    active.save(session());
+    let paused = false;
+    const offline = fileVault(
+      {
+        ...profile,
+        sessionDirectory() {
+          throw Error("offline");
+        },
+      },
+      {
+        pause() {
+          paused = true;
+        },
+      },
+      clock
+    );
+    assert.throws(() => offline.preflight(), { code: "JIRA_AUTH_CONFIG" });
+    await assert.rejects(
+      offline.exclusive(() => offline.clear()),
+      { code: "JIRA_AUTH_CONFIG" }
+    );
+    assert.equal(paused, true);
+    assert.throws(() => active.load(), { code: "JIRA_AUTH_REQUIRED" });
+  }
+);
+test(
   "close clears interrupted writes and a new checkout blocks save",
   { skip: !windows },
   async (t) => {
