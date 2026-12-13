@@ -244,9 +244,6 @@ function readConfig(env) {
     ...(otp ? [otp.file] : []),
   ])
     checkProfileInput(input);
-  const workerPidFile = localPath(c.workerPidFile);
-  if (!/[\\/]worker\.pid$/i.test(workerPidFile)) configFail();
-  privatePath(workerPidFile);
   const keyPath = privateFile(root, c.brokerKeyFile);
   const key = bounded(keyPath, 32);
   if (key.length !== 32) configFail();
@@ -257,7 +254,6 @@ function readConfig(env) {
     idHub,
     otp,
     binding: digest(raw),
-    workerPidFile,
     configPath: path,
     keyPath,
     key,
@@ -267,7 +263,10 @@ export function checkSessionIsolation(store, other) {
   if (store && (inside(other, store) || inside(store, other))) configFail();
 }
 function workerPaths(profile) {
-  const { root, workerPidFile } = profile;
+  const { root } = profile;
+  const workerPidFile = localPath(profile.c.workerPidFile);
+  if (!/[\\/]worker\.pid$/i.test(workerPidFile)) configFail();
+  privatePath(workerPidFile);
   if (
     digest(bounded(profile.configPath, 16384)) !== profile.binding ||
     !bounded(profile.keyPath, 32).equals(profile.key)
@@ -299,11 +298,11 @@ function workerPaths(profile) {
     )
       configFail();
   }
-  return { p, raw };
+  return { p, raw, workerPidFile };
 }
 function workerEpoch(profile) {
-  const { root, workerPidFile } = profile;
-  const { p, raw } = workerPaths(profile);
+  const { root } = profile;
+  const { p, raw, workerPidFile } = workerPaths(profile);
   const started = native({
     action: "worker",
     pid: p.pid,
