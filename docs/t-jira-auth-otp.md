@@ -97,6 +97,21 @@ consecutive infrastructure failures the next request can retry after five
 minutes. Further failures renew the delay. Success resets the counter.
 No timer sends credentials in the background.
 
+### Interrupted session writes
+
+`session-write.lock` protects the final file replacement and emergency removal
+of a rejected session. A crash can leave this file in the private profile.
+If writes keep returning `JIRA_AUTH_LOCAL_UNAVAILABLE`, suspend new Jira jobs
+and check on Lenovo that no local command, provider or queued Jira operation
+is running. A timeout alone does not establish that the lock is abandoned.
+If ownership or activity is uncertain, leave it in place. Once all writers
+have exited, the profile owner can remove only the abandoned
+`session-write.lock`. Handle any `login.lock` separately as described below.
+Keep the OTP state and reservations intact. If a denial or logout may have
+been interrupted, run local `auth-close` followed by `auth-login` before
+resuming jobs. Verify with `auth-check` and recover any pending write by
+its original operation ID.
+
 An abandoned lock requires
 inspection; do not remove it automatically. If persisting the pause fails
 during auth-close, the session file is still cleared (or a clear failure is

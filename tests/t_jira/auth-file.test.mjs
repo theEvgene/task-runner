@@ -205,6 +205,26 @@ test(
 );
 
 test(
+  "an interrupted replacement preserves the previous file until operator recovery",
+  { skip: !windows },
+  async (t) => {
+    const root = privateRoot(t);
+    const vault = fileVault({ root, binding: BINDING, key: KEY }, null, clock);
+    await vault.exclusive(() => vault.save(session("old")));
+    const lock = join(root, "session-write.lock");
+    writeFileSync(lock, "locked\n", { flag: "wx" });
+    await assert.rejects(vault.exclusive(() => vault.save(session("new"))), {
+      code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
+    });
+    assert.equal(vault.load().id, "old");
+    assert.equal(existsSync(lock), true);
+    unlinkSync(lock);
+    await vault.exclusive(() => vault.save(session("new")));
+    assert.equal(vault.load().id, "new");
+  }
+);
+
+test(
   "a failed rejection marker write fails closed and preserves a newer session",
   { skip: !windows },
   async (t) => {
