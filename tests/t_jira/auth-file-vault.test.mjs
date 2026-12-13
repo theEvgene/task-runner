@@ -1,6 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clearBoth, durableEpoch } from "../../scripts/t-jira-auth-local.mjs";
+import {
+  checkProfileInput,
+  clearBoth,
+  durableEpoch,
+} from "../../scripts/t-jira-auth-local.mjs";
+
+test("profile inputs cannot overlap managed files", () => {
+  for (const name of [
+    "SESSION.aesgcm",
+    "session.aesgcm.",
+    "session-valid-" + "a".repeat(64),
+    "login.lock",
+    "otp-state.json",
+  ])
+    assert.throws(() => checkProfileInput(name), { code: "JIRA_AUTH_CONFIG" });
+  checkProfileInput("otp.uri");
+});
 
 test("upgrade close clears legacy state even on file failure and propagates errors", async () => {
   const calls = [];

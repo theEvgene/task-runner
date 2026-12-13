@@ -51,15 +51,16 @@ const unavailable = () =>
 const required = () => new ManagedAuthError();
 // Only the private-ACL assertion stays in PowerShell: Node cannot inspect a
 // Windows owner-only ACL directly. Encryption happens in this process.
-const NATIVE = String.raw`
+export const privateAclScript = String.raw`
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
+Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1'))
+Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1'))
 $x = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function Assert-Private([string]$path) {
   $d = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
   if ($d.DriveType -ne [IO.DriveType]::Fixed) { exit 2 }
-  $acl = Get-Acl -LiteralPath $path
+  $acl = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $path
   if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) { exit 2 }
   $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
   if ($null -eq $descriptor.DiscretionaryAcl -or
@@ -71,7 +72,8 @@ function Assert-Private([string]$path) {
     }
   }
 }
-if ($x.action -eq 'private') {
+`;
+const NATIVE = String.raw`${privateAclScript}if ($x.action -eq 'private') {
   Assert-Private ([string]$x.root)
   Assert-Private ([string]$x.path)
   [Console]::Out.Write('private')

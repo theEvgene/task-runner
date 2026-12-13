@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { fork, spawn, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, relative, isAbsolute, sep } from "node:path";
+import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runProvider } from "./t-jira-auth-provider.mjs";
 import { parseIdHubSettings } from "./t-jira-auth-idhub.mjs";
@@ -17,7 +17,7 @@ import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 import { callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
 
-import { fileVault } from "./t-jira-auth-file.mjs";
+import { fileVault, privateAclScript } from "./t-jira-auth-file.mjs";
 
 const fail = (code, message) => {
   throw new ManagedAuthError(code, message);
@@ -60,27 +60,7 @@ function bounded(path, limit) {
   return bytes;
 }
 // All request data travels on stdin. The script is fixed, never interpolated.
-const NATIVE = String.raw`
-$ErrorActionPreference = 'Stop'
-Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1')
-$x = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-function Assert-Private([string]$path) {
-  $d = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
-  if ($d.DriveType -ne [IO.DriveType]::Fixed) { exit 2 }
-  $acl = Get-Acl -LiteralPath $path
-  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) { exit 2 }
-  $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-  if ($null -eq $descriptor.DiscretionaryAcl -or
-      -not ($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) { exit 2 }
-  foreach ($rule in $acl.Access) {
-    if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) {
-      $allowed = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
-      if ($allowed -notin @($sid,'S-1-5-18','S-1-5-32-544')) { exit 2 }
-    }
-  }
-}
-if ($x.action -eq 'private') {
+const NATIVE = String.raw`${privateAclScript}if ($x.action -eq 'private') {
   Assert-Private ([string]$x.path)
   [Console]::Out.Write($x.action)
 } elseif ($x.action -eq 'worker') {
@@ -147,6 +127,24 @@ const BASE_KEYS = [
   "schema",
   "workerPidFile",
 ];
+export function checkProfileInput(path) {
+  const check = (name) => {
+    if (
+      /^(session\.aesgcm|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json)$/i.test(
+        basename(name)
+          .split(":")[0]
+          .replace(/[. ]+$/, "")
+      )
+    )
+      configFail();
+  };
+  check(path);
+  try {
+    check(realpathSync.native(path));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
 function readConfig(env) {
   if (
     process.platform !== "win32" ||
@@ -206,6 +204,14 @@ function readConfig(env) {
   }
   const otp = keys.includes("otp") ? otpProfile(c.otp) : undefined;
   if (otp && !idHub) configFail();
+  for (const input of [
+    path,
+    c.passwordFile,
+    c.providerFile,
+    c.brokerKeyFile,
+    ...(otp ? [otp.file] : []),
+  ])
+    checkProfileInput(input);
   const workerPidFile = localPath(c.workerPidFile);
   if (!/[\\/]worker\.pid$/i.test(workerPidFile)) configFail();
   privatePath(workerPidFile);
