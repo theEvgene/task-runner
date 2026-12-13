@@ -205,6 +205,11 @@ function nearestExisting(path) {
     }
   }
 }
+export function hasSessionDirectory(path) {
+  const existing = nearestExisting(path);
+  checkStorePath(existing);
+  return existing === path;
+}
 // The profile root keeps its existing private-DACL contract and holds only the
 // lock, permits and configuration. The session root is stricter.
 export function resolvePrivateDirectory(value) {

@@ -28,6 +28,7 @@ import {
   checkStorePath,
   decodeSession,
   encodeSession,
+  hasSessionDirectory,
   protectTemporary,
   resolvePrivateDirectory,
   resolveSessionStore,
@@ -174,7 +175,7 @@ export function fileVault(profile, state, now = Date.now) {
     if (initError && profile.cleanupRoot) {
       // Offline worker paths allow removal only. Never create or change ACLs.
       store = profile.cleanupRoot;
-      checkStorePath(store);
+      if (!hasSessionDirectory(store)) return;
       assertOwnerOnly(store);
       identity = lstatSync(store, { bigint: true });
       path = sessionPath(store);

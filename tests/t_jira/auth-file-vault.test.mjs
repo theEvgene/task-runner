@@ -110,6 +110,30 @@ const session = (id = "session-1") => ({
 });
 const clock = () => NOW;
 test(
+  "offline close without a session directory is idempotent",
+  { skip: !windows },
+  async (t) => {
+    const root = mkdtempSync(join(process.env.LOCALAPPDATA, "txt-empty-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const profile = { root, binding: BINDING, key: KEY };
+    fileVault(profile, null, clock);
+    const cleanupRoot = join(root, "absent");
+    const offline = fileVault(
+      {
+        ...profile,
+        cleanupRoot,
+        sessionDirectory() {
+          throw Error("offline");
+        },
+      },
+      null,
+      clock
+    );
+    await offline.exclusive(() => offline.clear());
+    assert.equal(existsSync(cleanupRoot), false);
+  }
+);
+test(
   "offline worker storage permits cleanup only",
   { skip: !windows },
   async (t) => {
