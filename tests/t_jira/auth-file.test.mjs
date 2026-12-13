@@ -224,6 +224,13 @@ test(
       });
       assert.throws(() => vault.load(), authRequired);
       assert.deepEqual(readdirSync(root), []);
+      await vault.save(session("old"));
+      await vault.exclusive(() => {
+        assert.throws(() => vault.invalidate("old"), {
+          code: "JIRA_AUTH_LOCAL_UNAVAILABLE",
+        });
+        assert.throws(() => vault.load(), authRequired);
+      });
       // The fallback deletes only the rejected record, never a replacement.
       await vault.save(session("old"));
       await vault.save(session("new"));

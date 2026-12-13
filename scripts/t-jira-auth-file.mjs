@@ -235,6 +235,23 @@ export function fileVault(profile, state, now = Date.now) {
       // Stale markers cannot match a new UUID. Retry on the next save.
     }
   }
+  function mutate(work) {
+    const gate = join(root, "session-write.lock");
+    for (let attempt = 0; ; attempt++) {
+      try {
+        writeFileSync(gate, "locked\n", { flag: "wx", mode: 0o600 });
+        break;
+      } catch (error) {
+        if (error.code !== "EEXIST" || attempt >= 100) throw unavailable();
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
+    try {
+      return work();
+    } finally {
+      unlinkSync(gate);
+    }
+  }
   function remove() {
     try {
       unlinkSync(path);
@@ -310,7 +327,7 @@ export function fileVault(profile, state, now = Date.now) {
       try {
         writeFileSync(tmp, sealed, { flag: "wx", mode: 0o600, flush: true });
         assertPrivate(root, tmp);
-        renameSync(tmp, path);
+        mutate(() => renameSync(tmp, path));
         pruneRejections(value.id);
       } catch (error) {
         if (error instanceof ManagedAuthError) throw error;
@@ -337,36 +354,15 @@ export function fileVault(profile, state, now = Date.now) {
       } catch (error) {
         if (error.code === "EEXIST") return;
       }
-      // The durable rejection cannot be recorded. Fail closed: take the
-      // writer lock so a replacement login cannot interleave, then delete the
-      // stored record only when it is still the rejected session. A newer
-      // session is preserved, and its own login pruned the old marker.
-      let owned = false;
-      try {
-        writeFileSync(lock, "locked\n", { flag: "wx", mode: 0o600 });
-        owned = true;
-      } catch {}
-      if (owned) {
+      // A reuse login may hold login.lock without replacing the record.
+      // Serialize this fallback only with the actual replacement on disk.
+      mutate(() => {
         try {
-          let current;
-          try {
-            current = read();
-          } catch (error) {
-            if (
-              !(
-                error instanceof ManagedAuthError &&
-                error.code === "JIRA_AUTH_REQUIRED"
-              )
-            )
-              throw error;
-          }
-          if (current?.id === id) remove();
-        } finally {
-          try {
-            unlinkSync(lock);
-          } catch {}
+          if (read().id === id) remove();
+        } catch (error) {
+          if (error.code !== "JIRA_AUTH_REQUIRED") throw error;
         }
-      }
+      });
       throw unavailable();
     },
     exclusive: guard.exclusive,

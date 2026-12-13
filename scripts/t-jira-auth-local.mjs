@@ -560,6 +560,7 @@ export function managedManager(env = process.env) {
     const manager = createSessionManager({
       vault: store,
       epoch: () => durableEpoch(profile),
+      generation: () => localPreflight(() => workerEpoch(profile)),
       binding,
       account: c.account,
       loginPages: c.loginPages,

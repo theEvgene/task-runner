@@ -168,6 +168,7 @@ export function loginResponse(response, requestUrl, loginPages) {
 export function createSessionManager({
   vault,
   epoch,
+  generation = epoch,
   binding,
   account,
   provider,
@@ -259,7 +260,8 @@ export function createSessionManager({
             if (error.code !== "JIRA_AUTH_REQUIRED") throw error;
           }
         }
-        const initial = epoch();
+        const initial = generation();
+        const sessionEpoch = generation === epoch ? initial : epoch();
         const started = vault.beginLogin?.(reuse);
         // A proven local infrastructure fault must not permanently pause an
         // already enabled renewal. Credential, binding and close paths never
@@ -295,7 +297,7 @@ export function createSessionManager({
         let storing = false,
           expiresAt;
         try {
-          if (epoch() !== initial)
+          if (generation() !== initial)
             fail("JIRA_AUTH_WORKER_CHANGED", "Worker changed during login");
           if (
             received.expiresAt !== undefined &&
@@ -315,7 +317,7 @@ export function createSessionManager({
           await vault.save({
             ...value,
             id,
-            epoch: initial,
+            epoch: sessionEpoch,
             binding,
             expiresAt,
           });

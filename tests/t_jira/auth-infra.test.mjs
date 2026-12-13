@@ -66,7 +66,8 @@ function harness(t) {
         beginLogin: (reuse) => current.begin(reuse),
         finishLogin: () => current.enable(),
       },
-      epoch: () => {
+      epoch: () => binding,
+      generation: () => {
         if (providerMode === "helper-down")
           return durableEpoch({ binding }, () =>
             readFileSync(join(dir, "worker.pid"))
