@@ -233,7 +233,9 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
     }
   }
   // Durably record the single use (or the new pause) before any provider work.
-  // An existing record stays authoritative, so the file is create-only.
+  // An existing record stays authoritative, so the file is create-only; a
+  // colliding or pre-existing record must still be a valid claim, otherwise
+  // the state fails closed instead of re-authorizing an old pause.
   function claim() {
     const stamp = now();
     try {
@@ -247,6 +249,7 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
       );
     } catch (error) {
       if (error.code !== "EEXIST") throw unavailable();
+      if (!claimed()) throw unavailable();
       return;
     }
     checkPrivate(claimPath);
@@ -289,8 +292,10 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
       const infraFailures = automatic
         ? Math.min(value.infraFailures + 1, MAX_INFRA_RETRIES)
         : 0;
-      save({ ...value, paused: true, infraFailures, retryAt: undefined });
+      // Claim this generation before its pause exists. A state write that then
+      // fails can never leave a pause that still qualifies as a legacy pause.
       claim();
+      save({ ...value, paused: true, infraFailures, retryAt: undefined });
       const enabled = !value.paused;
       return {
         enabled,
@@ -312,9 +317,10 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
       save({ ...read(), paused: false, infraFailures: 0 });
     },
     pause() {
-      save({ ...read(), paused: true, infraFailures: 0 });
-      // An explicit close is a new pause and never legacy-recoverable.
+      // An explicit close is a new pause and never legacy-recoverable: the
+      // claim is durable before the pause it covers.
       claim();
+      save({ ...read(), paused: true, infraFailures: 0 });
     },
     // Verify the pre-upgrade pause and spend its single use. Callers hold the
     // login lock; the record is written before the provider runs, so a replay,
@@ -342,6 +348,38 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
       save({ ...value, lastIssuedAt: time });
     },
   };
+}
+
+// A confirmed recovery must see the whole local truth: the readable session
+// file and, when the installed runtime still uses it, the legacy memory broker.
+// Neither loader may start a process; an absent store is simply no session.
+export function firstActiveSession(...loaders) {
+  for (const load of loaders) {
+    let value = null;
+    try {
+      value = load();
+    } catch (error) {
+      if (
+        !(error instanceof ManagedAuthError) ||
+        error.code !== "JIRA_AUTH_REQUIRED"
+      )
+        throw error;
+    }
+    if (value) return value;
+  }
+  return null;
+}
+
+// After a code has been issued, a touched enrollment file may hold a different
+// seed. Its metadata cannot prove which seed produced an earlier code, so any
+// doubt is a typed configuration refusal until a fresh local activation.
+export function checkEnrollmentUnchanged(state, stat) {
+  const issued = state.lastIssuedAt();
+  if (
+    issued > 0 &&
+    (!stat || !Number.isFinite(stat.mtimeMs) || stat.mtimeMs > issued)
+  )
+    throw invalid();
 }
 
 // A confirmed recovery needs no active session and spends its durable single

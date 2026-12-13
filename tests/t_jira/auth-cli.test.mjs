@@ -36,7 +36,12 @@ function fixture(t) {
     });
     assert.equal(p.error, undefined);
     assert.ok(!(p.stdout + p.stderr).includes("synthetic-secret"));
-    return { code: p.status, body: JSON.parse(p.stdout) };
+    return {
+      code: p.status,
+      body: JSON.parse(p.stdout),
+      stdout: p.stdout,
+      stderr: p.stderr,
+    };
   };
   return { call, log, dir };
 }
@@ -82,6 +87,47 @@ test("Dell bridge refuses login/close before queue discovery; missing local prof
   ]);
   assert.match(check.body.hint, /managed-auth profile/);
   assert.ok(!readFileSync(f.log, "utf8").includes("synthetic-secret"));
+  assert.equal(existsSync(join(f.dir, "state")), false);
+});
+
+test("malformed auth arguments never echo a synthetic code or enrollment URI", (t) => {
+  const f = fixture(t);
+  const synthetic = [
+    "914257",
+    "otpauth://totp/Fixture:test?secret=JBSWY3DPEHPK3PXP&issuer=Fixture",
+  ];
+  for (const [index, secret] of synthetic.entries()) {
+    // An embedded value is a malformed option, not a value: only the option
+    // name may appear, in both local and bridge argument paths.
+    for (const mode of ["lenovo-local", "bridge"]) {
+      const args = [
+        "auth-login",
+        "--mode",
+        mode,
+        `--confirm-legacy-pause=${secret}`,
+      ];
+      const result = f.call(args);
+      assert.equal(result.code, 2);
+      assert.equal(result.body.error.code, "INVALID_REQUEST");
+      assert.equal(
+        result.body.error.message,
+        "Unknown option --confirm-legacy-pause"
+      );
+      for (const text of [result.stdout, result.stderr])
+        assert.ok(!text.includes(secret), `mode ${mode} echoed argv ${index}`);
+    }
+    // A positional value and a missing option value are never echoed either.
+    const positional = f.call(["auth-login", secret]);
+    assert.equal(positional.code, 2);
+    assert.equal(positional.body.error.message, "Unexpected argument");
+    const missing = f.call(["read-fields", "--issue", `--mode=${secret}`]);
+    assert.equal(missing.code, 2);
+    assert.equal(missing.body.error.message, "Missing value for --issue");
+    assert.ok(!missing.stdout.includes(secret));
+  }
+  const log = readFileSync(f.log, "utf8");
+  for (const secret of synthetic) assert.ok(!log.includes(secret));
+  assert.ok(!log.includes("otpauth"));
   assert.equal(existsSync(join(f.dir, "state")), false);
 });
 

@@ -7,8 +7,10 @@ import { fileURLToPath } from "node:url";
 import { runProvider } from "./t-jira-auth-provider.mjs";
 import { parseIdHubSettings } from "./t-jira-auth-idhub.mjs";
 import {
+  checkEnrollmentUnchanged,
   claimLegacyPause,
   createLoginGuard,
+  firstActiveSession,
   otpProfile,
   otpState,
   parseBinding,
@@ -431,6 +433,12 @@ export function vault(profile, state) {
     exclusive: guard.exclusive,
   };
 }
+// A confirmed recovery must see both visible stores: the readable session file
+// and, when the installed runtime still uses it, the legacy memory broker. The
+// broker is only read; loading never starts it and never writes a session.
+export function legacySessionCheck(store, old) {
+  return () => firstActiveSession(store.load, old.load);
+}
 async function brokerChild() {
   if (hasBlockedRuntime()) process.exit(1);
   let broker,
@@ -620,14 +628,20 @@ export function managedManager(env = process.env) {
       return profile.storeRoot;
     };
     const store = fileVault(profile, state);
+    // The legacy memory broker is only read here, never started.
+    const old = vault(profile, null);
     // Close both generations under the same lock during an upgrade.
     const clearFile = store.clear;
-    store.clear = () => clearBoth(clearFile, vault(profile, null));
+    store.clear = () => clearBoth(clearFile, old.clear);
     if (state) {
       store.beginLogin = (reuse) => state.begin(reuse);
       store.finishLogin = () => state.enable();
+      // A confirmed recovery must refuse while either visible store still
+      // holds a session, not only while the readable session file exists.
       store.claimLegacyPause = () =>
-        claimLegacyPause(store.load, () => state.claimLegacyPause());
+        claimLegacyPause(legacySessionCheck(store, old), () =>
+          state.claimLegacyPause()
+        );
     }
     const manager = createSessionManager({
       vault: store,
@@ -647,17 +661,20 @@ export function managedManager(env = process.env) {
             digest(bounded(adapter, 1024 * 1024)) !== c.providerSha256
           )
             configFail();
-          const callback = state
-            ? otpSource({
-                otp: parseBinding(
-                  decodeEnrollment(
-                    bounded(privateFile(root, profile.otp.file), 4096)
-                  ),
-                  profile.otp
-                ),
-                state,
-              })
-            : requestOtp;
+          let callback;
+          if (state) {
+            const file = privateFile(root, profile.otp.file);
+            const otp = parseBinding(
+              decodeEnrollment(bounded(file, 4096)),
+              profile.otp
+            );
+            // A seed file touched after the last issued step cannot prove which
+            // seed produced that code; refuse until a fresh local activation.
+            checkEnrollmentUnchanged(state, statSync(file));
+            callback = otpSource({ otp, state });
+          } else {
+            callback = requestOtp;
+          }
           return { adapter, password, callback };
         });
         return runProvider(

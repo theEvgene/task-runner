@@ -163,7 +163,7 @@ export const REGISTRY = Object.freeze({
       constraints: [
         "Explicit Lenovo-local command; interactive unless approved otp binding configured; no credential arguments",
         "--mode bridge is allowed only with --confirm-legacy-pause and forwards no profile input",
-        "Confirmed recovery needs a previously enrolled matching OTP profile paused before this revision, a positive lastIssuedAt and no active session; the single use is recorded before the provider and a replay is refused",
+        "Confirmed recovery needs a previously enrolled matching OTP profile paused before this revision, a positive lastIssuedAt and no active session in either local store; the single use is recorded before the provider and a replay is refused",
       ],
       workflows: ["managed-http-login"],
     }

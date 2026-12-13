@@ -103,6 +103,19 @@ consecutive infrastructure failures the next request can retry after five
 minutes. Further failures renew the delay. Success resets the counter.
 No timer sends credentials in the background.
 
+The claim record is durable before the pause it covers. A new login attempt or
+an explicit close records it first and writes the pause second, so a failed
+pause write can never leave a pause that still looks like a pre-upgrade one; a
+claim that already exists is re-validated and any malformed record fails closed.
+
+An enrollment file touched after the last issued step is refused with
+`JIRA_AUTH_CONFIG`: metadata cannot prove which seed produced that earlier code,
+so a replaced URI is treated as a new binding and needs a fresh local
+activation. Stop the automatic path, remove the private `otp-state.json` and
+`legacy-pause.json` as the operator, then run `auth-login --mode lenovo-local`
+once. The profile binding, issuer, label and owner-only ACL are re-verified on
+every login; a foreign or regenerated URI is never substituted silently.
+
 Every stored session requires an empty `session-valid-<digest>` file in
 the protected profile. A denial removes that session?s file even when the
 disk quota prevents new writes. If revocation itself fails, stop new jobs,
@@ -147,16 +160,19 @@ Under the existing login lock the revision verifies, in this order, that the
 optional OTP profile is configured, that `otp-state.json` exists and matches
 the current profile binding, that it is paused, that `lastIssuedAt` is positive
 (enrollment really issued a code), that no claim record exists and that no
-valid session is active. A missing, corrupt, changed, uninitialized or manual
-profile is refused, as is a profile that already holds a session.
+valid session is active in either the readable session file or the legacy
+memory broker (read only; the broker is never started). A missing, corrupt,
+changed, uninitialized or manual profile is refused, as is a profile that
+already holds a session in either store.
 
 The single use is the private create-only `legacy-pause.json` beside
 `otp-state.json`. It stores only the schema and a timestamp, no credential or
 binding, and is written under the lock before the provider runs. A replay is
 refused even when the first attempt failed, was interrupted, or a later
 `auth-close` paused the profile again. Every new pause and every new login
-attempt of this revision records the same claim, so an explicit close and a
-failed attempt are never legacy-recoverable.
+attempt of this revision records the same claim before that pause is written,
+so an explicit close and a failed attempt are never legacy-recoverable, even if
+the pause write itself fails.
 
 Refusals stay typed and sanitized: `JIRA_AUTH_PAUSED` for an ineligible,
 already spent or unnecessary recovery, `JIRA_AUTH_CONFIG` for a manual or

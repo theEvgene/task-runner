@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -14,6 +15,7 @@ import {
   createLoginGuard,
   otpState,
 } from "../../scripts/t-jira-auth-otp.mjs";
+import { legacySessionCheck } from "../../scripts/t-jira-auth-local.mjs";
 import {
   ManagedAuthError,
   createSessionManager,
@@ -48,13 +50,8 @@ function sandbox(t) {
     statePath,
     claimPath,
     lockPath: join(dir, "login.lock"),
-    state: (binding = BINDING) =>
-      otpState(
-        statePath,
-        binding,
-        () => {},
-        () => NOW
-      ),
+    state: (binding = BINDING, checkPrivate = () => {}) =>
+      otpState(statePath, binding, checkPrivate, () => NOW),
     write: (value) =>
       writeFileSync(
         statePath,
@@ -135,6 +132,80 @@ test("a corrupt claim record fails closed instead of re-authorizing", (t) => {
   );
 });
 
+test("a new pause is claimed before it is written, even when its write fails", (t) => {
+  for (const [name, act] of [
+    ["begin", (state) => state.begin(false)],
+    ["close", (state) => state.pause()],
+  ]) {
+    const s = sandbox(t);
+    s.write(legacyState());
+    const failing = s.state(BINDING, (candidate) => {
+      if (String(candidate).endsWith(".tmp"))
+        throw Error("fixture pause write failure");
+    });
+    assert.throws(
+      () => act(failing),
+      code("JIRA_AUTH_LOCAL_UNAVAILABLE"),
+      name
+    );
+    // The claim is durable first, so the failed pause write can never leave a
+    // pause that still qualifies as a legacy pause.
+    assert.equal(existsSync(s.claimPath), true, name);
+    assert.throws(
+      () => s.state().claimLegacyPause(),
+      code("JIRA_AUTH_PAUSED"),
+      name
+    );
+    assert.deepEqual(
+      JSON.parse(readFileSync(s.statePath, "utf8")),
+      legacyState()
+    );
+  }
+});
+
+test("an unclaimed pause written before a claim failure cannot be claimed", (t) => {
+  const s = sandbox(t);
+  s.write(legacyState());
+  // A claim path that cannot be created is a local fault, not a silent pass.
+  mkdirSync(s.claimPath);
+  assert.throws(
+    () => s.state().begin(false),
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
+  );
+  // No new pause was persisted, so the original state is still the only pause.
+  assert.deepEqual(
+    JSON.parse(readFileSync(s.statePath, "utf8")),
+    legacyState()
+  );
+  assert.throws(
+    () => s.state().claimLegacyPause(),
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
+  );
+});
+
+test("an existing claim is re-validated: a valid one is reused, corruption refuses", (t) => {
+  const s = sandbox(t);
+  s.write(legacyState());
+  writeFileSync(
+    s.claimPath,
+    JSON.stringify({ schema: "t-jira-auth-legacy-pause/1", claimedAt: 1 })
+  );
+  s.state().begin(false);
+  assert.equal(JSON.parse(readFileSync(s.statePath, "utf8")).paused, true);
+
+  const corrupt = sandbox(t);
+  corrupt.write(legacyState());
+  writeFileSync(corrupt.claimPath, JSON.stringify({ schema: "wrong" }));
+  assert.throws(
+    () => corrupt.state().begin(false),
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
+  );
+  assert.deepEqual(
+    JSON.parse(readFileSync(corrupt.statePath, "utf8")),
+    legacyState()
+  );
+});
+
 test("a new pause from an attempt, an explicit close or a failed login is ineligible", (t) => {
   const attempt = sandbox(t);
   attempt.write(legacyState());
@@ -164,12 +235,15 @@ test("a new pause from an attempt, an explicit close or a failed login is inelig
 });
 
 // One managed-session fixture with the real OTP state and claim file, an
-// in-memory session and a synthetic provider that counts its calls.
+// in-memory session and staging for both local stores, plus a synthetic
+// provider that counts its calls.
 function sessionFixture(t) {
   const s = sandbox(t);
   let saved = null,
+    legacySaved = null,
     logins = 0,
-    failLogin = false;
+    failLogin = false,
+    failLegacy = false;
   const create = () => {
     const otp = s.state();
     const guard = createLoginGuard(s.lockPath, otp);
@@ -191,7 +265,19 @@ function sessionFixture(t) {
         finishLogin: () => otp.enable(),
         claimLegacyPause: () =>
           claimLegacyPause(
-            () => saved,
+            legacySessionCheck(
+              { load: () => saved },
+              {
+                load: () => {
+                  if (failLegacy)
+                    throw new ManagedAuthError(
+                      "JIRA_AUTH_LOCAL_UNAVAILABLE",
+                      "fixture legacy broker unavailable"
+                    );
+                  return legacySaved;
+                },
+              }
+            ),
             () => otp.claimLegacyPause()
           ),
       },
@@ -223,8 +309,14 @@ function sessionFixture(t) {
     fail: () => {
       failLogin = true;
     },
+    failLegacyBroker: () => {
+      failLegacy = true;
+    },
     setSession: (value) => {
       saved = value;
+    },
+    setLegacySession: (value) => {
+      legacySaved = value;
     },
     counts: () => logins,
     paused: () => JSON.parse(readFileSync(s.statePath, "utf8")).paused,
@@ -294,6 +386,88 @@ test("an active session refuses recovery without spending the single use", async
   f.setSession(null);
   await f.create().login({ confirmLegacyPause: true });
   assert.equal(f.counts(), 1);
+});
+
+test("recovery reads both local stores, file first, and never starts the broker", () => {
+  const order = [];
+  const old = {
+    load: () => {
+      order.push("legacy");
+      return null;
+    },
+  };
+  const missingFile = {
+    load: () => {
+      order.push("file");
+      throw new ManagedAuthError();
+    },
+  };
+  assert.equal(legacySessionCheck(missingFile, old)(), null);
+  assert.deepEqual(order, ["file", "legacy"]);
+  // A readable session file short-circuits before the legacy broker is read.
+  order.length = 0;
+  const held = legacySessionCheck(
+    {
+      load: () => {
+        order.push("file");
+        return { id: "session-1" };
+      },
+    },
+    old
+  );
+  assert.deepEqual(held(), { id: "session-1" });
+  assert.deepEqual(order, ["file"]);
+  // A real local fault fails closed instead of reading as "no session".
+  assert.throws(
+    () =>
+      legacySessionCheck(
+        {
+          load: () => {
+            throw new ManagedAuthError(
+              "JIRA_AUTH_LOCAL_UNAVAILABLE",
+              "fixture store unavailable"
+            );
+          },
+        },
+        old
+      )(),
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
+  );
+});
+
+test("an active legacy broker session refuses recovery without spending the single use", async (t) => {
+  const f = sessionFixture(t);
+  f.write(legacyState());
+  // The readable session file is absent; only the legacy memory broker holds
+  // a session. Recovery must refuse without claiming.
+  f.setLegacySession({
+    id: "legacy-1",
+    binding: BINDING,
+    epoch: "worker-1",
+    expiresAt: NOW + 1000,
+    cookie: "fixture=synthetic",
+  });
+  await assert.rejects(
+    f.create().login({ confirmLegacyPause: true }),
+    code("JIRA_AUTH_PAUSED")
+  );
+  assert.equal(f.counts(), 0);
+  assert.equal(existsSync(f.claimPath), false);
+  f.setLegacySession(null);
+  await f.create().login({ confirmLegacyPause: true });
+  assert.equal(f.counts(), 1);
+});
+
+test("an unreachable legacy broker fails closed without a claim or provider call", async (t) => {
+  const f = sessionFixture(t);
+  f.write(legacyState());
+  f.failLegacyBroker();
+  await assert.rejects(
+    f.create().login({ confirmLegacyPause: true }),
+    code("JIRA_AUTH_LOCAL_UNAVAILABLE")
+  );
+  assert.equal(f.counts(), 0);
+  assert.equal(existsSync(f.claimPath), false);
 });
 
 test("a manual profile and a reuse request refuse the confirmation", async (t) => {

@@ -53,6 +53,14 @@ function preScanTargetCommand(tokens) {
   return undefined;
 }
 
+// A malformed token may carry a credential or enrollment URI after "=" or as
+// an unexpected positional value. Report only a bounded option-shaped prefix so
+// no argv value ever reaches stdout, the log or an error reason.
+function optionName(token) {
+  const name = String(token).slice(2).split("=")[0];
+  return /^[a-z][a-z0-9-]{0,63}$/.test(name) ? `--${name}` : "--<option>";
+}
+
 function parse(argv, state) {
   let command;
   if (argv[0] && !argv[0].startsWith("--")) command = argv.shift();
@@ -79,27 +87,27 @@ function parse(argv, state) {
     const key = token.slice(2);
     if (key === "help" || key === "json") {
       if (Object.hasOwn(options, key))
-        throw new Error(`Duplicate option ${token}`);
+        throw new Error(`Duplicate option ${optionName(token)}`);
       options[key] = true;
       continue;
     }
     if (!command || !Object.hasOwn(allowedSpec, key))
-      throw new Error(`Unknown option ${token}`);
+      throw new Error(`Unknown option ${optionName(token)}`);
     const optSpec = allowedSpec[key];
     if (optSpec.type === "flag") {
       if (Object.hasOwn(options, key))
-        throw new Error(`Duplicate option ${token}`);
+        throw new Error(`Duplicate option ${optionName(token)}`);
       options[key] = true;
       continue;
     }
     if (!argv.length || argv[0].startsWith("--"))
-      throw new Error(`Missing value for ${token}`);
+      throw new Error(`Missing value for ${optionName(token)}`);
     const value = argv.shift();
     if (optSpec.repeatable) {
       options[key] = [...(options[key] ?? []), value];
     } else {
       if (Object.hasOwn(options, key))
-        throw new Error(`Duplicate option ${token}`);
+        throw new Error(`Duplicate option ${optionName(token)}`);
       options[key] = value;
     }
   }
