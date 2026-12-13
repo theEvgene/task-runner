@@ -17,7 +17,12 @@ import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
 import { callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
 
-import { fileVault, privateAclScript } from "./t-jira-auth-file.mjs";
+import { fileVault } from "./t-jira-auth-file.mjs";
+import {
+  documentsDirectory,
+  privateAclScript,
+  sessionRootFrom,
+} from "./t-jira-auth-storage.mjs";
 
 const fail = (code, message) => {
   throw new ManagedAuthError(code, message);
@@ -138,15 +143,20 @@ export function decodeEnrollment(bytes) {
 }
 export function checkProfileInput(path) {
   const check = (name) => {
+    const base = basename(name)
+      .split(":")[0]
+      .replace(/[. ]+$/, "");
     if (
-      /^(session\.aesgcm|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json)$/i.test(
-        basename(name)
-          .split(":")[0]
-          .replace(/[. ]+$/, "")
-      )
+      /^(session\.aesgcm|session\.txt|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json)$/i.test(
+        base
+      ) ||
+      /^\.git$/i.test(base)
     )
       configFail();
   };
+  for (const part of String(path ?? "").split(/[\\/]/)) {
+    if (/^\.git$/i.test(part)) configFail();
+  }
   check(path);
   try {
     check(realpathSync.native(path));
@@ -167,6 +177,18 @@ function readConfig(env) {
   if (!inside(local, root) || inside(repo, root) || inside(root, repo))
     configFail();
   privatePath(root);
+  // The readable session lives under the user's Documents tree, away from the
+  // profile, the checkout and any Git worktree.
+  const documents = documentsDirectory();
+  const storeRoot = sessionRootFrom(documents);
+  if (
+    !inside(documents, storeRoot) ||
+    inside(repo, documents) ||
+    inside(repo, storeRoot) ||
+    inside(storeRoot, repo) ||
+    storeRoot.toLowerCase() === root.toLowerCase()
+  )
+    configFail();
   const path = privateFile(root, env.T_JIRA_AUTH_CONFIG);
   const raw = bounded(path, 16384),
     c = JSON.parse(raw.toString("utf8"));
@@ -229,6 +251,7 @@ function readConfig(env) {
   if (key.length !== 32) configFail();
   return {
     root,
+    storeRoot,
     c,
     idHub,
     otp,

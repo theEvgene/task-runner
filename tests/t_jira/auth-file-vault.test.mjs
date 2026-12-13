@@ -20,6 +20,8 @@ test("profile inputs cannot overlap managed files", () => {
   for (const name of [
     "SESSION.aesgcm",
     "session.aesgcm.",
+    "SESSION.txt",
+    "session.txt.",
     "session-valid-" + "a".repeat(64),
     "login.lock",
     "otp-state.json",
