@@ -6,7 +6,7 @@
 
 ### Add one local commit to an open MR
 
-From the project checkout on Dell, run `t-gitlab apply-commit --url <MR_URL> --commit <LOCAL_COMMIT>`. The offline `--plan` resolves the local commit. Execution proves the source project, branch and current head through Lenovo. Dell obtains a missing source head through signed first-import, prepares the selected change in an isolated clone, and records the prepared SHA before branch publication. The Lenovo branch driver verifies its parent, pushes with an exact lease, then reads the remote ref. Dell confirms the MR head with a fresh signed read. The installed branch transport needs the configured Lenovo share path to be accessible from Dell.
+From a Dell checkout, run `t-gitlab apply-commit --url <MR_URL> --commit <LOCAL_COMMIT>`. Offline `--plan` resolves the commit. Execution verifies source project, branch, and head via Lenovo, fetches any missing head via signed first-import, prepares the change in an isolated clone, pushes with an exact lease, and confirms the new MR head. Requires the Lenovo SMB share path from Dell.
 
 From the Dell project in cmd.exe, run the installed launcher.
 
@@ -20,7 +20,7 @@ Repeat the command with the original `--op-id` after an interrupted call. A comp
 
 Corporate approvers are read from DevPlatform and pinned to HEAD; see [approval authorization and recovery](t-gitlab-approvals.md).
 
-`overview` returns `approval_evidence.approvers`, `required_rules`, and `mergeability.mergeable` on the observed SHA. A blocked verdict carries GitLab's `block_reason`. Each unavailable field is null with a reason in its evidence object. The discussion summary has its own completeness. On head drift, discard the collected evidence and read a new overview.
+`overview` returns SHA-pinned `approval_evidence`, `mergeability`, and resolvable-only `discussions` (`total_discussions` = `resolvable_count`; `non_resolvable_count` separate; `next_actions` omits `discussions --unresolved` when known false). On head drift, re-read.
 
 - **Auth on Lenovo only**: all GitLab REST calls execute via `dp glab api --hostname <host> --method <METHOD> <relative_path>` with `DP_NO_WARNINGS="true"` and a single proxy-strip retry on `127.0.0.1:9` refusal. Never place tokens or URLs with embedded credentials in Dell CLI inputs or the queue.
 - **Fail-closed `--mode auto` on Dell**: default `--mode auto` always targets the signed LAN bridge and refuses live operations on Dell when LAN configuration is missing (`bridge_config_missing`, exit `2` actionable JSON) — never falling back to local `dp glab` even if `T_GITLAB_LOCAL=1` is set. Lenovo worker executions explicitly pass `--mode lenovo-local`; offline `--help`, `--help --json`, `workflows`, `validate`, `eval`, `--plan`/`--dry-run`, `status`, local `read-chunk`, and completed `resume` readback run without bridge config.
@@ -147,7 +147,7 @@ Acceptance: root human and JSON help must show the actual effective path, and su
    - `& $py -X utf8 $cli validate --target-command reply --url <MR_URL> --discussion-id <ID> --body <TEXT>`
    - Pass `--plan` / `--dry-run` on GitLab read/write commands only (`overview`, `diff`, `discussions`, `reply`, `resolve`, `comment-line`, `create-mr`, `set-draft`, `close-mr`, `append-image`, `rebase`, `approve`, `job-log`, `job-retry`, `pipeline-verify`, `mr-summary`, `ci-wait`, `merge-mr`; unsupported on local/reconcile commands `read-chunk`, `validate`, `status`, `resume`, `workflows`, `eval`). `close-mr` runs immediately without a mandatory second confirmation.
 2. **Triage discussions & reply (`discussions -> reply -> resolve`)**:
-   - `& $py -X utf8 $cli discussions --url <MR_URL> --unresolved` (full paginated threads, humans + bots included, system events opt-in via `--include-system`; oversized previews enforce a byte budget and link `read-chunk`).
+   - `& $py -X utf8 $cli discussions --url <MR_URL> --unresolved` (resolvable threads by default; opt-in `--include-non-resolvable` / `--include-system`; `--discussion-id` / `--note-id` inspect targeted non-resolvable threads; oversized previews link `read-chunk`).
    - `& $py -X utf8 $cli reply --url <MR_URL> --discussion-id <ID> --body-file <PATH> --op-id <OP_ID>` (requires non-empty actor, complete baseline IDs, exact body, and single readback match).
    - `& $py -X utf8 $cli resolve --url <MR_URL> --discussion-id <ID> --resolved` (or `--unresolve`).
 3. **Create / update / rebase MR (`create-mr`, `set-draft`, `append-image`, `rebase`, `close-mr`)**:

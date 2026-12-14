@@ -13,7 +13,7 @@ From the Dell project in cmd.exe, run the installed launcher.
 "%USERPROFILE%\.agents\skills\t-gitlab\t-gitlab.cmd" apply-commit --url <URL> --commit <commit>
 ```
 
-For approvals and merge blockers use `overview --url <MR_URL>`. Read `approval_evidence` and `mergeability` alongside their SHA and reason fields.
+For approvals and merge blockers use `overview --url <MR_URL>`. Read `approval_evidence` and `mergeability` alongside their SHA and reason fields. Overview discussion counts cover only resolvable threads; `discussions` lists resolvable threads by default and offers `--include-non-resolvable` / `--include-system` for raw non-blocking notes.
 
 Thin pointer. [docs/t-gitlab.md](../../docs/t-gitlab.md) and `scripts/t-gitlab.py` inside the installed `task-runner` checkout own command schemas, `--plan` applicability, chunking, exit codes, and safety gates; [docs/lan-bridge-config.md](../../docs/lan-bridge-config.md) owns LAN config. Auth (`dp glab api`) stays on Lenovo only.
 
@@ -37,7 +37,7 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - «смёржи MR» -> `merge-mr --url <MR_URL> --expected-sha <SHA> --op-id <OP_ID>` directly after identifying the requested head; `--plan` is optional, not an additional approval step.
 - «сделай MR Ready / убери Draft / переведи в Draft» -> `set-draft --url <MR_URL> --ready|--draft`
 - «открой/создай MR», «закрой MR», «добавь/прикрепи картинку в MR», «сделай ребейз/rebase MR» -> `create-mr`, `close-mr`, `append-image`, `rebase`
-- «посмотри diff / комментарии / обсуждения / треды» -> `diff`, `discussions [--unresolved]`
+- «посмотри diff / комментарии / обсуждения / треды» -> `diff`, `discussions [--unresolved] [--include-non-resolvable]`
 - «ответь в тред», «резолвь/закрой/открой тред», «inline-комментарий», «апрувни MR» -> `reply`, `resolve`, `comment-line`, `approve`
 - «лог упавшей джобы», «перезапусти/ретрай упавшую джобу» -> `job-log`, `job-retry`
 - «проверь статус / продолжи / дочитай по op-id» -> `status --op-id <OP_ID>`, `resume --op-id <OP_ID>`

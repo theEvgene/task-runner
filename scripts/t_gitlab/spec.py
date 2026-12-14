@@ -50,13 +50,14 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "name": "discussions",
         "kind": "read",
         "supports_plan": True,
-        "summary": "Read all or unresolved MR discussion threads (humans + bots, optional system notes)",
+        "summary": "Read resolvable MR discussion threads by default (opt-in non-resolvable/system notes)",
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
             {"name": "--discussion-id", "type": "string", "help": "Target discussion ID"},
             {"name": "--note-id", "type": "string", "help": "Target note ID"},
             {"name": "--unresolved", "type": "boolean", "help": "Only unresolved discussions (full threads kept)"},
             {"name": "--include-system", "type": "boolean", "help": "Include GitLab system activity notes"},
+            {"name": "--include-non-resolvable", "type": "boolean", "help": "Include discussions with no resolvable notes (e.g. bot comments)"},
         ],
     },
     {

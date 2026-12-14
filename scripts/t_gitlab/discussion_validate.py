@@ -24,7 +24,12 @@ def discussion_params(args):
     note_id = note_id or (match.group(1) if match else None)
     if disc and note_id:
         raise TGitlabError("selector_conflict", "Choose one discussion selector", exit_code=EXIT_INVALID)
-    result = {"url": url, "unresolved": bool(args.unresolved), "include_system": bool(args.include_system)}
+    result = {
+        "url": url,
+        "unresolved": bool(args.unresolved),
+        "include_system": bool(args.include_system),
+        "include_non_resolvable": bool(args.include_non_resolvable),
+    }
     if disc:
         result["discussion_id"] = disc
     if note_id:

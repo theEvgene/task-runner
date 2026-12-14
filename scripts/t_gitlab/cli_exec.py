@@ -139,6 +139,7 @@ def _run_read_command(
             discussion_id=params.get("discussion_id"),
             note_id=params.get("note_id"),
             include_system=params["include_system"],
+            include_non_resolvable=params.get("include_non_resolvable", False),
             chunk_dir=chunk_dir,
             handle_prefix=op_id,
         )

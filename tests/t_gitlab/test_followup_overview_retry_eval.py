@@ -124,7 +124,7 @@ class FollowupOverviewRetryEvalTests(unittest.TestCase):
             api.disc_pages = {1: p1, 2: p2}
             c0, o0 = _cli(["overview", "--url", MR_URL, *common], GitLabClient(runner=api))
             self.assertEqual(c0, 0)
-            self.assertEqual(o0["discussions"], {"status": "known", "complete": True, "has_unresolved": True, "unresolved_count": 1, "resolvable_count": 101, "total_discussions": 102})
+            self.assertEqual(o0["discussions"], {"status": "known", "complete": True, "has_unresolved": True, "unresolved_count": 1, "resolvable_count": 101, "total_discussions": 101, "non_resolvable_count": 1})
             self.assertNotIn("SECRET_BODY", json.dumps(o0))
 
             # 2) All resolved -> has_unresolved=False, unresolved_count=0
