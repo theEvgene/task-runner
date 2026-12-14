@@ -281,6 +281,7 @@ def build_lenovo_argv(
         ("--safe-to-retry", "safe_to_retry"),
         ("--unresolved", "unresolved"),
         ("--include-system", "include_system"),
+        ("--include-non-resolvable", "include_non_resolvable"),
         ("--allow-resolved", "allow_resolved"),
         ("--resolved", "resolved"),
         ("--unresolve", "unresolve"),

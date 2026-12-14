@@ -287,6 +287,9 @@ def operation_matches_request(existing: dict[str, Any], command: str, params: di
                 for key in ("discussion_id", "note_id"):
                     if values.get(key) is None:
                         values.pop(key, None)
+                for key in ("include_system", "include_non_resolvable"):
+                    if values.get(key) is False:
+                        values.pop(key, None)
                 note = values.get("note_id")
                 if valid_note_id(note) and note < 10**19:
                     values["note_id"] = str(note)

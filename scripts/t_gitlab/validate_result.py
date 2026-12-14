@@ -115,6 +115,7 @@ def build_validate_result(
         ("safe_to_retry", "--safe-to-retry"),
         ("unresolved", "--unresolved"),
         ("include_system", "--include-system"),
+        ("include_non_resolvable", "--include-non-resolvable"),
         ("allow_resolved", "--allow-resolved"),
         ("attempt_summary", "--attempt-summary"),
     ):

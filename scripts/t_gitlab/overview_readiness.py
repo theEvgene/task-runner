@@ -64,6 +64,7 @@ def summarize_discussion_threads(
     ambiguous = False
     unresolved_count = 0
     resolvable_count = 0
+    non_resolvable_count = 0
 
     for disc in raw_discussions:
         if not isinstance(disc, dict):
@@ -75,6 +76,7 @@ def summarize_discussion_threads(
             continue
         resolvable = [n for n in notes_raw if n.get("resolvable") is True]
         if not resolvable:
+            non_resolvable_count += 1
             continue
         resolvable_count += 1
         states = [n.get("resolved") for n in resolvable]
@@ -107,7 +109,8 @@ def summarize_discussion_threads(
             "has_unresolved": unresolved_count > 0,
             "unresolved_count": unresolved_count,
             "resolvable_count": resolvable_count,
-            "total_discussions": len(raw_discussions),
+            "total_discussions": resolvable_count,
+            "non_resolvable_count": non_resolvable_count,
         },
         True,
         extra_reasons,

@@ -283,11 +283,12 @@ def read_overview(
             if sha == after_sha:
                 approval_evidence["reason"] = approval_error
 
-    next_candidates.extend(
-        [
-            {"kind": "discussions", "command": f"t-gitlab discussions --url {canonical} --unresolved", "reason": "Inspect unresolved discussions", "args": {"url": canonical, "unresolved": True}},
-            {"kind": "diff", "command": f"t-gitlab diff --url {canonical}", "reason": "Inspect full MR diff", "args": {"url": canonical}},
-        ]
+    if disc_summary.get("has_unresolved") is not False:
+        next_candidates.append(
+            {"kind": "discussions", "command": f"t-gitlab discussions --url {canonical} --unresolved", "reason": "Inspect unresolved discussions", "args": {"url": canonical, "unresolved": True}}
+        )
+    next_candidates.append(
+        {"kind": "diff", "command": f"t-gitlab diff --url {canonical}", "reason": "Inspect full MR diff", "args": {"url": canonical}}
     )
 
     exit_code = EXIT_OK if completeness["comprehensive"] else EXIT_INCOMPLETE
