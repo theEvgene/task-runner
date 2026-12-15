@@ -213,8 +213,18 @@ def run_mirror_pr(
                                 exit_code=EXIT_INVALID,
                                 details={"target_branch": pr["target_branch"],
                                          "base_branch": base_branch})
+            raw_adapter_binding = getattr(adapter, "binding", None)
+            if raw_adapter_binding is None:
+                adapter_binding: dict[str, Any] = {}
+            elif not isinstance(raw_adapter_binding, dict):
+                raise TGitError("mirror-pr-adapter-binding-invalid",
+                                "Adapter binding must be an object",
+                                exit_code=EXIT_INVALID)
+            else:
+                adapter_binding = dict(raw_adapter_binding)
             binding_value = binding(pr, mode=mode, squash=squash,
-                                    base_branch=base_branch)
+                                    base_branch=base_branch,
+                                    adapter_binding=adapter_binding)
             request_digest = digest(binding_value)
             state["resumed"] = bool(initial)
             if initial and (initial.get("command") != "mirror-pr"

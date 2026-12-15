@@ -82,8 +82,9 @@ def normalize_pr(raw: Any) -> dict[str, Any]:
 
 
 def binding(pr: dict[str, Any], *, mode: str, squash: bool,
-            base_branch: str) -> dict[str, Any]:
-    return {
+            base_branch: str,
+            adapter_binding: dict[str, Any] | None = None) -> dict[str, Any]:
+    value = {
         "pr_url": pr["url"],
         "pr_number": pr["number"],
         "source_branch": pr["source_branch"],
@@ -92,6 +93,9 @@ def binding(pr: dict[str, Any], *, mode: str, squash: bool,
         "mode": mode,
         "squash": bool(squash),
     }
+    if adapter_binding:
+        value["adapter"] = adapter_binding
+    return value
 
 
 def normalize_plan(raw: Any, *, pr: dict[str, Any], old_base: str,
