@@ -422,7 +422,8 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                 if cand in all_set and cand != rel:
                     deps.add(cand)
         if COMMAND_LITERAL_RE.match(stripped) or re.match(
-            r"^(?:\$\{_\}\s+|(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?\s+)",
+            r"^(?:(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?\s+"
+            r"|\$\{_\}\s+(?:-\S+\s+)*(?:\$\{_\}[/\\])?[A-Za-z0-9_./\\-]+\.(?:py|mjs|js|ps1|bat|cmd|sh)\b)",
             stripped,
             re.IGNORECASE,
         ):
@@ -430,6 +431,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
             for raw in re.split(r'[\s"\';|&()<>]+', cmd_text):
                 if raw.startswith("-") and "=" in raw:
                     raw = raw.split("=", 1)[1]
+                raw = re.sub(r"^(?:\$\{_\}[/\\])+", "", raw)
                 arg = _normalize_rel(raw)
                 if JS_PATH_TOKEN_RE.fullmatch(arg) and arg in all_set and arg != rel:
                     deps.add(arg)
