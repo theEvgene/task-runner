@@ -10,6 +10,7 @@ finished copies and continues from the failed action.
 from __future__ import annotations
 
 import copy
+import uuid
 from datetime import datetime, timezone
 
 from mirror_mr_common import DETAIL_MAX, Stop
@@ -261,6 +262,10 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
             outdated = bool(action.get("outdated",
                                        entity.get("outdated", False)))
             rendered = render_body(body, outdated, anchor)
+            if op in ("create", "add_reply") or (op == "restore" and not entity.get("github_comment_id")):
+                entity.setdefault("mirror_id", uuid.uuid4().hex)
+            if entity.get("mirror_id"):
+                rendered += f"\n\n<!-- mirror-mr:{entity['mirror_id']} -->"
             if op in ("create", "add_reply"):
                 path, line, commit = _anchor_fields(
                     entity, anchor, source_revision)
@@ -346,15 +351,8 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
             raise
         except Exception as error:  # GithubError and any unexpected write loss
             failed = op
-            intent = entity.get(POST_INTENT_FIELD)
-            if isinstance(intent, dict):
-                try:
-                    status, _ = _match_post_comment(
-                        github, repo, pr_number, work, order, key, intent)
-                except Exception:
-                    status = "error"
-                if status == "none":
-                    entity.pop(POST_INTENT_FIELD, None)
+            # A first read after a lost response may not yet see the POST.
+            # Retain its identity until the next recovery attempt.
             _save_progress(map_path, work, order)
             detail = f"{op} failed for discussion {key[1]} note {key[2]}: " \
                 f"{str(error)[:DETAIL_MAX]}"

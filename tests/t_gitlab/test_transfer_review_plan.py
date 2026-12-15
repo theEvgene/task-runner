@@ -95,6 +95,7 @@ class TransferReviewPlanTests(unittest.TestCase):
         self.assertTrue(any("github.com/org/repo/blob/main/app.py" in item for item in hidden))
         self.assertTrue(is_agent_service_message("Служебное сообщение: проверка завершена"))
         self.assertTrue(is_agent_service_message("Automated comment: review finished"))
+        self.assertTrue(is_agent_service_message("Copied note\n\n<!-- mirror-mr:abc -->"))
 
     def test_invalid_cli_snapshot_and_pr_binding(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

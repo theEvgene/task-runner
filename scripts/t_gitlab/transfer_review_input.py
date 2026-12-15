@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -445,13 +446,12 @@ def load_review_input(params: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw_comments, list):
         raise _input_error("Review snapshot must contain a comments array")
     comments = [_normalize_comment(item, index) for index, item in enumerate(raw_comments, 1)]
-    seen_ids: set[str] = set()
+    counts = Counter(str(comment["id"]) for comment in comments)
+    duplicates = sorted(cid for cid, count in counts.items() if count > 1)
+    if duplicates:
+        raise _input_error("Duplicate comment IDs in review snapshot", {"duplicate_ids": duplicates})
     seen_github: set[str] = set()
     for comment in comments:
-        comment_id = str(comment["id"])
-        if comment_id in seen_ids:
-            raise _input_error(f"Duplicate comment id {comment_id!r}; refusing ambiguous review input", {"comment": comment_id})
-        seen_ids.add(comment_id)
         github_id = comment.get("github_id")
         if github_id is not None:
             github_key = str(github_id)

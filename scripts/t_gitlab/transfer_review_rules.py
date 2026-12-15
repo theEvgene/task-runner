@@ -24,6 +24,7 @@ _AGENT_PATTERNS = tuple(
         r"\bслужебн(?:ое|ый|ого)\s+(?:сообщени|комментари)",
         r"\b(?:это\s+)?автоматическ(?:ое|ое\s+сообщение|ий\s+комментарий)",
         r"\bсообщени[ея]\s+(?:сформирован|сгенерирован|отправлен)\w*\s+автоматически",
+        r"<!--\s*mirror-mr:",
         r"\b(?:automated|auto-generated|system|service)\s+(?:message|comment|note)\b",
         r"\bgenerated\s+by\s+(?:an?\s+)?(?:ai|agent|bot)\b",
         r"\b(?:ai|agent)[-\s]?generated\b",

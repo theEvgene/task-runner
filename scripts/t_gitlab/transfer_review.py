@@ -17,19 +17,6 @@ from .transfer_review_rules import (ACTION_LABELS, _counts_en, _counts_ru, class
 SEND = ("transfer_verbatim", "rewrite_and_transfer")
 
 
-def _comment_map(comments: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    by_id: dict[str, dict[str, Any]] = {}
-    duplicates: list[str] = []
-    for comment in comments:
-        cid = str(comment["id"])
-        if cid in by_id: duplicates.append(cid)
-        else: by_id[cid] = comment
-    if duplicates:
-        ids = sorted(set(duplicates))
-        raise TGitlabError("transfer_input_invalid", f"Duplicate comment IDs in review snapshot: {', '.join(ids)}", exit_code=EXIT_INVALID, details={"duplicate_ids": ids})
-    return by_id
-
-
 def _current_actor(client: GitLabClient, host: str) -> tuple[str, int]:
     user = client.get(host, "/user")
     username, uid = (user.get("username"), user.get("id")) if isinstance(user, dict) else (None, None)
@@ -198,8 +185,15 @@ def _final_readback_notes(client: GitLabClient, ident: dict[str, Any], expected_
     return _scan_notes(client, ident)
 
 
-def _next_action_retry(pr: int) -> dict[str, Any]:
-    return {"kind": "retry", "command": f"t-gitlab transfer-review --pr {pr} --apply", "reason": "Re-run apply; GitLab is read first and only missing comments are sent", "args": {"pr": pr, "apply": True}}
+def _next_action_retry(pr: int, repo: str | None) -> dict[str, Any]:
+    args = {"pr": pr, "apply": True}
+    command = f"t-gitlab transfer-review --pr {pr} --apply"
+    if repo:
+        args["repo"] = repo
+        command += f" --repo {repo}"
+    else:
+        command += " --input-file <original-snapshot>"
+    return {"kind": "retry", "command": command, "reason": "Retry only missing comments using the same source", "args": args}
 
 
 def _rejected_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -209,7 +203,8 @@ def _rejected_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_only: bool = False,
                         on_prepared: Callable[[dict[str, Any]], None] | None = None) -> tuple[dict[str, Any], int]:
     snapshot = load_review_input(params)
-    comments_by_id = _comment_map(snapshot["comments"])
+    # load_review_input rejects duplicate IDs before indexing.
+    comments_by_id = {comment["id"]: comment for comment in snapshot["comments"]}
     ident = parse_mr_url(snapshot["mr_url"])
     expected_sha = snapshot.get("expected_sha")
     actor = actor_id = None
@@ -331,7 +326,7 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
         "table": render_table(rows), "rows": rows, "summary": ru, "counts": en, "summary_report": report,
         "report": report, "duplicates": duplicate_count, "posted_this_run": posted_this_run,
         "readback_verified": confirmed_count, "errors": errors,
-        "next_actions": build_next_actions([] if ok else [_next_action_retry(snapshot["pr"])]),
+        "next_actions": build_next_actions([] if ok else [_next_action_retry(snapshot["pr"], params.get("repo"))]),
     }
     if not ok:
         payload["exit_code"] = EXIT_UNKNOWN_MUTATION

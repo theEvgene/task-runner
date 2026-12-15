@@ -141,7 +141,7 @@ class RefreshHappyPathTests(unittest.TestCase):
         comments = pr["comments"]
         self.assertEqual(len(comments), 1)
         comment = next(iter(comments.values()))
-        self.assertEqual(comment["body"], body)
+        self.assertEqual(comment["body"].partition("\n\n<!-- mirror-mr:")[0], body)
         self.assertEqual(comment["path"], "work.txt")
         self.assertEqual(comment["line"], 2)
         combined = (self.ws.github_state.read_text(encoding="utf-8")
@@ -343,7 +343,8 @@ class RefreshRecoveryTests(unittest.TestCase):
         self.assertTrue(job_id)
         self.assertEqual(len(github_comments(self.ws)), 1)
         mapping = read_json(map_file(self.ws))
-        self.assertEqual(len(mapping["entities"]), 1)
+        self.assertEqual(len(mapping["entities"]), 2)
+        self.assertEqual(mapping["entities"][1]["state"], "pending")
         self.assertEqual(mapping["entities"][0]["gitlab_note_id"], 601)
         self.assertEqual(mapping["entities"][0]["state"], "active")
         self.ws.extra_env.pop("MIRROR_FIXTURE_FAIL_DISCUSSION_CONTAINS")
