@@ -12,6 +12,7 @@ from typing import Any
 
 from .errors import EXIT_BLOCKED, EXIT_CONFLICT, EXIT_UNKNOWN, TGitError
 from .mirror_pr_git import prepare_rewrite
+from .mirror_pr_source import signed_import_branch
 from .pair_core import PairError, github_push_args
 from .pair_rewrite import branch_delivery, owned_delivery
 from .readers import read_github_pr, verify_github_repo
@@ -72,18 +73,29 @@ class MirrorPrTransportMixin:
             "draft": bool(raw.get("draft")),
         }
 
+    def _signed_branch(self, branch: str) -> Any:
+        return signed_import_branch(
+            self.runner, config=self.config, route=self.route, repo=self.repo,
+            host=self.config["_gitlab_host"],
+            project=self.config["_gitlab_project"],
+            remote=self.config["gitlab_remote"], branch=branch)
+
     def observe_base(self) -> dict[str, Any]:
         self._check_inputs()
         gh = self.api.ref_sha(self.base_branch)
         if gh is None or not _SHA.fullmatch(gh.lower()):
             _fail("mirror-pr-base-unavailable", "GitHub mirror base branch is absent",
                   branch=self.base_branch)
-        gl = self._ls_remote(self.config["gitlab_remote"], self.base_branch)
-        if gl is None or not _SHA.fullmatch(gl.lower()):
+        with self._signed_branch(self.base_branch) as imported:
+            if imported is None:
+                _fail("mirror-pr-base-unavailable",
+                      "GitLab remote base branch is absent", branch=self.base_branch)
+            gl = imported.tip.lower()
+        if not _SHA.fullmatch(gl):
             _fail("mirror-pr-base-unavailable", "GitLab remote base branch is absent",
                   branch=self.base_branch)
         return {"github": {"branch": self.base_branch, "sha": gh.lower()},
-                "gitlab": {"branch": self.base_branch, "sha": gl.lower()}}
+                "gitlab": {"branch": self.base_branch, "sha": gl}}
 
     def sync_github_base(self, *, expected_sha: str, observed_old_sha: str) -> None:
         self._check_inputs()
@@ -91,11 +103,30 @@ class MirrorPrTransportMixin:
         if current is None or current.lower() != observed_old_sha.lower():
             _fail("mirror-pr-stale-base", "GitHub mirror master drifted before sync",
                   exit_code=EXIT_CONFLICT, expected=observed_old_sha, observed=current)
-        self._git(self.repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
-                  "--", self.config["gitlab_remote"],
-                  f"refs/heads/{self.base_branch}", exit_code=EXIT_UNKNOWN)
-        self._ensure_commit(expected_sha)
-        self._ensure_commit(observed_old_sha)
+        with self._signed_branch(self.base_branch) as imported:
+            if imported is None:
+                _fail("mirror-pr-base-unavailable",
+                      "GitLab remote base branch is absent", branch=self.base_branch)
+            if imported.tip.lower() != expected_sha.lower():
+                _fail("mirror-pr-stale-base",
+                      "GitLab base moved between observation and sync",
+                      exit_code=EXIT_CONFLICT, expected=expected_sha,
+                      observed=imported.tip)
+            branch_ref = self._git(
+                imported.repo, "rev-parse", "--verify",
+                f"refs/heads/{self.base_branch}^{{commit}}", exit_code=EXIT_UNKNOWN
+            ).strip().lower()
+            if branch_ref != imported.tip.lower():
+                _fail("mirror-pr-signed-route-unverified",
+                      "Verified temporary GitLab copy no longer points at the imported tip",
+                      exit_code=EXIT_BLOCKED, expected=imported.tip,
+                      observed=branch_ref, branch=self.base_branch)
+            self._git(
+                self.repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+                "--", str(imported.repo), f"refs/heads/{self.base_branch}",
+                exit_code=EXIT_UNKNOWN)
+            self._ensure_commit(expected_sha)
+            self._ensure_commit(observed_old_sha)
         ff_code, _, _ = self.runner(
             ["git", "-C", str(self.repo), "merge-base", "--is-ancestor",
              observed_old_sha, expected_sha])
@@ -140,7 +171,8 @@ class MirrorPrTransportMixin:
     def observe_feature_branches(self, source_branch: str) -> dict[str, str | None]:
         self._check_inputs()
         gh = self.api.ref_sha(source_branch)
-        gl = self._ls_remote(self.config["gitlab_remote"], source_branch)
+        with self._signed_branch(source_branch) as imported:
+            gl = imported.tip if imported is not None else None
         return {"github": gh.lower() if gh else None,
                 "gitlab": gl.lower() if gl else None}
 

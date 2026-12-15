@@ -17,8 +17,10 @@ from t_gitlab.bridge_target import resolve_named_bridge_config
 from t_gitlab.models import TGitlabError
 
 from .errors import EXIT_INVALID, TGitError
+from .mirror_pr_source import PINS as FIRST_IMPORT_PINS
+from .pair_contract import digest
 from .pair_core import PairError
-from .readers import parse_github_url
+from .readers import parse_github_url, parse_gitlab_url
 
 SCHEMA = "t-git-mirror-pr-config/1"
 _HOST = re.compile(r"[A-Za-z0-9.-]+")
@@ -28,6 +30,7 @@ _REMOTE = re.compile(
     r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)(?:\.git)?\Z")
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 _REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_DIGEST = re.compile(r"[0-9a-fA-F]{64}\Z")
 
 
 def _fail(code: str, message: str, *, exit_code: int = EXIT_INVALID,
@@ -92,7 +95,8 @@ def load_config(path: Any, pr_url: str) -> tuple[dict[str, Any], dict[str, str]]
               reason=type(error).__name__)
     required = {"schema", "github_host", "github_repo", "gitlab_remote",
                 "mapping_file", "repo", "bridge_config", "bridge_target", "delivery"}
-    optional = {"base_branch", "github_remote", "gitlab_mr_url", "gitlab_state_dir"}
+    optional = {"base_branch", "github_remote", "gitlab_mr_url", "gitlab_state_dir",
+                "first_import"}
     if (not isinstance(config, dict) or config.get("schema") != SCHEMA
             or not required <= set(config) or set(config) - required - optional):
         _fail("mirror-pr-config-invalid", f"Expected {SCHEMA} with required fields")
@@ -123,9 +127,40 @@ def load_config(path: Any, pr_url: str) -> tuple[dict[str, Any], dict[str, str]]
         _fail("mirror-pr-bridge-config-missing", "bridge_config does not exist")
     if "gitlab_state_dir" in config:
         config["gitlab_state_dir"] = _absolute(config["gitlab_state_dir"], "gitlab_state_dir")
+    gitlab_host = match[1].lower()
+    gitlab_project = match[2].removesuffix(".git")
     if "gitlab_mr_url" in config:
         if not isinstance(config["gitlab_mr_url"], str) or not config["gitlab_mr_url"].strip():
             _fail("mirror-pr-config-invalid", "gitlab_mr_url must be a non-empty string")
+        try:
+            ident = parse_gitlab_url(config["gitlab_mr_url"])
+        except TGitError as error:
+            _fail("mirror-pr-config-invalid", "gitlab_mr_url is not a canonical GitLab MR URL",
+                  reason=error.code)
+        if (ident["host"] != gitlab_host
+                or ident["project"].lower() != gitlab_project.lower()):
+            _fail("mirror-pr-config-invalid",
+                  "gitlab_mr_url does not belong to the configured GitLab host/project",
+                  expected_host=gitlab_host, observed_host=ident["host"],
+                  expected_project=gitlab_project, observed_project=ident["project"])
+        config["gitlab_mr_url"] = ident["url"]
+    if "first_import" in config:
+        first_import = config["first_import"]
+        if not isinstance(first_import, dict) \
+                or set(first_import) - {*FIRST_IMPORT_PINS, "provenance"}:
+            _fail("mirror-pr-config-invalid",
+                  "first_import must contain only trust pins and an optional provenance")
+        if "provenance" in first_import and first_import["provenance"] not in (
+                "live", "fixture"):
+            _fail("mirror-pr-config-invalid",
+                  "first_import.provenance must be live or fixture")
+        for pin in FIRST_IMPORT_PINS:
+            if pin in first_import:
+                value = first_import[pin]
+                if not isinstance(value, str) or not _DIGEST.fullmatch(value):
+                    _fail("mirror-pr-config-invalid",
+                          "first_import trust pins must be 64-hex digests", field=pin)
+                first_import[pin] = value.lower()
     if "github_remote" in config and (
             not isinstance(config["github_remote"], str)
             or not _REMOTE_NAME.fullmatch(config["github_remote"])):
@@ -134,8 +169,7 @@ def load_config(path: Any, pr_url: str) -> tuple[dict[str, Any], dict[str, str]]
     from .compare import validate_pair
     from .pair_rewrite import owned_delivery
 
-    gitlab_project = match[2].removesuffix(".git")
-    gitlab_url = f"https://{match[1].lower()}/{gitlab_project}/-/merge_requests/1"
+    gitlab_url = f"https://{gitlab_host}/{gitlab_project}/-/merge_requests/1"
     mapping_sha = sha256_file(config["mapping_file"])
     validate_pair(config["mapping_file"], gitlab_url, pr_url)
     route = resolve_route(config)
@@ -145,14 +179,18 @@ def load_config(path: Any, pr_url: str) -> tuple[dict[str, Any], dict[str, str]]
         _fail("mirror-pr-delivery-invalid",
               "delivery must declare owned absolute paths and a shared Dell route",
               reason=error.code)
+    bridge_sha = sha256_file(config["bridge_config"])
+    route_sha = digest(route["bridge_route"])
     binding = {"config_sha256": raw, "mapping_sha256": mapping_sha,
-               "github_pr": pr_url, "gitlab_host": match[1].lower(),
-               "gitlab_project": match[2].removesuffix(".git"),
+               "bridge_config_sha256": bridge_sha,
+               "route_sha256": route_sha,
+               "github_pr": pr_url, "gitlab_host": gitlab_host,
+               "gitlab_project": gitlab_project,
                "gitlab_remote": config["gitlab_remote"], "repo": config["repo"],
                "base_branch": base_branch}
     return {**config, "base_branch": base_branch, "github_pr_url": pr_url,
-            "_gitlab_host": match[1].lower(),
-            "_gitlab_project": match[2].removesuffix(".git")}, binding
+            "_gitlab_host": gitlab_host,
+            "_gitlab_project": gitlab_project}, binding
 
 
 def build_adapter(config_path: Any, pr_value: Any, runner: Any) -> Any:
