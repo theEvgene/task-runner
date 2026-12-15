@@ -371,13 +371,17 @@ def reconcile_mutation_readback(
         from .transfer_review_input import load_review_input
         from .transfer_review_rules import classify_response, desired_body_for
 
-        req = op_record.get("request") if isinstance(op_record.get("request"), dict) else {}
+        req = op_record.get("params") if isinstance(op_record.get("params"), dict) else (
+            op_record.get("request") if isinstance(op_record.get("request"), dict) else {}
+        )
+        canonical = str(op_record.get("mr_url") or req.get("url") or "")
         if not req.get("input_file"):
             return _unknown_reconcile(
                 op_id, cmd, canonical, "transfer_review_reconcile_missing_input",
                 "Saved transfer-review operation lacks input_file for readback verification",
             )
-        snapshot = load_review_input({**req, "url": req.get("url") or canonical})
+        snapshot = load_review_input({**req, **({"url": canonical} if canonical else {})})
+        canonical = canonical or snapshot["mr_url"]
         notes = _scan_notes(client, parse_mr_url(canonical))
         expected = []
         missing = []

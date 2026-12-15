@@ -88,7 +88,7 @@ def _fixture_transport(path: str):
         raise Stop("mr-unreadable", detail="fixture stub liveTips is not an object")
 
     def get(host: str, api_path: str):
-        clean = api_path.rstrip("/")
+        clean = api_path.split("?", 1)[0].rstrip("/")
         if clean.endswith("/discussions") and "/merge_requests/" in clean:
             middle = clean.split("/merge_requests/", 1)[1]
             iid = middle.split("/", 1)[0]
