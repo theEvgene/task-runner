@@ -39,6 +39,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/obj-div.md",
                 "docs/prop-div.md",
                 "docs/opt-prop-div.md",
+                "docs/of-div.md",
+                "docs/for-of-regex.md",
             ):
                 put(root, path, "# doc\n")
             put(root, "scripts/tool.py", "TOOL = 1\n")
@@ -57,6 +59,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const ratio = count++ / readFileSync("docs/postfix-div.md").length;\n'
                 'const propRatio = stats.return / readFileSync("docs/prop-div.md").length;\n'
                 'const optPropRatio = stats?.return / readFileSync("docs/opt-prop-div.md").length;\n'
+                'const of = 42; const ofDiv = of / readFileSync("docs/of-div.md").length;\n'
+                'for (const x of /"/.exec(s)) readFileSync("docs/for-of-regex.md");\n'
                 'const help = "try new URL(\'docs/help-url.md\', import.meta.url)";\n'
                 'const tpl = `value ${readFileSync("docs/tpl-expr.md")}`;\n'
                 'const nested = `outer ${`inner ${readFileSync("docs/tpl-nested.md")}`}`;\n'
@@ -82,7 +86,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/regex-after.md", "docs/if-regex.md",
                          "docs/block-regex.md", "docs/obj-div.md",
                          "docs/postfix-div.md", "docs/prop-div.md",
-                         "docs/opt-prop-div.md", "docs/tpl-expr.md",
+                         "docs/opt-prop-div.md", "docs/of-div.md",
+                         "docs/for-of-regex.md", "docs/tpl-expr.md",
                          "docs/tpl-nested.md", "scripts/tool.py",
                          "scripts/tpl-tool.py", "scripts/quoted-tool.py",
                          "scripts/hook.js"):
@@ -101,7 +106,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/regex-after.md", "docs/if-regex.md",
                          "docs/block-regex.md", "docs/obj-div.md",
                          "docs/postfix-div.md", "docs/prop-div.md",
-                         "docs/opt-prop-div.md", "docs/tpl-expr.md",
+                         "docs/opt-prop-div.md", "docs/of-div.md",
+                         "docs/for-of-regex.md", "docs/tpl-expr.md",
                          "docs/tpl-nested.md", "scripts/tool.py",
                          "scripts/tpl-tool.py", "scripts/quoted-tool.py",
                          "scripts/hook.js"):

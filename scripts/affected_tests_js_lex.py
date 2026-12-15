@@ -2,7 +2,7 @@
 import re
 
 _JS_REGEX_PREV_KEYWORDS = {
-    "return", "case", "throw", "in", "of", "typeof", "void",
+    "return", "case", "throw", "in", "typeof", "void",
     "delete", "new", "else", "do", "yield", "await",
 }
 _JS_REGEX_CONDITION_KEYWORDS = {"if", "while", "for", "with"}
@@ -74,7 +74,32 @@ def _js_slash_starts_regex(code_out: list[str]) -> bool:
             j -= 1
         return True
     if ch.isalnum() or ch in ("_", "$"):
-        return _prev_ident(code_out, j) in _JS_REGEX_PREV_KEYWORDS
+        word = _prev_ident(code_out, j)
+        if word in _JS_REGEX_PREV_KEYWORDS:
+            return True
+        if word == "of":
+            depth = 0
+            k = j
+            while k >= 0:
+                if code_out[k] == ")":
+                    depth += 1
+                elif code_out[k] == "(":
+                    if depth == 0:
+                        prev_kw = _prev_ident(code_out, k - 1)
+                        if prev_kw == "for":
+                            return True
+                        if prev_kw == "await":
+                            # for await (const x of /.../)
+                            p = k - 1
+                            while p >= 0 and code_out[p].isspace():
+                                p -= 1
+                            while p >= 0 and (code_out[p].isalnum() or code_out[p] in ("_", "$")):
+                                p -= 1
+                            return _prev_ident(code_out, p) == "for"
+                        return False
+                    depth -= 1
+                k -= 1
+            return False
     return False
 
 
