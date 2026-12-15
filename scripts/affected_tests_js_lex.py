@@ -45,6 +45,29 @@ def _js_slash_starts_regex(code_out: list[str]) -> bool:
                     return _prev_ident(code_out, j - 1) in _JS_REGEX_CONDITION_KEYWORDS
             j -= 1
         return False
+    if ch == "}":
+        depth = 0
+        while j >= 0:
+            if code_out[j] == "}":
+                depth += 1
+            elif code_out[j] == "{":
+                depth -= 1
+                if depth == 0:
+                    k = j - 1
+                    while k >= 0 and code_out[k].isspace():
+                        k -= 1
+                    if k < 0:
+                        return True
+                    prev_ch = code_out[k]
+                    if prev_ch in ("=", "(", ",", "[", "?", ":") or (
+                        prev_ch == ">" and k > 0 and code_out[k - 1] == "="
+                    ):
+                        return False
+                    if _prev_ident(code_out, k) in ("return", "throw", "yield", "await"):
+                        return False
+                    return True
+            j -= 1
+        return True
     if ch.isalnum() or ch in ("_", "$"):
         return _prev_ident(code_out, j) in _JS_REGEX_PREV_KEYWORDS
     return False

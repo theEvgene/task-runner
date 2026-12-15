@@ -421,7 +421,8 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                 if cand in all_set and cand != rel:
                     deps.add(cand)
         if COMMAND_LITERAL_RE.match(stripped):
-            for raw in re.split(r'[\s"\';|&()<>]+', stripped):
+            cmd_text = stripped.replace('\\"', '"').replace("\\'", "'")
+            for raw in re.split(r'[\s"\';|&()<>]+', cmd_text):
                 if raw.startswith("-") and "=" in raw:
                     raw = raw.split("=", 1)[1]
                 arg = _normalize_rel(raw)
