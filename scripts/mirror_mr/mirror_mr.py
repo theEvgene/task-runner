@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mirror_mr_common import (DETAIL_MAX, Stop, is_absolute_lenovo_path,
                               load_mapping, parse_mr_url, resolve_mirror)
+from mirror_mr_utf8 import configure_stdio, utf8_env
 
 CLI_SCHEMA = "mirror-mr-cli/1"
 TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -66,9 +67,13 @@ def fail(reason: str, detail: str, code: int = 1):
 
 
 def run(cmd: list, env=None) -> subprocess.CompletedProcess:
-    return subprocess.run([str(c) for c in cmd], capture_output=True,
-                          text=True, encoding="utf-8", errors="replace",
-                          env=env, check=False)
+    try:
+        return subprocess.run([str(c) for c in cmd], capture_output=True,
+                              text=True, encoding="utf-8", errors="strict",
+                              env=utf8_env(env), check=False)
+    except UnicodeError as error:
+        raise Stop("output-encoding",
+                   detail=f"child output is not UTF-8: {error}"[:DETAIL])
 
 
 def load_cli_state(path: Path, mr_url: str) -> dict:
@@ -278,5 +283,23 @@ def main(argv=None) -> int:
         return stop.code
 
 
+def dispatch(argv=None) -> int:
+    """Handle ``refresh`` / ``discussions`` subcommands, else legacy parse."""
+
+    import os
+    configure_stdio()
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] in ("refresh", "discussions"):
+        command = arguments[0]
+        from mirror_mr_refresh_cli import (parse_refresh, run_discussions,
+                                           run_refresh)
+        parsed = parse_refresh(arguments[1:], prog=f"mirror-mr {command}",
+                               discussions_only=command == "discussions")
+        if command == "discussions":
+            return run_discussions(parsed)
+        return run_refresh(parsed)
+    return main(arguments)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(dispatch())

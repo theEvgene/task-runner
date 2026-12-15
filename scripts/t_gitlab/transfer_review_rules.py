@@ -1,0 +1,121 @@
+"""Classification, content safety rules, table and summary rendering for transfer-review."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+ACTION_LABELS = {
+    "transfer_verbatim": "Перенести дословно",
+    "rewrite_and_transfer": "Исправить и перенести",
+    "exclude": "Исключить",
+    "leave_pending": "Оставить на рассмотрении",
+    "already_published": "Уже опубликован, пропустить",
+}
+_SUMMARY_LABELS = ("Согласовано", "Опубликовано", "Подтверждено", "Ожидают повтора", "Дубликатов")
+
+_GITHUB_LINK_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9.-])(?:https?://)?(?:[A-Za-z0-9-]+\.)*"
+    r"(?:github\.com|githubusercontent\.com|github\.io)(?:[/?#][^\s)>\]]*)?"
+)
+_AGENT_PATTERNS = tuple(
+    re.compile(pattern, re.I)
+    for pattern in (
+        r"\bслужебн(?:ое|ый|ого)\s+(?:сообщени|комментари)",
+        r"\b(?:это\s+)?автоматическ(?:ое|ое\s+сообщение|ий\s+комментарий)",
+        r"\bсообщени[ея]\s+(?:сформирован|сгенерирован|отправлен)\w*\s+автоматически",
+        r"\b(?:automated|auto-generated|system|service)\s+(?:message|comment|note)\b",
+        r"\bgenerated\s+by\s+(?:an?\s+)?(?:ai|agent|bot)\b",
+        r"\b(?:ai|agent)[-\s]?generated\b",
+        r"\bкак\s+(?:ии|ai|ии-агент|ai-агент)\b",
+        r"\b(?:перенес[её]н[оа]?|перенос\s+комментари\w*)\s+из\s+github\b",
+        r"\btransfer(?:red)?\s+from\s+github\b",
+        r"\bслужебный\s+ответ\b",
+        r"\b(?:проверено|reviewed)\s+(?:by\s+)?(?:agent|ai|bot|агентом|ии)\b",
+        r"\bревью\s+(?:выполнено|проведено)\s+(?:агентом|ии|ai)\b",
+    )
+)
+_EXCLUDE_TERMS = ("убери", "удали", "исключи", "не перенос", "не нужен", "не надо", "пропусти", "skip", "exclude", "remove", "drop", "delete")
+_REWRITE_TERMS = ("перепиш", "исправь", "переформулир", "добавь пример", "с примером", "сократи", "измени", "rewrite", "reword", "rephrase", "edit", "fix")
+_APPROVE_RE = re.compile(r"\b(?:согласовано|согласен|согласна|принято|верно|переноси|перенеси|ок|ok|okay|approve|approved|agree|lgtm|yes|да)\b", re.I)
+
+
+def find_github_links(text: str) -> list[str]:
+    return [match.group(0) for match in _GITHUB_LINK_RE.finditer(text or "")]
+
+
+def is_agent_service_message(text: str, flagged: bool = False) -> bool:
+    if flagged:
+        return True
+    return any(pattern.search(text or "") for pattern in _AGENT_PATTERNS)
+
+
+def validate_transfer_content(comment: dict[str, Any], body: str) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    if not (body or "").strip():
+        issues.append({"reason": "empty_body", "message": "Comment body is empty"})
+    links = find_github_links(body or "")
+    if links:
+        issues.append({"reason": "github_link", "message": "GitHub links are forbidden in transferred comments", "matches": links[:5]})
+    if is_agent_service_message(body or "", bool(comment.get("service_message"))):
+        issues.append({"reason": "agent_service_message", "message": "Agent service messages and boilerplate are forbidden"})
+    return issues
+
+
+def classify_response(response: str | None) -> str:
+    text = " ".join((response or "").lower().replace("ё", "е").split())
+    if not text or text in ("нет ответа", "нет", "—", "-", "n/a"):
+        return "leave_pending"
+    if any(term in text for term in _EXCLUDE_TERMS):
+        return "exclude"
+    if any(term in text for term in _REWRITE_TERMS):
+        return "rewrite_and_transfer"
+    if any(neg in text for neg in ("не соглас", "не ок", "not approved", "disagree")):
+        return "leave_pending"
+    if _APPROVE_RE.search(text):
+        return "transfer_verbatim"
+    return "leave_pending"
+
+
+def desired_body_for(comment: dict[str, Any], action: str) -> str:
+    if action in ("transfer_verbatim", "rewrite_and_transfer", "already_published"):
+        if comment.get("edited_body") is not None:
+            return str(comment["edited_body"])
+        return str(comment["body"])
+    return str(comment["body"])
+
+
+def _table_cell(value: Any) -> str:
+    return str(value).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+
+def render_table(rows: list[dict[str, Any]]) -> str:
+    lines = ["| Комментарий | Твой ответ | Действие |", "|---|---|---|"]
+    for row in rows:
+        lines.append(f"| {_table_cell(row['comment'])} | {_table_cell(row['response'])} | {_table_cell(row['action_label'])} |")
+    return "\n".join(lines)
+
+
+def format_summary_report(counts: dict[str, int]) -> str:
+    width = max(len(label) for label in _SUMMARY_LABELS) + 2
+    return "\n".join(f"{label:<{width}}{counts[label]}" for label in _SUMMARY_LABELS)
+
+
+def _counts_ru(agreed: int, published: int, confirmed: int, pending: int, duplicates: int) -> dict[str, int]:
+    return {
+        "Согласовано": agreed,
+        "Опубликовано": published,
+        "Подтверждено": confirmed,
+        "Ожидают повтора": pending,
+        "Дубликатов": duplicates,
+    }
+
+
+def _counts_en(agreed: int, published: int, confirmed: int, pending: int, duplicates: int) -> dict[str, int]:
+    return {
+        "agreed": agreed,
+        "published": published,
+        "confirmed": confirmed,
+        "pending_retry": pending,
+        "duplicates": duplicates,
+    }

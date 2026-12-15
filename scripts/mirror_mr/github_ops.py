@@ -1,16 +1,22 @@
-"""GitHub operations for the open-MR mirror route (issue #142).
+"""GitHub operations for the MR mirror routes.
 
 Production implementation through the ``gh`` CLI (no UI automation): the
 operator's authenticated ``gh`` context owns the credentials, and this
 module passes repository names only. Every function fails closed with
 ``GithubError``; callers decide the verdict. A fixture double with the same
 function names stands in for tests (see ``tests/mirror_mr``).
+
+All subprocess I/O is strict UTF-8.  ``errors="replace"`` is deliberately
+absent so Cyrillic titles, descriptions, and discussion bodies can never be
+silently rewritten with U+FFFD on a Windows console code page.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 DETAIL_MAX = 400
@@ -20,10 +26,15 @@ class GithubError(Exception):
     """A GitHub read or write that cannot be proven."""
 
 
-def _gh(*args: str) -> str:
-    proc = subprocess.run(
-        ["gh", *args], capture_output=True, text=True, encoding="utf-8",
-        errors="replace", check=False)
+def _gh(*args: str, input_text: str | None = None) -> str:
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    try:
+        proc = subprocess.run(
+            ["gh", *args], input=input_text, capture_output=True, text=True,
+            encoding="utf-8", errors="strict", check=False, env=env)
+    except UnicodeError as error:
+        raise GithubError(f"gh returned non-UTF-8 output: {error}")
     if proc.returncode != 0:
         raise GithubError((proc.stderr or proc.stdout).strip()[:DETAIL_MAX]
                           or "gh failed")
@@ -68,11 +79,15 @@ def find_open_pr(repo: str, head: str, base: str) -> dict | None:
     return matches[0] if matches else None
 
 
-def create_pr(repo: str, title: str, body: str, base: str, head: str) -> dict:
+def create_pr(repo: str, title: str, body: str, base: str, head: str,
+              draft: bool = False) -> dict:
     """Open one PR; the caller reconciles first so this never duplicates."""
 
-    out = _gh("pr", "create", "--repo", repo, "--title", title,
-              "--body", body, "--base", base, "--head", head)
+    args = ["pr", "create", "--repo", repo, "--title", title,
+            "--body", body, "--base", base, "--head", head]
+    if draft:
+        args.append("--draft")
+    out = _gh(*args)
     url = out.strip().splitlines()[-1] if out.strip() else ""
     if not url.startswith("https://"):
         raise GithubError(f"pr create returned no URL: {out[:DETAIL_MAX]}")
@@ -82,23 +97,230 @@ def create_pr(repo: str, title: str, body: str, base: str, head: str) -> dict:
 
 
 def read_pr(url: str) -> dict:
-    """Read one PR back by URL: identity, state, branches, and SHAs."""
+    """Read one PR back by URL: identity, state, branches, SHAs, and text."""
 
     data = _loads(_gh("pr", "view", url, "--json",
-                      "url,number,state,title,headRefName,headRefOid,"
-                      "baseRefName,baseRefOid"), "pr view")
+                      "url,number,state,title,body,isDraft,headRefName,"
+                      "headRefOid,baseRefName,baseRefOid"), "pr view")
     if not isinstance(data, dict) or not data.get("url"):
         raise GithubError(f"pr view returned no PR: {url}")
     return data
 
 
+def update_pr(repo: str, url: str, *, title: str | None = None,
+              body: str | None = None, base: str | None = None,
+              head: str | None = None, draft: bool | None = None,
+              head_oid: str | None = None,
+              base_oid: str | None = None) -> dict:
+    """Update PR metadata/draft/base and return the readback record.
+
+    GitHub does not support changing a PR's head branch in place; a renamed
+    head refuses explicitly instead of silently leaving the PR on the wrong
+    branch.  ``head_oid``/``base_oid`` are readback expectations owned by the
+    caller; branch refs are pushed by the caller before this call.
+    """
+
+    current = read_pr(url)
+    if head is not None and head != current.get("headRefName"):
+        raise GithubError(
+            "GitHub cannot change a PR head branch in place; "
+            "open a new mirror PR for the renamed feature branch")
+    if base is not None and base != current.get("baseRefName"):
+        _gh("pr", "edit", url, "--repo", repo, "--base", base)
+    if title is not None and title != current.get("title"):
+        _gh("pr", "edit", url, "--repo", repo, "--title", title)
+    if body is not None and body != current.get("body"):
+        handle, path = tempfile.mkstemp(prefix="mirror-mr-body-", suffix=".md")
+        os.close(handle)
+        try:
+            Path(path).write_bytes(body.encode("utf-8"))
+            _gh("pr", "edit", url, "--repo", repo, "--body-file", path)
+        finally:
+            Path(path).unlink(missing_ok=True)
+    if draft is not None and bool(draft) != bool(current.get("isDraft")):
+        if draft:
+            _gh("pr", "ready", url)
+        else:
+            _gh("pr", "ready", url, "--undo")
+    if head_oid is not None or base_oid is not None:
+        record = read_pr(url)
+        if head_oid is not None \
+                and str(record.get("headRefOid") or "").lower() != head_oid.lower():
+            raise GithubError(f"{url} head OID is not {head_oid[:12]}")
+        if base_oid is not None \
+                and str(record.get("baseRefOid") or "").lower() != base_oid.lower():
+            raise GithubError(f"{url} base OID is not {base_oid[:12]}")
+    return read_pr(url)
+
+
+def _comment_record(row: dict) -> dict:
+    comment_id = int(row.get("id"))
+    parent = row.get("in_reply_to_id")
+    root = int(parent) if parent else comment_id
+    return {
+        "id": comment_id, "comment_id": comment_id,
+        "thread_id": f"gh-thread-{root}",
+        "body": str(row.get("body") or ""),
+        "path": row.get("path"), "line": row.get("line") or row.get("original_line"),
+        "commit_id": row.get("commit_id"),
+        "outdated": bool(row.get("outdated") or row.get("position")
+                         and row["position"].get("outdated")),
+        "hidden": False, "node_id": row.get("node_id"),
+        "author": (row.get("user") or {}).get("login"),
+        "in_reply_to_id": parent,
+    }
+
+
+def list_pr_comments(repo: str, pr_number: int) -> list[dict]:
+    """All PR review/issue comments visible to the mirror, in stable order."""
+
+    review = _loads(_gh("api", "--paginate",
+                        f"repos/{repo}/pulls/{int(pr_number)}/comments"),
+                    "pr comments")
+    issue = _loads(_gh("api", "--paginate",
+                       f"repos/{repo}/issues/{int(pr_number)}/comments"),
+                   "issue comments")
+    rows = []
+    for row in (review if isinstance(review, list) else []):
+        if isinstance(row, dict):
+            record = _comment_record(row)
+            record["is_review"] = True
+            rows.append(record)
+    for row in (issue if isinstance(issue, list) else []):
+        if isinstance(row, dict):
+            record = _comment_record(row)
+            record["is_review"] = False
+            record["thread_id"] = f"issue-thread-{record['id']}"
+            rows.append(record)
+    rows.sort(key=lambda item: item["id"])
+    return rows
+
+
+def create_discussion_comment(repo: str, pr_number: int, body: str, *,
+                              path: str | None = None, line: int | None = None,
+                              commit_id: str | None = None,
+                              outdated: bool = False) -> dict:
+    """Create a mirrored discussion root; returns ``thread_id``/``comment_id``."""
+
+    if path and line:
+        data = _loads(_gh(
+            "api", "--method", "POST",
+            f"repos/{repo}/pulls/{int(pr_number)}/comments",
+            "-f", f"body={body}", "-f", f"path={path}",
+            "-F", f"line={int(line)}", "-f", "side=RIGHT",
+            "-f", f"commit_id={commit_id or ''}"), "create review comment")
+        record = _comment_record(data)
+        record["thread_id"] = f"gh-thread-{record['id']}"
+        record["is_review"] = True
+        return record
+    data = _loads(_gh(
+        "api", "--method", "POST",
+        f"repos/{repo}/issues/{int(pr_number)}/comments",
+        "-f", f"body={body}"), "create issue comment")
+    record = _comment_record(data)
+    record["thread_id"] = f"issue-thread-{record['id']}"
+    record["is_review"] = False
+    return record
+
+
+def reply_to_discussion_comment(repo: str, pr_number: int, thread_id: str,
+                                parent_comment_id: int, body: str) -> dict:
+    """Add a reply inside the existing GitHub thread."""
+
+    if str(thread_id).startswith("gh-thread-"):
+        data = _loads(_gh(
+            "api", "--method", "POST",
+            f"repos/{repo}/pulls/{int(pr_number)}/comments",
+            "-f", f"body={body}",
+            "-F", f"in_reply_to={int(parent_comment_id)}"),
+            "create review reply")
+        record = _comment_record(data)
+        record["thread_id"] = str(thread_id)
+        record["is_review"] = True
+        return record
+    data = _loads(_gh(
+        "api", "--method", "POST",
+        f"repos/{repo}/issues/{int(pr_number)}/comments",
+        "-f", f"body={body}"), "create issue reply")
+    record = _comment_record(data)
+    record["thread_id"] = str(thread_id)
+    record["is_review"] = False
+    return record
+
+
+def update_discussion_comment(repo: str, pr_number: int, comment_id: int,
+                              body: str, *, path: str | None = None,
+                              line: int | None = None,
+                              commit_id: str | None = None,
+                              outdated: bool = False) -> dict:
+    """Update the text/binding of one mirrored comment copy."""
+
+    current = next((row for row in list_pr_comments(repo, pr_number)
+                    if int(row["id"]) == int(comment_id)), None)
+    if current is None:
+        raise GithubError(f"PR comment {comment_id} is missing")
+    endpoint = (f"repos/{repo}/pulls/comments/{int(comment_id)}"
+                if current.get("is_review")
+                else f"repos/{repo}/issues/comments/{int(comment_id)}")
+    data = _loads(_gh("api", "--method", "PATCH", endpoint,
+                      "-f", f"body={body}"), "update comment")
+    record = _comment_record(data)
+    record["thread_id"] = current["thread_id"]
+    record["is_review"] = current.get("is_review", False)
+    if current.get("is_review"):
+        record["path"] = path if path is not None else current.get("path")
+        record["line"] = line if line is not None else current.get("line")
+        record["commit_id"] = commit_id or current.get("commit_id")
+        record["outdated"] = bool(outdated)
+    return record
+
+
+def delete_discussion_comment(repo: str, pr_number: int,
+                              comment_id: int) -> None:
+    """Delete one mirrored copy; never a foreign/unmapped comment."""
+
+    current = next((row for row in list_pr_comments(repo, pr_number)
+                    if int(row["id"]) == int(comment_id)), None)
+    if current is None:
+        return
+    endpoint = (f"repos/{repo}/pulls/comments/{int(comment_id)}"
+                if current.get("is_review")
+                else f"repos/{repo}/issues/comments/{int(comment_id)}")
+    _gh("api", "--method", "DELETE", endpoint)
+
+
+def hide_discussion_comment(repo: str, pr_number: int, comment_id: int,
+                            hidden: bool = True) -> dict:
+    """Minimize/unminimize a mirrored copy without deleting discussion history."""
+
+    current = next((row for row in list_pr_comments(repo, pr_number)
+                    if int(row["id"]) == int(comment_id)), None)
+    if current is None:
+        raise GithubError(f"PR comment {comment_id} is missing")
+    node_id = current.get("node_id")
+    if not node_id:
+        raise GithubError(f"PR comment {comment_id} has no GraphQL node id")
+    mutation = ("mutation($id:ID!){minimizeComment(input:{subjectId:$id,"
+                "classifier:OUTDATED}){minimizedComment{isMinimized}}}"
+                if hidden else
+                "mutation($id:ID!){unminimizeComment(input:{subjectId:$id})"
+                "{unminimizedComment{isMinimized}}}")
+    _loads(_gh("api", "graphql", "-f", f"query={mutation}",
+               "-f", f"id={node_id}"), "minimize comment")
+    record = dict(current)
+    record["hidden"] = bool(hidden)
+    return record
+
+
 def mirror_refs(repo_dir: Path, remote: str = "origin") -> dict:
     """Locally observed remote heads: the readback's independent ref check."""
 
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
     proc = subprocess.run(
         ["git", "-C", str(repo_dir), "ls-remote", "--heads", remote],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        check=False)
+        capture_output=True, text=True, encoding="utf-8", errors="strict",
+        check=False, env=env)
     if proc.returncode != 0:
         raise GithubError((proc.stderr or proc.stdout).strip()[:DETAIL_MAX])
     refs: dict[str, str] = {}

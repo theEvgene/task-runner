@@ -33,6 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dell_lan"))
 
 from mirror_mr_common import (DETAIL_MAX, EXPORT_SCHEMA, REQUEST_SCHEMA, SHA_RE,
                               Stop, check_branch, parse_mr_url)
+from mirror_mr_utf8 import configure_stdio
+from lenovo_mr_discussions import read_discussions  # noqa: E402
 from dell_lan_common import (git, git_ok, load_json, manifest_digest, now_iso,
                              safe_name, sha256_bytes, sha256_file,
                              write_json_atomic)  # noqa: E402
@@ -86,8 +88,20 @@ def _fixture_transport(path: str):
         raise Stop("mr-unreadable", detail="fixture stub liveTips is not an object")
 
     def get(host: str, api_path: str):
-        if "/merge_requests/" in api_path and api_path.rstrip("/").rsplit("/", 1)[-1].isdigit():
-            iid = api_path.rstrip("/").rsplit("/", 1)[-1]
+        clean = api_path.rstrip("/")
+        if clean.endswith("/discussions") and "/merge_requests/" in clean:
+            middle = clean.split("/merge_requests/", 1)[1]
+            iid = middle.split("/", 1)[0]
+            record = records.get(iid) or records.get(int(iid))
+            if not isinstance(record, dict):
+                raise Stop("discussions-unreadable",
+                           detail=f"fixture stub has no MR !{iid}")
+            value = record.get("discussions")
+            if value is None:
+                value = (state.get("discussions") or {}).get(str(iid), [])
+            return value
+        if "/merge_requests/" in api_path and clean.rsplit("/", 1)[-1].isdigit():
+            iid = clean.rsplit("/", 1)[-1]
             record = records.get(iid) or records.get(int(iid))
             if not isinstance(record, dict):
                 raise Stop("mr-unreadable",
@@ -187,11 +201,19 @@ def normalise(record: dict, request: dict | None = None,
         # target tip; refusing is correct until the live tip is known.
         raise Stop("mr-unreadable", detail=(
             "live target tip is unknown; diff_refs base is not the target"))
-    return {"status": "opened",
-            "title": str(record.get("title") or ""),
-            "description": str(record.get("description") or ""),
-            "sourceBranch": source, "targetBranch": target,
-            "sourceSha": source_sha, "targetSha": target_sha}
+    title = str(record.get("title") or "")
+    draft = bool(record.get("draft") or record.get("work_in_progress")
+                 or title.lower().startswith(("draft:", "wip:")))
+    observed = {"status": "opened",
+                "title": title,
+                "description": str(record.get("description") or ""),
+                "draft": draft,
+                "sourceBranch": source, "targetBranch": target,
+                "sourceSha": source_sha, "targetSha": target_sha}
+    file_lines = record.get("file_lines", record.get("fileLines"))
+    if isinstance(file_lines, dict):
+        observed["fileLines"] = file_lines
+    return observed
 
 
 def _check_identity(record: dict, request: dict) -> None:
@@ -329,6 +351,7 @@ def main(argv=None, transport=None) -> int:
                   "mrUrl": request["mrUrl"], "mrIid": request["mrIid"],
                   "status": "opened", "title": observed["title"],
                   "description": observed["description"],
+                  "draft": bool(observed.get("draft")),
                   "sourceBranch": observed["sourceBranch"],
                   "targetBranch": observed["targetBranch"],
                   "sourceSha": observed["sourceSha"],
@@ -340,6 +363,12 @@ def main(argv=None, transport=None) -> int:
                   "sha256": exported["sha256"], "bytes": exported["bytes"],
                   "manifestDigest": exported["manifestDigest"],
                   "observedAt": now_iso()}
+        if observed.get("fileLines"):
+            result["fileLines"] = observed["fileLines"]
+        if request.get("includeDiscussions"):
+            result["discussions"] = read_discussions(request, get)
+            if request.get("discussions"):
+                result["discussionsMode"] = str(request["discussions"])
     except Stop as stop:
         for path in staged:
             try:
@@ -362,4 +391,5 @@ def main(argv=None, transport=None) -> int:
 
 
 if __name__ == "__main__":
+    configure_stdio()
     raise SystemExit(main())

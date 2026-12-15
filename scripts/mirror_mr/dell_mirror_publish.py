@@ -72,11 +72,14 @@ def branch_checked_out(mirror: Path, branch: str) -> bool | None:
     return False
 
 
-def reconcile_refs(mirror: Path, exported: dict) -> dict:
+def reconcile_refs(mirror: Path, exported: dict,
+                   allow_source_ff: bool = False) -> dict:
     """Move the two mirror refs to the observed SHAs; never force-push.
 
     Target: create or fast-forward only. Source: create or confirm equal;
-    any other existing source ref is a conflict that stops the run.
+    any other existing source ref is a conflict that stops the run, except
+    on the explicit refresh route where a fast-forward source ref is moved
+    by compare-and-swap.  A non-descendant source ref is always refused.
     """
 
     moved = {}
@@ -113,6 +116,16 @@ def reconcile_refs(mirror: Path, exported: dict) -> dict:
                 raise Stop("target-not-fast-forward", detail=(
                     f"mirror {branch} is at {current[:12]}, observed {want[:12]} "
                     "is not its descendant"))
+            ok, failure = git_ok(mirror, "update-ref", ref, want, current)
+            if not ok:
+                raise Stop("ref-owned", detail=failure[:DETAIL_MAX])
+            moved[role] = {"updated": True, "previous": current}
+        elif allow_source_ff:
+            ok, _ = git_ok(mirror, "merge-base", "--is-ancestor", current, want)
+            if not ok:
+                raise Stop("source-ref-conflict", detail=(
+                    f"mirror {branch} is at {current[:12]}, observed {want[:12]} "
+                    "is not its descendant; refusing to overwrite"))
             ok, failure = git_ok(mirror, "update-ref", ref, want, current)
             if not ok:
                 raise Stop("ref-owned", detail=failure[:DETAIL_MAX])

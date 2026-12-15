@@ -8,7 +8,7 @@ from . import SCHEMA_VERSION
 from .common_spec import BRIDGE_TARGET_CONTRACT, COMMON_OPTIONS  # noqa: F401
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 29
+MAX_COMMANDS_THRESHOLD = 30
 
 from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
 
@@ -107,6 +107,24 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--expected-sha", "type": "string", "help": "Expected 40-hex MR head SHA (when --position/--position-file omitted)"},
             {"name": "--body", "type": "string", "help": "Comment markdown text"},
             {"name": "--body-file", "type": "string", "help": "UTF-8 file with comment markdown text"},
+        ],
+    },
+    {
+        "name": "transfer-review",
+        "kind": "write",
+        "supports_plan": True,
+        "summary": "Plan and safely transfer approved GitHub PR review comments to a GitLab MR with freshness, duplicate, content and readback checks",
+        "constraints": [
+            "exactly_one_of: --plan | --apply",
+            "--input-file supplies an offline t-gitlab/transfer-review-input/1 snapshot; otherwise PR metadata is read read-only via gh",
+            "apply re-reads GitLab SHA, diff lines and existing discussions before writes and retries only missing comments",
+        ],
+        "options": [
+            {"name": "--pr", "type": "integer", "required": True, "help": "GitHub pull request number"},
+            {"name": "--apply", "type": "boolean", "help": "Execute approved comment transfers after mandatory safety checks"},
+            {"name": "--url", "type": "string", "help": "Target GitLab MR URL override (default: Mirror of <MR_URL> in PR body or snapshot)"},
+            {"name": "--input-file", "type": "string", "help": "UTF-8 JSON snapshot of GitHub PR comments, user responses and target MR metadata"},
+            {"name": "--expected-sha", "type": "string", "help": "Expected 40-hex GitLab MR head SHA for apply freshness checks"},
         ],
     },
     {

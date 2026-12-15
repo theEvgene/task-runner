@@ -164,6 +164,10 @@ Acceptance: root human and JSON help must show the actual effective path, and su
    - Every chunk stored via `write_chunks` bounds serialized `ensure_ascii=True` output (including `read-chunk` envelope overhead) to `<= 16,384` bytes. Oversized discussion notes split into parts retaining `note.id` + `author` plus `body_part`/`body_total_parts` inside `chunked_part`/`chunked_total_parts` slices so callers reconstruct full threads by joining ordered parts.
    - On exit `3` or `5` (timeout/interruption), **never resubmit** — run `& $py -X utf8 $cli resume --op-id <OP_ID>` to poll an in-flight queue/reconcile job (retaining staged inputs until terminal) or dispatch read-only GitLab readback reconciliation without duplicate writes. (`status --op-id <OP_ID>` returns compact status/identity fields without echoing request bodies.)
 
+## Transfer review
+
+`transfer-review` -> [docs](t-gitlab-transfer-review.md).
+
 ## Remediate approved blockers as one intent
 
 `remediate-mr` composes the existing `job-retry` owner on Dell. Each retry uses the signed Lenovo bridge and its own durable operation/job IDs. All GitLab reads and writes remain on Lenovo. The command returns a verified readiness observation or structured `input` containing the remaining blockers, exact SHA and original operation ID. Discussion resolution is refused: GitLab exposes no conditional write that can prove a reviewed thread is unchanged at the PUT, so a selected discussion produces a typed `discussion_resolution_not_atomic` blocker with zero provider calls instead of closing a concurrently modified thread.

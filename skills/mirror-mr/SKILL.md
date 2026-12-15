@@ -36,7 +36,26 @@ an open MR completes the open route, a merged MR completes the historical
 route. `--mode open|merged` pins one route and refuses the other status.
 Live runs use the Lenovo t-gitlab client and the operator's `gh` context.
 
-4. Report missing mapping or inputs as a blocker: no mirror configured,
+4. To refresh an already mirrored MR (base/feature branches, title,
+   description, draft, open discussions and replies), run:
+
+```text
+python scripts/mirror_mr/mirror_mr.py refresh --mr <iid> \
+  --mapping-file <mirror-mapping/1> --shared <lan-share> \
+  --mirror-dir <private-mirror-clone> --queue <queue-dir> \
+  --key-file <key-path> --lenovo-checkout <abs-lenovo-checkout> \
+  --python <abs-lenovo-python> --state <outside-mirror-state> \
+  --receipt <outside-mirror-receipt> [--discussions open|review|none] \
+  [--discussion-map <outside-mirror-map>] [--github-dir <dir>]
+```
+
+Use `python scripts/mirror_mr/mirror_mr.py discussions --mr <iid> --mode
+open-only|review` to pin the cleanup mode. Return the receipt's compact
+`summary` and human-readable table (`MR !<iid> -> PR #<number>`, `База`,
+`Ветка`, `Заголовок`, `Описание`, `Открытые обсуждения`,
+`Сообщения в них`, `Устаревшие копии`, `Повторное ревью`).
+
+5. Report missing mapping or inputs as a blocker: no mirror configured,
    non-absolute paths, state/receipt inside the mirror, or an unreadable
    settings file. Never invent paths, mirrors, or credentials.
 
@@ -51,3 +70,11 @@ Live runs use the Lenovo t-gitlab client and the operator's `gh` context.
   and material limits (deleted source, squash representation, evidence
   gaps). Never merge, never submit a review, never force-push, never move
   the default branch, and never issue a duplicate mutation on unknown.
+- Refresh never mutates GitLab: GitHub mirror cleanup deletes/hides only
+  mapped copies, never the original GitLab discussion. `open-only`
+  deletes resolved/closed copies; `review` hides them and preserves local
+  unreviewed GitHub comments awaiting the user's decision. Outdated line
+  anchors stay at the original path/line and are marked outdated, never
+  rebound to a neighbour. Partial sync failures resume from the
+  checkpointed mapping on the same job id; U+FFFD corruption refuses
+  before any write.

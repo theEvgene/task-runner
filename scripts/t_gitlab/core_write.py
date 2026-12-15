@@ -212,12 +212,14 @@ def comment_line(
     body: str,
     plan_only: bool = False,
     on_before_post: Any | None = None,
+    verbatim: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Publish an inline review comment ONLY on an existing added/context new-side line."""
     ident = parse_mr_url(mr_url)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
-    clean_body = (body or "").strip()
-    if not clean_body:
+    raw_body = body or ""
+    clean_body = raw_body if verbatim else raw_body.strip()
+    if not clean_body.strip():
         raise TGitlabError("empty_body", "Inline comment body must be non-empty", exit_code=EXIT_INVALID)
 
     parsed_pos: dict[str, Any] | None = None
@@ -291,7 +293,9 @@ def comment_line(
     matched_author = (matched.get("author") or {}).get("username") if isinstance(matched.get("author"), dict) else None
     if not matched_author or matched_author != actor:
         raise TGitlabError("readback_actor_mismatch", f"Inline note {note_id} author {matched_author!r} != {actor!r}", exit_code=EXIT_UNKNOWN_MUTATION)
-    if str(matched.get("body") or "").strip() != clean_body:
+    observed_body = str(matched.get("body") or "")
+    body_matches = observed_body == clean_body if verbatim else observed_body.strip() == clean_body
+    if not body_matches:
         raise TGitlabError("readback_body_mismatch", f"Readback body mismatch for inline note {note_id}", exit_code=EXIT_UNKNOWN_MUTATION)
     rb_pos = matched.get("position") if isinstance(matched.get("position"), dict) else {}
     _verify_inline_readback_position(rb_pos, gitlab_pos, clean_sha)

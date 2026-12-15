@@ -184,6 +184,11 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         sha = validate_sha(args.expected_sha or "")
         return {"url": url, "path": args.path.strip(), "new_line": int(args.new_line), "expected_sha": sha, "body": body, "plan": bool(args.plan)}
 
+    if command == "transfer-review":
+        from .transfer_review_input import validate_transfer_params
+
+        return validate_transfer_params(args)
+
     if command == "create-mr":
         host = validate_host(args.host or "")
         project = validate_project_path(args.project or "")

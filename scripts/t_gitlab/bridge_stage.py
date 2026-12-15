@@ -38,6 +38,7 @@ MUTATING_COMMANDS = frozenset(
         "reply",
         "resolve",
         "comment-line",
+        "transfer-review",
         "create-mr",
         "set-draft",
         "close-mr",
@@ -263,6 +264,7 @@ def build_lenovo_argv(
         ("--expected-pipeline-id", "expected_pipeline_id"),
         ("--discussion-id", "discussion_id"),
         ("--note-id", "note_id"),
+        ("--pr", "pr"),
         ("--path", "path"),
         ("--new-line", "new_line"),
         ("--job-id", "job_id"),
@@ -290,6 +292,7 @@ def build_lenovo_argv(
         ("--remove-source-branch", "remove_source_branch"),
         ("--keep-source-branch", "keep_source_branch"),
         ("--plan", "plan"),
+        ("--apply", "apply"),
         ("--attempt-summary", "attempt_summary"),
     ):
         _add_flag(flag, key)
@@ -356,6 +359,12 @@ def build_lenovo_argv(
         if staged_out is not None:
             staged_out.append(dell_img)
         argv.extend(["--image-file", lenovo_img])
+
+    if params.get("input_file"):
+        dell_in, lenovo_in = stage_binary_file(local_file=Path(str(params["input_file"])), cfg=cfg, op_id=op_id)
+        if staged_out is not None:
+            staged_out.append(dell_in)
+        argv.extend(["--input-file", lenovo_in])
 
     return argv, script_path
 

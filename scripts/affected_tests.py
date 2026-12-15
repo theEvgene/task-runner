@@ -67,6 +67,11 @@ RUNTIME_INPUTS = {
         "scripts/mirror_mr/lenovo_mr_history_export.py",
         "scripts/t_gitlab/gitlab_client.py",
     },
+    # Symlinks the installed skill and executes its PowerShell/cmd launchers.
+    "tests/t_gitlab/test_three_axis_discover.py": {
+        "skills/t-gitlab/scripts/resolve.ps1",
+        "skills/t-gitlab/t-gitlab.cmd",
+    },
 }
 
 # These paths occur in fixture checkouts or quoted commands. Their repository
@@ -228,6 +233,19 @@ def build_dependency_graph(
                 if t.startswith("tests/affected_tests/") and t.endswith(".py"):
                     forward[t].add(meta)
                     reverse[meta].add(t)
+
+    # Pair each area module with a focused same-stem test when present, so a
+    # newly added module is selected even if its test reaches it indirectly.
+    for rel in files:
+        parts = rel.split("/")
+        if len(parts) != 3 or parts[0] != "scripts" or not rel.endswith((".py", ".mjs", ".js")):
+            continue
+        area, stem = parts[1], Path(parts[2]).stem
+        for variant in {stem, stem.replace("_", "-")}:
+            for test in (f"tests/{area}/test_{variant}.py", f"tests/{area}/{variant}.test.mjs"):
+                if test in all_set and rel not in forward.get(test, set()):
+                    forward.setdefault(test, set()).add(rel)
+                    reverse[rel].add(test)
 
     return forward, reverse, files, disk_files
 

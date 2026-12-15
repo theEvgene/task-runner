@@ -1,6 +1,6 @@
 ---
 name: t-gitlab
-description: Corporate GitLab MR and CI operations from Dell over the signed LAN bridge (`scripts/t-gitlab.py`). Use for MR overview, multi-MR summaries, post-push CI waits, explicit GitLab merge, diff, discussions, replies, resolves, inline comments, create-mr, set-draft/ready, close-mr, append-image, approve, rebase, CI job logs, and failed job retries, including Russian requests («сводка по нескольким MR», «дождись CI после push», «смёржи MR», «открой/создай MR», «сделай MR Ready», «убери Draft», «переведи в Draft», «посмотри diff/комментарии/треды», «ответь/зарезолвь тред», «оставь inline-комментарий», «апрувни MR», «сделай rebase MR», «прикрепи картинку в MR», «проверь CI/пайплайн», «посмотри лог джобы», «перезапусти/ретрай упавшую джобу», «закрой MR», «дочитай/продолжи по op-id»).
+description: Corporate GitLab MR and CI operations from Dell over the signed LAN bridge (`scripts/t-gitlab.py`). Use for MR overview, multi-MR summaries, post-push CI waits, explicit GitLab merge, diff, discussions, replies, resolves, inline comments, GitHub review comment transfer, create-mr, set-draft/ready, close-mr, append-image, approve, rebase, CI job logs, and failed job retries, including Russian requests («сводка по нескольким MR», «дождись CI после push», «смёржи MR», «открой/создай MR», «сделай MR Ready», «убери Draft», «переведи в Draft», «посмотри diff/комментарии/треды», «ответь/зарезолвь тред», «оставь inline-комментарий», «перенеси согласованные комментарии из GitHub в GitLab», «апрувни MR», «сделай rebase MR», «прикрепи картинку в MR», «проверь CI/пайплайн», «посмотри лог джобы», «перезапусти/ретрай упавшую джобу», «закрой MR», «дочитай/продолжи по op-id»).
 ---
 
 # t-gitlab
@@ -39,6 +39,7 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - «открой/создай MR», «закрой MR», «добавь/прикрепи картинку в MR», «сделай ребейз/rebase MR» -> `create-mr`, `close-mr`, `append-image`, `rebase`
 - «посмотри diff / комментарии / обсуждения / треды» -> `diff`, `discussions [--unresolved] [--include-non-resolvable]`
 - «ответь в тред», «резолвь/закрой/открой тред», «inline-комментарий», «апрувни MR» -> `reply`, `resolve`, `comment-line`, `approve`
+- «перенеси согласованные комментарии из GitHub PR в GitLab MR» -> `transfer-review --pr <N> --plan`, then after explicit approval `transfer-review --pr <N> --apply` (never auto-apply; `--input-file` supports offline snapshot `t-gitlab/transfer-review-input/1`)
 - «лог упавшей джобы», «перезапусти/ретрай упавшую джобу» -> `job-log`, `job-retry`
 - «проверь статус / продолжи / дочитай по op-id» -> `status --op-id <OP_ID>`, `resume --op-id <OP_ID>`
 
@@ -53,5 +54,6 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - Single CI overview / job log / job retry -> `overview|job-log|job-retry`; strict SHA + `pipeline-observer-checks/1` verdict -> `pipeline-verify` (legacy [docs/pipeline-observer.md](../../docs/pipeline-observer.md) `probe.py` uses the same gate via t-gitlab transport).
 - Several MRs in one read-only call -> `mr-summary` (independent per-MR outcomes, optional strict profile gate); exact post-push SHA wait -> `ci-wait`; explicit merge -> `merge-mr` (GitLab alone enforces native merge policy; no implicit local approval/CI/discussion/mergeability gate). Use `--profile-file` only if the caller explicitly requests a separate CI gate.
 - Dell-to-Lenovo branch transfer / publish -> [docs/dell-lan.md](../../docs/dell-lan.md) or [docs/dell-lan-standalone.md](../../docs/dell-lan-standalone.md); explicit private GitHub mirroring -> [skills/mirror-mr/SKILL.md](../mirror-mr/SKILL.md).
+- Approved GitHub PR review comments -> GitLab MR transfer -> `transfer-review --pr <N> --plan|--apply`; apply enforces SHA/line freshness, GitHub-link and agent-service filtering, duplicate prevention, verbatim user edits, readback confirmation, and idempotent retry of only missing comments (exit `5` on partial with retry action). See [docs/t-gitlab.md](../../docs/t-gitlab.md).
 
 - Branch-only push through the signed Dell transport -> [docs/dell-lan-branch.md](../../docs/dell-lan-branch.md).

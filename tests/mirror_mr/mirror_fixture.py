@@ -50,7 +50,7 @@ def run(command: list, cwd: Path | None = None,
     return subprocess.run(
         [str(part) for part in command], cwd=str(cwd) if cwd else None,
         env=env, input=input_text, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", check=False)
+        encoding="utf-8", errors="strict", check=False)
 
 
 def git(*args: str, cwd: Path | None = None,
@@ -224,7 +224,7 @@ class Workspace:
             proc = subprocess.run(
                 command, shell=True, cwd=payload["working_directory"],
                 env=self.env(), capture_output=True, text=True,
-                encoding="utf-8", errors="replace",
+                encoding="utf-8", errors="strict",
                 timeout=payload["timeout_seconds"], check=False)
         else:
             # Canonical PowerShell wrapper: the worker replaces the
@@ -233,7 +233,7 @@ class Workspace:
             proc = subprocess.run(
                 argv, shell=False, cwd=payload["working_directory"],
                 env=self.env(), capture_output=True, text=True,
-                encoding="utf-8", errors="replace",
+                encoding="utf-8", errors="strict",
                 timeout=payload["timeout_seconds"], check=False)
         files = {}
         for declared in payload.get("return_files") or []:
@@ -269,8 +269,14 @@ class Workspace:
         return proc.stdout.strip().split("JOBID=", 1)[1].strip()
 
     def request(self, token: str = "0123456789abcdef",
-                mr_url: str = MR_URL) -> dict:
+                mr_url: str = MR_URL, mode: str = "open",
+                discussions: str | None = None) -> dict:
         command_file = self.root / f"request-command-{token}.txt"
+        extra = []
+        if mode != "open":
+            extra += ["--mode", mode]
+        if discussions is not None:
+            extra += ["--discussions", discussions]
         proc = run([sys.executable, str(SCRIPTS / "dell_mirror_request.py"),
                     "--mr-url", mr_url, "--mapping-file", str(self.mapping),
                     "--token", token, "--shared", str(self.shared),
@@ -278,7 +284,7 @@ class Workspace:
                     "--lenovo-driver-dir", str(SCRIPTS),
                     "--python", self.python,
                     "--request-name", f"mirror-request-{token}.json",
-                    "--command-file", str(command_file)], env=self.env())
+                    "--command-file", str(command_file), *extra], env=self.env())
         if proc.returncode != 0:
             raise AssertionError(f"mirror request failed: {proc.stdout} {proc.stderr}")
         data = json.loads(proc.stdout)
@@ -286,8 +292,9 @@ class Workspace:
         return data
 
     def export_job(self, token: str = "0123456789abcdef",
-                   mr_url: str = MR_URL) -> str:
-        data = self.request(token, mr_url)
+                   mr_url: str = MR_URL, mode: str = "open",
+                   discussions: str | None = None) -> str:
+        data = self.request(token, mr_url, mode=mode, discussions=discussions)
         return self.submit(data["commandFile"],
                            return_file=Path(data["returnFile"]))
 
