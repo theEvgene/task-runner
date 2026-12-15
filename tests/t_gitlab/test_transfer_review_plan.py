@@ -82,6 +82,10 @@ class TransferReviewPlanTests(unittest.TestCase):
     def test_response_classification_and_link_detection_helpers(self) -> None:
         self.assertEqual(classify_response("Согласовано"), "transfer_verbatim")
         self.assertEqual(classify_response("Перепиши с примером"), "rewrite_and_transfer")
+        for reply in ("not approved, rewrite", "rewrite, do not approve", "не согласен, перепиши",
+                      "не исправь", "don't edit", "нет, перепиши"):
+            with self.subTest(reply=reply):
+                self.assertEqual(classify_response(reply), "leave_pending")
         self.assertEqual(classify_response("Убери"), "exclude")
         self.assertEqual(classify_response("Нет ответа"), "leave_pending")
         self.assertEqual(classify_response("Не согласен"), "leave_pending")

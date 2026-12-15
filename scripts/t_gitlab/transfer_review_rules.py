@@ -64,16 +64,21 @@ def validate_transfer_content(comment: dict[str, Any], body: str, *, action: str
     return issues
 
 
+_NEGATION_RE = re.compile(
+    r"\b(?:не|нет|нельзя|против|no|not|never|don['’]?t|disagree|reject(?:ed)?|decline(?:d)?)\b"
+)
+
+
 def classify_response(response: str | None) -> str:
     text = " ".join((response or "").lower().replace("ё", "е").split())
     if not text or text in ("нет ответа", "нет", "—", "-", "n/a"):
         return "leave_pending"
     if any(term in text for term in _EXCLUDE_TERMS):
         return "exclude"
+    if _NEGATION_RE.search(text):
+        return "leave_pending"
     if any(term in text for term in _REWRITE_TERMS):
         return "rewrite_and_transfer"
-    if any(neg in text for neg in ("не соглас", "не одобр", "не ок", "not approved", "not ok", "not okay", "do not approve", "don't approve", "dont approve", "disagree", "reject")):
-        return "leave_pending"
     if _APPROVE_RE.search(text):
         return "transfer_verbatim"
     return "leave_pending"
