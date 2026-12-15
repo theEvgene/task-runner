@@ -48,6 +48,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/interp-prose.md",
                 "docs/interp-doc-prose.md",
                 "docs/node-prose.md",
+                "docs/git-prose.md",
                 "docs/git-diff-doc.md",
                 "docs/py-mod-doc.md",
             ):
@@ -60,6 +61,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/exe-tool.py", "EXE_TOOL = 1\n")
             put(root, "scripts/py-launcher-tool.py", "PY_LAUNCHER = 1\n")
             put(root, "scripts/interp-tool.py", "INTERP_TOOL = 1\n")
+            put(root, "scripts/interp-flagval-tool.py", "INTERP_FLAGVAL = 1\n")
             put(root, "scripts/diag-only.py", "DIAG_ONLY = 1\n")
             put(root, "scripts/quoted-tool.py", "QUOTED = 1\n")
             put(root, "scripts/url-helper-tool.mjs", "export const u = 1;\n")
@@ -90,7 +92,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const diagErr = `${label} scripts/diag-only.py is missing`;\n'
                 'const directErr = new Error("scripts/direct-err-only.py is missing");\n'
                 'const nodeErr = "Node could not load docs/node-prose.md for details";\n'
-                'const gitCmd = execSync("git diff -- docs/git-diff-doc.md");\n'
+                'const gitErr = new Error("Git could not read docs/git-prose.md");\n'
+                'const gitCmd = "git diff -- docs/git-diff-doc.md";\n'
                 'const pyModCmd = execSync("python -m json.tool docs/py-mod-doc.md");\n'
                 'const help = "try new URL(\'docs/help-url.md\', import.meta.url)";\n'
                 'const tpl = `value ${readFileSync("docs/tpl-expr.md")}`;\n'
@@ -102,6 +105,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const exeCmd = "python.exe scripts/exe-tool.py --check";\n'
                 'const pyCmd = "py -3 scripts/py-launcher-tool.py --check";\n'
                 'const interpCmd = `${python} scripts/interp-tool.py --check`;\n'
+                'const interpFlagValCmd = `${python} scripts/interp-flagval-tool.py --mode fast`;\n'
                 'const quotedCmd = "python \\"scripts/quoted-tool.py\\" --check";\n'
                 'const optCmd = "node --require=./scripts/hook.js app.js";\n'
                 'const flagOnlyCmd = "node --require=./scripts/flag-only-hook.js --test";\n'
@@ -131,17 +135,18 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "scripts/tool.py", "scripts/direct-tool.py",
                          "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
                          "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
-                         "scripts/interp-tool.py", "scripts/quoted-tool.py",
-                         "scripts/url-helper-tool.mjs", "scripts/hook.js",
-                         "scripts/flag-only-hook.js"):
+                         "scripts/interp-tool.py", "scripts/interp-flagval-tool.py",
+                         "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
+                         "scripts/hook.js", "scripts/flag-only-hook.js"):
                 self.assertIn(real, deps)
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
                          "docs/prose.md", "docs/wrapped.md", "docs/url.md",
                          "docs/help-url.md", "docs/tpl-prose.md",
                          "docs/tpl-path-prose.md", "docs/interp-prose.md",
                          "docs/interp-doc-prose.md", "docs/node-prose.md",
-                         "docs/tpl-cmd-comment.md", "scripts/bak-only.py",
-                         "scripts/diag-only.py", "scripts/direct-err-only.py"):
+                         "docs/git-prose.md", "docs/tpl-cmd-comment.md",
+                         "scripts/bak-only.py", "scripts/diag-only.py",
+                         "scripts/direct-err-only.py"):
                 self.assertNotIn(fake, deps)
 
             def selected(path):
@@ -160,9 +165,9 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "scripts/tool.py", "scripts/direct-tool.py",
                          "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
                          "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
-                         "scripts/interp-tool.py", "scripts/quoted-tool.py",
-                         "scripts/url-helper-tool.mjs", "scripts/hook.js",
-                         "scripts/flag-only-hook.js"):
+                         "scripts/interp-tool.py", "scripts/interp-flagval-tool.py",
+                         "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
+                         "scripts/hook.js", "scripts/flag-only-hook.js"):
                 with self.subTest(path=real):
                     self.assertEqual(selected(real), {test})
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
@@ -170,8 +175,9 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/help-url.md", "docs/tpl-prose.md",
                          "docs/tpl-path-prose.md", "docs/interp-prose.md",
                          "docs/interp-doc-prose.md", "docs/node-prose.md",
-                         "docs/tpl-cmd-comment.md", "scripts/bak-only.py",
-                         "scripts/diag-only.py", "scripts/direct-err-only.py"):
+                         "docs/git-prose.md", "docs/tpl-cmd-comment.md",
+                         "scripts/bak-only.py", "scripts/diag-only.py",
+                         "scripts/direct-err-only.py"):
                 with self.subTest(path=fake):
                     self.assertEqual(selected(fake), set())
 

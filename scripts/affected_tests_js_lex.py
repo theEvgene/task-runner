@@ -248,6 +248,26 @@ _JS_CMD_HEAD_RE = re.compile(
 _JS_SCRIPT_EXT_RE = re.compile(r"\.(?:py|mjs|js|ps1|bat|cmd|sh)$", re.IGNORECASE)
 
 
+_JS_GIT_SUBCOMMANDS = {
+    "diff", "show", "log", "status", "checkout", "add", "ls-files",
+    "rev-parse", "apply", "grep", "cat-file", "hash-object", "check-ignore", "ls-tree",
+}
+
+
+def _has_prose_tokens(tokens: list[str]) -> bool:
+    prev_flag = False
+    for t in tokens:
+        if t.startswith("-"):
+            prev_flag = "=" not in t
+            continue
+        if prev_flag:
+            prev_flag = False
+            continue
+        if "/" not in t and "\\" not in t:
+            return True
+    return False
+
+
 def js_command_deps(
     stripped: str,
     rel: str,
@@ -266,7 +286,7 @@ def js_command_deps(
     is_direct_script = bool(_JS_SCRIPT_EXT_RE.search(head_norm)) and head_norm in all_set
     if not in_exec_call:
         if is_direct_script:
-            if any(not t.startswith("-") and "/" not in t and "\\" not in t for t in parts[1:]):
+            if _has_prose_tokens(parts[1:]):
                 return set()
         else:
             is_interp = bool(_JS_CMD_HEAD_RE.match(head))
@@ -275,14 +295,15 @@ def js_command_deps(
             first_pos_idx = next((idx for idx, p in enumerate(parts[1:], 1) if not p.startswith("-")), -1)
             first_pos = parts[first_pos_idx] if first_pos_idx >= 0 else ""
             has_opt_path = is_interp and any(p.startswith("-") and "=" in p for p in parts[1:])
-            is_git_cmd = head.lower() in ("git", "git.exe") and (
-                "--" in parts[1:] or any("/" in p or "\\" in p for p in parts[2:])
+            is_git_cmd = (
+                head.lower() in ("git", "git.exe")
+                and first_pos in _JS_GIT_SUBCOMMANDS
+                and ("--" in parts[1:] or any("/" in p or "\\" in p for p in parts[first_pos_idx + 1:]))
             )
             if head == "${_}":
                 if not (first_pos and _JS_SCRIPT_EXT_RE.search(first_pos)):
                     return set()
-                tail = parts[first_pos_idx + 1:]
-                if any(not t.startswith("-") and "/" not in t and "\\" not in t for t in tail):
+                if _has_prose_tokens(parts[first_pos_idx + 1:]):
                     return set()
             elif not is_git_cmd and not has_opt_path and not (
                 first_pos and ("/" in first_pos or "\\" in first_pos or _JS_SCRIPT_EXT_RE.search(first_pos))
