@@ -49,6 +49,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/interp-doc-prose.md",
                 "docs/node-prose.md",
                 "docs/node-flag-prose.md",
+                "docs/unused-help.md",
                 "docs/git-prose.md",
                 "docs/git-diff-prose.md",
                 "docs/git-diff-doc.md",
@@ -60,6 +61,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/build-tool.py", "BUILD_TOOL = 1\n")
             put(root, "scripts/arr-build-tool.py", "ARR_BUILD = 1\n")
             put(root, "scripts/for-of-build-tool.py", "FOR_OF_BUILD = 1\n")
+            put(root, "scripts/indexed-tool.py", "INDEXED = 1\n")
+            put(root, "scripts/spawn-hook.js", "export const spawnHook = 1;\n")
             put(root, "scripts/py-prose-only.py", "PY_PROSE = 1\n")
             put(root, "scripts/direct-tool.py", "DIRECT = 1\n")
             put(root, "scripts/direct-err-only.py", "DIRECT_ERR = 1\n")
@@ -122,6 +125,9 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const interpFlagValCmd = `${python} scripts/interp-flagval-tool.py --mode fast`;\n'
                 'const quotedCmd = "python \\"scripts/quoted-tool.py\\" --check";\n'
                 'const optCmd = "node --require=./scripts/hook.js app.js";\n'
+                'spawnSync("node", ["--require=./scripts/spawn-hook.js", "app.js"]);\n'
+                'const idxCmds = ["python scripts/indexed-tool.py build", "see docs/unused-help.md"];\n'
+                'execSync(idxCmds[0]);\n'
                 'const flagOnlyCmd = "node --require=./scripts/flag-only-hook.js --test";\n'
                 'const bakCmd = "python scripts/bak-only.py.bak";\n'
                 'const origin = "https://example.invalid/docs/url.md";\n'
@@ -155,6 +161,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/interp-tool.py", "scripts/interp-flagval-tool.py",
                 "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
                 "scripts/hook.js", "scripts/flag-only-hook.js",
+                "scripts/spawn-hook.js", "scripts/indexed-tool.py",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",
@@ -162,7 +169,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/help-url.md", "docs/tpl-prose.md",
                 "docs/tpl-path-prose.md", "docs/interp-prose.md",
                 "docs/interp-doc-prose.md", "docs/node-prose.md",
-                "docs/node-flag-prose.md", "docs/git-prose.md",
+                "docs/node-flag-prose.md", "docs/unused-help.md", "docs/git-prose.md",
                 "docs/git-diff-prose.md", "docs/tpl-cmd-comment.md",
                 "scripts/bak-only.py", "scripts/diag-only.py",
                 "scripts/direct-err-only.py", "scripts/py-prose-only.py",

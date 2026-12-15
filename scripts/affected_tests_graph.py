@@ -414,9 +414,15 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     # mention a path are not dependencies.
     exec_str_indices = {int(m.group(1)) for m in _JS_EXEC_CALL_RE.finditer(code)}
     exec_vars = set(
-        re.findall(r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\b', code)
+        re.findall(r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\s*[,)]', code)
     )
-    if exec_vars:
+    exec_var_indices: dict[str, set[int]] = {}
+    for var_name, elem_idx in re.findall(
+        r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\s*\[\s*(\d+)\s*\]\s*[,)]',
+        code,
+    ):
+        exec_var_indices.setdefault(var_name, set()).add(int(elem_idx))
+    if exec_vars or exec_var_indices:
         for loop_var, iter_var in re.findall(
             r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+(\w+)\s*\)', code
         ):
@@ -439,12 +445,21 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
             if var_name in exec_vars:
                 for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arr_body):
                     exec_str_indices.add(int(str_idx))
+            elif var_name in exec_var_indices:
+                elems = [e.strip() for e in arr_body.split(",")]
+                for elem_idx in exec_var_indices[var_name]:
+                    if 0 <= elem_idx < len(elems):
+                        for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', elems[elem_idx]):
+                            exec_str_indices.add(int(str_idx))
     for idx, literal in enumerate(literals):
         value = literal.replace("\\/", "/")
         stripped = value.strip()
         if not stripped:
             continue
-        path_candidate = re.sub(r"^(?:\$\{_\}[/\\])+", "", stripped)
+        raw_path = stripped
+        if raw_path.startswith("-") and "=" in raw_path and not any(c.isspace() for c in raw_path):
+            raw_path = raw_path.split("=", 1)[1]
+        path_candidate = re.sub(r"^(?:\$\{_\}[/\\])+", "", raw_path)
         token = _normalize_rel(path_candidate)
         if JS_PATH_TOKEN_RE.fullmatch(token):
             for base in url_bases:
