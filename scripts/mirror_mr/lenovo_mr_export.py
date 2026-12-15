@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -238,6 +239,59 @@ def _enc_project(project: str) -> str:
     return _quote(project, safe="")
 
 
+def _git_blob_lines(checkout: Path, revision: str, path: str) -> list[str] | None:
+    """Read one file's lines from the exact pinned commit object, or None."""
+
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(checkout), "cat-file", "blob",
+             f"{revision}:{path}"],
+            capture_output=True, check=False)
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        text = proc.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
+def anchored_file_lines(checkout: Path, revision: str,
+                        discussions: list[dict]) -> dict[str, list[str]]:
+    """Snapshot anchored paths from the pinned source commit.
+
+    Missing files/lines stay absent so the discussion planner marks them
+    stale instead of trusting an optional API ``file_lines`` payload.
+    """
+
+    paths: list[str] = []
+    for discussion in discussions or []:
+        if not isinstance(discussion, dict):
+            continue
+        for note in discussion.get("notes") or []:
+            if not isinstance(note, dict):
+                continue
+            anchor = note.get("anchor")
+            if not isinstance(anchor, dict):
+                continue
+            path = str(anchor.get("path") or "")
+            if path and path not in paths:
+                paths.append(path)
+    file_lines: dict[str, list[str]] = {}
+    for path in paths:
+        lines = _git_blob_lines(checkout, revision, path)
+        if lines is not None:
+            file_lines[path] = lines
+    return file_lines
+
+
 def fetch_branch_tip(request: dict, get, branch: str) -> str:
     endpoint = (f"projects/{_enc_project(request['gitlabProject'])}"
                 f"/repository/branches/{_quote(branch, safe='')}")
@@ -366,9 +420,15 @@ def main(argv=None, transport=None) -> int:
         if observed.get("fileLines"):
             result["fileLines"] = observed["fileLines"]
         if request.get("includeDiscussions"):
-            result["discussions"] = read_discussions(request, get)
+            discussions = read_discussions(request, get)
+            result["discussions"] = discussions
             if request.get("discussions"):
                 result["discussionsMode"] = str(request["discussions"])
+            if not isinstance(observed.get("fileLines"), dict) \
+                    or not observed.get("fileLines"):
+                result["fileLines"] = anchored_file_lines(
+                    Path(request["lenovoCheckout"]), observed["sourceSha"],
+                    discussions)
     except Stop as stop:
         for path in staged:
             try:
