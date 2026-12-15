@@ -104,7 +104,12 @@ def _js_slash_starts_regex(code_out: list[str]) -> bool:
 
 
 def _scan_js_range(
-    src: str, start: int, code_out: list[str], literals: list[str], stop_brace: bool = False
+    src: str,
+    start: int,
+    code_out: list[str],
+    literals: list[str],
+    deferred_exprs: list[str],
+    stop_brace: bool = False,
 ) -> int:
     """Scan JS code from start, appending code/placeholders to code_out and strings to literals."""
     i = start
@@ -153,11 +158,11 @@ def _scan_js_range(
                 if c == "$" and i + 1 < n and src[i + 1] == "{":
                     expr_start = i + 2
                     expr_buf: list[str] = []
-                    i = _scan_js_range(src, expr_start, expr_buf, literals, stop_brace=True)
+                    i = _scan_js_range(
+                        src, expr_start, expr_buf, literals, deferred_exprs, stop_brace=True
+                    )
                     chars.append("${_}")
-                    expr_code.append(" ")
-                    expr_code.extend(expr_buf)
-                    expr_code.append(";")
+                    deferred_exprs.append("".join(expr_buf))
                     continue
                 if c == "`":
                     i += 1
@@ -166,10 +171,6 @@ def _scan_js_range(
                 i += 1
             idx = len(literals)
             literals.append("".join(chars))
-            if expr_code:
-                code_out.append(" /*expr*/ ")
-                code_out.extend(expr_code)
-                code_out.append(" ")
             code_out.append(f"`__JS_STR_{idx}__`")
             continue
         if ch == "/" and i + 1 < n and src[i + 1] == "/":
@@ -224,7 +225,11 @@ def scan_js_code_and_strings(src: str) -> tuple[str, list[str]]:
     """Strip JS comments and regex literals, replacing strings with indexed placeholders."""
     code_out: list[str] = []
     literals: list[str] = []
-    _scan_js_range(src, 0, code_out, literals, stop_brace=False)
+    deferred_exprs: list[str] = []
+    _scan_js_range(src, 0, code_out, literals, deferred_exprs, stop_brace=False)
+    if deferred_exprs:
+        code_out.append("\n")
+        code_out.append("\n".join(deferred_exprs))
     return "".join(code_out), literals
 
 
