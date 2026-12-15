@@ -136,7 +136,7 @@ def _sync_or_verify_base(ctx: MirrorContext, adapter: Any, *,
     if first["needs_sync"]:
         prior = ctx.steps.get("base_sync") if isinstance(ctx.steps.get("base_sync"), dict) else {}
         if bool(prior.get("attempted")) and not bool(prior.get("verified")):
-            raise MirrorPrError(
+            raise TGitError(
                 "mirror-pr-base-sync-unproven",
                 "Previous GitHub base sync outcome is unknown and readback did not confirm it; "
                 "refusing blind repeat to avoid overwriting base branch",

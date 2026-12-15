@@ -367,19 +367,18 @@ def reconcile_mutation_readback(
         return reconcile_rebase_readback(client, op_record)
 
     if cmd == "transfer-review":
-        from .transfer_review import _collect_notes, _matching_notes
-        from .transfer_review_input import load_transfer_input
+        from .transfer_review import _matching_notes, _scan_notes
+        from .transfer_review_input import load_review_input
         from .transfer_review_rules import classify_response, desired_body_for
 
         req = op_record.get("request") if isinstance(op_record.get("request"), dict) else {}
-        input_path = req.get("input_file")
-        if not input_path:
+        if not req.get("input_file"):
             return _unknown_reconcile(
                 op_id, cmd, canonical, "transfer_review_reconcile_missing_input",
                 "Saved transfer-review operation lacks input_file for readback verification",
             )
-        snapshot = load_transfer_input(input_path, pr_number=req.get("pr"))
-        notes = _collect_notes(client.get_discussions(canonical))
+        snapshot = load_review_input({**req, "url": req.get("url") or canonical})
+        notes = _scan_notes(client, parse_mr_url(canonical))
         expected = []
         missing = []
         for item in snapshot["comments"]:

@@ -31,9 +31,8 @@ def read_discussions(request: dict, get) -> list[dict]:
     all_items: list[dict] = []
     seen_ids: set[str] = set()
     for page in range(1, 1001):
-        endpoint = (discussions_endpoint(project, iid) if page == 1
-                    else discussions_endpoint(project, iid, page=page,
-                                              per_page=per_page))
+        endpoint = discussions_endpoint(project, iid, page=page,
+                                        per_page=per_page)
         try:
             data = get(request["gitlabHost"], endpoint)
         except Stop as stop:
