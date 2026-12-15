@@ -263,6 +263,9 @@ def _has_prose_tokens(tokens: list[str]) -> bool:
         if prev_flag:
             prev_flag = False
             continue
+        if t == "${_}":
+            prev_flag = False
+            continue
         if "/" not in t and "\\" not in t:
             return True
     return False
@@ -300,15 +303,27 @@ def js_command_deps(
                 and first_pos in _JS_GIT_SUBCOMMANDS
                 and ("--" in parts[1:] or any("/" in p or "\\" in p for p in parts[first_pos_idx + 1:]))
             )
+            is_py_mod = (
+                head.lower() in ("python", "python.exe", "python3", "python3.exe", "py", "py.exe")
+                and "-m" in parts[1:]
+                and first_pos_idx >= 0
+                and any("/" in p or "\\" in p for p in parts[first_pos_idx + 1:])
+            )
             if head == "${_}":
                 if not (first_pos and _JS_SCRIPT_EXT_RE.search(first_pos)):
                     return set()
                 if _has_prose_tokens(parts[first_pos_idx + 1:]):
                     return set()
-            elif not is_git_cmd and not has_opt_path and not (
-                first_pos and ("/" in first_pos or "\\" in first_pos or _JS_SCRIPT_EXT_RE.search(first_pos))
-            ):
-                return set()
+            elif is_py_mod:
+                if _has_prose_tokens(parts[first_pos_idx + 1:]):
+                    return set()
+            elif not is_git_cmd and not has_opt_path:
+                if not (
+                    first_pos and ("/" in first_pos or "\\" in first_pos or _JS_SCRIPT_EXT_RE.search(first_pos))
+                ):
+                    return set()
+                if _has_prose_tokens(parts[first_pos_idx + 1:]):
+                    return set()
     found: set[str] = set()
     for raw in parts:
         if raw.startswith("-") and "=" in raw:
