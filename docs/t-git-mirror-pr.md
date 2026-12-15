@@ -56,8 +56,10 @@ Required fields:
 - `schema`: `"t-git-mirror-pr-config/1"`
 - `github_host`, `github_repo`: private mirror repository (for example
   `github.example`, `owner/app`)
-- `gitlab_remote`: https GitLab project URL used for `git ls-remote` and base
-  sync (`.git` suffix allowed)
+- `gitlab_remote`: https GitLab project URL bound to the mapped repository
+  (`.git` suffix allowed); it is the remote identity supplied to signed Lenovo
+  observations and base sync, never a URL Dell runs `git ls-remote`/`fetch`
+  against directly
 - `mapping_file`: existing `mirror-mapping/1` JSON pairing the repositories
 - `repo`: absolute local mirror repository holding both provider objects
 - `bridge_config`, `bridge_target`: declared signed LAN route to Lenovo
@@ -65,11 +67,46 @@ Required fields:
   `receipt_dir`, `dialect`), validated before any runner call
 
 Optional fields: `base_branch` (default `master`), `github_remote`,
-`gitlab_mr_url`, `gitlab_state_dir`.
+`gitlab_mr_url`, `gitlab_state_dir`, `first_import`.
 
 All absolute paths, mapping proof, owned-delivery paths, and route settings
 are validated locally before an adapter can issue a provider or runner call.
-The config and mapping file SHA-256 digests are bound into the durable journal.
+The config and mapping file SHA-256 digests, the `bridge_config` SHA-256, the
+resolved route digest, and the repository/project/PR/base identity are bound
+into the durable journal and the `--op-id` request digest. Any change to those
+inputs during an operation refuses with `mirror-pr-input-changed` (exit `4`)
+before further adapter work; changing them for a reused `--op-id` refuses with
+`mirror-pr-operation-request-conflict` (exit `4`).
+
+`gitlab_mr_url` is pinned to the `gitlab_remote` host and project during
+config validation (`mirror-pr-config-invalid`), and configured or recovered
+MR URLs are checked again against that mapping before every read/write
+(`mirror-pr-mr-identity-mismatch`, exit `4`). The optional `first_import`
+object carries only signed-route trust settings: optional 64-hex pins
+`expected_lenovo_driver_sha256`, `expected_dell_driver_sha256`,
+`expected_lenovo_common_sha256`, `expected_dell_common_sha256`, and
+`expected_bridge_sha256` (defaults are derived from the local trusted driver
+bytes), plus optional `provenance` `live` or `fixture` (default `live`).
+Unknown keys or malformed values refuse as `mirror-pr-config-invalid`.
+
+### Signed GitLab route
+
+Dell never observes or fetches GitLab directly for `mirror-pr`. Base and
+feature branch observations, including base synchronization and pre/post
+transition rechecks, each submit a fresh signed Lenovo first-export job,
+verify and import its receipt/bundle with the pinned first-import driver into
+a temporary workspace outside the mirror, queue, and shared directory, and
+remove the workspace; callers that need objects fetch the verified commit
+into the mirror before cleanup. A missing
+ref is accepted only when the signed job result proves absence; route,
+receipt, pin, bundle, manifest, or workspace failures refuse with
+`mirror-pr-signed-route-unavailable`, `mirror-pr-signed-route-refused`,
+`mirror-pr-signed-route-unverified`, or `mirror-pr-remote-observation-failed`
+(exit `3`/`4`, never a silent fallback to local GitLab access). MR
+read/create/set-draft/overview observations must match the configured
+host/project, source/target branches, open state, head SHA, and draft state;
+identity mismatches refuse as `mirror-pr-mr-identity-mismatch` (exit `4`) or
+`mirror-pr-write-unknown` (exit `3`) before an unproven result is reported.
 
 ## Mandatory checks
 
@@ -98,6 +135,22 @@ The config and mapping file SHA-256 digests are bound into the durable journal.
    checks are clean. Otherwise the MR stays Draft and the result is
    `outcome: "draft_only"` (exit `1`). Marking Ready or removing Draft without
    proven equivalence raises `mirror-pr-draft-removal-forbidden` (exit `1`).
+7. **Draft/Ready transition race check** — immediately before `set-draft`, the
+   orchestrator re-observes the canonical base, both feature refs, and the
+   MR itself and requires the expected MR URL, source/target branches, exact
+   head SHA, base SHA, and current draft flag. A moved feature head refuses
+   with `mirror-pr-sha-drift` (exit `4`) and other MR/base/draft drift with
+   `mirror-pr-mr-identity-mismatch` (exit `4`), sending no transition write.
+   Where the provider supports an atomic expected-SHA/state precondition it
+   must be enforced; otherwise the fresh precheck plus full post-write
+   readback must prove the transition. The post-write readback must confirm
+   the same MR identity, head/base SHAs, and draft state while both
+   branches/bases remain unchanged; unverifiable or mismatched readback is
+   `mirror-pr-write-unverified` (exit `3`, unknown), and an unproven prior
+   attempt is accepted on resume only when full readback matches, else
+   `mirror-pr-write-unknown` (exit `3`). If the required guarantee is
+   unavailable the transition refuses rather than reporting a stale revision
+   as Ready.
 
 ## Result and idempotent resume
 
@@ -115,9 +168,17 @@ reuses the saved plan and verifies branch/MR state by readback:
   source/target branch identity finds the existing MR; a second create is
   refused when a previous create attempt is unproven and no MR is found.
 - Completed operations replay their saved receipt with `cached: true` and
-  `resumed: true` without new provider writes.
-- Reusing an `--op-id` with a different PR/mode/squash/base binding refuses
-  with `mirror-pr-operation-request-conflict` (exit `4`).
+  `resumed: true` without new provider writes only when the reused request
+  digest matches, including the adapter binding (`config_sha256`,
+  `mapping_sha256`, `bridge_config_sha256`, `route_sha256`, `github_pr`,
+  `gitlab_host`, `gitlab_project`, `gitlab_remote`, `repo`, `base_branch`).
+  An invalid adapter binding refuses with
+  `mirror-pr-adapter-binding-invalid` (exit `2`); a changed binding refuses
+  with `mirror-pr-operation-request-conflict` (exit `4`) before any cached
+  replay.
+- A previous Draft/Ready write is marked verified on resume only after full
+  MR identity/head/base/draft readback matches; otherwise it stays
+  `mirror-pr-write-unknown` (exit `3`).
 
 ## Related routes
 

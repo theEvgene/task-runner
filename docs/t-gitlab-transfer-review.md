@@ -17,7 +17,7 @@ Plan first, then apply after explicit approval:
 | `leave_pending`        | `Оставить на рассмотрении`    |
 | `already_published`    | `Уже опубликован, пропустить` |
 
-Live mode requires an explicit GitHub repository. Dell reads the PR and comments via `gh` and stages the snapshot for the signed Lenovo job. Only non-bot replies from the PR author count as decisions. Comments must reference the current head and a current RIGHT-side line. Unless you pass `--url`, the PR body must contain exactly one standalone `Mirror of <MR_URL>` line. Other links are ignored. Missing, malformed or multiple markers block both plan and apply.
+Live mode requires an explicit `--repo <owner/name>` (without `--input-file`; missing/invalid repo exits `2`). Dell reads PR metadata and paginated review comments via `gh` for that repository, verifies the PR URL/number belong to it, and rejects duplicate GitHub comment IDs before staging. Dell then writes a normalized snapshot to a content-addressed file (`t-gitlab-staging/t-gitlab-<op_id>-<digest>.json`) in the shared LAN directory and the signed Lenovo job reads that staged snapshot (`input_file_prestaged`); conflicting bytes at the same staged name refuse as `staging_conflict`. Only the latest non-bot reply from the PR author counts as a decision; replies from any other human or bot are ignored. Comments must reference the current PR head (`commit_id == headRefOid`), use the `RIGHT` side, and have a non-null positive `line`; outdated comments with null `line` are refused, never falling back to `original_line`. When `diff_hunk` is present, the line must be a current RIGHT-side added/context hunk line and its `line_text` is derived for later verification. Unless you pass `--url`, the PR body must contain exactly one standalone `Mirror of <MR_URL>` line; other links are ignored. Missing, malformed, or multiple markers block both plan and apply (`transfer_input_invalid`), and PR/snapshot mismatches refuse as `transfer_pr_mismatch`.
 
 For offline testing, pass `--input-file <PATH>` with a `t-gitlab/transfer-review-input/1` JSON snapshot:
 
@@ -30,6 +30,7 @@ For offline testing, pass `--input-file <PATH>` with a `t-gitlab/transfer-review
   "comments": [
     {
       "id": "C1",
+      "github_id": 123456,
       "body": "Original comment",
       "path": "src/app.py",
       "new_line": 12,
@@ -41,16 +42,19 @@ For offline testing, pass `--input-file <PATH>` with a `t-gitlab/transfer-review
 }
 ```
 
-Optional overrides: `--url <MR_URL>` and `--expected-sha <SHA>` (apply requires an expected SHA from flags or snapshot). Comments may use `new_path`/`line`, `user_response`/`reply`, and `service_message` aliases.
+Optional overrides: `--url <MR_URL>` and `--expected-sha <SHA>` (apply requires an expected SHA from flags or snapshot; missing returns `transfer_expected_sha_missing`, exit `2`). Comments may use `new_path`/`line`, `user_response`/`reply`, and `service_message` aliases. Snapshot comments with `side`/`diff_side` must be `RIGHT`; `commit_id`/`expected_sha` are validated as 40-hex and must match the target MR head during apply. Duplicate comment `id` values (details include `duplicate_ids`) and duplicate `github_id` values are rejected with `transfer_input_invalid` before any GitLab API call, for both `--plan` and `--apply`.
 
 Mandatory `--apply` gates (fail closed before any write):
 
-- Re-reads GitLab MR head SHA and `diff_refs`, complete diff pagination, and verifies the MR does not move while reading; any SHA mismatch (including per-comment reviewed SHA) returns `transfer_review_sha_drift`.
-- Re-validates every approved comment's path/new-side line in the current diff and optional `line_text`; failures return `transfer_review_line_drift`.
-- Scans existing GitLab discussions before writes and on retry. Matching non-system notes (exact body + path/line) are `already_published` and skipped, preventing duplicates and enabling idempotent retries.
-- Rejects approved comments containing raw GitHub URLs or hidden Markdown links (`github.com`, `githubusercontent.com`, `github.io`), agent service messages/boilerplate, or empty text (`transfer_review_rejected`, exit `1`).
+- Requires `--expected-sha` from flags or snapshot, verifies the active GitLab user's username and numeric ID (`gitlab_user_unconfirmed` if unavailable), and preserves both in receipts/frozen state.
+- Before rescan, and again over the exact final send set after rescan, re-reads the MR head SHA and `diff_refs`, requires complete diff pagination, and verifies the MR does not move while reading. Any SHA mismatch (including a per-comment reviewed SHA) returns `transfer_review_sha_drift`; incomplete pagination returns `transfer_review_diff_incomplete`.
+- Re-validates every approved comment's path/new-side line in the current diff and fails as `transfer_review_line_drift` if the position moved; when `line_text` is present, the current new-side line text must match exactly.
+- Scans existing GitLab discussions before writes and again after a rescan. Matching non-system notes (exact body + path/line, expected MR head revision, and active actor username + ID) are `already_published` and skipped, preventing duplicates and enabling idempotent retries.
+- Rejects approved comments containing raw GitHub URLs or hidden Markdown links (`github.com`, `githubusercontent.com`, `github.io`), agent service messages/boilerplate, or empty text (`transfer_review_rejected`, exit `1`); content safety is validated before preflight and again against the rebuilt final send set after rescan.
 - Preserves user text and edits verbatim (including leading/trailing whitespace/newlines), posts through `comment-line`, and confirms each note by discussion readback plus a final discussions scan.
 - Only transfer/rewrite comments are posted; `exclude`, `leave_pending`, and `already_published` are never written.
+- Before the first POST, persists a frozen pre-write record in the operation journal: destination/MR URL, approved rows (`comment`, `action`, `body`, `path`, `new_line`), `expected_sha`, actor username, `actor_id`, and `baseline_complete: true`.
+- Sends only the final approved set. On the first send error or unverified result it stops; remaining rows are marked `not_attempted_after_error`. Final readback requires the MR head to remain `expected_sha` (`transfer_review_sha_drift`) and rescans notes, confirming a row only when body, path/new-line, author username + numeric ID, note revision, and note identity all match. Failed confirmations stay pending with `readback_actor_mismatch`, `readback_sha_mismatch`, `readback_missing`, or the final scan error (such as `transfer_review_sha_drift`), or with the failed send error; a later loose match never clears a failed verification.
 
 After apply, the summary report contains:
 
@@ -62,4 +66,6 @@ After apply, the summary report contains:
 Дубликатов        <extra duplicate matches>
 ```
 
-JSON exposes the same numbers under `summary` (Russian keys) and `counts` (`agreed`, `published`, `confirmed`, `pending_retry`, `duplicates`), plus `rows`, `report`, `posted_this_run` and `readback_verified`. A partial publication stops on the first send error, returns exit `5` with `partial: true`, `error.code: "transfer_review_partial"`, full summary/rows, and a retry `next_action`. Re-running the same `--apply` reads GitLab first and posts only missing comments, producing zero duplicates. Full success returns exit `0`.
+JSON exposes the same numbers under `summary` (Russian keys) and `counts` (`agreed`, `published`, `confirmed`, `pending_retry`, `duplicates`), plus `rows`, `report`, `posted_this_run` and `readback_verified`. Any partial, unverified, or unknown outcome returns exit `5` (`EXIT_UNKNOWN_MUTATION`) with `ok: false`, `partial: true`, `applied: true`, `error.code: "transfer_review_partial"`, full summary/rows/errors, and a retry `next_action`. Re-running the same `--apply` reads GitLab first and posts only missing comments, producing zero duplicates; full success returns exit `0`.
+
+`resume --op-id <id>` reconciles against the frozen pre-write rows rather than re-reading the mutable input snapshot, so changed, truncated, or empty `--input-file` content after a partial apply cannot shrink the expected set. It verifies the frozen destination against any requested MR URL (`transfer_review_reconcile_destination_mismatch`), the active actor username + ID against the pre-write actor (`transfer_review_reconcile_actor_mismatch`), and each frozen row's author identity and reviewed MR head SHA (`transfer_review_reconcile_author_mismatch`, `transfer_review_reconcile_revision_mismatch`). Missing frozen confirmations return `transfer_review_reconcile_incomplete`, malformed/duplicate frozen rows return `transfer_review_reconcile_frozen_invalid`, and missing frozen/fallback inputs or expected SHA return `transfer_review_reconcile_missing_input` / `transfer_review_reconcile_sha_missing`; all are exit `5` unknown-mutation results, never a false verified result with zero expected notes.
