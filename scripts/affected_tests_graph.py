@@ -345,6 +345,41 @@ def _resolve_py_imports(
 from affected_tests_js_lex import decode_js_str as _decode_js_str, scan_js_code_and_strings as _scan_js_code_and_strings
 
 
+_JS_CMD_HEAD_RE = re.compile(
+    r"^(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?$",
+    re.IGNORECASE,
+)
+_JS_SCRIPT_EXT_RE = re.compile(r"\.(?:py|mjs|js|ps1|bat|cmd|sh)$", re.IGNORECASE)
+
+
+def _js_command_deps(stripped: str, rel: str, all_set: set[str]) -> set[str]:
+    """Extract repo-path dependencies from an actual JS command literal (not prose)."""
+    cmd_text = stripped.replace('\\"', '"').replace("\\'", "'")
+    parts = [t for t in re.split(r'[\s"\';|&()<>]+', cmd_text) if t]
+    if not parts:
+        return set()
+    head = parts[0]
+    head_norm = _normalize_rel(re.sub(r"^(?:\$\{_\}[/\\])+", "", head))
+    is_direct_script = bool(_JS_SCRIPT_EXT_RE.search(head_norm)) and head_norm in all_set
+    if not is_direct_script:
+        if not (_JS_CMD_HEAD_RE.match(head) or head == "${_}"):
+            return set()
+        first_pos = next((p for p in parts[1:] if not p.startswith("-")), "")
+        if not first_pos or not (
+            "/" in first_pos or "\\" in first_pos or _JS_SCRIPT_EXT_RE.search(first_pos)
+        ):
+            return set()
+    found: set[str] = set()
+    for raw in parts:
+        if raw.startswith("-") and "=" in raw:
+            raw = raw.split("=", 1)[1]
+        raw = re.sub(r"^(?:\$\{_\}[/\\])+", "", raw)
+        arg = _normalize_rel(raw)
+        if JS_PATH_TOKEN_RE.fullmatch(arg) and arg in all_set and arg != rel:
+            found.add(arg)
+    return found
+
+
 def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     deps: set[str] = set()
     p = root / rel
@@ -421,19 +456,6 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                     continue
                 if cand in all_set and cand != rel:
                     deps.add(cand)
-        if COMMAND_LITERAL_RE.match(stripped) or re.match(
-            r"^(?:(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?\s+"
-            r"|\$\{_\}\s+(?:-\S+\s+)*(?:\$\{_\}[/\\])?[A-Za-z0-9_./\\-]+\.(?:py|mjs|js|ps1|bat|cmd|sh)\b)",
-            stripped,
-            re.IGNORECASE,
-        ):
-            cmd_text = stripped.replace('\\"', '"').replace("\\'", "'")
-            for raw in re.split(r'[\s"\';|&()<>]+', cmd_text):
-                if raw.startswith("-") and "=" in raw:
-                    raw = raw.split("=", 1)[1]
-                raw = re.sub(r"^(?:\$\{_\}[/\\])+", "", raw)
-                arg = _normalize_rel(raw)
-                if JS_PATH_TOKEN_RE.fullmatch(arg) and arg in all_set and arg != rel:
-                    deps.add(arg)
+        deps.update(_js_command_deps(stripped, rel, all_set))
 
     return deps

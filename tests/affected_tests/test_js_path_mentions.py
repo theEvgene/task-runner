@@ -46,9 +46,11 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/div-regex.md",
                 "docs/tpl-div.md",
                 "docs/interp-prose.md",
+                "docs/node-prose.md",
             ):
                 put(root, path, "# doc\n")
             put(root, "scripts/tool.py", "TOOL = 1\n")
+            put(root, "scripts/direct-tool.py", "DIRECT = 1\n")
             put(root, "scripts/tpl-tool.py", "TPL_TOOL = 1\n")
             put(root, "scripts/root-arg-tool.py", "ROOT_ARG = 1\n")
             put(root, "scripts/exe-tool.py", "EXE_TOOL = 1\n")
@@ -78,12 +80,14 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const tplRead = readFileSync(`${root}/docs/tpl-path.md`, "utf8");\n'
                 'const tplHelp = `see ${root}/docs/tpl-path-prose.md for details`;\n'
                 'const errMsg = `${label} see docs/interp-prose.md for details`;\n'
+                'const nodeErr = "Node could not load docs/node-prose.md for details";\n'
                 'const help = "try new URL(\'docs/help-url.md\', import.meta.url)";\n'
                 'const tpl = `value ${readFileSync("docs/tpl-expr.md")}`;\n'
                 'const nested = `outer ${`inner ${readFileSync("docs/tpl-nested.md")}`}`;\n'
                 'const plainTpl = `see docs/tpl-prose.md for details`;\n'
                 'const tplCmd = `python scripts/tpl-tool.py ${x /* docs/tpl-cmd-comment.md */}`;\n'
                 'const rootArgCmd = `python ${root}/scripts/root-arg-tool.py --check`;\n'
+                'const directCmd = "./scripts/direct-tool.py --check";\n'
                 'const exeCmd = "python.exe scripts/exe-tool.py --check";\n'
                 'const pyCmd = "py -3 scripts/py-launcher-tool.py --check";\n'
                 'const interpCmd = `${python} scripts/interp-tool.py --check`;\n'
@@ -111,17 +115,18 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/opt-prop-div.md", "docs/of-div.md",
                          "docs/for-of-regex.md", "docs/tpl-path.md",
                          "docs/tpl-expr.md", "docs/tpl-nested.md",
-                         "scripts/tool.py", "scripts/tpl-tool.py",
-                         "scripts/root-arg-tool.py", "scripts/exe-tool.py",
-                         "scripts/py-launcher-tool.py", "scripts/interp-tool.py",
-                         "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
-                         "scripts/hook.js"):
+                         "scripts/tool.py", "scripts/direct-tool.py",
+                         "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
+                         "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
+                         "scripts/interp-tool.py", "scripts/quoted-tool.py",
+                         "scripts/url-helper-tool.mjs", "scripts/hook.js"):
                 self.assertIn(real, deps)
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
                          "docs/prose.md", "docs/wrapped.md", "docs/url.md",
                          "docs/help-url.md", "docs/tpl-prose.md",
                          "docs/tpl-path-prose.md", "docs/interp-prose.md",
-                         "docs/tpl-cmd-comment.md", "scripts/bak-only.py"):
+                         "docs/node-prose.md", "docs/tpl-cmd-comment.md",
+                         "scripts/bak-only.py"):
                 self.assertNotIn(fake, deps)
 
             def selected(path):
@@ -136,18 +141,19 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/opt-prop-div.md", "docs/of-div.md",
                          "docs/for-of-regex.md", "docs/tpl-path.md",
                          "docs/tpl-expr.md", "docs/tpl-nested.md",
-                         "scripts/tool.py", "scripts/tpl-tool.py",
-                         "scripts/root-arg-tool.py", "scripts/exe-tool.py",
-                         "scripts/py-launcher-tool.py", "scripts/interp-tool.py",
-                         "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
-                         "scripts/hook.js"):
+                         "scripts/tool.py", "scripts/direct-tool.py",
+                         "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
+                         "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
+                         "scripts/interp-tool.py", "scripts/quoted-tool.py",
+                         "scripts/url-helper-tool.mjs", "scripts/hook.js"):
                 with self.subTest(path=real):
                     self.assertEqual(selected(real), {test})
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
                          "docs/prose.md", "docs/wrapped.md", "docs/url.md",
                          "docs/help-url.md", "docs/tpl-prose.md",
                          "docs/tpl-path-prose.md", "docs/interp-prose.md",
-                         "docs/tpl-cmd-comment.md", "scripts/bak-only.py"):
+                         "docs/node-prose.md", "docs/tpl-cmd-comment.md",
+                         "scripts/bak-only.py"):
                 with self.subTest(path=fake):
                     self.assertEqual(selected(fake), set())
 
