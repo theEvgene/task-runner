@@ -169,26 +169,40 @@ def execute_local(
     if command == "transfer-review":
         from .transfer_review import run_transfer_review
         plan_only = bool(params.get("plan"))
-        if not plan_only:
+        if plan_only:
+            return run_transfer_review(client, params, plan_only=True)
+        digest = compute_op_request_digest(command, params)
+        with store.operation_lock(op_id):
+            existing = store.get_operation(op_id)
+            if existing:
+                if not operation_matches_request(existing, command, params):
+                    raise TGitlabError(
+                        "op_id_request_mismatch",
+                        f"--op-id {op_id} is already bound to a different request payload",
+                        exit_code=EXIT_INVALID,
+                        hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
+                    )
+                if existing.get("status") == "completed" and isinstance(existing.get("result"), dict):
+                    return existing["result"], EXIT_OK
             store.upsert_operation(op_id, {
                 "command": command,
                 "mode": mode,
                 "params": params,
-                "request_digest": compute_op_request_digest(command, params),
+                "request_digest": digest,
                 "mr_url": params.get("url"),
                 "status": "in_progress",
             })
-        result, code = run_transfer_review(client, params, plan_only=plan_only)
-        if not plan_only:
+            result, code = run_transfer_review(client, params, plan_only=False)
             store.upsert_operation(op_id, {
                 "command": command,
                 "mode": mode,
                 "params": params,
+                "request_digest": digest,
                 "mr_url": result.get("mr_url") or params.get("url"),
                 "status": "completed" if code == EXIT_OK else "unknown",
                 "result": result,
             })
-        return result, code
+            return result, code
     chunk_dir = args.chunk_dir
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))

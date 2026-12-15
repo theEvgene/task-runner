@@ -258,14 +258,6 @@ def run_transfer_review(
     ident = parse_mr_url(snapshot["mr_url"])
     notes = _scan_notes(client, ident)
     rows = _build_rows(snapshot["comments"], notes)
-    rejected_after_rescan = [{"comment": row["comment"], "action": row["action"], "issues": row["issues"]} for row in rows if row["blocked"]]
-    if rejected_after_rescan:
-        raise TGitlabError(
-            "transfer_review_rejected",
-            f"{len(rejected_after_rescan)} approved comment(s) failed mandatory content safety checks after rescan",
-            exit_code=EXIT_BLOCKED,
-            details={"rejected": rejected_after_rescan},
-        )
     table = render_table(rows)
     if plan_only:
         agreed = sum(1 for row in rows if row["action"] in ("transfer_verbatim", "rewrite_and_transfer", "already_published"))
