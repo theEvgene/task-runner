@@ -49,10 +49,12 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/interp-doc-prose.md",
                 "docs/node-prose.md",
                 "docs/git-diff-doc.md",
+                "docs/py-mod-doc.md",
             ):
                 put(root, path, "# doc\n")
             put(root, "scripts/tool.py", "TOOL = 1\n")
             put(root, "scripts/direct-tool.py", "DIRECT = 1\n")
+            put(root, "scripts/direct-err-only.py", "DIRECT_ERR = 1\n")
             put(root, "scripts/tpl-tool.py", "TPL_TOOL = 1\n")
             put(root, "scripts/root-arg-tool.py", "ROOT_ARG = 1\n")
             put(root, "scripts/exe-tool.py", "EXE_TOOL = 1\n")
@@ -86,8 +88,10 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const errMsg = `${label} see docs/interp-prose.md for details`;\n'
                 'const docErr = `${label} docs/interp-doc-prose.md is missing`;\n'
                 'const diagErr = `${label} scripts/diag-only.py is missing`;\n'
+                'const directErr = new Error("scripts/direct-err-only.py is missing");\n'
                 'const nodeErr = "Node could not load docs/node-prose.md for details";\n'
                 'const gitCmd = execSync("git diff -- docs/git-diff-doc.md");\n'
+                'const pyModCmd = execSync("python -m json.tool docs/py-mod-doc.md");\n'
                 'const help = "try new URL(\'docs/help-url.md\', import.meta.url)";\n'
                 'const tpl = `value ${readFileSync("docs/tpl-expr.md")}`;\n'
                 'const nested = `outer ${`inner ${readFileSync("docs/tpl-nested.md")}`}`;\n'
@@ -123,12 +127,13 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/opt-prop-div.md", "docs/of-div.md",
                          "docs/for-of-regex.md", "docs/tpl-path.md",
                          "docs/tpl-expr.md", "docs/tpl-nested.md",
-                         "docs/git-diff-doc.md", "scripts/tool.py",
-                         "scripts/direct-tool.py", "scripts/tpl-tool.py",
-                         "scripts/root-arg-tool.py", "scripts/exe-tool.py",
-                         "scripts/py-launcher-tool.py", "scripts/interp-tool.py",
-                         "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
-                         "scripts/hook.js", "scripts/flag-only-hook.js"):
+                         "docs/git-diff-doc.md", "docs/py-mod-doc.md",
+                         "scripts/tool.py", "scripts/direct-tool.py",
+                         "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
+                         "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
+                         "scripts/interp-tool.py", "scripts/quoted-tool.py",
+                         "scripts/url-helper-tool.mjs", "scripts/hook.js",
+                         "scripts/flag-only-hook.js"):
                 self.assertIn(real, deps)
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
                          "docs/prose.md", "docs/wrapped.md", "docs/url.md",
@@ -136,7 +141,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/tpl-path-prose.md", "docs/interp-prose.md",
                          "docs/interp-doc-prose.md", "docs/node-prose.md",
                          "docs/tpl-cmd-comment.md", "scripts/bak-only.py",
-                         "scripts/diag-only.py"):
+                         "scripts/diag-only.py", "scripts/direct-err-only.py"):
                 self.assertNotIn(fake, deps)
 
             def selected(path):
@@ -151,12 +156,13 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/opt-prop-div.md", "docs/of-div.md",
                          "docs/for-of-regex.md", "docs/tpl-path.md",
                          "docs/tpl-expr.md", "docs/tpl-nested.md",
-                         "docs/git-diff-doc.md", "scripts/tool.py",
-                         "scripts/direct-tool.py", "scripts/tpl-tool.py",
-                         "scripts/root-arg-tool.py", "scripts/exe-tool.py",
-                         "scripts/py-launcher-tool.py", "scripts/interp-tool.py",
-                         "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
-                         "scripts/hook.js", "scripts/flag-only-hook.js"):
+                         "docs/git-diff-doc.md", "docs/py-mod-doc.md",
+                         "scripts/tool.py", "scripts/direct-tool.py",
+                         "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
+                         "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
+                         "scripts/interp-tool.py", "scripts/quoted-tool.py",
+                         "scripts/url-helper-tool.mjs", "scripts/hook.js",
+                         "scripts/flag-only-hook.js"):
                 with self.subTest(path=real):
                     self.assertEqual(selected(real), {test})
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
@@ -165,7 +171,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/tpl-path-prose.md", "docs/interp-prose.md",
                          "docs/interp-doc-prose.md", "docs/node-prose.md",
                          "docs/tpl-cmd-comment.md", "scripts/bak-only.py",
-                         "scripts/diag-only.py"):
+                         "scripts/diag-only.py", "scripts/direct-err-only.py"):
                 with self.subTest(path=fake):
                     self.assertEqual(selected(fake), set())
 

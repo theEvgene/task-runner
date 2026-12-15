@@ -342,63 +342,12 @@ def _resolve_py_imports(
     return deps
 
 
-from affected_tests_js_lex import decode_js_str as _decode_js_str, scan_js_code_and_strings as _scan_js_code_and_strings
-
-
-_JS_CMD_HEAD_RE = re.compile(
-    r"^(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?$",
-    re.IGNORECASE,
+from affected_tests_js_lex import (
+    JS_EXEC_CALL_RE as _JS_EXEC_CALL_RE,
+    decode_js_str as _decode_js_str,
+    js_command_deps as _js_command_deps,
+    scan_js_code_and_strings as _scan_js_code_and_strings,
 )
-_JS_SCRIPT_EXT_RE = re.compile(r"\.(?:py|mjs|js|ps1|bat|cmd|sh)$", re.IGNORECASE)
-
-
-_JS_EXEC_CALL_RE = re.compile(
-    r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]'
-)
-
-
-def _js_command_deps(
-    stripped: str, rel: str, all_set: set[str], in_exec_call: bool = False
-) -> set[str]:
-    """Extract repo-path dependencies from an actual JS command literal (not prose)."""
-    cmd_text = stripped.replace('\\"', '"').replace("\\'", "'")
-    parts = [t for t in re.split(r'[\s"\';|&()<>]+', cmd_text) if t]
-    if not parts:
-        return set()
-    head = parts[0]
-    head_norm = _normalize_rel(re.sub(r"^(?:\$\{_\}[/\\])+", "", head))
-    is_direct_script = bool(_JS_SCRIPT_EXT_RE.search(head_norm)) and head_norm in all_set
-    if not is_direct_script:
-        is_interp = bool(_JS_CMD_HEAD_RE.match(head))
-        if not (is_interp or head == "${_}"):
-            return set()
-        first_pos_idx = next((idx for idx, p in enumerate(parts[1:], 1) if not p.startswith("-")), -1)
-        first_pos = parts[first_pos_idx] if first_pos_idx >= 0 else ""
-        has_opt_path = is_interp and any(p.startswith("-") and "=" in p for p in parts[1:])
-        is_git_cmd = head.lower() in ("git", "git.exe") and (
-            "--" in parts[1:] or any("/" in p or "\\" in p for p in parts[2:])
-        )
-        if head == "${_}":
-            if not (first_pos and _JS_SCRIPT_EXT_RE.search(first_pos)):
-                return set()
-            tail = parts[first_pos_idx + 1:]
-            if not in_exec_call and any(
-                not t.startswith("-") and "/" not in t and "\\" not in t for t in tail
-            ):
-                return set()
-        elif not is_git_cmd and not has_opt_path and not (
-            first_pos and ("/" in first_pos or "\\" in first_pos or _JS_SCRIPT_EXT_RE.search(first_pos))
-        ):
-            return set()
-    found: set[str] = set()
-    for raw in parts:
-        if raw.startswith("-") and "=" in raw:
-            raw = raw.split("=", 1)[1]
-        raw = re.sub(r"^(?:\$\{_\}[/\\])+", "", raw)
-        arg = _normalize_rel(raw)
-        if JS_PATH_TOKEN_RE.fullmatch(arg) and arg in all_set and arg != rel:
-            found.add(arg)
-    return found
 
 
 def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
@@ -478,6 +427,15 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                     continue
                 if cand in all_set and cand != rel:
                     deps.add(cand)
-        deps.update(_js_command_deps(stripped, rel, all_set, in_exec_call=idx in exec_str_indices))
+        deps.update(
+            _js_command_deps(
+                stripped,
+                rel,
+                all_set,
+                _normalize_rel,
+                JS_PATH_TOKEN_RE,
+                in_exec_call=idx in exec_str_indices,
+            )
+        )
 
     return deps
