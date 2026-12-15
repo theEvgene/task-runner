@@ -362,11 +362,16 @@ def _js_command_deps(stripped: str, rel: str, all_set: set[str]) -> set[str]:
     head_norm = _normalize_rel(re.sub(r"^(?:\$\{_\}[/\\])+", "", head))
     is_direct_script = bool(_JS_SCRIPT_EXT_RE.search(head_norm)) and head_norm in all_set
     if not is_direct_script:
-        if not (_JS_CMD_HEAD_RE.match(head) or head == "${_}"):
+        is_interp = bool(_JS_CMD_HEAD_RE.match(head))
+        if not (is_interp or head == "${_}"):
             return set()
         first_pos = next((p for p in parts[1:] if not p.startswith("-")), "")
-        if not first_pos or not (
-            "/" in first_pos or "\\" in first_pos or _JS_SCRIPT_EXT_RE.search(first_pos)
+        has_opt_path = is_interp and any(p.startswith("-") and "=" in p for p in parts[1:])
+        if head == "${_}":
+            if not (first_pos and _JS_SCRIPT_EXT_RE.search(first_pos)):
+                return set()
+        elif not has_opt_path and not (
+            first_pos and ("/" in first_pos or "\\" in first_pos or _JS_SCRIPT_EXT_RE.search(first_pos))
         ):
             return set()
     found: set[str] = set()

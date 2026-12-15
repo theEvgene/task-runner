@@ -46,6 +46,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/div-regex.md",
                 "docs/tpl-div.md",
                 "docs/interp-prose.md",
+                "docs/interp-doc-prose.md",
                 "docs/node-prose.md",
             ):
                 put(root, path, "# doc\n")
@@ -59,6 +60,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/quoted-tool.py", "QUOTED = 1\n")
             put(root, "scripts/url-helper-tool.mjs", "export const u = 1;\n")
             put(root, "scripts/hook.js", "export const hook = 1;\n")
+            put(root, "scripts/flag-only-hook.js", "export const fh = 1;\n")
             put(root, "scripts/bak-only.py", "BAK = 1\n")
             put(root, "scripts/feature/dep.mjs", "export const dep = 1;\n")
             put(root, "scripts/feature/entry.mjs",
@@ -80,6 +82,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const tplRead = readFileSync(`${root}/docs/tpl-path.md`, "utf8");\n'
                 'const tplHelp = `see ${root}/docs/tpl-path-prose.md for details`;\n'
                 'const errMsg = `${label} see docs/interp-prose.md for details`;\n'
+                'const docErr = `${label} docs/interp-doc-prose.md is missing`;\n'
                 'const nodeErr = "Node could not load docs/node-prose.md for details";\n'
                 'const help = "try new URL(\'docs/help-url.md\', import.meta.url)";\n'
                 'const tpl = `value ${readFileSync("docs/tpl-expr.md")}`;\n'
@@ -93,6 +96,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const interpCmd = `${python} scripts/interp-tool.py --check`;\n'
                 'const quotedCmd = "python \\"scripts/quoted-tool.py\\" --check";\n'
                 'const optCmd = "node --require=./scripts/hook.js app.js";\n'
+                'const flagOnlyCmd = "node --require=./scripts/flag-only-hook.js --test";\n'
                 'const bakCmd = "python scripts/bak-only.py.bak";\n'
                 'const origin = "https://example.invalid/docs/url.md";\n'
                 'const glob = "/* docs/url.md */"; const read = () => readFileSync("docs/a.md", "utf8");\n'
@@ -119,14 +123,15 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
                          "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
                          "scripts/interp-tool.py", "scripts/quoted-tool.py",
-                         "scripts/url-helper-tool.mjs", "scripts/hook.js"):
+                         "scripts/url-helper-tool.mjs", "scripts/hook.js",
+                         "scripts/flag-only-hook.js"):
                 self.assertIn(real, deps)
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
                          "docs/prose.md", "docs/wrapped.md", "docs/url.md",
                          "docs/help-url.md", "docs/tpl-prose.md",
                          "docs/tpl-path-prose.md", "docs/interp-prose.md",
-                         "docs/node-prose.md", "docs/tpl-cmd-comment.md",
-                         "scripts/bak-only.py"):
+                         "docs/interp-doc-prose.md", "docs/node-prose.md",
+                         "docs/tpl-cmd-comment.md", "scripts/bak-only.py"):
                 self.assertNotIn(fake, deps)
 
             def selected(path):
@@ -145,15 +150,16 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
                          "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
                          "scripts/interp-tool.py", "scripts/quoted-tool.py",
-                         "scripts/url-helper-tool.mjs", "scripts/hook.js"):
+                         "scripts/url-helper-tool.mjs", "scripts/hook.js",
+                         "scripts/flag-only-hook.js"):
                 with self.subTest(path=real):
                     self.assertEqual(selected(real), {test})
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
                          "docs/prose.md", "docs/wrapped.md", "docs/url.md",
                          "docs/help-url.md", "docs/tpl-prose.md",
                          "docs/tpl-path-prose.md", "docs/interp-prose.md",
-                         "docs/node-prose.md", "docs/tpl-cmd-comment.md",
-                         "scripts/bak-only.py"):
+                         "docs/interp-doc-prose.md", "docs/node-prose.md",
+                         "docs/tpl-cmd-comment.md", "scripts/bak-only.py"):
                 with self.subTest(path=fake):
                     self.assertEqual(selected(fake), set())
 
