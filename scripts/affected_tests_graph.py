@@ -352,7 +352,14 @@ _JS_CMD_HEAD_RE = re.compile(
 _JS_SCRIPT_EXT_RE = re.compile(r"\.(?:py|mjs|js|ps1|bat|cmd|sh)$", re.IGNORECASE)
 
 
-def _js_command_deps(stripped: str, rel: str, all_set: set[str]) -> set[str]:
+_JS_EXEC_CALL_RE = re.compile(
+    r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]'
+)
+
+
+def _js_command_deps(
+    stripped: str, rel: str, all_set: set[str], in_exec_call: bool = False
+) -> set[str]:
     """Extract repo-path dependencies from an actual JS command literal (not prose)."""
     cmd_text = stripped.replace('\\"', '"').replace("\\'", "'")
     parts = [t for t in re.split(r'[\s"\';|&()<>]+', cmd_text) if t]
@@ -365,12 +372,21 @@ def _js_command_deps(stripped: str, rel: str, all_set: set[str]) -> set[str]:
         is_interp = bool(_JS_CMD_HEAD_RE.match(head))
         if not (is_interp or head == "${_}"):
             return set()
-        first_pos = next((p for p in parts[1:] if not p.startswith("-")), "")
+        first_pos_idx = next((idx for idx, p in enumerate(parts[1:], 1) if not p.startswith("-")), -1)
+        first_pos = parts[first_pos_idx] if first_pos_idx >= 0 else ""
         has_opt_path = is_interp and any(p.startswith("-") and "=" in p for p in parts[1:])
+        is_git_cmd = head.lower() in ("git", "git.exe") and (
+            "--" in parts[1:] or any("/" in p or "\\" in p for p in parts[2:])
+        )
         if head == "${_}":
             if not (first_pos and _JS_SCRIPT_EXT_RE.search(first_pos)):
                 return set()
-        elif not has_opt_path and not (
+            tail = parts[first_pos_idx + 1:]
+            if not in_exec_call and any(
+                not t.startswith("-") and "/" not in t and "\\" not in t for t in tail
+            ):
+                return set()
+        elif not is_git_cmd and not has_opt_path and not (
             first_pos and ("/" in first_pos or "\\" in first_pos or _JS_SCRIPT_EXT_RE.search(first_pos))
         ):
             return set()
@@ -447,7 +463,8 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     # Only exact repo-path string literals or executable command literals are
     # runtime inputs. Comments and human-readable prose/error strings that
     # mention a path are not dependencies.
-    for literal in literals:
+    exec_str_indices = {int(m.group(1)) for m in _JS_EXEC_CALL_RE.finditer(code)}
+    for idx, literal in enumerate(literals):
         value = literal.replace("\\/", "/")
         stripped = value.strip()
         if not stripped:
@@ -461,6 +478,6 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                     continue
                 if cand in all_set and cand != rel:
                     deps.add(cand)
-        deps.update(_js_command_deps(stripped, rel, all_set))
+        deps.update(_js_command_deps(stripped, rel, all_set, in_exec_call=idx in exec_str_indices))
 
     return deps
