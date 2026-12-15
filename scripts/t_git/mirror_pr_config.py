@@ -134,7 +134,8 @@ def load_config(path: Any, pr_url: str) -> tuple[dict[str, Any], dict[str, str]]
     from .compare import validate_pair
     from .pair_rewrite import owned_delivery
 
-    gitlab_url = f"https://{match[1].lower()}/{match[2]}/-/merge_requests/1"
+    gitlab_project = match[2].removesuffix(".git")
+    gitlab_url = f"https://{match[1].lower()}/{gitlab_project}/-/merge_requests/1"
     mapping_sha = sha256_file(config["mapping_file"])
     validate_pair(config["mapping_file"], gitlab_url, pr_url)
     route = resolve_route(config)

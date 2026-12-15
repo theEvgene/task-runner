@@ -68,11 +68,16 @@ def _note_matches(note: dict[str, Any], row: dict[str, Any]) -> bool:
     if str(note.get("body") or "") != str(row.get("body") or ""):
         return False
     pos = note.get("position")
-    if isinstance(pos, dict):
+    expects_position = bool(row.get("path")) or row.get("new_line") is not None
+    if expects_position:
+        if not isinstance(pos, dict):
+            return False
         if _norm_path(str(pos.get("new_path") or pos.get("old_path") or "")) != _norm_path(str(row.get("path") or "")):
             return False
         if pos.get("new_line") != row.get("new_line"):
             return False
+    elif isinstance(pos, dict):
+        return False
     return True
 
 

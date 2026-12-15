@@ -139,9 +139,9 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
             Path(path).unlink(missing_ok=True)
     if draft is not None and bool(draft) != bool(current.get("isDraft")):
         if draft:
-            _gh("pr", "ready", url)
-        else:
             _gh("pr", "ready", url, "--undo")
+        else:
+            _gh("pr", "ready", url)
     if head_oid is not None or base_oid is not None:
         record = read_pr(url)
         if head_oid is not None \
@@ -157,14 +157,14 @@ def _comment_record(row: dict) -> dict:
     comment_id = int(row.get("id"))
     parent = row.get("in_reply_to_id")
     root = int(parent) if parent else comment_id
+    pos = row.get("position")
     return {
         "id": comment_id, "comment_id": comment_id,
         "thread_id": f"gh-thread-{root}",
         "body": str(row.get("body") or ""),
         "path": row.get("path"), "line": row.get("line") or row.get("original_line"),
         "commit_id": row.get("commit_id"),
-        "outdated": bool(row.get("outdated") or row.get("position")
-                         and row["position"].get("outdated")),
+        "outdated": bool(row.get("outdated") or (isinstance(pos, dict) and pos.get("outdated"))),
         "hidden": False, "node_id": row.get("node_id"),
         "author": (row.get("user") or {}).get("login"),
         "in_reply_to_id": parent,

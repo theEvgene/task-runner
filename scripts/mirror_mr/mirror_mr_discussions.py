@@ -318,7 +318,7 @@ def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,
                 op = "create" if index == 0 else "add_reply"
                 actions.append({
                     "op": op, "key": key, "entity": entity, "body": body,
-                    "anchor": copy.deepcopy(anchor), "outdated": outdated,
+                    "anchor": copy.deepcopy(entity.get("anchor")), "outdated": outdated,
                     "parent_key": root_key if op == "add_reply" else None,
                     "content_hash": body_hash,
                 })
