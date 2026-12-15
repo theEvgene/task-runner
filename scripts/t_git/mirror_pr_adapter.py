@@ -23,7 +23,6 @@ from .pair_contract import digest
 from .proc import Runner, last_json_object
 from .readers import read_github_pr, verify_github_repo
 from .mirror_pr_identity import MirrorPrIdentityMixin, _SHA, _fail
-from .readers_gitlab import read_gitlab_mr
 from .stack_git import Git
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -111,44 +110,6 @@ class MirrorPrAdapter(MirrorPrTransportMixin, MirrorPrIdentityMixin):
                                      "detail": (err or out).strip()[:200]})
         return code, payload
 
-    def _read_gitlab(self, mr_url: str) -> dict[str, Any]:
-        expected = self._mr_identity(mr_url)["url"]
-
-        def guarded_runner(argv: Sequence[str]) -> tuple[int, str, str]:
-            code, out, err = self.runner(argv)
-            parts = [str(part) for part in argv]
-            if (len(parts) > 2 and parts[1].replace("\\", "/").endswith("/t-gitlab.py")
-                    and parts[2] in ("overview", "diff")):
-                payload = last_json_object(out)
-                if isinstance(payload, dict):
-                    command = parts[2]
-                    payload_url = payload.get("mr_url")
-                    if not isinstance(payload_url, str):
-                        _fail("mirror-pr-mr-identity-mismatch",
-                              f"GitLab {command} returned no MR identity",
-                              exit_code=EXIT_CONFLICT, expected_url=expected)
-                    observed_url = self._mr_identity(payload_url)["url"]
-                    if observed_url != expected:
-                        _fail("mirror-pr-mr-identity-mismatch",
-                              f"GitLab {command} returned a different MR identity",
-                              exit_code=EXIT_CONFLICT, expected_url=expected,
-                              observed_url=observed_url)
-                    if command == "overview":
-                        overview_mr = payload.get("mr")
-                        if not isinstance(overview_mr, dict):
-                            _fail("mirror-pr-mr-identity-mismatch",
-                                  "GitLab overview returned no MR metadata",
-                                  exit_code=EXIT_CONFLICT, expected_url=expected)
-                        if overview_mr.get("iid") != self._mr_identity(expected)["iid"]:
-                            _fail("mirror-pr-mr-identity-mismatch",
-                                  "GitLab overview returned a different MR IID",
-                                  exit_code=EXIT_CONFLICT, expected_url=expected,
-                                  observed_iid=overview_mr.get("iid"))
-            return code, out, err
-
-        return read_gitlab_mr(expected, guarded_runner, scripts_dir=SCRIPTS,
-                              common=self._gitlab_args(), repo=self.repo)
-
     def _child_op_id(self, source_branch: str, target_branch: str) -> str:
         raw = f"{self.config['github_pr_url']}:{source_branch}:{target_branch}"
         return "mirror-pr-mr-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
@@ -232,7 +193,7 @@ class MirrorPrAdapter(MirrorPrTransportMixin, MirrorPrIdentityMixin):
                   "Created MR head SHA does not match the published commit",
                   exit_code=EXIT_CONFLICT, url=ident["url"],
                   expected_sha=expected_sha, observed_sha=mr_sha)
-        if bool(mr.get("draft")) is not bool(draft):
+        if mr.get("draft") is not draft:
             _fail("mirror-pr-mr-identity-mismatch",
                   "Created MR draft state does not match the request",
                   exit_code=EXIT_CONFLICT, url=ident["url"])
@@ -264,7 +225,7 @@ class MirrorPrAdapter(MirrorPrTransportMixin, MirrorPrIdentityMixin):
         code, payload = self._gitlab_call("set-draft", ["--url", canonical, flag])
         mr = payload.get("mr") if isinstance(payload.get("mr"), dict) else None
         if code != 0 or payload.get("ok") is not True or not isinstance(mr, dict) \
-                or bool(mr.get("draft")) is not draft:
+                or mr.get("draft") is not draft:
             _fail("mirror-pr-write-unknown", "GitLab set-draft outcome is unknown",
                   draft=draft)
         returned_url = payload.get("mr_url")
@@ -360,7 +321,7 @@ class MirrorPrAdapter(MirrorPrTransportMixin, MirrorPrIdentityMixin):
                   "GitLab overview head SHA differs from the MR readback",
                   exit_code=EXIT_CONFLICT, url=canonical_mr_url,
                   expected_sha=gl_raw.get("headSha"), observed_sha=gl_mr.get("sha"))
-        if bool(gl_mr.get("draft")) != bool(gl_raw.get("draft")):
+        if gl_mr.get("draft") is not gl_raw.get("draft"):
             _fail("mirror-pr-mr-identity-mismatch",
                   "GitLab overview draft state differs from the MR readback",
                   exit_code=EXIT_CONFLICT, url=canonical_mr_url)
