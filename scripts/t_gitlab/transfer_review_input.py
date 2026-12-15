@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -388,12 +389,14 @@ def prepare_bridge_transfer_input(params: dict[str, Any], *, cfg: dict[str, Any]
     snapshot = load_review_input(params)
     from .bridge_stage import _stage_text_file
 
+    content = snapshot_json(snapshot)
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
     dell_path, lenovo_path = _stage_text_file(
-        content=snapshot_json(snapshot),
+        content=content,
         prefix="transfer-input",
         cfg=cfg,
         op_id=op_id,
-        stage_name=f"t-gitlab-{op_id}-transfer-input.json",
+        stage_name=f"t-gitlab-{op_id}-{digest}.json",
     )
     return {
         **params,

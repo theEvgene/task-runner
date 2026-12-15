@@ -227,8 +227,13 @@ class BridgeTransferLiveInputTests(unittest.TestCase):
                     cfg=cfg,
                     op_id="liveop1",
                 )
-            dell_path = root / "share" / "t-gitlab-staging" / "t-gitlab-liveop1-transfer-input.json"
-            self.assertEqual(params["input_file"], "R:/share/t-gitlab-staging/t-gitlab-liveop1-transfer-input.json")
+            dell_path = Path(params["input_file_dell"])
+            self.assertEqual(params["input_file"], f"R:/share/t-gitlab-staging/{dell_path.name}")
+            original = dell_path.read_bytes()
+            with patch("t_gitlab.transfer_review_input.load_review_input", return_value={"pr": 27, "comments": []}):
+                changed = prepare_bridge_transfer_input({"pr": 27}, cfg=cfg, op_id="liveop1")
+            self.assertNotEqual(changed["input_file"], params["input_file"])
+            self.assertEqual(dell_path.read_bytes(), original)
             self.assertTrue(params["input_file_prestaged"])
             self.assertEqual(Path(params["input_file_dell"]), dell_path)
             staged = json.loads(dell_path.read_text(encoding="utf-8"))
@@ -285,7 +290,7 @@ class BridgeTransferLiveInputTests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
             params = captured["params"]
             self.assertTrue(params["input_file_prestaged"])
-            self.assertEqual(params["input_file"], "R:/share/t-gitlab-staging/t-gitlab-livecli1-transfer-input.json")
+            self.assertEqual(params["input_file"], f"R:/share/t-gitlab-staging/{Path(params['input_file_dell']).name}")
             self.assertTrue(Path(params["input_file_dell"]).is_file())
 
     def test_live_cli_requires_explicit_repo(self) -> None:

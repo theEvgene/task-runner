@@ -3,8 +3,8 @@
 Plan first, then apply after explicit approval:
 
 ```powershell
-& $py -X utf8 $cli transfer-review --pr <N> --plan
-& $py -X utf8 $cli transfer-review --pr <N> --apply
+& $py -X utf8 $cli transfer-review --repo <owner/name> --pr <N> --plan
+& $py -X utf8 $cli transfer-review --repo <owner/name> --pr <N> --apply
 ```
 
 `--plan` prints a Markdown table (`Комментарий | Твой ответ | Действие`) plus JSON `rows`, `table`, `summary`, `counts`, `report` and `next_actions`. It never posts. Actions and labels:
@@ -17,7 +17,7 @@ Plan first, then apply after explicit approval:
 | `leave_pending`        | `Оставить на рассмотрении`    |
 | `already_published`    | `Уже опубликован, пропустить` |
 
-Live mode reads GitHub PR metadata and comments via `gh`. Unless you pass `--url`, the PR body must contain exactly one standalone `Mirror of <MR_URL>` line. Other links are ignored. Missing, malformed or multiple markers block both plan and apply.
+Live mode requires an explicit GitHub repository. Dell reads the PR and comments via `gh` and stages the snapshot for the signed Lenovo job. Only non-bot replies from the PR author count as decisions. Comments must reference the current head and a current RIGHT-side line. Unless you pass `--url`, the PR body must contain exactly one standalone `Mirror of <MR_URL>` line. Other links are ignored. Missing, malformed or multiple markers block both plan and apply.
 
 For offline testing, pass `--input-file <PATH>` with a `t-gitlab/transfer-review-input/1` JSON snapshot:
 

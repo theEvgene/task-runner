@@ -185,7 +185,12 @@ def _stage_text_file(
     dell_dir = Path(str(dell_root)) / "t-gitlab-staging"
     dell_dir.mkdir(parents=True, exist_ok=True)
     dell_path = dell_dir / stage_name
-    dell_path.write_text(content, encoding="utf-8", newline="\n")
+    try:
+        with dell_path.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(content)
+    except FileExistsError:
+        if dell_path.read_bytes() != content.encode("utf-8"):
+            raise TGitlabError("staging_conflict", "Staged content differs from request", exit_code=EXIT_INVALID)
     sep = "\\" if "\\" in str(lenovo_root) else "/"
     lenovo_base = str(lenovo_root).rstrip("/\\")
     lenovo_path = f"{lenovo_base}{sep}t-gitlab-staging{sep}{stage_name}"
