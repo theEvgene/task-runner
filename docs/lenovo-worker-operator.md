@@ -12,7 +12,9 @@ During the #223 cutover, do not write to the Windows Registry, do not register
 Task Scheduler restart tasks on live Lenovo hosts, and do not redirect
 `worker_operator.py stop`/`start` logs to `%TEMP%` through
 `cmd.exe /c ... > %TEMP%\...`. Use the explicit operator shortcuts
-`2 - Stop Worker` -> `1 - Start Worker`, or reboot the host, instead.
+`2 - Stop Worker` -> `1 - Start Worker` instead. A host reboot alone does not
+start workers (autostart is disabled): after a reboot, click `1 - Start Worker`
+and verify live status with `3 - Queue Status`.
 
 ## Setup and entry
 

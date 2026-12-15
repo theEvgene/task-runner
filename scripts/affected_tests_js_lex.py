@@ -5,8 +5,21 @@ _JS_REGEX_PREV_KEYWORDS = {
     "return", "case", "throw", "in", "of", "typeof", "void",
     "delete", "new", "else", "do", "yield", "await",
 }
+_JS_REGEX_CONDITION_KEYWORDS = {"if", "while", "for", "with"}
 _JS_REGEX_PREV_CHARS = set("=(,[{:;!?&|^~+-*%<>")
 _JS_STR_TOKEN_RE = re.compile(r"^__JS_STR_(\d+)__$")
+
+
+def _prev_ident(code_out: list[str], idx: int) -> str:
+    j = idx
+    while j >= 0 and code_out[j].isspace():
+        j -= 1
+    if j < 0 or not (code_out[j].isalnum() or code_out[j] in ("_", "$")):
+        return ""
+    end = j + 1
+    while j >= 0 and (code_out[j].isalnum() or code_out[j] in ("_", "$")):
+        j -= 1
+    return "".join(code_out[j + 1:end])
 
 
 def _js_slash_starts_regex(code_out: list[str]) -> bool:
@@ -19,12 +32,19 @@ def _js_slash_starts_regex(code_out: list[str]) -> bool:
     ch = code_out[j]
     if ch in _JS_REGEX_PREV_CHARS:
         return True
-    if ch.isalnum() or ch in ("_", "$"):
-        end = j + 1
-        while j >= 0 and (code_out[j].isalnum() or code_out[j] in ("_", "$")):
+    if ch == ")":
+        depth = 0
+        while j >= 0:
+            if code_out[j] == ")":
+                depth += 1
+            elif code_out[j] == "(":
+                depth -= 1
+                if depth == 0:
+                    return _prev_ident(code_out, j - 1) in _JS_REGEX_CONDITION_KEYWORDS
             j -= 1
-        word = "".join(code_out[j + 1:end])
-        return word in _JS_REGEX_PREV_KEYWORDS
+        return False
+    if ch.isalnum() or ch in ("_", "$"):
+        return _prev_ident(code_out, j) in _JS_REGEX_PREV_KEYWORDS
     return False
 
 
@@ -79,8 +99,7 @@ def _scan_js_range(
                     expr_start = i + 2
                     expr_buf: list[str] = []
                     i = _scan_js_range(src, expr_start, expr_buf, literals, stop_brace=True)
-                    raw_expr = src[expr_start:max(expr_start, i - 1)]
-                    chars.append("${" + raw_expr + "}")
+                    chars.append("${_}")
                     expr_code.append(" ")
                     expr_code.extend(expr_buf)
                     expr_code.append(";")

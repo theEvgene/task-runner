@@ -421,9 +421,9 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                 if cand in all_set and cand != rel:
                     deps.add(cand)
         if COMMAND_LITERAL_RE.match(stripped):
-            for raw in PLAIN_REPO_PATH_RE.findall(stripped):
-                target = _normalize_rel(raw)
-                if target in all_set and target != rel:
-                    deps.add(target)
+            for raw in re.split(r'[\s"\';|&()<>]+', stripped):
+                arg = _normalize_rel(raw)
+                if JS_PATH_TOKEN_RE.fullmatch(arg) and arg in all_set and arg != rel:
+                    deps.add(arg)
 
     return deps
