@@ -31,6 +31,15 @@ updated, unchanged, deleted (relative names). Verified means actual readback
 of all three links and exactly three folder entries; refused/partial exits 2.
 Repeated verified installation makes no changes. No credentials in argv.
 
+## Live Lenovo Infosec constraint (#223)
+
+On live corporate Lenovo hosts, Kaspersky reports `HEUR:Trojan.Multi.Agent.c`.
+During the #223 cutover, do not write to the Windows Registry, do not register
+Task Scheduler restart tasks on live Lenovo hosts, and do not redirect
+`worker_operator.py stop`/`start` logs to `%TEMP%` through
+`cmd.exe /c ... > %TEMP%\...`. Use the explicit operator shortcuts
+`2 - Stop Worker` -> `1 - Start Worker`, or reboot the host, instead.
+
 ## Latest Lenovo rollout handoff
 
 The existing latest request builders include a fresh --worker-handoff nonce

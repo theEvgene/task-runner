@@ -1,0 +1,86 @@
+"""JS selector edges: real string inputs only, not comments or prose."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from affected_tests import build_dependency_graph, select_affected  # noqa: E402
+
+
+def put(root: Path, path: str, text: str = "") -> None:
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+class JsPathMentionSelectionTests(unittest.TestCase):
+    def test_comments_and_prose_do_not_add_edges_but_real_inputs_do(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path in (
+                "docs/a.md",
+                "docs/b.md",
+                "docs/comment-line.md",
+                "docs/comment-block.md",
+                "docs/prose.md",
+                "docs/wrapped.md",
+                "docs/url.md",
+            ):
+                put(root, path, "# doc\n")
+            put(root, "scripts/tool.py", "TOOL = 1\n")
+            put(root, "scripts/feature/dep.mjs", "export const dep = 1;\n")
+            put(root, "scripts/feature/entry.mjs",
+                '// See docs/comment-line.md for details.\n'
+                '/* Block comment docs/comment-block.md */\n'
+                'import "./dep.mjs";\n'
+                'const origin = "https://example.invalid/docs/url.md";\n'
+                'const glob = "/* docs/url.md */"; const read = () => readFileSync("docs/a.md", "utf8");\n'
+                'export const url = () => new URL("docs/b.md", import.meta.url);\n'
+                'export const prose = "see docs/prose.md for details";\n'
+                'export const wrapped = "prefix docs/wrapped.md suffix";\n'
+                'export const command = "python scripts/tool.py --check";\n')
+            put(root, "tests/feature/entry.test.mjs",
+                'import "../../scripts/feature/entry.mjs";\n')
+
+            entry = "scripts/feature/entry.mjs"
+            test = "tests/feature/entry.test.mjs"
+            forward, _, _, _ = build_dependency_graph(root)
+            deps = forward[entry]
+            for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md", "scripts/tool.py"):
+                self.assertIn(real, deps)
+            for fake in ("docs/comment-line.md", "docs/comment-block.md",
+                         "docs/prose.md", "docs/wrapped.md", "docs/url.md"):
+                self.assertNotIn(fake, deps)
+
+            def selected(path):
+                plan = select_affected(root, [path])
+                return {f for suite in plan["selected_suites"] for f in suite["test_files"]}
+
+            for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md", "scripts/tool.py"):
+                with self.subTest(path=real):
+                    self.assertEqual(selected(real), {test})
+            for fake in ("docs/comment-line.md", "docs/comment-block.md",
+                         "docs/prose.md", "docs/wrapped.md", "docs/url.md"):
+                with self.subTest(path=fake):
+                    self.assertEqual(selected(fake), set())
+
+
+class RepoJsPathMentionTests(unittest.TestCase):
+    def test_repo_exact_doc_edges(self):
+        entry = "tests/lenovo_worker/test_worker_desktop_entry.py"
+        cases = {
+            "docs/two-host-rollout.md": {entry},
+            "docs/two-host-dual-rollout.md": {entry},
+            "docs/t-jira-auth.md": set(),
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                plan = select_affected(ROOT, [path])
+                selected = {f for suite in plan["selected_suites"] for f in suite["test_files"]}
+                self.assertEqual(selected, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

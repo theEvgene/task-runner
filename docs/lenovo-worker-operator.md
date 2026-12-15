@@ -5,6 +5,15 @@
 > For a read-only screen use the existing queue-screen route (#169).
 > This does not implement screen stop/restart (#170).
 
+## Live Lenovo Infosec constraint (#223)
+
+On live corporate Lenovo hosts, Kaspersky reports `HEUR:Trojan.Multi.Agent.c`.
+During the #223 cutover, do not write to the Windows Registry, do not register
+Task Scheduler restart tasks on live Lenovo hosts, and do not redirect
+`worker_operator.py stop`/`start` logs to `%TEMP%` through
+`cmd.exe /c ... > %TEMP%\...`. Use the explicit operator shortcuts
+`2 - Stop Worker` -> `1 - Start Worker`, or reboot the host, instead.
+
 ## Setup and entry
 
 Use 64-bit Python on Windows 10/11 (or Server 2016 or later) and a clean,
@@ -43,19 +52,19 @@ local config file. Both wrappers wait 5 seconds on exit 0 and keep the console
 open on error; Stop never asks for confirmation before terminating.
 For automation, run the underlying noninteractive CLI (no pause):
 
-~~~text
+```text
 python scripts/lenovo_worker/worker_operator.py start --config <absolute-config>
 python scripts/lenovo_worker/worker_operator.py stop --config <absolute-config>
 python scripts/lenovo_worker/worker_operator.py --help
-~~~
+```
 
 ## Start and revision evidence
 
 Start verifies its own Git root, attached branch and clean checkout. An
 optional absolute local rolloutMarker points to a successful existing
 two-host-rollout-host/1 receipt or two-host-dual-host/1 receipt. Without an
-explicit path, the newest sibling rollout-*.receipt.json or
-dual-rollout-*.receipt.json is used; equal timestamps refuse. A present
+explicit path, the newest sibling rollout-_.receipt.json or
+dual-rollout-_.receipt.json is used; equal timestamps refuse. A present
 receipt must bind checkout, branch, HEAD, target SHA, success and clean state.
 An absent marker is reported as absent, never as proof of latest origin/main.
 No fetch, checkout, reset or rollout is performed. A stale/detached/dirty
@@ -157,7 +166,7 @@ and cleaner remain in the configured local state directory.
 Use disposable queue dirs, fixtureLocalDir SMB fixture and ephemeral keys.
 No real Lenovo, remote share or credentials:
 
-~~~text
+```text
 python -m unittest discover -s tests/lenovo_worker -p test_worker_operator.py -v
 python -m unittest discover -s tests/lenovo_worker -p test_operator_windows.py -v
 python -m unittest discover -s tests/lenovo_worker -p test_operator_record_lifecycle.py -v
@@ -165,7 +174,7 @@ python -m unittest discover -s tests/lenovo_worker -p test_operator_spawn.py -v
 python -m unittest discover -s tests/lenovo_worker -p test_operator_spawn_crash.py -v
 python -m unittest discover -s tests/lenovo_worker -p test_worker_operator_entry.py -v
 python -m unittest discover -s tests/affected_tests -p test_worker_operator_selection.py -v
-~~~
+```
 
 The orchestration fixtures exercise real Git, config, legacy preflight and
 signed queue readback with a process-boundary double. Native Windows tests

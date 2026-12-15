@@ -14,6 +14,7 @@ JS_IMPORT_RE = re.compile(
 JS_JOIN_RE = re.compile(r"""\b(?:join|resolve)\s*\(((?:[^()]|\([^)]*\)){1,500})\)""", re.S)
 JS_URL_RE = re.compile(r"""new\s+URL\(\s*['"]([^'"]+)['"]""", re.S)
 PATH_MENTION_RE = re.compile(r"""['"]([A-Za-z0-9_./-]+\.(?:py|mjs|js|ps1|md|json|sh))['"]""")
+JS_PATH_TOKEN_RE = re.compile(r"""^[A-Za-z0-9_./-]+\.(?:py|mjs|js|ps1|md|json|sh)$""")
 PLAIN_REPO_PATH_RE = re.compile(r"""(?<![A-Za-z0-9_.-])((?:scripts|docs|skills|tests)/[A-Za-z0-9_./\\-]+\.(?:py|mjs|js|ps1|md|json|sh))""")
 
 REPO_ANCHOR_NAMES = {
@@ -341,11 +342,83 @@ def _resolve_py_imports(
     return deps
 
 
+def _strip_js_comments(src: str) -> str:
+    """Remove JS line/block comments while preserving string and template literals."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = src[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(src[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            out.append(" ")
+            i += 2
+            while i < n and src[i] not in "\r\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            out.append(" ")
+            i += 2
+            while i < n:
+                if src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    i += 2
+                    break
+                if src[i] in "\r\n":
+                    out.append(src[i])
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _js_string_literals(src: str) -> list[str]:
+    literals: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch not in ("'", '"', "`"):
+            i += 1
+            continue
+        quote = ch
+        i += 1
+        chars: list[str] = []
+        while i < n:
+            c = src[i]
+            if c == "\\" and i + 1 < n:
+                chars.append(c)
+                chars.append(src[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                i += 1
+                break
+            chars.append(c)
+            i += 1
+        literals.append("".join(chars))
+    return literals
+
+
 def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     deps: set[str] = set()
     p = root / rel
     try:
-        src = p.read_text(encoding="utf-8-sig")
+        src = _strip_js_comments(p.read_text(encoding="utf-8-sig"))
     except OSError:
         return deps
     parent_posix = Path(rel).parent.as_posix()
@@ -394,18 +467,26 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
             if parent_posix not in ("", "."):
                 _add_candidate(f"{parent_posix}/{joined}")
 
-    for m in PATH_MENTION_RE.finditer(src):
-        token = _normalize_rel(m.group(1))
-        for base in url_bases:
-            cand = f"{base}/{token}" if base else token
-            if "/" not in cand:
-                continue
-            if cand in all_set and cand != rel:
-                deps.add(cand)
-
-    for m in PLAIN_REPO_PATH_RE.finditer(src):
-        token = _normalize_rel(m.group(1).replace("\\/", "/"))
-        if token in all_set and token != rel:
-            deps.add(token)
+    # Only exact repo-path string literals or executable command literals are
+    # runtime inputs. Comments and human-readable prose/error strings that
+    # mention a path are not dependencies.
+    for literal in _js_string_literals(src):
+        value = literal.replace("\\/", "/")
+        stripped = value.strip()
+        if not stripped:
+            continue
+        token = _normalize_rel(stripped)
+        if JS_PATH_TOKEN_RE.fullmatch(token):
+            for base in url_bases:
+                cand = f"{base}/{token}" if base else token
+                if "/" not in cand:
+                    continue
+                if cand in all_set and cand != rel:
+                    deps.add(cand)
+        if COMMAND_LITERAL_RE.match(stripped):
+            for raw in PLAIN_REPO_PATH_RE.findall(stripped):
+                target = _normalize_rel(raw)
+                if target in all_set and target != rel:
+                    deps.add(target)
 
     return deps
