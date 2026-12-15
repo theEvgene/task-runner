@@ -62,6 +62,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/arr-build-tool.py", "ARR_BUILD = 1\n")
             put(root, "scripts/for-of-build-tool.py", "FOR_OF_BUILD = 1\n")
             put(root, "scripts/indexed-tool.py", "INDEXED = 1\n")
+            put(root, "scripts/sh-c-tool.py", "SH_C = 1\n")
             put(root, "scripts/spawn-hook.js", "export const spawnHook = 1;\n")
             put(root, "scripts/py-prose-only.py", "PY_PROSE = 1\n")
             put(root, "scripts/direct-tool.py", "DIRECT = 1\n")
@@ -126,6 +127,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const quotedCmd = "python \\"scripts/quoted-tool.py\\" --check";\n'
                 'const optCmd = "node --require=./scripts/hook.js app.js";\n'
                 'spawnSync("node", ["--require=./scripts/spawn-hook.js", "app.js"]);\n'
+                'spawnSync("sh", ["-c", "python scripts/sh-c-tool.py build"]);\n'
                 'const idxCmds = ["python scripts/indexed-tool.py build", "see docs/unused-help.md"];\n'
                 'execSync(idxCmds[0]);\n'
                 'const flagOnlyCmd = "node --require=./scripts/flag-only-hook.js --test";\n'
@@ -162,6 +164,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
                 "scripts/hook.js", "scripts/flag-only-hook.js",
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
+                "scripts/sh-c-tool.py",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",

@@ -241,6 +241,57 @@ def decode_js_str(token: str, literals: list[str]) -> str:
 JS_EXEC_CALL_RE = re.compile(
     r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]'
 )
+
+
+def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
+    """Return literal indices passed as command strings to JS exec/spawn calls."""
+    exec_str_indices = {int(m.group(1)) for m in JS_EXEC_CALL_RE.finditer(code)}
+    for args_body in re.findall(
+        r'\b(?:execFileSync|execFile|spawnSync|spawn)\s*\([^,]+,\s*\[([^\]]*)\]', code
+    ):
+        arg_indices = [int(i) for i in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', args_body)]
+        for prev_i, next_i in zip(arg_indices, arg_indices[1:]):
+            if literals[prev_i].strip().lower() in ("-c", "/c", "-command"):
+                exec_str_indices.add(next_i)
+    exec_vars = set(
+        re.findall(r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\s*[,)]', code)
+    )
+    exec_var_indices: dict[str, set[int]] = {}
+    for var_name, elem_idx in re.findall(
+        r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\s*\[\s*(\d+)\s*\]\s*[,)]',
+        code,
+    ):
+        exec_var_indices.setdefault(var_name, set()).add(int(elem_idx))
+    if exec_vars or exec_var_indices:
+        for loop_var, iter_var in re.findall(
+            r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+(\w+)\s*\)', code
+        ):
+            if loop_var in exec_vars:
+                exec_vars.add(iter_var)
+        for loop_var, arr_body in re.findall(
+            r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+\[([^\]]*)\]\s*\)', code
+        ):
+            if loop_var in exec_vars:
+                for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arr_body):
+                    exec_str_indices.add(int(str_idx))
+        for var_name, str_idx in re.findall(
+            r'\b(?:const|let|var)\s+(\w+)\s*=\s*[\'"`]__JS_STR_(\d+)__[\'"`]', code
+        ):
+            if var_name in exec_vars:
+                exec_str_indices.add(int(str_idx))
+        for var_name, arr_body in re.findall(
+            r'\b(?:const|let|var)\s+(\w+)\s*=\s*\[([^\]]*)\]', code
+        ):
+            if var_name in exec_vars:
+                for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arr_body):
+                    exec_str_indices.add(int(str_idx))
+            elif var_name in exec_var_indices:
+                elems = [e.strip() for e in arr_body.split(",")]
+                for elem_idx in exec_var_indices[var_name]:
+                    if 0 <= elem_idx < len(elems):
+                        for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', elems[elem_idx]):
+                            exec_str_indices.add(int(str_idx))
+    return exec_str_indices
 _JS_CMD_HEAD_RE = re.compile(
     r"^(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?$",
     re.IGNORECASE,

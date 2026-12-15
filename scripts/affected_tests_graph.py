@@ -343,7 +343,7 @@ def _resolve_py_imports(
 
 
 from affected_tests_js_lex import (
-    JS_EXEC_CALL_RE as _JS_EXEC_CALL_RE,
+    collect_js_exec_str_indices as _collect_js_exec_str_indices,
     decode_js_str as _decode_js_str,
     js_command_deps as _js_command_deps,
     scan_js_code_and_strings as _scan_js_code_and_strings,
@@ -412,45 +412,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     # Only exact repo-path string literals or executable command literals are
     # runtime inputs. Comments and human-readable prose/error strings that
     # mention a path are not dependencies.
-    exec_str_indices = {int(m.group(1)) for m in _JS_EXEC_CALL_RE.finditer(code)}
-    exec_vars = set(
-        re.findall(r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\s*[,)]', code)
-    )
-    exec_var_indices: dict[str, set[int]] = {}
-    for var_name, elem_idx in re.findall(
-        r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\s*\[\s*(\d+)\s*\]\s*[,)]',
-        code,
-    ):
-        exec_var_indices.setdefault(var_name, set()).add(int(elem_idx))
-    if exec_vars or exec_var_indices:
-        for loop_var, iter_var in re.findall(
-            r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+(\w+)\s*\)', code
-        ):
-            if loop_var in exec_vars:
-                exec_vars.add(iter_var)
-        for loop_var, arr_body in re.findall(
-            r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+\[([^\]]*)\]\s*\)', code
-        ):
-            if loop_var in exec_vars:
-                for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arr_body):
-                    exec_str_indices.add(int(str_idx))
-        for var_name, str_idx in re.findall(
-            r'\b(?:const|let|var)\s+(\w+)\s*=\s*[\'"`]__JS_STR_(\d+)__[\'"`]', code
-        ):
-            if var_name in exec_vars:
-                exec_str_indices.add(int(str_idx))
-        for var_name, arr_body in re.findall(
-            r'\b(?:const|let|var)\s+(\w+)\s*=\s*\[([^\]]*)\]', code
-        ):
-            if var_name in exec_vars:
-                for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arr_body):
-                    exec_str_indices.add(int(str_idx))
-            elif var_name in exec_var_indices:
-                elems = [e.strip() for e in arr_body.split(",")]
-                for elem_idx in exec_var_indices[var_name]:
-                    if 0 <= elem_idx < len(elems):
-                        for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', elems[elem_idx]):
-                            exec_str_indices.add(int(str_idx))
+    exec_str_indices = _collect_js_exec_str_indices(code, literals)
     for idx, literal in enumerate(literals):
         value = literal.replace("\\/", "/")
         stripped = value.strip()
