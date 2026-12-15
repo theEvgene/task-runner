@@ -13,7 +13,9 @@ import copy
 from datetime import datetime, timezone
 
 from mirror_mr_common import DETAIL_MAX, Stop
-from mirror_mr_discussions import (MAP_SCHEMA, MODES, content_hash, key_of,
+from mirror_mr_discussions import (MAP_SCHEMA, MODES, POST_INTENT_FIELD,
+                                   _build_post_intent, _row_comment_id,
+                                   _row_matches_intent, content_hash, key_of,
                                    save_map)
 
 
@@ -67,7 +69,8 @@ def _require_current_fields(entity: dict, key: tuple, pr_number: int) -> None:
 
 def _save_progress(path, work: dict, order: list) -> None:
     entities = [work[key] for key in order
-                if work[key].get("state") != "pending"]
+                if work[key].get("state") != "pending"
+                or work[key].get(POST_INTENT_FIELD)]
     save_map(path, {"version": MAP_SCHEMA, "entities": entities})
 
 
@@ -108,6 +111,128 @@ def _mark_active(entity: dict, record: dict, rendered: str,
     entity["state"] = "active"
 
 
+def _match_post_comment(github, repo: str, pr_number: int, work: dict,
+                        order: list, key: tuple, intent: dict):
+    try:
+        comments = github.list_pr_comments(repo, pr_number)
+    except Exception as error:
+        return "error", error
+    if not isinstance(comments, list):
+        return "error", "list_pr_comments returned a non-list"
+    mapped_ids = set()
+    for other_key in order:
+        raw_id = work[other_key].get("github_comment_id") \
+            if other_key != key else None
+        if raw_id is None:
+            continue
+        try:
+            mapped_ids.add(int(raw_id))
+        except (TypeError, ValueError):
+            continue
+    matches, seen = [], set()
+    for row in comments:
+        if not isinstance(row, dict):
+            continue
+        row_id = _row_comment_id(row)
+        if row_id is None or row_id in seen:
+            continue
+        if _row_matches_intent(row, intent, mapped_ids):
+            seen.add(row_id)
+            matches.append(row)
+    if not matches:
+        return "none", None
+    if len(matches) > 1:
+        return "ambiguous", matches
+    return "unique", matches[0]
+
+
+def _stable_thread(expected: str, row_id: int, path: str | None,
+                   line: int | None) -> str:
+    if expected:
+        return expected
+    return f"gh-thread-{row_id}" if path and line \
+        else f"issue-thread-{row_id}"
+
+
+def _adopt_recovered_comment(github, repo: str, pr_number: int, map_path,
+                             work: dict, order: list, entity: dict, row: dict,
+                             intent: dict, rendered: str, path: str | None,
+                             line: int | None, commit: str | None,
+                             outdated: bool, is_root: bool,
+                             parent: dict | None) -> dict:
+    row_id = _row_comment_id(row)
+    if row_id is None:
+        raise Stop("discussion-recovery-invalid", detail=(
+            "matched GitHub comment has no stable id"), code=3,
+            verdict="unknown")
+    expected = (f"gh-thread-{row_id}" if path and line
+                else f"issue-thread-{row_id}") if is_root else str(
+        intent.get("parent_thread_id")
+        or (parent or {}).get("github_thread_id") or "")
+    thread_id = _stable_thread(expected, row_id, path, line)
+    record = dict(row, id=row_id, comment_id=row_id, thread_id=thread_id)
+    if content_hash(str(row.get("body") or "")) == content_hash(rendered):
+        return record
+    prior = [str(item) for item in intent.get("prior_rendered_hashes") or []
+             if item]
+    old_hash = intent.get("rendered_hash")
+    if old_hash and old_hash not in prior:
+        prior.append(str(old_hash))
+    intent.update({
+        "prior_rendered_hashes": prior,
+        "rendered_hash": content_hash(rendered), "path": path, "line": line,
+        "commit_id": commit, "outdated": bool(outdated),
+        "is_root": bool(is_root),
+    })
+    entity[POST_INTENT_FIELD] = intent
+    _save_progress(map_path, work, order)
+    updated = github.update_discussion_comment(
+        repo, pr_number, row_id, rendered, path=path, line=line,
+        commit_id=commit, outdated=outdated)
+    if isinstance(updated, dict):
+        record = dict(updated)
+    record = dict(record, id=row_id, comment_id=row_id, thread_id=thread_id)
+    return record
+
+
+def _persist_create_with_recovery(github, repo: str, pr_number: int,
+                                  map_path, work: dict, order: list,
+                                  key: tuple, op: str, entity: dict,
+                                  action: dict, rendered: str, path, line,
+                                  commit, outdated: bool, is_root: bool,
+                                  parent: dict | None, anchor: dict | None):
+    existing = entity.get(POST_INTENT_FIELD)
+    if isinstance(existing, dict):
+        status, found = _match_post_comment(
+            github, repo, pr_number, work, order, key, existing)
+        context = f"pending {op} for discussion {key[1]} note {key[2]}"
+        if status == "error":
+            raise Stop("discussion-recovery-read-failed", detail=(
+                f"cannot verify {context}: {str(found)[:DETAIL_MAX]}"),
+                code=3, verdict="unknown")
+        if status == "ambiguous":
+            ids = ", ".join(str(_row_comment_id(row)) for row in found)
+            raise Stop("discussion-recovery-ambiguous", detail=(
+                f"multiple GitHub comments match {context}: {ids}"),
+                code=3, verdict="unknown")
+        if status == "unique":
+            return _adopt_recovered_comment(
+                github, repo, pr_number, map_path, work, order, entity, found,
+                existing, rendered, path, line, commit, outdated, is_root,
+                parent)
+        entity.pop(POST_INTENT_FIELD, None)
+    if not is_root and (not parent or not parent.get("github_comment_id")):
+        raise Stop("discussion-parent-missing", detail=(
+            "reply has no mirrored thread root to attach to"))
+    intent = _build_post_intent(op, rendered, path, line, commit, outdated,
+                                is_root, action.get("parent_key"), parent,
+                                anchor)
+    entity[POST_INTENT_FIELD] = intent
+    _save_progress(map_path, work, order)
+    return _call_create(github, repo, pr_number, rendered, path, line,
+                        commit, outdated, is_root, parent)
+
+
 def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                      map_path, plan: dict, *, source_revision: str) -> dict:
     """Apply one plan to GitHub with a checkpoint after every action."""
@@ -143,15 +268,17 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                     if action.get("parent_key") else None
                 is_root = bool(entity.get("is_root", action.get("parent_key")
                                          is None))
-                record = _call_create(
-                    github, repo, pr_number, rendered, path, line, commit,
-                    outdated, is_root, parent)
                 entity["anchor"] = copy.deepcopy(anchor) if anchor else None
                 entity["outdated"] = outdated
                 entity["is_root"] = is_root
+                record = _persist_create_with_recovery(
+                    github, repo, pr_number, map_path, work, order, key, op,
+                    entity, action, rendered, path, line, commit, outdated,
+                    is_root, parent, anchor)
                 _mark_active(entity, record, rendered,
                              str(action.get("content_hash") or ""),
                              source_revision)
+                entity.pop(POST_INTENT_FIELD, None)
             elif op == "update":
                 comment_id = int(entity["github_comment_id"])
                 path, line, commit = _anchor_fields(
@@ -185,18 +312,21 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                 parent = work.get(action.get("parent_key")) \
                     if action.get("parent_key") else None
                 is_root = bool(entity.get("is_root", parent is None))
+                path, line, commit = _anchor_fields(
+                    entity, anchor, source_revision)
                 if action.get("recreate") or not entity.get("github_comment_id"):
-                    path, line, commit = _anchor_fields(
-                        entity, anchor, source_revision)
-                    record = _call_create(
-                        github, repo, pr_number, rendered, path, line, commit,
-                        outdated, is_root, parent)
+                    entity["anchor"] = copy.deepcopy(anchor) if anchor \
+                        else None
+                    entity["outdated"] = outdated
+                    entity["is_root"] = is_root
+                    record = _persist_create_with_recovery(
+                        github, repo, pr_number, map_path, work, order, key,
+                        op, entity, action, rendered, path, line, commit,
+                        outdated, is_root, parent, anchor)
                 else:
                     comment_id = int(entity["github_comment_id"])
                     github.hide_discussion_comment(
                         repo, pr_number, comment_id, hidden=False)
-                    path, line, commit = _anchor_fields(
-                        entity, anchor, source_revision)
                     record = github.update_discussion_comment(
                         repo, pr_number, comment_id, rendered, path=path,
                         line=line, commit_id=commit, outdated=outdated)
@@ -204,6 +334,7 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                 _mark_active(entity, record, rendered,
                              str(action.get("content_hash") or ""),
                              source_revision)
+                entity.pop(POST_INTENT_FIELD, None)
             else:
                 raise Stop("discussion-plan-invalid",
                            detail=f"unknown action {op}")
@@ -215,6 +346,15 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
             raise
         except Exception as error:  # GithubError and any unexpected write loss
             failed = op
+            intent = entity.get(POST_INTENT_FIELD)
+            if isinstance(intent, dict):
+                try:
+                    status, _ = _match_post_comment(
+                        github, repo, pr_number, work, order, key, intent)
+                except Exception:
+                    status = "error"
+                if status == "none":
+                    entity.pop(POST_INTENT_FIELD, None)
             _save_progress(map_path, work, order)
             detail = f"{op} failed for discussion {key[1]} note {key[2]}: " \
                 f"{str(error)[:DETAIL_MAX]}"

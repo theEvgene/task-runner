@@ -19,6 +19,7 @@ from mirror_mr_common import Stop
 
 MAP_SCHEMA = "mirror-mr-discussion-map/1"
 SUMMARY_SCHEMA = "mirror-mr-discussions-summary/1"
+POST_INTENT_FIELD = "post_intent"
 MODES = ("open-only", "review")
 REQUIRED_ENTITY_FIELDS = (
     "gitlab_mr_iid", "gitlab_discussion_id", "gitlab_note_id",
@@ -35,6 +36,126 @@ def content_hash(text: str) -> str:
 def key_of(entity: dict) -> tuple:
     return (int(entity["gitlab_mr_iid"]), str(entity["gitlab_discussion_id"]),
             int(entity["gitlab_note_id"]))
+
+
+def _intent_hashes(intent: dict) -> set:
+    hashes = {str(intent["rendered_hash"])} if intent.get("rendered_hash") \
+        else set()
+    prior = intent.get("prior_rendered_hashes")
+    if isinstance(prior, list):
+        hashes.update(str(item) for item in prior if item)
+    return hashes
+
+
+def _row_comment_id(row: dict):
+    raw = row.get("id")
+    raw = row.get("comment_id") if raw is None else raw
+    try:
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_is_review(row: dict) -> bool:
+    if "is_review" in row:
+        return bool(row.get("is_review"))
+    thread_id = str(row.get("thread_id") or "")
+    if thread_id.startswith("issue-thread-"):
+        return False
+    if thread_id.startswith("gh-thread-"):
+        return True
+    return bool(row.get("path") and row.get("line"))
+
+
+def _row_thread_id(row: dict) -> str:
+    if row.get("thread_id"):
+        return str(row["thread_id"])
+    row_id = _row_comment_id(row)
+    if row_id is None:
+        return ""
+    prefix = "gh-thread-" if _row_is_review(row) else "issue-thread-"
+    return prefix + str(row_id)
+
+
+def _anchor_matches(row: dict, intent: dict) -> bool:
+    path = intent.get("path")
+    if not path:
+        return not row.get("path") and row.get("line") in (None, 0)
+    if str(row.get("path") or "") != str(path):
+        return False
+    expected, raw_line = intent.get("line"), row.get("line")
+    try:
+        row_line = int(raw_line) if raw_line is not None else None
+        expected_line = int(expected) if expected is not None else None
+    except (TypeError, ValueError):
+        return False
+    return expected_line is None or row_line == expected_line
+
+
+def _row_matches_intent(row: dict, intent: dict, mapped_ids: set) -> bool:
+    row_id = _row_comment_id(row)
+    if row_id is None or row_id in mapped_ids:
+        return False
+    if content_hash(str(row.get("body") or "")) not in _intent_hashes(intent):
+        return False
+    is_review = _row_is_review(row)
+    parent = row.get("in_reply_to_id")
+    if intent.get("is_root"):
+        if parent not in (None, 0, "", "0"):
+            return False
+        expected = bool(intent.get("path") and intent.get("line"))
+        if is_review != expected:
+            return False
+        if expected:
+            return _anchor_matches(row, intent)
+        return not row.get("path") and not row.get("line")
+    raw_parent = intent.get("parent_comment_id")
+    try:
+        parent_id = int(raw_parent) if raw_parent is not None else None
+    except (TypeError, ValueError):
+        parent_id = None
+    if parent_id is not None and row_id == parent_id:
+        return False
+    if parent is not None and parent != "":
+        try:
+            return parent_id is not None and int(parent) == parent_id
+        except (TypeError, ValueError):
+            return False
+    parent_thread = str(intent.get("parent_thread_id") or "")
+    if parent_thread.startswith("gh-thread-"):
+        return is_review and _row_thread_id(row) == parent_thread
+    if parent_thread.startswith("issue-thread-"):
+        if is_review:
+            return False
+        if _row_thread_id(row) == parent_thread:
+            return True
+        # Issue replies are separate issue comments with no parent link.
+        return parent_id is not None and row_id > parent_id
+    return bool(parent_thread) and _row_thread_id(row) == parent_thread
+
+
+def _build_post_intent(op: str, rendered: str, path: str | None,
+                       line: int | None, commit: str | None,
+                       outdated: bool, is_root: bool, parent_key,
+                       parent: dict | None, anchor: dict | None) -> dict:
+    parent_comment_id = parent_thread_id = None
+    if not is_root and isinstance(parent, dict):
+        raw_id = parent.get("github_comment_id")
+        try:
+            parent_comment_id = int(raw_id) if raw_id is not None else None
+        except (TypeError, ValueError):
+            parent_comment_id = None
+        if parent.get("github_thread_id"):
+            parent_thread_id = str(parent["github_thread_id"])
+    return {
+        "op": op, "rendered_hash": content_hash(rendered),
+        "anchor": copy.deepcopy(anchor) if anchor else None,
+        "path": path, "line": line, "commit_id": commit,
+        "outdated": bool(outdated), "is_root": bool(is_root),
+        "parent_key": list(parent_key) if parent_key else None,
+        "parent_comment_id": parent_comment_id,
+        "parent_thread_id": parent_thread_id,
+    }
 
 
 def load_map(path: Path) -> dict:
@@ -376,6 +497,6 @@ def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,
         "normalised": normalised,
     }
 
-__all__ = ["MAP_SCHEMA", "SUMMARY_SCHEMA", "MODES", "REQUIRED_ENTITY_FIELDS",
-           "content_hash", "key_of", "load_map", "save_map",
-           "normalise_gitlab_discussions", "plan_discussion_sync"]
+__all__ = ["MAP_SCHEMA", "SUMMARY_SCHEMA", "MODES", "POST_INTENT_FIELD",
+           "REQUIRED_ENTITY_FIELDS", "content_hash", "key_of", "load_map",
+           "save_map", "normalise_gitlab_discussions", "plan_discussion_sync"]
