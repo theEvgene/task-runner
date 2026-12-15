@@ -422,6 +422,12 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
         ):
             if var_name in exec_vars:
                 exec_str_indices.add(int(str_idx))
+        for var_name, arr_body in re.findall(
+            r'\b(?:const|let|var)\s+(\w+)\s*=\s*\[([^\]]*)\]', code
+        ):
+            if var_name in exec_vars:
+                for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arr_body):
+                    exec_str_indices.add(int(str_idx))
     for idx, literal in enumerate(literals):
         value = literal.replace("\\/", "/")
         stripped = value.strip()

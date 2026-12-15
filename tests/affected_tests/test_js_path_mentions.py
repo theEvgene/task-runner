@@ -49,6 +49,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/interp-doc-prose.md",
                 "docs/node-prose.md",
                 "docs/git-prose.md",
+                "docs/git-diff-prose.md",
                 "docs/git-diff-doc.md",
                 "docs/py-mod-doc.md",
                 "docs/py-mod-stored.json",
@@ -56,6 +57,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 put(root, path, "# doc\n")
             put(root, "scripts/tool.py", "TOOL = 1\n")
             put(root, "scripts/build-tool.py", "BUILD_TOOL = 1\n")
+            put(root, "scripts/arr-build-tool.py", "ARR_BUILD = 1\n")
             put(root, "scripts/py-prose-only.py", "PY_PROSE = 1\n")
             put(root, "scripts/direct-tool.py", "DIRECT = 1\n")
             put(root, "scripts/direct-err-only.py", "DIRECT_ERR = 1\n")
@@ -97,10 +99,12 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const pyProseErr = new Error("Python scripts/py-prose-only.py is missing");\n'
                 'const nodeErr = "Node could not load docs/node-prose.md for details";\n'
                 'const gitErr = new Error("Git could not read docs/git-prose.md");\n'
+                'const gitDiffErr = new Error("Git diff failed for docs/git-diff-prose.md");\n'
                 'const gitCmd = "git diff -- docs/git-diff-doc.md";\n'
                 'const pyModCmd = execSync("python -m json.tool docs/py-mod-doc.md");\n'
                 'const storedPyMod = "python -m json.tool docs/py-mod-stored.json";\n'
                 'const buildCmd = "python scripts/build-tool.py build"; execSync(buildCmd);\n'
+                'const arrCmds = ["python scripts/arr-build-tool.py build"]; execSync(arrCmds[0]);\n'
                 'const help = "try new URL(\'docs/help-url.md\', import.meta.url)";\n'
                 'const tpl = `value ${readFileSync("docs/tpl-expr.md")}`;\n'
                 'const nested = `outer ${`inner ${readFileSync("docs/tpl-nested.md")}`}`;\n'
@@ -129,63 +133,49 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             test = "tests/feature/entry.test.mjs"
             forward, _, _, _ = build_dependency_graph(root)
             deps = forward[entry]
-            for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md",
-                         "docs/regex-after.md", "docs/if-regex.md",
-                         "docs/block-regex.md", "docs/obj-div.md",
-                         "docs/div-regex.md", "docs/tpl-div.md",
-                         "docs/postfix-div.md", "docs/prop-div.md",
-                         "docs/opt-prop-div.md", "docs/of-div.md",
-                         "docs/for-of-regex.md", "docs/tpl-path.md",
-                         "docs/tpl-expr.md", "docs/tpl-nested.md",
-                         "docs/git-diff-doc.md", "docs/py-mod-doc.md",
-                         "docs/py-mod-stored.json", "scripts/tool.py",
-                         "scripts/build-tool.py", "scripts/direct-tool.py",
-                         "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
-                         "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
-                         "scripts/interp-tool.py", "scripts/interp-flagval-tool.py",
-                         "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
-                         "scripts/hook.js", "scripts/flag-only-hook.js"):
+            expected_real = (
+                "scripts/feature/dep.mjs", "docs/a.md", "docs/b.md",
+                "docs/regex-after.md", "docs/if-regex.md",
+                "docs/block-regex.md", "docs/obj-div.md",
+                "docs/div-regex.md", "docs/tpl-div.md",
+                "docs/postfix-div.md", "docs/prop-div.md",
+                "docs/opt-prop-div.md", "docs/of-div.md",
+                "docs/for-of-regex.md", "docs/tpl-path.md",
+                "docs/tpl-expr.md", "docs/tpl-nested.md",
+                "docs/git-diff-doc.md", "docs/py-mod-doc.md",
+                "docs/py-mod-stored.json", "scripts/tool.py",
+                "scripts/build-tool.py", "scripts/arr-build-tool.py",
+                "scripts/direct-tool.py", "scripts/tpl-tool.py",
+                "scripts/root-arg-tool.py", "scripts/exe-tool.py",
+                "scripts/py-launcher-tool.py", "scripts/interp-tool.py",
+                "scripts/interp-flagval-tool.py", "scripts/quoted-tool.py",
+                "scripts/url-helper-tool.mjs", "scripts/hook.js",
+                "scripts/flag-only-hook.js",
+            )
+            expected_fake = (
+                "docs/comment-line.md", "docs/comment-block.md",
+                "docs/prose.md", "docs/wrapped.md", "docs/url.md",
+                "docs/help-url.md", "docs/tpl-prose.md",
+                "docs/tpl-path-prose.md", "docs/interp-prose.md",
+                "docs/interp-doc-prose.md", "docs/node-prose.md",
+                "docs/git-prose.md", "docs/git-diff-prose.md",
+                "docs/tpl-cmd-comment.md", "scripts/bak-only.py",
+                "scripts/diag-only.py", "scripts/direct-err-only.py",
+                "scripts/py-prose-only.py",
+            )
+            for real in expected_real:
                 self.assertIn(real, deps)
-            for fake in ("docs/comment-line.md", "docs/comment-block.md",
-                         "docs/prose.md", "docs/wrapped.md", "docs/url.md",
-                         "docs/help-url.md", "docs/tpl-prose.md",
-                         "docs/tpl-path-prose.md", "docs/interp-prose.md",
-                         "docs/interp-doc-prose.md", "docs/node-prose.md",
-                         "docs/git-prose.md", "docs/tpl-cmd-comment.md",
-                         "scripts/bak-only.py", "scripts/diag-only.py",
-                         "scripts/direct-err-only.py", "scripts/py-prose-only.py"):
+            for fake in expected_fake:
                 self.assertNotIn(fake, deps)
 
             def selected(path):
                 plan = select_affected(root, [path])
                 return {f for suite in plan["selected_suites"] for f in suite["test_files"]}
 
-            for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md",
-                         "docs/regex-after.md", "docs/if-regex.md",
-                         "docs/block-regex.md", "docs/obj-div.md",
-                         "docs/div-regex.md", "docs/tpl-div.md",
-                         "docs/postfix-div.md", "docs/prop-div.md",
-                         "docs/opt-prop-div.md", "docs/of-div.md",
-                         "docs/for-of-regex.md", "docs/tpl-path.md",
-                         "docs/tpl-expr.md", "docs/tpl-nested.md",
-                         "docs/git-diff-doc.md", "docs/py-mod-doc.md",
-                         "docs/py-mod-stored.json", "scripts/tool.py",
-                         "scripts/build-tool.py", "scripts/direct-tool.py",
-                         "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
-                         "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
-                         "scripts/interp-tool.py", "scripts/interp-flagval-tool.py",
-                         "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
-                         "scripts/hook.js", "scripts/flag-only-hook.js"):
+            for real in expected_real:
                 with self.subTest(path=real):
                     self.assertEqual(selected(real), {test})
-            for fake in ("docs/comment-line.md", "docs/comment-block.md",
-                         "docs/prose.md", "docs/wrapped.md", "docs/url.md",
-                         "docs/help-url.md", "docs/tpl-prose.md",
-                         "docs/tpl-path-prose.md", "docs/interp-prose.md",
-                         "docs/interp-doc-prose.md", "docs/node-prose.md",
-                         "docs/git-prose.md", "docs/tpl-cmd-comment.md",
-                         "scripts/bak-only.py", "scripts/diag-only.py",
-                         "scripts/direct-err-only.py", "scripts/py-prose-only.py"):
+            for fake in expected_fake:
                 with self.subTest(path=fake):
                     self.assertEqual(selected(fake), set())
 

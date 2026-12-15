@@ -314,10 +314,10 @@ def js_command_deps(
                     return set()
                 if _has_prose_tokens(parts[first_pos_idx + 1:]):
                     return set()
-            elif is_py_mod:
+            elif is_py_mod or is_git_cmd:
                 if _has_prose_tokens(parts[first_pos_idx + 1:]):
                     return set()
-            elif not is_git_cmd and not has_opt_path:
+            elif not has_opt_path:
                 if not (
                     first_pos and ("/" in first_pos or "\\" in first_pos or _JS_SCRIPT_EXT_RE.search(first_pos))
                 ):
