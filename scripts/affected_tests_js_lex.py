@@ -19,6 +19,11 @@ def _prev_ident(code_out: list[str], idx: int) -> str:
     end = j + 1
     while j >= 0 and (code_out[j].isalnum() or code_out[j] in ("_", "$")):
         j -= 1
+    k = j
+    while k >= 0 and code_out[k].isspace():
+        k -= 1
+    if k >= 0 and code_out[k] == ".":
+        return ""
     return "".join(code_out[j + 1:end])
 
 
