@@ -412,7 +412,8 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
         stripped = value.strip()
         if not stripped:
             continue
-        token = _normalize_rel(stripped)
+        path_candidate = re.sub(r"^(?:\$\{_\}[/\\])+", "", stripped)
+        token = _normalize_rel(path_candidate)
         if JS_PATH_TOKEN_RE.fullmatch(token):
             for base in url_bases:
                 cand = f"{base}/{token}" if base else token
