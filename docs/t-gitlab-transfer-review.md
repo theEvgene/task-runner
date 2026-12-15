@@ -17,7 +17,9 @@ Plan first, then apply after explicit approval:
 | `leave_pending`        | `Оставить на рассмотрении`    |
 | `already_published`    | `Уже опубликован, пропустить` |
 
-By default, live GitHub PR metadata/comments are read read-only via `gh` (no live mutation), and the target GitLab MR comes from `Mirror of <MR_URL>` in the PR body. For offline/testing use, pass `--input-file <PATH>` with a `t-gitlab/transfer-review-input/1` JSON snapshot:
+Live mode reads GitHub PR metadata and comments via `gh`. Unless you pass `--url`, the PR body must contain exactly one standalone `Mirror of <MR_URL>` line. Other links are ignored. Missing, malformed or multiple markers block both plan and apply.
+
+For offline testing, pass `--input-file <PATH>` with a `t-gitlab/transfer-review-input/1` JSON snapshot:
 
 ```json
 {

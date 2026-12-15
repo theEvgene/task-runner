@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from transfer_review_fakes import TransferReviewAPI, cli, comment, common, discussion, write_snapshot
-from t_gitlab.models import EXIT_INVALID, EXIT_OK
+from transfer_review_fakes import MR_URL
+from t_gitlab.models import EXIT_INVALID, EXIT_OK, TGitlabError
+from t_gitlab.transfer_review_input import load_review_input
 from t_gitlab.transfer_review_rules import (
     ACTION_LABELS,
     classify_response,
@@ -120,6 +123,24 @@ class TransferReviewPlanTests(unittest.TestCase):
             )
             self.assertEqual(code, EXIT_INVALID, out)
             self.assertEqual(out["error"]["code"], "file_not_found")
+
+
+class LiveMirrorTargetTests(unittest.TestCase):
+    def load(self, body, url=None):
+        meta = {"url": "https://github.com/org/svc/pull/27", "body": body}
+        with patch("t_gitlab.transfer_review_input._gh_json", side_effect=[meta, []]):
+            return load_review_input({"pr": 27, "url": url})["mr_url"]
+
+    def test_only_marker_selects_target(self):
+        body = f"Related {MR_URL}1\r\nMirror of {MR_URL}\r\n"
+        self.assertEqual(self.load(body), MR_URL)
+
+    def test_unbound_or_ambiguous_requires_explicit_url(self):
+        for body in (MR_URL, f"Mirror of {MR_URL}1\nMirror of {MR_URL}", f"Mirror of {MR_URL} extra"):
+            with self.subTest(body=body):
+                with self.assertRaises(TGitlabError):
+                    self.load(body)
+                self.assertEqual(self.load(body, MR_URL), MR_URL)
 
 
 if __name__ == "__main__":

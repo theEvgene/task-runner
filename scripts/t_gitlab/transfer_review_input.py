@@ -80,7 +80,8 @@ def _load_live_snapshot(pr: int) -> dict[str, Any]:
         raise TGitlabError("github_read_failed", f"Unexpected GitHub PR URL: {meta.get('url')!r}", exit_code=EXIT_BLOCKED)
     repo = f"{match.group(1)}/{match.group(2)}"
     body = str(meta.get("body") or "")
-    mr_match = _GITLAB_MR_RE.search(body)
+    markers = [line.removeprefix("Mirror of ").strip() for line in body.splitlines() if line.startswith("Mirror of ")]
+    mr_match = _GITLAB_MR_RE.fullmatch(markers[0]) if len(markers) == 1 else None
     raw_comments = _flatten_pages(
         _gh_json(["api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr}/comments"])
     )
@@ -236,6 +237,8 @@ def load_review_input(params: dict[str, Any]) -> dict[str, Any]:
     else:
         snapshot = _load_live_snapshot(pr)
         source = "live-github"
+        if not params.get("url") and not snapshot.get("mr_url"):
+            raise _input_error("Expected exactly one 'Mirror of <MR_URL>' line in the PR body or explicit --url")
     if snapshot.get("pr") is not None and int(snapshot["pr"]) != pr:
         raise TGitlabError(
             "transfer_pr_mismatch",
