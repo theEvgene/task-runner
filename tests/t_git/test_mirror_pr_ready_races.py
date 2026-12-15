@@ -195,10 +195,11 @@ class MirrorPrReadyRaceTests(unittest.TestCase):
             ("source_branch", "other"),
             ("base_sha", OTHER_BASE),
             ("draft", True),
+            ("draft", None),
         )
         for field, value in mutations:
             with self.subTest(field=field):
-                _, adapter, state_dir = self.case("after-" + field)
+                _, adapter, state_dir = self.case("after-" + field + ("-null" if value is None else ""))
 
                 def drift(active: RaceAdapter, _url: str, _draft: bool,
                           field: str = field, value=value) -> None:

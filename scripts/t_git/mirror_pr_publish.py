@@ -154,7 +154,7 @@ def _mr_mismatches(mr: Any, *, expected_url: str, source_branch: str,
         mismatches.append("target_branch")
     if mr.get("head_sha") != expected_head:
         mismatches.append("head_sha")
-    if bool(mr.get("draft")) is not expected_draft:
+    if mr.get("draft") is not expected_draft:
         mismatches.append("draft")
     if base_sha is not None and mr.get("base_sha") is not None \
             and mr.get("base_sha") != base_sha:
