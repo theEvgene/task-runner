@@ -33,12 +33,21 @@ Repeated verified installation makes no changes. No credentials in argv.
 
 ## Live Lenovo Infosec constraint (#223)
 
-On live corporate Lenovo hosts, Kaspersky reports `HEUR:Trojan.Multi.Agent.c`.
-During the #223 cutover, do not write to the Windows Registry, do not register
-Task Scheduler restart tasks on live Lenovo hosts, and do not redirect
-`worker_operator.py stop`/`start` logs to `%TEMP%` through
-`cmd.exe /c ... > %TEMP%\...`. Use the explicit operator shortcuts
-`2 - Stop Worker` -> `1 - Start Worker`, or reboot the host, instead.
+On live corporate Lenovo hosts, Kaspersky reports `HEUR:Trojan.Multi.Agent.c`
+for persistence-like patterns (Registry writes, Task Scheduler restart tasks,
+and `cmd.exe /c ... > %TEMP%\...` log redirection).
+
+For the `#223` live Lenovo cutover, **explicitly exclude** the
+`--worker-handoff` / Task Scheduler restart procedure in the section below:
+because step 4 registers a Task Scheduler action, running it violates this
+constraint even if you also stop/start manually. Stop before invoking any
+`--worker-handoff` or Task Scheduler registration unless an Infosec-approved
+non-scheduled update mechanism is agreed first.
+
+Post-reboot startup on live Lenovo stays strictly operator-driven (no
+autostart): after reboot, click `1 - Start Worker` (verifies canonical `main`
+and starts configured queues), verify live status with `3 - Queue Status`, and
+use `2 - Stop Worker` for immediate shutdown.
 
 ## Latest Lenovo rollout handoff
 

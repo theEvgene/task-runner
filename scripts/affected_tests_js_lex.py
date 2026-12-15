@@ -28,15 +28,23 @@ def _js_slash_starts_regex(code_out: list[str]) -> bool:
     return False
 
 
-def scan_js_code_and_strings(src: str) -> tuple[str, list[str]]:
-    """Strip JS comments and regex literals, replacing strings with indexed placeholders."""
-    code_out: list[str] = []
-    literals: list[str] = []
-    i = 0
+def _scan_js_range(
+    src: str, start: int, code_out: list[str], literals: list[str], stop_brace: bool = False
+) -> int:
+    """Scan JS code from start, appending code/placeholders to code_out and strings to literals."""
+    i = start
     n = len(src)
+    brace_depth = 0
     while i < n:
         ch = src[i]
-        if ch in ("'", '"', "`"):
+        if stop_brace:
+            if ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                if brace_depth == 0:
+                    return i + 1
+                brace_depth -= 1
+        if ch in ("'", '"'):
             quote = ch
             i += 1
             chars: list[str] = []
@@ -55,6 +63,39 @@ def scan_js_code_and_strings(src: str) -> tuple[str, list[str]]:
             idx = len(literals)
             literals.append("".join(chars))
             code_out.append(f"{quote}__JS_STR_{idx}__{quote}")
+            continue
+        if ch == "`":
+            i += 1
+            chars = []
+            expr_code: list[str] = []
+            while i < n:
+                c = src[i]
+                if c == "\\" and i + 1 < n:
+                    chars.append(c)
+                    chars.append(src[i + 1])
+                    i += 2
+                    continue
+                if c == "$" and i + 1 < n and src[i + 1] == "{":
+                    expr_start = i + 2
+                    expr_buf: list[str] = []
+                    i = _scan_js_range(src, expr_start, expr_buf, literals, stop_brace=True)
+                    raw_expr = src[expr_start:max(expr_start, i - 1)]
+                    chars.append("${" + raw_expr + "}")
+                    expr_code.append(" ")
+                    expr_code.extend(expr_buf)
+                    expr_code.append(";")
+                    continue
+                if c == "`":
+                    i += 1
+                    break
+                chars.append(c)
+                i += 1
+            idx = len(literals)
+            literals.append("".join(chars))
+            code_out.append(f"`__JS_STR_{idx}__`")
+            if expr_code:
+                code_out.append(" /*expr*/ ")
+                code_out.extend(expr_code)
             continue
         if ch == "/" and i + 1 < n and src[i + 1] == "/":
             code_out.append(" ")
@@ -101,6 +142,14 @@ def scan_js_code_and_strings(src: str) -> tuple[str, list[str]]:
             continue
         code_out.append(ch)
         i += 1
+    return i
+
+
+def scan_js_code_and_strings(src: str) -> tuple[str, list[str]]:
+    """Strip JS comments and regex literals, replacing strings with indexed placeholders."""
+    code_out: list[str] = []
+    literals: list[str] = []
+    _scan_js_range(src, 0, code_out, literals, stop_brace=False)
     return "".join(code_out), literals
 
 
