@@ -171,27 +171,39 @@ def _comment_record(row: dict) -> dict:
     }
 
 
+def _flatten_pages(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    out: list[dict] = []
+    for item in value:
+        if isinstance(item, list):
+            out.extend(row for row in item if isinstance(row, dict))
+        elif isinstance(item, dict):
+            out.append(item)
+    return out
+
+
 def list_pr_comments(repo: str, pr_number: int) -> list[dict]:
     """All PR review/issue comments visible to the mirror, in stable order."""
 
-    review = _loads(_gh("api", "--paginate",
-                        f"repos/{repo}/pulls/{int(pr_number)}/comments"),
-                    "pr comments")
-    issue = _loads(_gh("api", "--paginate",
-                       f"repos/{repo}/issues/{int(pr_number)}/comments"),
-                   "issue comments")
+    review = _flatten_pages(_loads(
+        _gh("api", "--paginate", "--slurp",
+            f"repos/{repo}/pulls/{int(pr_number)}/comments"),
+        "pr comments"))
+    issue = _flatten_pages(_loads(
+        _gh("api", "--paginate", "--slurp",
+            f"repos/{repo}/issues/{int(pr_number)}/comments"),
+        "issue comments"))
     rows = []
-    for row in (review if isinstance(review, list) else []):
-        if isinstance(row, dict):
-            record = _comment_record(row)
-            record["is_review"] = True
-            rows.append(record)
-    for row in (issue if isinstance(issue, list) else []):
-        if isinstance(row, dict):
-            record = _comment_record(row)
-            record["is_review"] = False
-            record["thread_id"] = f"issue-thread-{record['id']}"
-            rows.append(record)
+    for row in review:
+        record = _comment_record(row)
+        record["is_review"] = True
+        rows.append(record)
+    for row in issue:
+        record = _comment_record(row)
+        record["is_review"] = False
+        record["thread_id"] = f"issue-thread-{record['id']}"
+        rows.append(record)
     rows.sort(key=lambda item: item["id"])
     return rows
 

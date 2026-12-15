@@ -134,6 +134,17 @@ def _sync_or_verify_base(ctx: MirrorContext, adapter: Any, *,
                       expected_master_sha=expected_base)
     ctx.checks["base_freshness"] = first
     if first["needs_sync"]:
+        prior = ctx.steps.get("base_sync") if isinstance(ctx.steps.get("base_sync"), dict) else {}
+        if bool(prior.get("attempted")) and not bool(prior.get("verified")):
+            raise MirrorPrError(
+                "mirror-pr-base-sync-unproven",
+                "Previous GitHub base sync outcome is unknown and readback did not confirm it; "
+                "refusing blind repeat to avoid overwriting base branch",
+                exit_code=EXIT_UNKNOWN,
+                details={"from_sha": prior.get("from_sha"), "to_sha": prior.get("to_sha"),
+                         "observed_github_sha": first["github_master_sha"],
+                         "observed_gitlab_sha": first["gitlab_master_sha"]},
+            )
         ctx.steps["base_sync"] = {
             "attempted": True, "verified": False,
             "from_sha": first["github_master_sha"],

@@ -363,7 +363,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                         )
                     else:
                         raise
-            elif args.plan:
+            elif args.plan and not (command == "transfer-review" and mode == "bridge" and client is None):
                 if command in ("overview", "diff", "discussions", "job-log", "job-artifacts", "source-identity", "mr-summary", "ci-wait", "remediation-overview"):
                     result_payload = {
                         "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,

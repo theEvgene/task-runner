@@ -366,6 +366,50 @@ def reconcile_mutation_readback(
     if cmd == "rebase":
         return reconcile_rebase_readback(client, op_record)
 
+    if cmd == "transfer-review":
+        from .transfer_review import _collect_notes, _matching_notes
+        from .transfer_review_input import load_transfer_input
+        from .transfer_review_rules import classify_response, desired_body_for
+
+        req = op_record.get("request") if isinstance(op_record.get("request"), dict) else {}
+        input_path = req.get("input_file")
+        if not input_path:
+            return _unknown_reconcile(
+                op_id, cmd, canonical, "transfer_review_reconcile_missing_input",
+                "Saved transfer-review operation lacks input_file for readback verification",
+            )
+        snapshot = load_transfer_input(input_path, pr_number=req.get("pr"))
+        notes = _collect_notes(client.get_discussions(canonical))
+        expected = []
+        missing = []
+        for item in snapshot["comments"]:
+            base = classify_response(item.get("response"))
+            if base not in ("transfer_verbatim", "rewrite_and_transfer"):
+                continue
+            body = desired_body_for(item, base)
+            row = {"id": item["id"], "body": body, "path": item["path"], "new_line": item["new_line"]}
+            expected.append(row)
+            if not _matching_notes(notes, row):
+                missing.append(item["id"])
+        if not missing:
+            return {
+                "schema": SCHEMA_VERSION,
+                "ok": True,
+                "verified": True,
+                "reconciled": True,
+                "op_id": op_id,
+                "command": "transfer-review",
+                "mr_url": canonical,
+                "confirmed": len(expected),
+                "pending_retry": 0,
+                "next_actions": [],
+            }, EXIT_OK
+        return _unknown_reconcile(
+            op_id, cmd, canonical, "transfer_review_reconcile_incomplete",
+            f"{len(missing)} approved comment(s) not confirmed on GitLab; rerun transfer-review --apply to publish missing",
+            details={"missing_comment_ids": missing, "confirmed": len(expected) - len(missing)},
+        )
+
     raise TGitlabError(
         "reconcile_unsupported",
         f"Readback reconciliation not supported for command {cmd!r}",
