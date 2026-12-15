@@ -41,15 +41,18 @@ def _read_snapshot(path: str) -> dict[str, Any]:
 
 def _gh(args: list[str]) -> str:
     try:
-        proc = subprocess.run(
-            ["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
-        )
+        proc = subprocess.run(["gh", *args], capture_output=True, check=False)
+        output = (proc.stderr if proc.returncode and proc.stderr else proc.stdout).decode("utf-8").strip()
+    except UnicodeDecodeError as exc:
+        raise TGitlabError(
+            "github_read_failed", "GitHub CLI returned invalid UTF-8", exit_code=EXIT_BLOCKED
+        ) from exc
     except OSError as exc:
         raise TGitlabError("github_read_failed", f"Cannot run gh for read-only GitHub review lookup: {exc}", exit_code=EXIT_BLOCKED) from exc
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:300]
+        detail = (output or f"exit {proc.returncode}")[:300]
         raise TGitlabError("github_read_failed", f"GitHub read-only lookup failed: {detail}", exit_code=EXIT_BLOCKED)
-    return proc.stdout.strip()
+    return output
 
 
 def _gh_json(args: list[str]) -> Any:

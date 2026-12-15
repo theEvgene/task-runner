@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+from subprocess import CompletedProcess
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 from transfer_review_fakes import TransferReviewAPI, cli, comment, common, discussion, write_snapshot
 from transfer_review_fakes import MR_URL
 from t_gitlab.models import EXIT_INVALID, EXIT_OK, TGitlabError
-from t_gitlab.transfer_review_input import load_review_input
+from t_gitlab.transfer_review_input import _gh, load_review_input
 from t_gitlab.transfer_review_rules import (
     ACTION_LABELS,
     classify_response,
@@ -126,6 +127,15 @@ class TransferReviewPlanTests(unittest.TestCase):
 
 
 class LiveMirrorTargetTests(unittest.TestCase):
+    @patch("t_gitlab.transfer_review_input.subprocess.run")
+    def test_strict_github_utf8(self, run):
+        run.return_value = CompletedProcess([], 0, b'{"body":"bad\xff"}', b"")
+        with self.assertRaisesRegex(TGitlabError, "UTF-8"):
+            _gh(["api"])
+        body = 'Комментарий **тест**'
+        run.return_value = CompletedProcess([], 0, body.encode("utf-8"), b"")
+        self.assertEqual(_gh(["api"]), body)
+
     def load(self, body, url=None):
         meta = {"url": "https://github.com/org/svc/pull/27", "body": body}
         with patch("t_gitlab.transfer_review_input._gh_json", side_effect=[meta, []]):
