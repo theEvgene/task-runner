@@ -63,8 +63,8 @@ python scripts/lenovo_worker/worker_operator.py --help
 Start verifies its own Git root, attached branch and clean checkout. An
 optional absolute local rolloutMarker points to a successful existing
 two-host-rollout-host/1 receipt or two-host-dual-host/1 receipt. Without an
-explicit path, the newest sibling rollout-_.receipt.json or
-dual-rollout-_.receipt.json is used; equal timestamps refuse. A present
+explicit path, the newest sibling `rollout-*.receipt.json` or
+`dual-rollout-*.receipt.json` is used; equal timestamps refuse. A present
 receipt must bind checkout, branch, HEAD, target SHA, success and clean state.
 An absent marker is reported as absent, never as proof of latest origin/main.
 No fetch, checkout, reset or rollout is performed. A stale/detached/dirty

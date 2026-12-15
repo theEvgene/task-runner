@@ -27,6 +27,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/prose.md",
                 "docs/wrapped.md",
                 "docs/url.md",
+                "docs/regex-after.md",
+                "docs/help-url.md",
             ):
                 put(root, path, "# doc\n")
             put(root, "scripts/tool.py", "TOOL = 1\n")
@@ -35,6 +37,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 '// See docs/comment-line.md for details.\n'
                 '/* Block comment docs/comment-block.md */\n'
                 'import "./dep.mjs";\n'
+                'const q = /"/; readFileSync("docs/regex-after.md");\n'
+                'const help = "try new URL(\'docs/help-url.md\', import.meta.url)";\n'
                 'const origin = "https://example.invalid/docs/url.md";\n'
                 'const glob = "/* docs/url.md */"; const read = () => readFileSync("docs/a.md", "utf8");\n'
                 'export const url = () => new URL("docs/b.md", import.meta.url);\n'
@@ -48,21 +52,25 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             test = "tests/feature/entry.test.mjs"
             forward, _, _, _ = build_dependency_graph(root)
             deps = forward[entry]
-            for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md", "scripts/tool.py"):
+            for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md",
+                         "docs/regex-after.md", "scripts/tool.py"):
                 self.assertIn(real, deps)
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
-                         "docs/prose.md", "docs/wrapped.md", "docs/url.md"):
+                         "docs/prose.md", "docs/wrapped.md", "docs/url.md",
+                         "docs/help-url.md"):
                 self.assertNotIn(fake, deps)
 
             def selected(path):
                 plan = select_affected(root, [path])
                 return {f for suite in plan["selected_suites"] for f in suite["test_files"]}
 
-            for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md", "scripts/tool.py"):
+            for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md",
+                         "docs/regex-after.md", "scripts/tool.py"):
                 with self.subTest(path=real):
                     self.assertEqual(selected(real), {test})
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
-                         "docs/prose.md", "docs/wrapped.md", "docs/url.md"):
+                         "docs/prose.md", "docs/wrapped.md", "docs/url.md",
+                         "docs/help-url.md"):
                 with self.subTest(path=fake):
                     self.assertEqual(selected(fake), set())
 
