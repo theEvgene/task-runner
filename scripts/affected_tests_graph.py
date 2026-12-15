@@ -421,7 +421,11 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                     continue
                 if cand in all_set and cand != rel:
                     deps.add(cand)
-        if COMMAND_LITERAL_RE.match(stripped):
+        if COMMAND_LITERAL_RE.match(stripped) or re.match(
+            r"^(?:\$\{_\}\s+|(?:python|python3|node|pwsh|powershell|cmd|bash|sh|git)\.exe\s+)",
+            stripped,
+            re.IGNORECASE,
+        ):
             cmd_text = stripped.replace('\\"', '"').replace("\\'", "'")
             for raw in re.split(r'[\s"\';|&()<>]+', cmd_text):
                 if raw.startswith("-") and "=" in raw:

@@ -6,7 +6,7 @@ _JS_REGEX_PREV_KEYWORDS = {
     "delete", "new", "else", "do", "yield", "await",
 }
 _JS_REGEX_CONDITION_KEYWORDS = {"if", "while", "for", "with"}
-_JS_REGEX_PREV_CHARS = set("=(,[{:;!?&|^~+-*%<>")
+_JS_REGEX_PREV_CHARS = set("=(,[{:;!?&|^~+-*%/<>")
 _JS_STR_TOKEN_RE = re.compile(r"^__JS_STR_(\d+)__$")
 
 
@@ -212,7 +212,7 @@ def _scan_js_range(
                 if c in "\r\n":
                     break
                 i += 1
-            code_out.append(" / / ")
+            code_out.append(" __JS_RE__ ")
             continue
         code_out.append(ch)
         i += 1
