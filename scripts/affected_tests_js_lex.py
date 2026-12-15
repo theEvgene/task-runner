@@ -266,7 +266,7 @@ def _has_prose_tokens(tokens: list[str]) -> bool:
         if t == "${_}":
             prev_flag = False
             continue
-        if "/" not in t and "\\" not in t:
+        if "/" not in t and "\\" not in t and not _JS_SCRIPT_EXT_RE.search(t):
             return True
     return False
 
@@ -317,7 +317,10 @@ def js_command_deps(
             elif is_py_mod or is_git_cmd:
                 if _has_prose_tokens(parts[first_pos_idx + 1:]):
                     return set()
-            elif not has_opt_path:
+            elif has_opt_path:
+                if _has_prose_tokens(parts[1:]):
+                    return set()
+            else:
                 if not (
                     first_pos and ("/" in first_pos or "\\" in first_pos or _JS_SCRIPT_EXT_RE.search(first_pos))
                 ):

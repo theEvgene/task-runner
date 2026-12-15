@@ -417,6 +417,17 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
         re.findall(r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\b', code)
     )
     if exec_vars:
+        for loop_var, iter_var in re.findall(
+            r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+(\w+)\s*\)', code
+        ):
+            if loop_var in exec_vars:
+                exec_vars.add(iter_var)
+        for loop_var, arr_body in re.findall(
+            r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+\[([^\]]*)\]\s*\)', code
+        ):
+            if loop_var in exec_vars:
+                for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arr_body):
+                    exec_str_indices.add(int(str_idx))
         for var_name, str_idx in re.findall(
             r'\b(?:const|let|var)\s+(\w+)\s*=\s*[\'"`]__JS_STR_(\d+)__[\'"`]', code
         ):

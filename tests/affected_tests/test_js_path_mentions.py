@@ -48,6 +48,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/interp-prose.md",
                 "docs/interp-doc-prose.md",
                 "docs/node-prose.md",
+                "docs/node-flag-prose.md",
                 "docs/git-prose.md",
                 "docs/git-diff-prose.md",
                 "docs/git-diff-doc.md",
@@ -58,6 +59,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/tool.py", "TOOL = 1\n")
             put(root, "scripts/build-tool.py", "BUILD_TOOL = 1\n")
             put(root, "scripts/arr-build-tool.py", "ARR_BUILD = 1\n")
+            put(root, "scripts/for-of-build-tool.py", "FOR_OF_BUILD = 1\n")
             put(root, "scripts/py-prose-only.py", "PY_PROSE = 1\n")
             put(root, "scripts/direct-tool.py", "DIRECT = 1\n")
             put(root, "scripts/direct-err-only.py", "DIRECT_ERR = 1\n")
@@ -98,6 +100,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const directErr = new Error("scripts/direct-err-only.py is missing");\n'
                 'const pyProseErr = new Error("Python scripts/py-prose-only.py is missing");\n'
                 'const nodeErr = "Node could not load docs/node-prose.md for details";\n'
+                'const nodeFlagErr = new Error("Node failed to load docs/node-flag-prose.md --mode=fast");\n'
                 'const gitErr = new Error("Git could not read docs/git-prose.md");\n'
                 'const gitDiffErr = new Error("Git diff failed for docs/git-diff-prose.md");\n'
                 'const gitCmd = "git diff -- docs/git-diff-doc.md";\n'
@@ -105,6 +108,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const storedPyMod = "python -m json.tool docs/py-mod-stored.json";\n'
                 'const buildCmd = "python scripts/build-tool.py build"; execSync(buildCmd);\n'
                 'const arrCmds = ["python scripts/arr-build-tool.py build"]; execSync(arrCmds[0]);\n'
+                'for (const loopCmd of ["python scripts/for-of-build-tool.py build"]) execSync(loopCmd);\n'
                 'const help = "try new URL(\'docs/help-url.md\', import.meta.url)";\n'
                 'const tpl = `value ${readFileSync("docs/tpl-expr.md")}`;\n'
                 'const nested = `outer ${`inner ${readFileSync("docs/tpl-nested.md")}`}`;\n'
@@ -145,12 +149,12 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/git-diff-doc.md", "docs/py-mod-doc.md",
                 "docs/py-mod-stored.json", "scripts/tool.py",
                 "scripts/build-tool.py", "scripts/arr-build-tool.py",
-                "scripts/direct-tool.py", "scripts/tpl-tool.py",
-                "scripts/root-arg-tool.py", "scripts/exe-tool.py",
-                "scripts/py-launcher-tool.py", "scripts/interp-tool.py",
-                "scripts/interp-flagval-tool.py", "scripts/quoted-tool.py",
-                "scripts/url-helper-tool.mjs", "scripts/hook.js",
-                "scripts/flag-only-hook.js",
+                "scripts/for-of-build-tool.py", "scripts/direct-tool.py",
+                "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
+                "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
+                "scripts/interp-tool.py", "scripts/interp-flagval-tool.py",
+                "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
+                "scripts/hook.js", "scripts/flag-only-hook.js",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",
@@ -158,10 +162,10 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/help-url.md", "docs/tpl-prose.md",
                 "docs/tpl-path-prose.md", "docs/interp-prose.md",
                 "docs/interp-doc-prose.md", "docs/node-prose.md",
-                "docs/git-prose.md", "docs/git-diff-prose.md",
-                "docs/tpl-cmd-comment.md", "scripts/bak-only.py",
-                "scripts/diag-only.py", "scripts/direct-err-only.py",
-                "scripts/py-prose-only.py",
+                "docs/node-flag-prose.md", "docs/git-prose.md",
+                "docs/git-diff-prose.md", "docs/tpl-cmd-comment.md",
+                "scripts/bak-only.py", "scripts/diag-only.py",
+                "scripts/direct-err-only.py", "scripts/py-prose-only.py",
             )
             for real in expected_real:
                 self.assertIn(real, deps)
