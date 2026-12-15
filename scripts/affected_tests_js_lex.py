@@ -30,6 +30,8 @@ def _js_slash_starts_regex(code_out: list[str]) -> bool:
     if j < 0:
         return True
     ch = code_out[j]
+    if ch in ("+", "-") and j > 0 and code_out[j - 1] == ch:
+        return False
     if ch in _JS_REGEX_PREV_CHARS:
         return True
     if ch == ")":

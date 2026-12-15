@@ -34,9 +34,12 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/tpl-prose.md",
                 "docs/if-regex.md",
                 "docs/tpl-cmd-comment.md",
+                "docs/postfix-div.md",
             ):
                 put(root, path, "# doc\n")
             put(root, "scripts/tool.py", "TOOL = 1\n")
+            put(root, "scripts/tpl-tool.py", "TPL_TOOL = 1\n")
+            put(root, "scripts/hook.js", "export const hook = 1;\n")
             put(root, "scripts/bak-only.py", "BAK = 1\n")
             put(root, "scripts/feature/dep.mjs", "export const dep = 1;\n")
             put(root, "scripts/feature/entry.mjs",
@@ -45,11 +48,13 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'import "./dep.mjs";\n'
                 'const q = /"/; readFileSync("docs/regex-after.md");\n'
                 'if (ok) /"/.test(s); readFileSync("docs/if-regex.md");\n'
+                'const ratio = count++ / readFileSync("docs/postfix-div.md").length;\n'
                 'const help = "try new URL(\'docs/help-url.md\', import.meta.url)";\n'
                 'const tpl = `value ${readFileSync("docs/tpl-expr.md")}`;\n'
                 'const nested = `outer ${`inner ${readFileSync("docs/tpl-nested.md")}`}`;\n'
                 'const plainTpl = `see docs/tpl-prose.md for details`;\n'
-                'const tplCmd = `python scripts/tool.py ${x /* docs/tpl-cmd-comment.md */}`;\n'
+                'const tplCmd = `python scripts/tpl-tool.py ${x /* docs/tpl-cmd-comment.md */}`;\n'
+                'const optCmd = "node --require=./scripts/hook.js app.js";\n'
                 'const bakCmd = "python scripts/bak-only.py.bak";\n'
                 'const origin = "https://example.invalid/docs/url.md";\n'
                 'const glob = "/* docs/url.md */"; const read = () => readFileSync("docs/a.md", "utf8");\n'
@@ -66,8 +71,9 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             deps = forward[entry]
             for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md",
                          "docs/regex-after.md", "docs/if-regex.md",
-                         "docs/tpl-expr.md", "docs/tpl-nested.md",
-                         "scripts/tool.py"):
+                         "docs/postfix-div.md", "docs/tpl-expr.md",
+                         "docs/tpl-nested.md", "scripts/tool.py",
+                         "scripts/tpl-tool.py", "scripts/hook.js"):
                 self.assertIn(real, deps)
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
                          "docs/prose.md", "docs/wrapped.md", "docs/url.md",
@@ -81,8 +87,9 @@ class JsPathMentionSelectionTests(unittest.TestCase):
 
             for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md",
                          "docs/regex-after.md", "docs/if-regex.md",
-                         "docs/tpl-expr.md", "docs/tpl-nested.md",
-                         "scripts/tool.py"):
+                         "docs/postfix-div.md", "docs/tpl-expr.md",
+                         "docs/tpl-nested.md", "scripts/tool.py",
+                         "scripts/tpl-tool.py", "scripts/hook.js"):
                 with self.subTest(path=real):
                     self.assertEqual(selected(real), {test})
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
