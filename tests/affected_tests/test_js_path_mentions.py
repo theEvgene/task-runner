@@ -50,6 +50,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/tool.py", "TOOL = 1\n")
             put(root, "scripts/tpl-tool.py", "TPL_TOOL = 1\n")
             put(root, "scripts/exe-tool.py", "EXE_TOOL = 1\n")
+            put(root, "scripts/py-launcher-tool.py", "PY_LAUNCHER = 1\n")
             put(root, "scripts/interp-tool.py", "INTERP_TOOL = 1\n")
             put(root, "scripts/quoted-tool.py", "QUOTED = 1\n")
             put(root, "scripts/url-helper-tool.mjs", "export const u = 1;\n")
@@ -80,6 +81,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const plainTpl = `see docs/tpl-prose.md for details`;\n'
                 'const tplCmd = `python scripts/tpl-tool.py ${x /* docs/tpl-cmd-comment.md */}`;\n'
                 'const exeCmd = "python.exe scripts/exe-tool.py --check";\n'
+                'const pyCmd = "py -3 scripts/py-launcher-tool.py --check";\n'
                 'const interpCmd = `${python} scripts/interp-tool.py --check`;\n'
                 'const quotedCmd = "python \\"scripts/quoted-tool.py\\" --check";\n'
                 'const optCmd = "node --require=./scripts/hook.js app.js";\n'
@@ -106,9 +108,9 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/for-of-regex.md", "docs/tpl-path.md",
                          "docs/tpl-expr.md", "docs/tpl-nested.md",
                          "scripts/tool.py", "scripts/tpl-tool.py",
-                         "scripts/exe-tool.py", "scripts/interp-tool.py",
-                         "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
-                         "scripts/hook.js"):
+                         "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
+                         "scripts/interp-tool.py", "scripts/quoted-tool.py",
+                         "scripts/url-helper-tool.mjs", "scripts/hook.js"):
                 self.assertIn(real, deps)
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
                          "docs/prose.md", "docs/wrapped.md", "docs/url.md",
@@ -130,9 +132,9 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/for-of-regex.md", "docs/tpl-path.md",
                          "docs/tpl-expr.md", "docs/tpl-nested.md",
                          "scripts/tool.py", "scripts/tpl-tool.py",
-                         "scripts/exe-tool.py", "scripts/interp-tool.py",
-                         "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
-                         "scripts/hook.js"):
+                         "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
+                         "scripts/interp-tool.py", "scripts/quoted-tool.py",
+                         "scripts/url-helper-tool.mjs", "scripts/hook.js"):
                 with self.subTest(path=real):
                     self.assertEqual(selected(real), {test})
             for fake in ("docs/comment-line.md", "docs/comment-block.md",

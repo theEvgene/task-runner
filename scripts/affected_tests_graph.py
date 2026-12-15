@@ -422,7 +422,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                 if cand in all_set and cand != rel:
                     deps.add(cand)
         if COMMAND_LITERAL_RE.match(stripped) or re.match(
-            r"^(?:\$\{_\}\s+|(?:python|python3|node|pwsh|powershell|cmd|bash|sh|git)\.exe\s+)",
+            r"^(?:\$\{_\}\s+|(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?\s+)",
             stripped,
             re.IGNORECASE,
         ):
