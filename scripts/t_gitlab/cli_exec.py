@@ -168,7 +168,27 @@ def execute_local(
         raise TGitlabError("target_requires_bridge", "Named operation cannot use local GitLab execution", exit_code=EXIT_INVALID)
     if command == "transfer-review":
         from .transfer_review import run_transfer_review
-        return run_transfer_review(client, params, plan_only=bool(params.get("plan")))
+        plan_only = bool(params.get("plan"))
+        if not plan_only:
+            store.upsert_operation(op_id, {
+                "command": command,
+                "mode": mode,
+                "params": params,
+                "request_digest": compute_op_request_digest(command, params),
+                "mr_url": params.get("url"),
+                "status": "in_progress",
+            })
+        result, code = run_transfer_review(client, params, plan_only=plan_only)
+        if not plan_only:
+            store.upsert_operation(op_id, {
+                "command": command,
+                "mode": mode,
+                "params": params,
+                "mr_url": result.get("mr_url") or params.get("url"),
+                "status": "completed" if code == EXIT_OK else "unknown",
+                "result": result,
+            })
+        return result, code
     chunk_dir = args.chunk_dir
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))

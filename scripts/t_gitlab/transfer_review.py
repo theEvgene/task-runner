@@ -92,7 +92,7 @@ def _build_rows(comments: list[dict[str, Any]], notes: list[dict[str, Any]]) -> 
         desired = desired_body_for(comment, base)
         matches = _matching_notes(notes, {"body": desired, "path": comment["path"], "new_line": comment["new_line"]}) if base in ("transfer_verbatim", "rewrite_and_transfer") else []
         action = "already_published" if base in ("transfer_verbatim", "rewrite_and_transfer") and matches else base
-        issues = validate_transfer_content(comment, desired) if action in ("transfer_verbatim", "rewrite_and_transfer") else []
+        issues = validate_transfer_content(comment, desired, action=action) if action in ("transfer_verbatim", "rewrite_and_transfer") else []
         response_display = comment.get("response") if comment.get("response") not in (None, "") else "Нет ответа"
         rows.append(
             {
@@ -258,6 +258,14 @@ def run_transfer_review(
     ident = parse_mr_url(snapshot["mr_url"])
     notes = _scan_notes(client, ident)
     rows = _build_rows(snapshot["comments"], notes)
+    rejected_after_rescan = [{"comment": row["comment"], "action": row["action"], "issues": row["issues"]} for row in rows if row["blocked"]]
+    if rejected_after_rescan:
+        raise TGitlabError(
+            "transfer_review_rejected",
+            f"{len(rejected_after_rescan)} approved comment(s) failed mandatory content safety checks after rescan",
+            exit_code=EXIT_BLOCKED,
+            details={"rejected": rejected_after_rescan},
+        )
     table = render_table(rows)
     if plan_only:
         agreed = sum(1 for row in rows if row["action"] in ("transfer_verbatim", "rewrite_and_transfer", "already_published"))
@@ -303,6 +311,14 @@ def run_transfer_review(
     _freshness_preflight(client, ident, expected_sha, to_check)
     notes = _scan_notes(client, ident)
     rows = _build_rows(snapshot["comments"], notes)
+    rejected_after_rescan = [{"comment": row["comment"], "action": row["action"], "issues": row["issues"]} for row in rows if row["blocked"]]
+    if rejected_after_rescan:
+        raise TGitlabError(
+            "transfer_review_rejected",
+            f"{len(rejected_after_rescan)} approved comment(s) failed mandatory content safety checks after rescan",
+            exit_code=EXIT_BLOCKED,
+            details={"rejected": rejected_after_rescan},
+        )
     for row in rows:
         if row["action"] == "exclude":
             row["status"] = "excluded"
