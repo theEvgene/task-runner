@@ -166,10 +166,11 @@ def _scan_js_range(
                 i += 1
             idx = len(literals)
             literals.append("".join(chars))
-            code_out.append(f"`__JS_STR_{idx}__`")
             if expr_code:
                 code_out.append(" /*expr*/ ")
                 code_out.extend(expr_code)
+                code_out.append(" ")
+            code_out.append(f"`__JS_STR_{idx}__`")
             continue
         if ch == "/" and i + 1 < n and src[i + 1] == "/":
             code_out.append(" ")

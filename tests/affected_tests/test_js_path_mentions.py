@@ -44,6 +44,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/tpl-path.md",
                 "docs/tpl-path-prose.md",
                 "docs/div-regex.md",
+                "docs/tpl-div.md",
             ):
                 put(root, path, "# doc\n")
             put(root, "scripts/tool.py", "TOOL = 1\n")
@@ -62,6 +63,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'if (ok) /"/.test(s); readFileSync("docs/if-regex.md");\n'
                 'if (ok) {} /"/.test(s); readFileSync("docs/block-regex.md"); const o = {} / readFileSync("docs/obj-div.md").length;\n'
                 'const divRegex = count / /"/.test(s); readFileSync("docs/div-regex.md");\n'
+                'const tplDiv = `${count}` / readFileSync("docs/tpl-div.md").length;\n'
                 'const ratio = count++ / readFileSync("docs/postfix-div.md").length;\n'
                 'const propRatio = stats.return / readFileSync("docs/prop-div.md").length;\n'
                 'const optPropRatio = stats?.return / readFileSync("docs/opt-prop-div.md").length;\n'
@@ -95,14 +97,14 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md",
                          "docs/regex-after.md", "docs/if-regex.md",
                          "docs/block-regex.md", "docs/obj-div.md",
-                         "docs/div-regex.md", "docs/postfix-div.md",
-                         "docs/prop-div.md", "docs/opt-prop-div.md",
-                         "docs/of-div.md", "docs/for-of-regex.md",
-                         "docs/tpl-path.md", "docs/tpl-expr.md",
-                         "docs/tpl-nested.md", "scripts/tool.py",
-                         "scripts/tpl-tool.py", "scripts/exe-tool.py",
-                         "scripts/interp-tool.py", "scripts/quoted-tool.py",
-                         "scripts/hook.js"):
+                         "docs/div-regex.md", "docs/tpl-div.md",
+                         "docs/postfix-div.md", "docs/prop-div.md",
+                         "docs/opt-prop-div.md", "docs/of-div.md",
+                         "docs/for-of-regex.md", "docs/tpl-path.md",
+                         "docs/tpl-expr.md", "docs/tpl-nested.md",
+                         "scripts/tool.py", "scripts/tpl-tool.py",
+                         "scripts/exe-tool.py", "scripts/interp-tool.py",
+                         "scripts/quoted-tool.py", "scripts/hook.js"):
                 self.assertIn(real, deps)
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
                          "docs/prose.md", "docs/wrapped.md", "docs/url.md",
@@ -118,14 +120,14 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             for real in ("scripts/feature/dep.mjs", "docs/a.md", "docs/b.md",
                          "docs/regex-after.md", "docs/if-regex.md",
                          "docs/block-regex.md", "docs/obj-div.md",
-                         "docs/div-regex.md", "docs/postfix-div.md",
-                         "docs/prop-div.md", "docs/opt-prop-div.md",
-                         "docs/of-div.md", "docs/for-of-regex.md",
-                         "docs/tpl-path.md", "docs/tpl-expr.md",
-                         "docs/tpl-nested.md", "scripts/tool.py",
-                         "scripts/tpl-tool.py", "scripts/exe-tool.py",
-                         "scripts/interp-tool.py", "scripts/quoted-tool.py",
-                         "scripts/hook.js"):
+                         "docs/div-regex.md", "docs/tpl-div.md",
+                         "docs/postfix-div.md", "docs/prop-div.md",
+                         "docs/opt-prop-div.md", "docs/of-div.md",
+                         "docs/for-of-regex.md", "docs/tpl-path.md",
+                         "docs/tpl-expr.md", "docs/tpl-nested.md",
+                         "scripts/tool.py", "scripts/tpl-tool.py",
+                         "scripts/exe-tool.py", "scripts/interp-tool.py",
+                         "scripts/quoted-tool.py", "scripts/hook.js"):
                 with self.subTest(path=real):
                     self.assertEqual(selected(real), {test})
             for fake in ("docs/comment-line.md", "docs/comment-block.md",
