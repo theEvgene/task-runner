@@ -117,7 +117,8 @@ def load_cli_state(path: Path, mr_url: str, request_discussions: str) -> dict:
         raise Stop("state-malformed", detail=f"expected {CLI_SCHEMA}")
     if data.get("mrUrl") != mr_url:
         raise Stop("state-mismatch", detail="state names another MR")
-    if data.get("discussions") and data["discussions"] != request_discussions:
+    if (data.get("jobId") and data.get("discussions")
+            and data["discussions"] != request_discussions):
         raise Stop("state-mismatch", detail="state names another discussion mode")
     data["discussions"] = request_discussions
     return data

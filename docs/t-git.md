@@ -230,7 +230,7 @@ base ancestry.
   deliberately separate: `t-gitlab create-mr`/`set-draft` after the push.
   Pass `job_id` or `reconcile` in the config to resume/observe an existing
   job; never resubmit an unknown one. A rewritten history (`history:
-  "rewritten"` with the exact `rewrite` proof and `publish-rewrite` in
+"rewritten"` with the exact `rewrite` proof and `publish-rewrite` in
   `authorize`) uses the detached prepared artifact and an exact old-head lease
   instead of fast-forward ancestry; normal delivery is unchanged.
 

@@ -114,8 +114,10 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
 
     work = plan["work"]
     order = plan["order"]
+    action_keys = {action["key"] for action in plan["actions"]}
     for key in order:
-        _require_current_fields(work[key], key, pr_number)
+        if key in action_keys:
+            _require_current_fields(work[key], key, pr_number)
     results: list[dict] = []
     applied: dict[str, int] = {}
     failed: str | None = None

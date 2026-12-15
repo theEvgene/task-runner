@@ -342,6 +342,9 @@ def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,
         if key in visited:
             continue
         entity = work[key]
+        if (int(entity.get("gitlab_mr_iid") or 0) != int(mr_iid)
+                or int(entity.get("github_pr_number") or 0) != int(pr_number)):
+            continue
         state = str(entity.get("state") or
                     ("active" if entity.get("github_comment_id") else "pending"))
         if state == "active":

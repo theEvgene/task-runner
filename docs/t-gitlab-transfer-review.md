@@ -9,13 +9,13 @@ Plan first, then apply after explicit approval:
 
 `--plan` prints a Markdown table (`Комментарий | Твой ответ | Действие`) plus JSON `rows`, `table`, `summary`, `counts`, `report` and `next_actions`. It never posts. Actions and labels:
 
-| Action | Label |
-|---|---|
-| `transfer_verbatim` | `Перенести дословно` |
-| `rewrite_and_transfer` | `Исправить и перенести` |
-| `exclude` | `Исключить` |
-| `leave_pending` | `Оставить на рассмотрении` |
-| `already_published` | `Уже опубликован, пропустить` |
+| Action                 | Label                         |
+| ---------------------- | ----------------------------- |
+| `transfer_verbatim`    | `Перенести дословно`          |
+| `rewrite_and_transfer` | `Исправить и перенести`       |
+| `exclude`              | `Исключить`                   |
+| `leave_pending`        | `Оставить на рассмотрении`    |
+| `already_published`    | `Уже опубликован, пропустить` |
 
 By default, live GitHub PR metadata/comments are read read-only via `gh` (no live mutation), and the target GitLab MR comes from `Mirror of <MR_URL>` in the PR body. For offline/testing use, pass `--input-file <PATH>` with a `t-gitlab/transfer-review-input/1` JSON snapshot:
 

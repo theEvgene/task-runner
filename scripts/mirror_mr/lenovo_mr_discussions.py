@@ -13,29 +13,51 @@ from mirror_mr_common import DETAIL_MAX, Stop
 from mirror_mr_discussions import normalise_gitlab_discussions
 
 
-def discussions_endpoint(project: str, iid: int) -> str:
-    return (f"projects/{_quote(project, safe='')}"
+def discussions_endpoint(project: str, iid: int, page: int | None = None,
+                         per_page: int = 100) -> str:
+    base = (f"projects/{_quote(project, safe='')}"
             f"/merge_requests/{int(iid)}/discussions")
+    if page is None:
+        return base
+    return f"{base}?per_page={int(per_page)}&page={int(page)}"
 
 
 def read_discussions(request: dict, get) -> list[dict]:
-    """Read GitLab discussions and return normalised read-only records."""
+    """Read all GitLab discussion pages and return normalised read-only records."""
 
-    endpoint = discussions_endpoint(request["gitlabProject"],
-                                    int(request["mrIid"]))
-    try:
-        data = get(request["gitlabHost"], endpoint)
-    except Stop as stop:
-        raise stop
-    except Exception as error:  # transport adapters raise their own errors
-        raise Stop("discussions-unreadable",
-                   detail=f"discussion read failed: {error}"[:DETAIL_MAX])
-    if isinstance(data, dict):
-        data = data.get("discussions", data.get("items"))
-    if not isinstance(data, list):
-        raise Stop("discussions-unreadable",
-                   detail="GitLab discussions response is not an array")
-    return normalise_gitlab_discussions(data)
+    project = request["gitlabProject"]
+    iid = int(request["mrIid"])
+    per_page = 100
+    all_items: list[dict] = []
+    seen_ids: set[str] = set()
+    for page in range(1, 1001):
+        endpoint = (discussions_endpoint(project, iid) if page == 1
+                    else discussions_endpoint(project, iid, page=page,
+                                              per_page=per_page))
+        try:
+            data = get(request["gitlabHost"], endpoint)
+        except Stop as stop:
+            raise stop
+        except Exception as error:  # transport adapters raise their own errors
+            raise Stop("discussions-unreadable",
+                       detail=f"discussion read failed: {error}"[:DETAIL_MAX])
+        if isinstance(data, dict):
+            data = data.get("discussions", data.get("items"))
+        if not isinstance(data, list):
+            raise Stop("discussions-unreadable",
+                       detail="GitLab discussions response is not an array")
+        added = 0
+        for item in data:
+            disc_id = str(item.get("id") or "") if isinstance(item, dict) else ""
+            if disc_id and disc_id in seen_ids:
+                continue
+            if disc_id:
+                seen_ids.add(disc_id)
+            all_items.append(item)
+            added += 1
+        if len(data) < per_page or added == 0:
+            break
+    return normalise_gitlab_discussions(all_items)
 
 
 __all__ = ["discussions_endpoint", "read_discussions"]
