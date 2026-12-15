@@ -95,6 +95,16 @@ class MirrorPrTransportMixin:
                   "--", self.config["gitlab_remote"],
                   f"refs/heads/{self.base_branch}", exit_code=EXIT_UNKNOWN)
         self._ensure_commit(expected_sha)
+        self._ensure_commit(observed_old_sha)
+        ff_code, _, _ = self.runner(
+            ["git", "-C", str(self.repo), "merge-base", "--is-ancestor",
+             observed_old_sha, expected_sha])
+        if ff_code != 0:
+            _fail("mirror-pr-base-non-fast-forward",
+                  "GitHub mirror base diverged from GitLab canonical base; "
+                  "refusing non-fast-forward update",
+                  exit_code=EXIT_CONFLICT, expected=expected_sha,
+                  observed=observed_old_sha)
         remote = "mirrorpr"
         try:
             push_args = github_push_args(

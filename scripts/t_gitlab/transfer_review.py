@@ -406,7 +406,7 @@ def run_transfer_review(
     ru = _counts_ru(agreed, confirmed_count, confirmed_count, pending, duplicate_count)
     en = _counts_en(agreed, confirmed_count, confirmed_count, pending, duplicate_count)
     report = format_summary_report(ru)
-    ok = pending == 0
+    ok = (final_notes is not None) and (pending == 0)
     payload: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "ok": ok,
