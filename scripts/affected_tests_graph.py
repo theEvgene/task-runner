@@ -413,6 +413,15 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     # runtime inputs. Comments and human-readable prose/error strings that
     # mention a path are not dependencies.
     exec_str_indices = {int(m.group(1)) for m in _JS_EXEC_CALL_RE.finditer(code)}
+    exec_vars = set(
+        re.findall(r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\b', code)
+    )
+    if exec_vars:
+        for var_name, str_idx in re.findall(
+            r'\b(?:const|let|var)\s+(\w+)\s*=\s*[\'"`]__JS_STR_(\d+)__[\'"`]', code
+        ):
+            if var_name in exec_vars:
+                exec_str_indices.add(int(str_idx))
     for idx, literal in enumerate(literals):
         value = literal.replace("\\/", "/")
         stripped = value.strip()

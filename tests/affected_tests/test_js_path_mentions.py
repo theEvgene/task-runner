@@ -55,6 +55,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             ):
                 put(root, path, "# doc\n")
             put(root, "scripts/tool.py", "TOOL = 1\n")
+            put(root, "scripts/build-tool.py", "BUILD_TOOL = 1\n")
             put(root, "scripts/py-prose-only.py", "PY_PROSE = 1\n")
             put(root, "scripts/direct-tool.py", "DIRECT = 1\n")
             put(root, "scripts/direct-err-only.py", "DIRECT_ERR = 1\n")
@@ -99,6 +100,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const gitCmd = "git diff -- docs/git-diff-doc.md";\n'
                 'const pyModCmd = execSync("python -m json.tool docs/py-mod-doc.md");\n'
                 'const storedPyMod = "python -m json.tool docs/py-mod-stored.json";\n'
+                'const buildCmd = "python scripts/build-tool.py build"; execSync(buildCmd);\n'
                 'const help = "try new URL(\'docs/help-url.md\', import.meta.url)";\n'
                 'const tpl = `value ${readFileSync("docs/tpl-expr.md")}`;\n'
                 'const nested = `outer ${`inner ${readFileSync("docs/tpl-nested.md")}`}`;\n'
@@ -137,10 +139,10 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/tpl-expr.md", "docs/tpl-nested.md",
                          "docs/git-diff-doc.md", "docs/py-mod-doc.md",
                          "docs/py-mod-stored.json", "scripts/tool.py",
-                         "scripts/direct-tool.py", "scripts/tpl-tool.py",
-                         "scripts/root-arg-tool.py", "scripts/exe-tool.py",
-                         "scripts/py-launcher-tool.py", "scripts/interp-tool.py",
-                         "scripts/interp-flagval-tool.py",
+                         "scripts/build-tool.py", "scripts/direct-tool.py",
+                         "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
+                         "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
+                         "scripts/interp-tool.py", "scripts/interp-flagval-tool.py",
                          "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
                          "scripts/hook.js", "scripts/flag-only-hook.js"):
                 self.assertIn(real, deps)
@@ -168,10 +170,10 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                          "docs/tpl-expr.md", "docs/tpl-nested.md",
                          "docs/git-diff-doc.md", "docs/py-mod-doc.md",
                          "docs/py-mod-stored.json", "scripts/tool.py",
-                         "scripts/direct-tool.py", "scripts/tpl-tool.py",
-                         "scripts/root-arg-tool.py", "scripts/exe-tool.py",
-                         "scripts/py-launcher-tool.py", "scripts/interp-tool.py",
-                         "scripts/interp-flagval-tool.py",
+                         "scripts/build-tool.py", "scripts/direct-tool.py",
+                         "scripts/tpl-tool.py", "scripts/root-arg-tool.py",
+                         "scripts/exe-tool.py", "scripts/py-launcher-tool.py",
+                         "scripts/interp-tool.py", "scripts/interp-flagval-tool.py",
                          "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
                          "scripts/hook.js", "scripts/flag-only-hook.js"):
                 with self.subTest(path=real):
