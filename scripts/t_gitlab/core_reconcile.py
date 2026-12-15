@@ -33,6 +33,12 @@ def _norm(text: str) -> str:
     return " ".join((text or "").split())
 
 
+def _verified(op_id: str | None, cmd: str, mr_url: str, **fields: Any) -> dict[str, Any]:
+    actions = fields.pop("next_actions", [])
+    return {"schema": SCHEMA_VERSION, "ok": True, "verified": True, "reconciled": True,
+            "op_id": op_id, "command": cmd, "mr_url": mr_url, **fields, "next_actions": actions}
+
+
 def reconcile_mutation_readback(
     client: GitLabClient,
     op_record: dict[str, Any],
@@ -95,30 +101,12 @@ def reconcile_mutation_readback(
             )
         if len(candidates) == 1:
             note_id = candidates[0]["id"]
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "reply",
-                "mr_url": canonical,
-                "discussion_id": disc_id,
-                "note_id": note_id,
-                "acknowledged_note_id": acknowledged,
-                "note_url": f"{canonical}#note_{note_id}",
-                "author": actor,
-                "next_actions": build_next_actions(
-                    [
-                        {
-                            "kind": "resolve",
-                            "command": f"t-gitlab resolve --url {canonical} --discussion-id {disc_id} --resolved",
-                            "reason": "Mark discussion resolved if fixed",
-                            "args": {"url": canonical, "discussion_id": disc_id, "resolved": True},
-                        }
-                    ]
-                ),
-            }, EXIT_OK
+            return _verified(op_id, "reply", canonical, discussion_id=disc_id, note_id=note_id, acknowledged_note_id=acknowledged,
+                             note_url=f"{canonical}#note_{note_id}", author=actor, next_actions=build_next_actions([
+                                 {"kind": "resolve",
+                                  "command": f"t-gitlab resolve --url {canonical} --discussion-id {disc_id} --resolved",
+                                  "reason": "Mark discussion resolved if fixed",
+                                  "args": {"url": canonical, "discussion_id": disc_id, "resolved": True}}])), EXIT_OK
         return unconfirmed("reply_reconcile_unconfirmed", "Reply identity could not be verified")
 
     if cmd == "resolve":
@@ -128,34 +116,14 @@ def reconcile_mutation_readback(
         want = bool(params.get("resolved", True))
         from .remediation_guard import resolution_matches
         if resolution_matches(client, params):
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "resolve",
-                "mr_url": canonical,
-                "discussion_id": disc_id,
-                "resolved": want,
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "resolve", canonical, discussion_id=disc_id, resolved=want), EXIT_OK
         return _not_observed(op_id, cmd, canonical)
 
     if cmd == "close-mr":
         ident = parse_mr_url(str(params.get("url") or ""))
         mr = client.get(ident["host"], f"/projects/{ident['project_encoded']}/merge_requests/{ident['iid']}")
         if isinstance(mr, dict) and mr.get("state") == "closed":
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "close-mr",
-                "mr_url": ident["url"],
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "close-mr", ident["url"]), EXIT_OK
         return _not_observed(op_id, cmd, ident["url"])
 
     if cmd == "set-draft":
@@ -163,17 +131,7 @@ def reconcile_mutation_readback(
         want = bool(params.get("draft"))
         mr = client.get(ident["host"], f"/projects/{ident['project_encoded']}/merge_requests/{ident['iid']}")
         if isinstance(mr, dict) and bool(mr.get("draft")) == want:
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "set-draft",
-                "mr_url": ident["url"],
-                "draft": want,
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "set-draft", ident["url"], draft=want), EXIT_OK
         return _not_observed(op_id, cmd, ident["url"])
 
     if cmd == "append-image":
@@ -199,19 +157,8 @@ def reconcile_mutation_readback(
         md_ok = bool(want_md) and desc.endswith(want_md) and grew
         url_ok = (not want_md) and bool(want_url and m and m.group("url") == want_url and grew)
         if md_ok or url_ok:
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "append-image",
-                "mr_url": canonical,
-                "markdown": want_md or (m.group(0).strip() if m else ""),
-                "upload_url": want_url or (m.group("url") if m else ""),
-                "description_length": len(desc),
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "append-image", canonical, markdown=want_md or (m.group(0).strip() if m else ""),
+                             upload_url=want_url or (m.group("url") if m else ""), description_length=len(desc)), EXIT_OK
         if pre_desc is not None and desc != str(pre_desc).rstrip():
             return _unknown_reconcile(
                 op_id,
@@ -249,17 +196,7 @@ def reconcile_mutation_readback(
                     exit_code=EXIT_UNKNOWN_MUTATION,
                     details={"mr_url": mr.get("web_url"), "mismatches": mismatches},
                 )
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "create-mr",
-                "mr_url": mr.get("web_url"),
-                "iid": iid,
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "create-mr", mr.get("web_url"), iid=iid), EXIT_OK
         return _not_observed(op_id, cmd, str(params.get("project") or ""))
 
     if cmd == "comment-line":
@@ -341,18 +278,7 @@ def reconcile_mutation_readback(
             )
         if len(matches) == 1:
             disc_id, note = matches[0]
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "comment-line",
-                "mr_url": canonical,
-                "discussion_id": disc_id,
-                "note_id": note.get("id"),
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "comment-line", canonical, discussion_id=disc_id, note_id=note.get("id")), EXIT_OK
         return _unknown_reconcile(op_id, cmd, canonical, "comment_line_reconcile_unproven", "No exact position match is visible; the original POST may still have landed")
 
     if cmd == "merge-mr":
@@ -367,51 +293,61 @@ def reconcile_mutation_readback(
         return reconcile_rebase_readback(client, op_record)
 
     if cmd == "transfer-review":
-        from .transfer_review import _matching_notes, _scan_notes
+        from .transfer_review import _current_actor, _matching_notes, _mismatch_reason, _scan_notes
         from .transfer_review_input import load_review_input
         from .transfer_review_rules import classify_response, desired_body_for
-
-        req = op_record.get("params") if isinstance(op_record.get("params"), dict) else (
-            op_record.get("request") if isinstance(op_record.get("request"), dict) else {}
-        )
-        canonical = str(op_record.get("mr_url") or req.get("url") or "")
-        if not req.get("input_file"):
-            return _unknown_reconcile(
-                op_id, cmd, canonical, "transfer_review_reconcile_missing_input",
-                "Saved transfer-review operation lacks input_file for readback verification",
-            )
-        snapshot = load_review_input({**req, **({"url": canonical} if canonical else {})})
-        canonical = canonical or snapshot["mr_url"]
-        notes = _scan_notes(client, parse_mr_url(canonical))
-        expected = []
-        missing = []
-        for item in snapshot["comments"]:
-            base = classify_response(item.get("response"))
-            if base not in ("transfer_verbatim", "rewrite_and_transfer"):
+        req = op_record.get("params") if isinstance(op_record.get("params"), dict) else (op_record.get("request") if isinstance(op_record.get("request"), dict) else {})
+        dest = pre_write.get("destination")
+        if isinstance(dest, dict):
+            dest = dest.get("mr_url")
+        canonical = str(dest or op_record.get("mr_url") or req.get("url") or "")
+        sha = str(pre_write.get("expected_sha") or req.get("expected_sha") or "").lower()
+        fail = lambda c, m, **kw: _unknown_reconcile(op_id, cmd, canonical, c, m, **kw)
+        frozen = pre_write.get("approved_rows")
+        if frozen is not None:
+            if not isinstance(frozen, list) or not isinstance(dest, str) or not dest:
+                return fail("transfer_review_reconcile_frozen_invalid", "Frozen rows or destination invalid")
+            rows, seen = [], set()
+            for item in frozen:
+                cid = str(item.get("comment", item.get("id")) or "") if isinstance(item, dict) else ""
+                body, path, line = (item.get(k) for k in ("body", "path", "new_line")) if isinstance(item, dict) else (None, None, None)
+                if not cid or cid in seen or not isinstance(body, str) or not isinstance(path, str) or type(line) is not int or line < 1:
+                    return fail("transfer_review_reconcile_frozen_invalid", "Frozen rows malformed or duplicate IDs")
+                seen.add(cid); rows.append({"id": cid, "comment": cid, "body": body, "path": path, "new_line": line})
+        else:
+            if not req.get("input_file"):
+                return fail("transfer_review_reconcile_missing_input", "Operation lacks frozen rows and input_file")
+            snap = load_review_input({**req, **({"url": canonical} if canonical else {})})
+            canonical = canonical or snap["mr_url"]
+            sha = sha or str(snap.get("expected_sha") or "").lower()
+            rows = [{"id": i["id"], "comment": i["id"], "body": desired_body_for(i, b), "path": i["path"], "new_line": i["new_line"]}
+                    for i in snap["comments"] for b in (classify_response(i.get("response")),) if b in ("transfer_verbatim", "rewrite_and_transfer")]
+        ident = parse_mr_url(canonical)
+        canonical = ident["url"]
+        if req.get("url") and parse_mr_url(str(req["url"]))["url"] != canonical:
+            return fail("transfer_review_reconcile_destination_mismatch", "Frozen destination differs from requested MR URL")
+        if not sha:
+            return fail("transfer_review_reconcile_sha_missing", "Expected revision missing for readback")
+        actor, actor_id = _current_actor(client, ident["host"])
+        if (pre_write.get("actor") and str(pre_write["actor"]) != actor) or (pre_write.get("actor_id") is not None and pre_write.get("actor_id") != actor_id):
+            return fail("transfer_review_reconcile_actor_mismatch", "Active GitLab user differs from pre-write actor")
+        identity = {"actor": str(pre_write.get("actor") or actor), "actor_id": pre_write.get("actor_id") if pre_write.get("actor_id") is not None else actor_id, "expected_sha": sha}
+        notes = _scan_notes(client, ident)
+        missing, author_bad, rev_bad = [], [], []
+        for row in rows:
+            if _matching_notes(notes, row, **identity):
                 continue
-            body = desired_body_for(item, base)
-            row = {"id": item["id"], "body": body, "path": item["path"], "new_line": item["new_line"]}
-            expected.append(row)
-            if not _matching_notes(notes, row):
-                missing.append(item["id"])
+            missing.append(row["id"])
+            reason = _mismatch_reason(notes, row, **identity)
+            (author_bad if reason == "author" else rev_bad if reason == "revision" else []).append(row["id"])
         if not missing:
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "transfer-review",
-                "mr_url": canonical,
-                "confirmed": len(expected),
-                "pending_retry": 0,
-                "next_actions": [],
-            }, EXIT_OK
-        return _unknown_reconcile(
-            op_id, cmd, canonical, "transfer_review_reconcile_incomplete",
-            f"{len(missing)} approved comment(s) not confirmed on GitLab; rerun transfer-review --apply to publish missing",
-            details={"missing_comment_ids": missing, "confirmed": len(expected) - len(missing)},
-        )
+            return _verified(op_id, "transfer-review", canonical, confirmed=len(rows), pending_retry=0), EXIT_OK
+        details = {"missing_comment_ids": missing, "confirmed": len(rows) - len(missing), "author_mismatch_comment_ids": author_bad, "revision_mismatch_comment_ids": rev_bad}
+        if author_bad:
+            return fail("transfer_review_reconcile_author_mismatch", "Final readback author identity differs from frozen actor", details=details)
+        if rev_bad:
+            return fail("transfer_review_reconcile_revision_mismatch", "Final readback revision differs from frozen expected SHA", details=details)
+        return fail("transfer_review_reconcile_incomplete", f"{len(missing)} approved comment(s) not confirmed; rerun transfer-review --apply", details=details)
 
     raise TGitlabError(
         "reconcile_unsupported",

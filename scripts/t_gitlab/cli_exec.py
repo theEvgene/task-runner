@@ -185,14 +185,12 @@ def execute_local(
                 if existing.get("status") == "completed" and isinstance(existing.get("result"), dict):
                     return existing["result"], EXIT_OK
             store.upsert_operation(op_id, {
-                "command": command,
-                "mode": mode,
-                "params": params,
-                "request_digest": digest,
-                "mr_url": params.get("url"),
-                "status": "in_progress",
+                "command": command, "mode": mode, "params": params, "request_digest": digest,
+                "mr_url": params.get("url"), "pre_write": {}, "status": "in_progress",
             })
-            result, code = run_transfer_review(client, params, plan_only=False)
+            def _prepared(snapshot: dict[str, Any]) -> None:
+                store.upsert_operation(op_id, {"pre_write": snapshot, "mr_url": snapshot.get("destination") or params.get("url")})
+            result, code = run_transfer_review(client, params, plan_only=False, on_prepared=_prepared)
             store.upsert_operation(op_id, {
                 "command": command,
                 "mode": mode,
