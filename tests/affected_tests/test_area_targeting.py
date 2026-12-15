@@ -69,6 +69,14 @@ class AreaTargetingTests(unittest.TestCase):
         self.assertEqual(self.selected("docs/runtime.md"), {"tests/feature/entry.test.mjs"})
         self.assertEqual(self.selected("scripts/feature/ghost.mjs"), set())
 
+    def test_js_help_variable_can_hold_a_runtime_path(self):
+        self.write("docs/runtime.md", "runtime\n")
+        self.write("scripts/feature/read.mjs", 'const help = "docs/runtime.md";\nreadFileSync(help);\n')
+        test = "tests/feature/read.test.mjs"
+        self.write(test, 'import "../../scripts/feature/read.mjs";\n')
+        self.write("tests/feature/unrelated.test.mjs", "// unrelated\n")
+        self.assertEqual(self.selected("docs/runtime.md"), {test})
+
     def test_js_command_literal_and_url_base_keep_real_consumers(self):
         self.write("scripts/feature/tool.mjs", "export {};\n")
         self.write("skills/feature/SKILL.md", "# skill\n")
