@@ -143,7 +143,7 @@ class LiveMirrorTargetTests(unittest.TestCase):
     def load(self, body, url=None):
         meta = {"url": "https://github.com/org/svc/pull/27", "body": body}
         with patch("t_gitlab.transfer_review_input._gh_json", side_effect=[meta, []]):
-            return load_review_input({"pr": 27, "url": url})["mr_url"]
+            return load_review_input({"pr": 27, "repo": "org/svc", "url": url})["mr_url"]
 
     def test_only_marker_selects_target(self):
         body = f"Related {MR_URL}1\r\nMirror of {MR_URL}\r\n"

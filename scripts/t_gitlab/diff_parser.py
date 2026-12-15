@@ -103,6 +103,45 @@ def parse_unidiff_new_lines(diff_text: str) -> dict[int, dict[str, Any]]:
     return valid
 
 
+def new_side_line_text(diff_text: str, target_line: int) -> str | None:
+    """Return exact text of one added/context new-side line from a unified diff."""
+    if isinstance(target_line, bool) or not isinstance(target_line, int) or target_line < 1:
+        return None
+    in_hunk = False
+    old_ln = new_ln = old_rem = new_rem = 0
+    for raw_line in diff_text.splitlines():
+        match = HUNK_HEADER_RE.match(raw_line)
+        if match:
+            in_hunk = True
+            old_ln = int(match.group(1))
+            old_rem = int(match.group(2)) if match.group(2) is not None else 1
+            new_ln = int(match.group(3))
+            new_rem = int(match.group(4)) if match.group(4) is not None else 1
+            continue
+        if not in_hunk:
+            continue
+        if raw_line.startswith("\\ No newline at end of file"):
+            continue
+        if raw_line.startswith("+"):
+            if new_ln == target_line:
+                return raw_line[1:]
+            new_ln += 1
+            new_rem = max(0, new_rem - 1)
+        elif raw_line.startswith("-"):
+            old_ln += 1
+            old_rem = max(0, old_rem - 1)
+        elif raw_line.startswith(" ") or (raw_line == "" and old_rem > 0 and new_rem > 0):
+            if new_ln == target_line:
+                return raw_line[1:] if raw_line.startswith(" ") else ""
+            old_ln += 1
+            new_ln += 1
+            old_rem = max(0, old_rem - 1)
+            new_rem = max(0, new_rem - 1)
+        else:
+            in_hunk = False
+    return None
+
+
 def summarize_diff_item(item: dict[str, Any]) -> dict[str, Any]:
     diff_text = str(item.get("diff") or "")
     added = 0

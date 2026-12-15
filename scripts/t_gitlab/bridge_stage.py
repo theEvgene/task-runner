@@ -170,6 +170,7 @@ def _stage_text_file(
     prefix: str,
     cfg: dict[str, Any],
     op_id: str,
+    stage_name: str | None = None,
 ) -> tuple[Path, str]:
     """Write UTF-8 text into shared LAN directory and return (dell_path, lenovo_path)."""
     dell_root = cfg.get("shared_dell_dir")
@@ -180,7 +181,7 @@ def _stage_text_file(
             "Staging free-text or image payloads over signed bridge requires --shared-dell-dir and --shared-lenovo-dir",
             exit_code=EXIT_INVALID,
         )
-    stage_name = f"t-gitlab-{op_id}-{prefix}-{uuid.uuid4().hex[:8]}.txt"
+    stage_name = stage_name or f"t-gitlab-{op_id}-{prefix}-{uuid.uuid4().hex[:8]}.txt"
     dell_dir = Path(str(dell_root)) / "t-gitlab-staging"
     dell_dir.mkdir(parents=True, exist_ok=True)
     dell_path = dell_dir / stage_name
@@ -265,6 +266,7 @@ def build_lenovo_argv(
         ("--discussion-id", "discussion_id"),
         ("--note-id", "note_id"),
         ("--pr", "pr"),
+        ("--repo", "repo"),
         ("--path", "path"),
         ("--new-line", "new_line"),
         ("--job-id", "job_id"),
@@ -361,9 +363,15 @@ def build_lenovo_argv(
         argv.extend(["--image-file", lenovo_img])
 
     if params.get("input_file"):
-        dell_in, lenovo_in = stage_binary_file(local_file=Path(str(params["input_file"])), cfg=cfg, op_id=op_id)
-        if staged_out is not None:
-            staged_out.append(dell_in)
+        if params.get("input_file_prestaged"):
+            lenovo_in = str(params["input_file"])
+            dell_ref = params.get("input_file_dell")
+            if staged_out is not None and dell_ref:
+                staged_out.append(Path(str(dell_ref)))
+        else:
+            dell_in, lenovo_in = stage_binary_file(local_file=Path(str(params["input_file"])), cfg=cfg, op_id=op_id)
+            if staged_out is not None:
+                staged_out.append(dell_in)
         argv.extend(["--input-file", lenovo_in])
 
     return argv, script_path
