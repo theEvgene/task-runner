@@ -69,6 +69,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/sh-c-tool.py", "SH_C = 1\n")
             put(root, "scripts/bash-lc-tool.py", "BASH_LC = 1\n")
             put(root, "scripts/sh-c-var-tool.py", "SH_C_VAR = 1\n")
+            put(root, "scripts/sh-args-var-tool.py", "SH_ARGS_VAR = 1\n")
             put(root, "scripts/cp-exec-tool.py", "CP_EXEC = 1\n")
             put(root, "scripts/req-exec-tool.py", "REQ_EXEC = 1\n")
             put(root, "scripts/scoped-tool.py", "SCOPED = 1\n")
@@ -140,6 +141,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'spawnSync("bash", ["-lc", "python scripts/bash-lc-tool.py build"]);\n'
                 'const shVarCmd = "python scripts/sh-c-var-tool.py build";\n'
                 'spawnSync("sh", ["-c", shVarCmd]);\n'
+                'const shArgs = ["-c", "python scripts/sh-args-var-tool.py build"];\n'
+                'spawnSync("sh", shArgs);\n'
                 'spawnSync("python", ["-c", "print(\'see docs/py-c-prose.md\')"]);\n'
                 'const rxMatch = /foo/.exec("see docs/regex-exec-prose.md");\n'
                 'const rxMatch2 = /foo/. /* c */ exec("see docs/comment-dot-exec.md");\n'
@@ -184,7 +187,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
                 "scripts/hook.js", "scripts/flag-only-hook.js",
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
-                "scripts/sh-c-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py",
+                "scripts/sh-c-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py", "scripts/sh-args-var-tool.py",
                 "scripts/cp-exec-tool.py", "scripts/req-exec-tool.py", "scripts/scoped-tool.py",
             )
             expected_fake = (

@@ -366,13 +366,8 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                     for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', elems[elem_idx]):
                         exec_str_indices.add(int(str_idx))
 
-    for m in re.finditer(
-        r'\b(?:execFileSync|execFile|spawnSync|spawn)\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*,\s*\[([^\]]*)\]',
-        code,
-    ):
-        if not _is_shell_exe(literals[int(m.group(1))]):
-            continue
-        arg_elems = [e.strip() for e in m.group(2).split(",")]
+    def _scan_shell_args(args_body: str, call_pos: int) -> None:
+        arg_elems = [e.strip() for e in args_body.split(",")]
         for idx_a in range(len(arg_elems) - 1):
             m_flag = re.fullmatch(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arg_elems[idx_a])
             if not (m_flag and _is_shell_cmd_flag(literals[int(m_flag.group(1))])):
@@ -382,7 +377,33 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             if m_str:
                 exec_str_indices.add(int(m_str.group(1)))
             elif re.fullmatch(r'\w+', nxt):
-                _resolve_var(nxt, m.start(), None)
+                _resolve_var(nxt, call_pos, None)
+
+    for m in re.finditer(
+        r'\b(?:execFileSync|execFile|spawnSync|spawn)\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*,\s*(?:\[([^\]]*)\]|(\w+))',
+        code,
+    ):
+        exe_str_idx, exe_var, inline_args, args_var = m.group(1), m.group(2), m.group(3), m.group(4)
+        exe_val = ""
+        if exe_str_idx is not None:
+            exe_val = literals[int(exe_str_idx)]
+        elif exe_var is not None:
+            best_p = -1
+            for pos, name, sidx in str_decls:
+                if name == exe_var and pos > best_p and _in_scope(code, pos, m.start()):
+                    best_p, exe_val = pos, literals[sidx]
+        if not _is_shell_exe(exe_val):
+            continue
+        if inline_args is not None:
+            _scan_shell_args(inline_args, m.start())
+        elif args_var is not None:
+            best_p = -1
+            best_body = ""
+            for pos, name, body in arr_decls:
+                if name == args_var and pos > best_p and _in_scope(code, pos, m.start()):
+                    best_p, best_body = pos, body
+            if best_p >= 0:
+                _scan_shell_args(best_body, best_p)
     for m in re.finditer(exec_fn_re + r'\s*\(\s*(\w+)\s*[,)]', code):
         if _valid_exec(m):
             _resolve_var(m.group(1), m.start(), None)
