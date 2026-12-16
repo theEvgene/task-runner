@@ -377,7 +377,15 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                         }
                     return None
 
-                store.transition(op_id, _on_error)
+                # store.transition acquires the state lock, which creates the
+                # state directory and lock file as a side effect. Only enter it
+                # when a record could actually be written, so plain validation
+                # failures leave no persistent state behind.
+                may_write = exit_code in (EXIT_UNKNOWN_MUTATION, EXIT_UNKNOWN) or (
+                    store.get_operation(op_id) or {}
+                ).get("status") == "in_progress"
+                if may_write:
+                    store.transition(op_id, _on_error)
             except TGitlabError:
                 pass
 
