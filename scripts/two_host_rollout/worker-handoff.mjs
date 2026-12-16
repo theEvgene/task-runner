@@ -60,6 +60,16 @@ export function applyWorkerHandoff(
   return { state: "refused", reason: "worker-handoff-unavailable" };
 }
 
+export function workerRevisionMarkerPath(checkout) {
+  return join(dirname(checkout), `${basename(checkout)}.worker-revision.json`);
+}
+
+export function sameLocalPath(a, b) {
+  return process.platform === "win32"
+    ? resolve(a).toLowerCase() === resolve(b).toLowerCase()
+    : resolve(a) === resolve(b);
+}
+
 export function pinLenovoRevisionMarker(checkout, target) {
   const originMain = execFileSync(
     "git",
@@ -69,10 +79,7 @@ export function pinLenovoRevisionMarker(checkout, target) {
   if (originMain !== target) {
     throw new Error("revision-marker-stale");
   }
-  const markerPath = join(
-    dirname(checkout),
-    `${basename(checkout)}.worker-revision.json`
-  );
+  const markerPath = workerRevisionMarkerPath(checkout);
   const markerData = {
     schema: "lenovo-worker-revision/1",
     verdict: "updated",
@@ -95,14 +102,12 @@ export function pinLenovoRevisionMarker(checkout, target) {
   }
   if (exists) {
     const prev = JSON.parse(readFileSync(markerPath, "utf8"));
-    const norm = (p) =>
-      process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p);
     if (
       !prev ||
       prev.schema !== "lenovo-worker-revision/1" ||
       typeof prev.checkout !== "string" ||
       !isAbsolute(prev.checkout) ||
-      norm(prev.checkout) !== norm(checkout)
+      !sameLocalPath(prev.checkout, checkout)
     ) {
       throw new Error("revision-marker-conflict");
     }

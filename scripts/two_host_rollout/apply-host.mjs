@@ -39,6 +39,8 @@ import {
   applyWorkerHandoff,
   handoffToken,
   pinLenovoRevisionMarker,
+  sameLocalPath,
+  workerRevisionMarkerPath,
 } from "./worker-handoff.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -121,6 +123,9 @@ try {
 }
 
 const restartToken = handoffToken(opts, hostLabel, isLatest, usage);
+if (sameLocalPath(receiptPath, workerRevisionMarkerPath(checkout))) {
+  usage("--receipt must not match the worker revision marker path");
+}
 
 const receipt = {
   schema: HOST_SCHEMA,

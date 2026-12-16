@@ -157,3 +157,16 @@ test("empty checkout in marker is refused; Windows case-different checkout is ac
     assert.equal(JSON.parse(readFileSync(marker, "utf8")).head, sha2);
   }
 });
+
+test("receipt path matching worker revision marker is refused before mutation", () => {
+  const { root, checkout, skills, advanceToV2 } = makeFixture();
+  const sha2 = advanceToV2();
+  const marker = join(root, "task-runner.worker-revision.json");
+  writeFileSync(marker, '{"schema":"lenovo-worker-revision/1","keep":true}\n');
+  const res = runApply(checkout, sha2, skills, marker);
+  assert.equal(res.status, 2);
+  assert.equal(
+    readFileSync(marker, "utf8"),
+    '{"schema":"lenovo-worker-revision/1","keep":true}\n'
+  );
+});
