@@ -59,6 +59,11 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             for path in ("docs/a.md", "docs/b.md"):
                 _put(root, path, "# input\n")
             for source, expected in (
+                ('const args=["-c","cat docs/a.md"]; const alias=args; spawnSync("sh",alias);', {"docs/a.md"}),
+                ('const args=["-c","cat docs/a.md"]; const alias=args; '
+                 '{ const args=["-c","cat docs/b.md"]; spawnSync("sh",alias); }', {"docs/a.md"}),
+                ("""execSync("git grep '$(cat docs/a.md)'");""", set()),
+                ("""execSync('git grep "$(cat docs/a.md)"');""", {"docs/a.md"}),
                 ('const cmd = "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
                 ('const cmd = ("cat docs/a.md"); execSync(cmd);', {"docs/a.md"}),
                 ('console.log(ok ? "docs/a.md" : "docs/b.md");', set()),

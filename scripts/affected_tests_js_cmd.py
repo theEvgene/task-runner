@@ -309,21 +309,21 @@ def collect_js_exec_str_indices(
         spawn_alts.append(r'\b(?:' + "|".join(re.escape(a) for a in spawn_aliases) + r')\b')
     spawn_fn_re = "(?:" + "|".join(spawn_alts) + ")"
 
-    def _resolve_str_val(var_name: str, use_pos: int, seen: frozenset[str] = frozenset()) -> str:
-        if var_name in seen:
-            return ""
-        best_p = -1
-        best_kind = ""
-        best_val = ""
-        for pos, name, sidx, _is_decl in str_decls:
-            if name == var_name and pos > best_p and _in_scope(code, pos, use_pos):
-                best_p, best_kind, best_val = pos, "str", literals[sidx]
-        for pos, name, target in alias_decls:
-            if name == var_name and pos > best_p and _in_scope(code, pos, use_pos):
-                best_p, best_kind, best_val = pos, "alias", target
-        if best_kind == "alias":
-            return _resolve_str_val(best_val, best_p, seen | {var_name})
-        return best_val
+    bindings = sorted(
+        [(p, n, "str", literals[i]) for p, n, i, _ in str_decls]
+        + [(p, n, "arr", body) for p, n, body in arr_decls]
+        + [(p, n, "alias", target) for p, n, target in alias_decls],
+        reverse=True,
+    )
+
+    def _shell_binding(name: str, use: int, kind: str) -> tuple[int, str]:
+        for pos, key, tag, value in bindings:
+            if key != name or not _in_scope(code, pos, use):
+                continue
+            if tag != "alias":
+                return (pos, value) if tag == kind else (-1, "")
+            name, use = value, pos
+        return -1, ""
 
     for m in re.finditer(
         spawn_fn_re + r'\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*,\s*(\[|\w+)',
@@ -337,18 +337,14 @@ def collect_js_exec_str_indices(
         if exe_str_idx is not None:
             exe_val = literals[int(exe_str_idx)]
         elif exe_var is not None:
-            exe_val = _resolve_str_val(exe_var, m.start())
+            _, exe_val = _shell_binding(exe_var, m.start(), "str")
         if not _is_shell_exe(exe_val):
             continue
         is_cmd = exe_val.strip().lower().replace("\\", "/").rsplit("/", 1)[-1] in ("cmd", "cmd.exe")
         if second_arg == "[":
             _scan_shell_args(_bracket_body(code, m.end() - 1), m.start(), is_cmd_exe=is_cmd)
         else:
-            best_p = -1
-            best_body = ""
-            for pos, name, body in arr_decls:
-                if name == second_arg and pos > best_p and _in_scope(code, pos, m.start()):
-                    best_p, best_body = pos, body
+            best_p, best_body = _shell_binding(second_arg, m.start(), "arr")
             if best_p >= 0:
                 _scan_shell_args(best_body, best_p, is_cmd_exe=is_cmd)
     for m in re.finditer(exec_fn_re + r'\s*\(', code):
@@ -389,11 +385,11 @@ def js_command_deps(
                     )
                 )
             return found_all
-    parts = [
-        m.group(1) or m.group(2) or m.group(3)
+    tokens = [
+        (m.group(1) or m.group(2) or m.group(3), m.group(2) is not None)
         for m in re.finditer(r'"([^"]*)"|\'([^\']*)\'|([^\s"\';|&()<>]+)', cmd_text)
     ]
-    parts = [t for t in parts if t]
+    parts = [t for t, _ in tokens if t]
     if not parts:
         return set()
     head = parts[0]
@@ -473,8 +469,10 @@ def js_command_deps(
                         strip_hash_comments=head.lower() not in ("cmd", "cmd.exe"),
                     )
                 )
-    for raw in parts:
-        if in_exec_call and ("$(" in raw or "`" in raw):
+    for raw, single_quoted in tokens:
+        if not raw:
+            continue
+        if in_exec_call and not single_quoted and ("$(" in raw or "`" in raw):
             for sub_a, sub_b in re.findall(r'\$\(([^)]+)\)|`([^`]+)`', raw):
                 found.update(
                     js_command_deps(
