@@ -19,7 +19,7 @@ from transfer_review_fakes import (
     write_snapshot,
 )
 from t_gitlab.bridge_stage import build_lenovo_argv
-from t_gitlab.models import EXIT_BLOCKED, EXIT_OK, EXIT_UNKNOWN_MUTATION
+from t_gitlab.models import EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION
 from t_gitlab.transfer_review_rules import format_summary_report
 
 
@@ -191,6 +191,43 @@ class TransferReviewApplyTests(unittest.TestCase):
             self.assertEqual(out["error"]["details"]["expected_line_text"], "old content")
             self.assertEqual(out["error"]["details"]["observed_line_text"], "line1")
             self.assertEqual(api.post_attempts, 0)
+
+    def test_apply_rejects_stale_commit_id_despite_current_expected_sha_before_post(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            api = TransferReviewAPI()
+            snapshot = write_snapshot(
+                root,
+                [comment("C1", "Текст", 1, "Согласовано", expected_sha=SHA_A, commit_id=SHA_B)],
+            )
+            code, out = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_INVALID, out)
+            self.assertEqual(out["error"]["code"], "transfer_input_invalid")
+            self.assertEqual(out["error"]["details"]["reason"], "stale_revision")
+            self.assertEqual(out["error"]["details"]["commit_id"], SHA_B)
+            self.assertEqual(out["error"]["details"]["expected_sha"], SHA_A)
+            self.assertEqual(api.post_attempts, 0)
+            self.assertEqual(api.discussions, [])
+
+    def test_apply_accepts_commit_id_matching_current_expected_sha(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            api = TransferReviewAPI()
+            snapshot = write_snapshot(
+                root,
+                [comment("C1", "Текст", 1, "Согласовано", expected_sha=SHA_A, commit_id=SHA_A)],
+            )
+            code, out = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_OK, out)
+            self.assertTrue(out["ok"])
+            self.assertEqual(api.post_attempts, 1)
+            self.assertEqual(api.successful_posts, 1)
 
     def test_partial_publication_6_of_8_then_idempotent_retry_sends_only_missing_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

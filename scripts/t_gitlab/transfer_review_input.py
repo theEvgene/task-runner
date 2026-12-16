@@ -316,6 +316,13 @@ def _normalize_comment(raw: Any, index: int) -> dict[str, Any]:
     comment_sha = validate_sha(comment_sha_raw, f"comment {ref} sha") if comment_sha_raw else None
     commit_raw = _optional_text(raw, ("commit_id", "commit", "commit_sha"), f"Comment {ref} commit")
     commit_id = validate_sha(commit_raw, f"comment {ref} commit_id") if commit_raw else None
+    if comment_sha is not None and commit_id is not None and comment_sha != commit_id:
+        raise err(
+            f"was made on revision {commit_id}, expected {comment_sha}",
+            commit_id=commit_id,
+            expected_sha=comment_sha,
+            reason="stale_revision",
+        )
     decision_author_raw = raw.get("decision_author")
     decision_author = decision_author_raw if isinstance(decision_author_raw, str) and decision_author_raw.strip() else None
     flag_keys = ("service_message", "agent_service", "is_service_message", "is_agent_message")
