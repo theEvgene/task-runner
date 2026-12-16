@@ -77,6 +77,23 @@ def _cp_aliases(code: str, literals: list[str]) -> dict[str, str]:
     return aliases
 
 
+def _first_call_arg(code: str, open_paren_pos: int) -> str:
+    """Return the first argument slice inside (...) starting at open_paren_pos."""
+    depth = 0
+    start = open_paren_pos + 1
+    for i in range(open_paren_pos, len(code)):
+        ch = code[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return code[start:i]
+        elif ch == "," and depth == 1:
+            return code[start:i]
+    return ""
+
+
 def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     """Return literal indices passed as command strings to JS exec/spawn calls."""
     cp_names = _cp_receivers(code, literals)
@@ -110,13 +127,17 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]', code)
         if _valid_exec(m)
     }
-    for m in re.finditer(
-        exec_fn_re + r'\s*\([^,)]*\?\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]\s*(?:\)\s*)*:\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]',
-        code,
-    ):
-        if _valid_exec(m):
-            exec_str_indices.add(int(m.group(1)))
-            exec_str_indices.add(int(m.group(2)))
+    for m in re.finditer(exec_fn_re + r'\s*\(', code):
+        if not _valid_exec(m):
+            continue
+        arg0 = _first_call_arg(code, m.end() - 1)
+        m_tern = re.search(
+            r'\?\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]\s*(?:\)\s*)*:\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]',
+            arg0,
+        )
+        if m_tern:
+            exec_str_indices.add(int(m_tern.group(1)))
+            exec_str_indices.add(int(m_tern.group(2)))
 
     bare_decls = [
         (m.start(), m.group(1))

@@ -98,6 +98,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/braceless-b.py", "BRACELESS_B = 1\n")
             put(root, "scripts/ifelse-a.py", "IFELSE_A = 1\n")
             put(root, "scripts/ifelse-b.py", "IFELSE_B = 1\n")
+            put(root, "scripts/fn-cond-a.py", "FN_COND_A = 1\n")
+            put(root, "scripts/fn-cond-b.py", "FN_COND_B = 1\n")
             put(root, "docs/echo-dq-subshell.md", "# dq subshell\n")
             put(root, "docs/echo-subshell.md", "# subshell\n")
             put(root, "scripts/spawn-hook.js", "export const spawnHook = 1;\n")
@@ -206,6 +208,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'let ifelseCmd;\n'
                 'if (ok) { ifelseCmd = "python scripts/ifelse-a.py build"; } else { ifelseCmd = "python scripts/ifelse-b.py build"; }\n'
                 'execSync(ifelseCmd);\n'
+                'execSync(isReady() ? "python scripts/fn-cond-a.py build" : "python scripts/fn-cond-b.py build");\n'
                 'execSync(\'echo "$(cat docs/echo-dq-subshell.md)"\');\n'
                 'spawnSync("sh", ["-c", ok ? "python scripts/sh-cond-a.py build" : "python scripts/sh-cond-b.py build"]);\n'
                 'const idxCmds = ["python scripts/indexed-tool.py build", "see docs/unused-help.md"];\n'
@@ -246,7 +249,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
                 "scripts/sh-c-tool.py", "scripts/sh-c-tpl-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py", "scripts/sh-args-var-tool.py",
                 "scripts/cp-exec-tool.py", "scripts/req-exec-tool.py", "scripts/scoped-tool.py",
-                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "scripts/nl-tool.py", "scripts/branch-a.py", "scripts/branch-b.py", "scripts/chain-tool.py", "scripts/braceless-a.py", "scripts/braceless-b.py", "scripts/ifelse-a.py", "scripts/ifelse-b.py", "docs/echo-subshell.md", "docs/echo-dq-subshell.md",
+                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "scripts/nl-tool.py", "scripts/branch-a.py", "scripts/branch-b.py", "scripts/chain-tool.py", "scripts/braceless-a.py", "scripts/braceless-b.py", "scripts/ifelse-a.py", "scripts/ifelse-b.py", "scripts/fn-cond-a.py", "scripts/fn-cond-b.py", "docs/echo-subshell.md", "docs/echo-dq-subshell.md",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",
