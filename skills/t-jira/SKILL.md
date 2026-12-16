@@ -22,6 +22,11 @@ Invoke `resolve.ps1 <command> ...`. Use `--help --json`, command help, and `work
 
 ## Working safely
 
+When reporting a corporate Jira issue or subtask, give the user a direct
+clickable Jira URL. T3 Code's `link_issue` does not support `jira3.tcsbank.ru`.
+Skip chat attachment for both URLs and bare issue keys, and omit attachment
+status from the reply. Keep requested parent and issue links within Jira.
+
 Read operations run directly. For writes, create a plan with `--op-id`, inspect it, and confirm once using the returned digest. Keep the original `--op-id` for every follow-up call; it travels unchanged through Dell, Lenovo, and recovery. If a write is interrupted or its outcome is unknown, use `status --op-id <id>` and `resume --op-id <id>` with the original operation rather than submitting a new write. A bridge wait expiry carries the original `job_id`; `--job-id <32hex>` re-reads only a job this Dell state published for the same request, and a changed bridge route refuses a repeated write instead of publishing it again. `resume` reuses the original signed job or asks Lenovo to reconcile. A planning 401 reports `phase: planning`, `mutation: not_attempted`, and writes nothing.
 
 Description and checklist edits are targeted and evidence-gated: `edit-meta` reads editmeta and the current hash; `edit --expected-hash <hash>` plans only `--description`/`--description-file` replacement and `--clear-checklist customfield_<digits>` clearing, and only when editmeta reports each field `set`-writable. The plan is stale if the hash, status, or parent changed; confirm rechecks them and verifies exact description and empty checklist readback. Never assign through `edit`.
