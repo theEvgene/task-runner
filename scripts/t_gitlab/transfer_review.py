@@ -9,7 +9,7 @@ from .core_write import comment_line
 from .diff_parser import HUNK_HEADER_RE, _norm_path, resolve_new_side_position
 from .gitlab_client import GitLabClient
 from .models import (EXIT_BLOCKED, EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION,
-                     TGitlabError, build_next_actions, parse_mr_url)
+                     TGitlabError, build_next_actions, parse_mr_url, valid_note_id)
 from .transfer_review_input import load_review_input
 from .transfer_review_rules import (ACTION_LABELS, _counts_en, _counts_ru, classify_response, desired_body_for,
                                     format_summary_report, render_table, validate_transfer_content)
@@ -45,9 +45,17 @@ def _scan_notes(client: GitLabClient, ident: dict[str, Any]) -> list[dict[str, A
     return notes
 
 
+def _known_discussion_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _note_identity_mismatch(note: dict[str, Any], *, actor: str | None = None,
                             actor_id: int | None = None, expected_sha: str | None = None) -> str | None:
-    if (actor is not None and str(note.get("author") or "") != actor) or (actor_id is not None and note.get("author_id") is not None and note.get("author_id") != actor_id):
+    author = note.get("author")
+    author_id = note.get("author_id")
+    if not isinstance(author, str) or not author.strip() or not valid_note_id(author_id):
+        return "author"
+    if (actor is not None and author != actor) or (actor_id is not None and author_id != actor_id):
         return "author"
     pos = note.get("position")
     if expected_sha is not None and (not isinstance(pos, dict) or str(pos.get("head_sha") or "").lower() != expected_sha.lower()):
@@ -55,7 +63,7 @@ def _note_identity_mismatch(note: dict[str, Any], *, actor: str | None = None,
     return None
 
 
-def _note_matches(note: dict[str, Any], row: dict[str, Any], **identity: Any) -> bool:
+def _content_matches(note: dict[str, Any], row: dict[str, Any]) -> bool:
     if str(note.get("body") or "") != str(row.get("body") or ""):
         return False
     pos = note.get("position")
@@ -66,6 +74,14 @@ def _note_matches(note: dict[str, Any], row: dict[str, Any], **identity: Any) ->
             return False
     elif isinstance(pos, dict):
         return False
+    return True
+
+
+def _note_matches(note: dict[str, Any], row: dict[str, Any], **identity: Any) -> bool:
+    if not _content_matches(note, row):
+        return False
+    if not valid_note_id(note.get("id")) or not _known_discussion_id(note.get("discussion_id")):
+        return False
     return _note_identity_mismatch(note, **identity) is None
 
 
@@ -74,7 +90,7 @@ def _matching_notes(notes: list[dict[str, Any]], row: dict[str, Any], **identity
 
 
 def _mismatch_reason(notes: list[dict[str, Any]], row: dict[str, Any], **identity: Any) -> str | None:
-    reasons = [r for n in notes if _note_matches(n, row) if (r := _note_identity_mismatch(n, **identity)) is not None]
+    reasons = [r for n in notes if _content_matches(n, row) if (r := _note_identity_mismatch(n, **identity)) is not None]
     return "author" if "author" in reasons else ("revision" if reasons else None)
 
 
@@ -263,8 +279,12 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
                 later.update(status="pending_retry", error_code="not_attempted_after_error",
                              error="Earlier comment failed; retry checks GitLab before sending anything")
             break
-        if code != EXIT_OK or not isinstance(result, dict) or not result.get("verified"):
-            row.update(status="pending_retry", error_code="comment_line_unconfirmed", error="Comment publication was not verified")
+        result_note_id = result.get("note_id") if isinstance(result, dict) else None
+        result_discussion_id = result.get("discussion_id") if isinstance(result, dict) else None
+        if (code != EXIT_OK or not isinstance(result, dict) or not result.get("verified")
+                or not valid_note_id(result_note_id) or not _known_discussion_id(result_discussion_id)):
+            row.update(status="pending_retry", error_code="comment_line_unconfirmed",
+                       error="Comment publication was not verified with known note and discussion IDs")
             errors.append({"comment": row["comment"], "error_code": "comment_line_unconfirmed", "message": row["error"]})
             for later in send_rows[index + 1:]:
                 later.update(status="pending_retry", error_code="not_attempted_after_error",
@@ -272,7 +292,7 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
             break
         row.update(
             status="confirmed", published=True, confirmed=True, verified=True, posted_this_run=True,
-            note_id=result.get("note_id"), discussion_id=result.get("discussion_id"),
+            note_id=result_note_id, discussion_id=result_discussion_id,
             note_url=result.get("note_url"), author=result.get("author"),
         )
         posted_this_run += 1
@@ -295,6 +315,9 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
             continue
         matches = _matching_notes(final_notes, row, **identity)
         duplicate_count += max(0, len(matches) - 1)
+        if row.get("posted_this_run"):
+            matches = [note for note in matches
+                       if note.get("id") == row.get("note_id") and note.get("discussion_id") == row.get("discussion_id")]
         if row.get("error_code") in terminal:
             row.update(confirmed=False, published=False, status="pending_retry")
         elif matches:

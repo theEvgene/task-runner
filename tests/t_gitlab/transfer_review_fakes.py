@@ -35,6 +35,7 @@ def discussion(
     new_line: int,
     *,
     author: str = "reviewer-dev",
+    author_id: int = 9,
     system: bool = False,
 ) -> dict[str, Any]:
     return {
@@ -44,7 +45,7 @@ def discussion(
                 "id": nid,
                 "body": body,
                 "system": system,
-                "author": {"username": author},
+                "author": {"username": author, "id": author_id},
                 "position": {"position_type": "text", "new_path": path, "old_path": path, "new_line": new_line},
             }
         ],
@@ -128,7 +129,7 @@ class TransferReviewAPI:
                     {
                         "id": nid,
                         "system": False,
-                        "author": {"username": "reviewer-dev"},
+                        "author": {"username": "reviewer-dev", "id": 9},
                         "body": body.get("body"),
                         "position": body.get("position"),
                     }
