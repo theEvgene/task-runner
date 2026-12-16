@@ -125,3 +125,28 @@ test("non-file marker path refuses before reporting success", () => {
   assert.equal(body.verdict, "refused");
   assert.equal(body.reason, "revision-marker-failed");
 });
+
+test("empty checkout in marker is refused; Windows case-different checkout is accepted", () => {
+  const { root, checkout, skills, sha2 } = makeFixture();
+  const marker = join(root, "task-runner.worker-revision.json");
+  writeFileSync(
+    marker,
+    JSON.stringify({ schema: "lenovo-worker-revision/1", checkout: "" }) + "\n"
+  );
+  const bad = runApply(checkout, sha2, skills, join(root, "r-bad.json"));
+  assert.equal(bad.status, 1);
+  assert.equal(JSON.parse(bad.stdout).reason, "revision-marker-failed");
+
+  if (process.platform === "win32") {
+    writeFileSync(
+      marker,
+      JSON.stringify({
+        schema: "lenovo-worker-revision/1",
+        checkout: checkout.toUpperCase(),
+      }) + "\n"
+    );
+    const ok = runApply(checkout, sha2, skills, join(root, "r-ok.json"));
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(JSON.parse(readFileSync(marker, "utf8")).head, sha2);
+  }
+});

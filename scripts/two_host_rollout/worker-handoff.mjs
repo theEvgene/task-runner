@@ -8,7 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { HANDOFF_TOKEN, verifiedHandoff } from "./worker-handoff-contract.mjs";
 
 export function handoffToken(opts, host, isLatest, usage) {
@@ -87,11 +87,14 @@ export function pinLenovoRevisionMarker(checkout, target) {
   }
   if (exists) {
     const prev = JSON.parse(readFileSync(markerPath, "utf8"));
+    const norm = (p) =>
+      process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p);
     if (
       !prev ||
       prev.schema !== "lenovo-worker-revision/1" ||
       typeof prev.checkout !== "string" ||
-      resolve(prev.checkout) !== checkout
+      !isAbsolute(prev.checkout) ||
+      norm(prev.checkout) !== norm(checkout)
     ) {
       throw new Error("revision-marker-conflict");
     }
