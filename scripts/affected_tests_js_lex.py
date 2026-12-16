@@ -321,6 +321,20 @@ def _ungroup(expr: str) -> str:
     return expr
 
 
+def _literal_operand(expr: str) -> int | None:
+    """Skip balanced interpolation groups locally, leaving their code available to the scanner."""
+    match = re.match(r"""['"`]__JS_STR_(\d+)__['"`]""", expr)
+    if not match:
+        return None
+    rest = expr[match.end():].lstrip()
+    while expr.startswith("`") and rest.startswith("("):
+        body = _bracket_body(rest, 0, "(", ")")
+        if not body:
+            return None
+        rest = rest[len(body) + 2:].lstrip()
+    return int(match.group(1)) if not rest else None
+
+
 def _static_concat_index(expr: str, literals: list[str]) -> int | None:
     """Append a synthetic command only when every operand is a literal."""
     parts = _split_top_level_sep(_ungroup(expr), "+")
@@ -328,10 +342,10 @@ def _static_concat_index(expr: str, literals: list[str]) -> int | None:
         return None
     values = []
     for part in parts:
-        match = re.fullmatch(r"""['"`]__JS_STR_(\d+)__['"`]""", _ungroup(part))
-        if not match:
+        index = _literal_operand(_ungroup(part))
+        if index is None:
             return None
-        values.append(literals[int(match.group(1))])
+        values.append(literals[index])
     literals.append("".join(values))
     return len(literals) - 1
 
@@ -346,8 +360,9 @@ def _scalar_assignments(code: str, literals: list[str]):
         expr = _ungroup(_expression_at(code, match.end()))
         value = _conditional_branches(expr)
         if value is None:
-            literal = re.fullmatch(r"""['"`]__JS_STR_(\d+)__['"`]""", expr)
-            value = int(literal.group(1)) if literal else _static_concat_index(expr, literals)
+            value = _literal_operand(expr)
+        if value is None:
+            value = _static_concat_index(expr, literals)
         if value is not None:
             yield match.start(), match.group(2), value, bool(match.group(1))
 
