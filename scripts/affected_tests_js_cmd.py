@@ -259,6 +259,22 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         spawn_alts.append(r'\b(?:' + "|".join(re.escape(a) for a in spawn_aliases) + r')\b')
     spawn_fn_re = "(?:" + "|".join(spawn_alts) + ")"
 
+    def _resolve_str_val(var_name: str, use_pos: int, seen: frozenset[str] = frozenset()) -> str:
+        if var_name in seen:
+            return ""
+        best_p = -1
+        best_kind = ""
+        best_val = ""
+        for pos, name, sidx, _is_decl in str_decls:
+            if name == var_name and pos > best_p and _in_scope(code, pos, use_pos):
+                best_p, best_kind, best_val = pos, "str", literals[sidx]
+        for pos, name, target in alias_decls:
+            if name == var_name and pos > best_p and _in_scope(code, pos, use_pos):
+                best_p, best_kind, best_val = pos, "alias", target
+        if best_kind == "alias":
+            return _resolve_str_val(best_val, best_p, seen | {var_name})
+        return best_val
+
     for m in re.finditer(
         spawn_fn_re + r'\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*,\s*(\[|\w+)',
         code,
@@ -271,10 +287,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         if exe_str_idx is not None:
             exe_val = literals[int(exe_str_idx)]
         elif exe_var is not None:
-            best_p = -1
-            for pos, name, sidx, _is_decl in str_decls:
-                if name == exe_var and pos > best_p and _in_scope(code, pos, m.start()):
-                    best_p, exe_val = pos, literals[sidx]
+            exe_val = _resolve_str_val(exe_var, m.start())
         if not _is_shell_exe(exe_val):
             continue
         if second_arg == "[":
@@ -417,12 +430,23 @@ def js_command_deps(
     head = parts[0]
     unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', " ", cmd_text)
     has_cmd_sub = bool(re.search(r'\$\(|`', re.sub(r"'[^']*'", " ", cmd_text)))
-    if (
-        head.lower() in ("echo", "printf", "write-output", "write-host")
-        and not has_cmd_sub
-        and not any(op in unquoted for op in ("&", ";", "|", "<", "\n"))
+    if head.lower() in ("echo", "printf", "write-output", "write-host") and not any(
+        op in unquoted for op in ("&", ";", "|", "<", "\n")
     ):
-        return set()
+        found_sub: set[str] = set()
+        if in_exec_call and has_cmd_sub:
+            for sub_a, sub_b in re.findall(r'\$\(([^)]+)\)|`([^`]+)`', re.sub(r"'[^']*'", " ", cmd_text)):
+                found_sub.update(
+                    js_command_deps(
+                        sub_a or sub_b,
+                        rel,
+                        all_set,
+                        normalize_rel,
+                        path_token_re,
+                        in_exec_call=True,
+                    )
+                )
+        return found_sub
     head_norm = normalize_rel(re.sub(r"^(?:\$\{_\}[/\\])+", "", head))
     is_direct_script = bool(_JS_SCRIPT_EXT_RE.search(head_norm)) and head_norm in all_set
     if not in_exec_call:

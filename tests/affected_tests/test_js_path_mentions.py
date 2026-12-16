@@ -59,6 +59,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/echo-amp-prose.md",
                 "docs/echo-chain-prose.md",
                 "docs/tab-decl-prose.md",
+                "docs/echo-sub-prose.md",
                 "docs/other-scope.md",
                 "docs/git-prose.md",
                 "docs/git-diff-prose.md",
@@ -113,6 +114,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/after-fn-tool.py", "AFTER_FN = 1\n")
             put(root, "scripts/tern-var-a.py", "TERN_VAR_A = 1\n")
             put(root, "scripts/tern-var-b.py", "TERN_VAR_B = 1\n")
+            put(root, "scripts/shell-alias-tool.py", "SHELL_ALIAS = 1\n")
             put(root, "docs/default-regex.md", "# default regex\n")
             put(root, "scripts/err-flag-only.py", "ERR_FLAG = 1\n")
             put(root, "docs/echo-dq-subshell.md", "# dq subshell\n")
@@ -251,6 +253,9 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const ternVarA = "python scripts/tern-var-a.py build";\n'
                 'const ternVarB = "python scripts/tern-var-b.py build";\n'
                 'execSync(ok ? ternVarA : ternVarB);\n'
+                'const shBin = "sh"; const shAlias = shBin;\n'
+                'spawnSync(shAlias, ["-c", "python scripts/shell-alias-tool.py build"]);\n'
+                'execSync(\'echo "$(cat docs/echo-dq-subshell.md)" docs/echo-sub-prose.md\');\n'
                 'const errFlag = new Error("Python scripts/err-flag-only.py --check failed");\n'
                 'execSync(\'echo "$(cat docs/echo-dq-subshell.md)"\');\n'
                 'spawnSync("sh", ["-c", ok ? "python scripts/sh-cond-a.py build" : "python scripts/sh-cond-b.py build"]);\n'
@@ -292,7 +297,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
                 "scripts/sh-c-tool.py", "scripts/sh-c-tpl-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py", "scripts/sh-args-var-tool.py",
                 "scripts/cp-exec-tool.py", "scripts/req-exec-tool.py", "scripts/scoped-tool.py",
-                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "scripts/nl-tool.py", "scripts/branch-a.py", "scripts/branch-b.py", "scripts/chain-tool.py", "scripts/braceless-a.py", "scripts/braceless-b.py", "scripts/ifelse-a.py", "scripts/ifelse-b.py", "scripts/fn-cond-a.py", "scripts/fn-cond-b.py", "scripts/var-alias-tool.py", "scripts/trim-tool.py", "scripts/nested-if-a.py", "scripts/nested-if-b.py", "scripts/sh-idx-tool.py", "scripts/late-tool.py", "scripts/multi-tern-a.py", "scripts/multi-tern-b.py", "scripts/after-fn-init.py", "scripts/after-fn-tool.py", "scripts/tern-var-a.py", "scripts/tern-var-b.py", "docs/default-regex.md", "docs/echo-subshell.md", "docs/echo-dq-subshell.md",
+                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "scripts/nl-tool.py", "scripts/branch-a.py", "scripts/branch-b.py", "scripts/chain-tool.py", "scripts/braceless-a.py", "scripts/braceless-b.py", "scripts/ifelse-a.py", "scripts/ifelse-b.py", "scripts/fn-cond-a.py", "scripts/fn-cond-b.py", "scripts/var-alias-tool.py", "scripts/trim-tool.py", "scripts/nested-if-a.py", "scripts/nested-if-b.py", "scripts/sh-idx-tool.py", "scripts/late-tool.py", "scripts/multi-tern-a.py", "scripts/multi-tern-b.py", "scripts/after-fn-init.py", "scripts/after-fn-tool.py", "scripts/tern-var-a.py", "scripts/tern-var-b.py", "scripts/shell-alias-tool.py", "docs/default-regex.md", "docs/echo-subshell.md", "docs/echo-dq-subshell.md",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",
@@ -300,7 +305,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/help-url.md", "docs/tpl-prose.md",
                 "docs/tpl-path-prose.md", "docs/interp-prose.md",
                 "docs/interp-doc-prose.md", "docs/node-prose.md",
-                "docs/node-flag-prose.md", "docs/unused-help.md", "docs/regex-exec-prose.md", "docs/comment-dot-exec.md", "docs/py-c-prose.md", "docs/outer-tpl-prose.md", "docs/echo-prose.md", "docs/echo-bare.md", "docs/echo-amp-prose.md", "docs/echo-chain-prose.md", "docs/tab-decl-prose.md", "docs/other-scope.md", "docs/git-prose.md",
+                "docs/node-flag-prose.md", "docs/unused-help.md", "docs/regex-exec-prose.md", "docs/comment-dot-exec.md", "docs/py-c-prose.md", "docs/outer-tpl-prose.md", "docs/echo-prose.md", "docs/echo-bare.md", "docs/echo-amp-prose.md", "docs/echo-chain-prose.md", "docs/tab-decl-prose.md", "docs/echo-sub-prose.md", "docs/other-scope.md", "docs/git-prose.md",
                 "docs/git-diff-prose.md", "docs/tpl-cmd-comment.md",
                 "scripts/bak-only.py", "scripts/diag-only.py",
                 "scripts/direct-err-only.py", "scripts/py-prose-only.py", "scripts/err-flag-only.py",
