@@ -45,9 +45,11 @@ constraint even if you also stop/start manually. Stop before invoking any
 non-scheduled update mechanism is agreed first.
 
 Post-reboot startup on live Lenovo stays strictly operator-driven (no
-autostart): after reboot, click `1 - Start Worker` (verifies canonical `main`
-and starts configured queues), verify live status with `3 - Queue Status`, and
-use `2 - Stop Worker` for immediate shutdown.
+autostart): after reboot, manually verify the canonical Lenovo checkout is on
+`main` at the target SHA (for example via `git branch --show-current` and
+`git rev-parse HEAD`), click `1 - Start Worker` (starts configured queues and
+validates any present revision marker), verify live status with
+`3 - Queue Status`, and use `2 - Stop Worker` for immediate shutdown.
 
 ## Latest Lenovo rollout handoff
 
