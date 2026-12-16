@@ -345,11 +345,17 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
 
     str_decls = [
         (m.start(), m.group(1), int(m.group(2)))
-        for m in re.finditer(r'\b(?:const|let|var)\s+(\w+)\s*=\s*[\'"`]__JS_STR_(\d+)__[\'"`]', code)
+        for m in re.finditer(
+            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*[\'"`]__JS_STR_(\d+)__[\'"`]',
+            code,
+        )
     ]
     arr_decls = [
         (m.start(), m.group(1), m.group(2))
-        for m in re.finditer(r'\b(?:const|let|var)\s+(\w+)\s*=\s*\[([^\]]*)\]', code)
+        for m in re.finditer(
+            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*\[([^\]]*)\]',
+            code,
+        )
     ]
     for_var_decls = [
         (m.start(), m.group(1), m.group(2))
@@ -488,7 +494,11 @@ def js_command_deps(
 ) -> set[str]:
     """Extract repo-path dependencies from an actual JS command literal (not prose)."""
     cmd_text = stripped.replace('\\"', '"').replace("\\'", "'")
-    parts = [t for t in re.split(r'[\s"\';|&()<>]+', cmd_text) if t]
+    parts = [
+        m.group(1) or m.group(2) or m.group(3)
+        for m in re.finditer(r'"([^"]*)"|\'([^\']*)\'|([^\s"\';|&()<>]+)', cmd_text)
+    ]
+    parts = [t for t in parts if t]
     if not parts:
         return set()
     head = parts[0]
