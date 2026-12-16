@@ -345,9 +345,11 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*[,)]', code):
         if _valid_exec(m):
             _resolve_var(m.group(1), m.start(), None)
-    for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*\[\s*(\w+)\s*\]\s*(?:\)\s*)*[,)]', code):
+    for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*\[\s*([^\]]+)\s*\]\s*(?:\)\s*)*[,)]', code):
         if _valid_exec(m):
-            _resolve_var(m.group(1), m.start(), _resolve_int_idx(m.group(2), m.start()))
+            idx_expr = m.group(2).strip()
+            idx = _resolve_int_idx(idx_expr, m.start()) if re.fullmatch(r'\w+', idx_expr) else None
+            _resolve_var(m.group(1), m.start(), idx)
     return exec_str_indices
 _JS_CMD_HEAD_RE = re.compile(
     r"^(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?$",

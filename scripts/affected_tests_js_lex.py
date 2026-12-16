@@ -250,14 +250,14 @@ def _in_scope(code: str, decl_pos: int, use_pos: int) -> bool:
     return True
 
 
-def _bracket_body(code: str, open_pos: int) -> str:
-    """Return the slice inside balanced [...] starting at open_pos."""
+def _bracket_body(code: str, open_pos: int, open_ch: str = "[", close_ch: str = "]") -> str:
+    """Return the slice inside balanced brackets starting at open_pos."""
     depth = 0
     for i in range(open_pos, len(code)):
         ch = code[i]
-        if ch == "[":
+        if ch == open_ch:
             depth += 1
-        elif ch == "]":
+        elif ch == close_ch:
             depth -= 1
             if depth == 0:
                 return code[open_pos + 1 : i]
@@ -321,13 +321,16 @@ def _inside_nested_fn(code: str, start: int, end: int) -> bool:
 
 def collect_js_diag_str_indices(code: str) -> set[int]:
     """Return literal indices passed directly to Error/console/throw diagnostics."""
-    return {
-        int(m.group(1))
-        for m in re.finditer(
-            r'(?:\bnew\s+\w*Error\s*\(|\bconsole\.\w+\s*\(|\bthrow\s+)\s*[\'"`]__JS_STR_(\d+)__[\'"`]',
-            code,
-        )
-    }
+    out: set[int] = set()
+    for m in re.finditer(r'(?:\bnew\s+\w*Error|\bconsole\.\w+)\s*\(', code):
+        body = _bracket_body(code, m.end() - 1, "(", ")")
+        for arg in _split_top_level_commas(body):
+            m_str = re.fullmatch(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arg.strip())
+            if m_str:
+                out.add(int(m_str.group(1)))
+    for m in re.finditer(r'\bthrow\s+[\'"`]__JS_STR_(\d+)__[\'"`]', code):
+        out.add(int(m.group(1)))
+    return out
 
 
 def _split_unquoted_subcmds(cmd_text: str) -> list[str]:

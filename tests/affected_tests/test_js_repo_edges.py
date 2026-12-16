@@ -27,6 +27,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             _put(root, "scripts/unknown-idx-tool.py", "UNK_IDX = 1\n")
             _put(root, "scripts/mut-idx-tool.py", "MUT_IDX = 1\n")
             _put(root, "scripts/expr-idx-tool.py", "EXPR_IDX = 1\n")
+            _put(root, "scripts/postinc-idx-tool.py", "POSTINC_IDX = 1\n")
+            _put(root, "scripts/console-arg2-only.py", "CONSOLE_ARG2 = 1\n")
             _put(root, "scripts/nested-comma-tool.py", "NESTED_COMMA = 1\n")
             _put(root, "scripts/bracket-arr-tool.py", "BRACKET_ARR = 1\n")
             _put(root, "scripts/ls-tool.py", "LS_TOOL = 1\n")
@@ -52,6 +54,9 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'let mutI = 0; mutI++; execSync(mutCmds[mutI]);\n'
                 'const exprCmds = ["echo hi", "python scripts/expr-idx-tool.py build"];\n'
                 'const exprI = 0 + 1; execSync(exprCmds[exprI]);\n'
+                'const postIncCmds = ["python scripts/postinc-idx-tool.py build"];\n'
+                'let pi = 0; execSync(postIncCmds[pi++]);\n'
+                'console.log("label:", "scripts/console-arg2-only.py");\n'
                 'const nestedCmds = [makeCmd(a, b), "python scripts/nested-comma-tool.py build"];\n'
                 'execSync(nestedCmds[1]);\n'
                 'const bracketCmds = [other[0], "python scripts/bracket-arr-tool.py build"];\n'
@@ -78,6 +83,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 "scripts/unknown-idx-tool.py",
                 "scripts/mut-idx-tool.py",
                 "scripts/expr-idx-tool.py",
+                "scripts/postinc-idx-tool.py",
                 "scripts/nested-comma-tool.py",
                 "scripts/bracket-arr-tool.py",
                 "scripts/exec-aborted-tool.py",
@@ -93,7 +99,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
                 self.assertEqual(selected, {test})
 
-            for fake in ("docs/dyn-unused.md", "scripts/err-aborted-only.py", "docs/echo-sub-prose.md", "docs/ls-comment.md"):
+            for fake in ("docs/dyn-unused.md", "scripts/err-aborted-only.py", "scripts/console-arg2-only.py", "docs/echo-sub-prose.md", "docs/ls-comment.md"):
                 self.assertNotIn(fake, deps)
                 plan = select_affected(root, [fake])
                 selected = {f for s in plan["selected_suites"] for f in s["test_files"]}

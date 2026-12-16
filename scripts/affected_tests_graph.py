@@ -424,7 +424,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
             literal,
         )
         stripped = value.strip()
-        if not stripped:
+        if not stripped or (idx in diag_str_indices and idx not in exec_str_indices):
             continue
         raw_path = stripped
         if raw_path.startswith("-") and "=" in raw_path and not any(c.isspace() for c in raw_path):
@@ -438,16 +438,15 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                     continue
                 if cand in all_set and cand != rel:
                     deps.add(cand)
-        if idx not in diag_str_indices or idx in exec_str_indices:
-            deps.update(
-                _js_command_deps(
-                    stripped,
-                    rel,
-                    all_set,
-                    _normalize_rel,
-                    JS_PATH_TOKEN_RE,
-                    in_exec_call=idx in exec_str_indices,
-                )
+        deps.update(
+            _js_command_deps(
+                stripped,
+                rel,
+                all_set,
+                _normalize_rel,
+                JS_PATH_TOKEN_RE,
+                in_exec_call=idx in exec_str_indices,
             )
+        )
 
     return deps
