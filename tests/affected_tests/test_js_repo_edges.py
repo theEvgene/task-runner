@@ -43,6 +43,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             _put(root, "scripts/concat-nested-read.py", "CONCAT_READ = 1\n")
             _put(root, "scripts/spawn-trim-tool.py", "SPAWN_TRIM = 1\n")
             _put(root, "docs/bare-error-only.md", "# bare error\n")
+            _put(root, "scripts/cond-idx-a.py", "COND_A = 1\n")
+            _put(root, "scripts/cond-idx-b.py", "COND_B = 1\n")
             _put(root, "scripts/nested-comma-tool.py", "NESTED_COMMA = 1\n")
             _put(root, "scripts/bracket-arr-tool.py", "BRACKET_ARR = 1\n")
             _put(root, "scripts/ls-tool.py", "LS_TOOL = 1\n")
@@ -85,6 +87,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'const trimCmd = "python scripts/spawn-trim-tool.py build";\n'
                 'spawnSync("sh", ["-c", trimCmd.trim()]);\n'
                 'const bareErr = Error("see docs/bare-error-only.md");\n'
+                'const condIdxCmds = ["python scripts/cond-idx-a.py", "python scripts/cond-idx-b.py"];\n'
+                'let ci = 0; if (ok) ci = 1; execSync(condIdxCmds[ci]);\n'
                 'const nestedCmds = [makeCmd(a, b), "python scripts/nested-comma-tool.py build"];\n'
                 'execSync(nestedCmds[1]);\n'
                 'const bracketCmds = [other[0], "python scripts/bracket-arr-tool.py build"];\n'
@@ -122,6 +126,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 "docs/tern-var-b.md",
                 "scripts/concat-nested-read.py",
                 "scripts/spawn-trim-tool.py",
+                "scripts/cond-idx-a.py",
+                "scripts/cond-idx-b.py",
                 "scripts/nested-comma-tool.py",
                 "scripts/bracket-arr-tool.py",
                 "scripts/exec-aborted-tool.py",

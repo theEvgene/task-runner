@@ -252,7 +252,7 @@ def collect_js_exec_str_indices(
         best_v: int | None = None
         for pos, end, name, val in int_decls:
             if name == idx_tok and pos > best_p and _in_scope(code, pos, use_pos):
-                best_p, best_end, best_v = pos, end, val
+                best_p, best_end, best_v = pos, end, (None if _preceded_by_branch(code, pos) else val)
         if best_v is not None and re.search(
             rf'(?:(?<![.\w$]){re.escape(idx_tok)}\s*(?:\+\+|--|[+\-*/%&|^]?=(?!=))|(?:\+\+|--)\s*{re.escape(idx_tok)}\b)',
             code[best_end:use_pos],
