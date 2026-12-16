@@ -14,7 +14,12 @@ import test from "node:test";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..");
-const applyHost = join(repoRoot, "scripts", "two_host_rollout", "apply-host.mjs");
+const applyHost = join(
+  repoRoot,
+  "scripts",
+  "two_host_rollout",
+  "apply-host.mjs"
+);
 
 function git(cwd, args) {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
