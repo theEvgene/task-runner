@@ -31,6 +31,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             _put(root, "scripts/ls-tool.py", "LS_TOOL = 1\n")
             _put(root, "scripts/win-lit.py", "WIN_LIT = 1\n")
             _put(root, "scripts/win-exec.py", "WIN_EXEC = 1\n")
+            _put(root, "scripts/new-win-tool.py", "NEW_WIN = 1\n")
             _put(root, "docs/ls-comment.md", "# ls comment\n")
             _put(root, "scripts/err-aborted-only.py", "ERR_ABORTED = 1\n")
             _put(root, "scripts/exec-aborted-tool.py", "EXEC_ABORTED = 1\n")
@@ -59,7 +60,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'execSync(\'echo "$(cat docs/echo-sub-real.md)" docs/echo-sub-prose.md\');\n'
                 '// ignore docs/ls-comment.md\u2028const afterLs = "scripts/ls-tool.py";\n'
                 'const winLit = "scripts\\\\win-lit.py";\n'
-                'execSync("python scripts\\\\win-exec.py build");\n',
+                'execSync("python scripts\\\\win-exec.py build");\n'
+                'execSync("python scripts\\\\new-win-tool.py build");\n',
             )
             _put(root, "tests/feature/entry.test.mjs", 'import "../../scripts/feature/entry.mjs";\n')
 
@@ -79,6 +81,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 "scripts/ls-tool.py",
                 "scripts/win-lit.py",
                 "scripts/win-exec.py",
+                "scripts/new-win-tool.py",
                 "docs/echo-sub-real.md",
             ):
                 self.assertIn(real, deps)

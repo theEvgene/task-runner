@@ -395,7 +395,7 @@ def js_command_deps(
     in_exec_call: bool = False,
 ) -> set[str]:
     """Extract repo-path dependencies from an actual JS command literal (not prose)."""
-    cmd_text = re.sub(r"(?<!\\)\\n", "\n", stripped.replace('\\"', '"').replace("\\'", "'"))
+    cmd_text = stripped
     if in_exec_call:
         subcmds = _split_unquoted_subcmds(cmd_text)
         if len(subcmds) > 1:
