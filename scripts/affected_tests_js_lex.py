@@ -302,12 +302,13 @@ def _preceded_by_branch(code: str, pos: int) -> bool:
     return False
 
 
-def _inside_nested_fn(code: str, start: int, end: int) -> bool:
-    """Return True if end is inside a function body opened after start."""
-    for m in re.finditer(r'\bfunction\b[^{]*\{', code[start:end]):
-        if _in_scope(code, start + m.end(), end):
-            return True
-    return False
+def _function_scope(code: str, pos: int) -> int:
+    """Identify the innermost enclosing function or the script scope."""
+    starts = re.finditer(r'(?:\bfunction\b[^{]*|=>\s*)\{', code[:pos])
+    for match in reversed(list(starts)):
+        if match.end() == pos or _in_scope(code, match.end(), pos):
+            return match.end()
+    return 0
 
 
 def _ungroup(expr: str) -> str:
@@ -357,18 +358,20 @@ def _string_assignments(code: str, literals: list[str]):
 
 def _writes_outer_binding(code: str, name: str, pos: int, use: int) -> bool:
     """A closed block can update a visible binding, but not through a local declaration."""
-    if re.match(r"(?:let|const|var)\s", code[pos:]):
+    if re.match(r"var\s", code[pos:]):
+        return _function_scope(code, pos) == _function_scope(code, use)
+    if re.match(r"(?:let|const)\s", code[pos:]):
         return False
     declarations = re.finditer(rf"\b(?:let|const|var)\s+{re.escape(name)}(?![\w$])", code[:pos])
     for decl in reversed(list(declarations)):
         start = decl.start()
         if _in_scope(code, start, pos):
-            return _in_scope(code, start, use) and not _inside_nested_fn(code, start, pos)
+            return _in_scope(code, start, use) and _function_scope(code, start) == _function_scope(code, pos)
     return False
 
 
 def _conditional_branches(expr: str) -> tuple[str, str] | None:
-    """Split a ternary first, then a top-level logical or nullish fallback."""
+    """Split a ternary first, then a top-level short-circuit expression."""
     expr = _ungroup(expr)
     depth = pending = start = 0
     fallback = None
@@ -378,7 +381,7 @@ def _conditional_branches(expr: str) -> tuple[str, str] | None:
         elif ch in ")]}":
             depth -= 1
         elif depth == 0:
-            if fallback is None and expr.startswith(("||", "??"), i):
+            if fallback is None and expr.startswith(("||", "??", "&&"), i):
                 fallback = i
             if ch == "?" and not expr.startswith(("?.", "??"), i) and expr[i-1:i] != "?":
                 if not pending:

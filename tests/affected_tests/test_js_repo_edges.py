@@ -19,6 +19,11 @@ def _put(root: Path, rel: str, content: str) -> None:
     p.write_text(content, encoding="utf-8")
 
 
+def _selected(root: Path, path: str) -> set[str]:
+    suites = select_affected(root, [path])["selected_suites"]
+    return {f for s in suites for f in s["test_files"]}
+
+
 class JsDynamicAndDiagTests(unittest.TestCase):
     def test_command_identifiers(self):
         with tempfile.TemporaryDirectory() as td:
@@ -31,8 +36,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                     _put(root, test, 'import { execSync } from "node:child_process";\n'
                          f'const {name} = "cat docs/a.md"; execSync({name});')
                     self.assertEqual(build_dependency_graph(root)[0][test], {doc})
-                    suites = select_affected(root, [doc])["selected_suites"]
-                    self.assertEqual({f for s in suites for f in s["test_files"]}, {test})
+                    self.assertEqual(_selected(root, doc), {test})
 
     def test_shell_argument_bindings(self):
         with tempfile.TemporaryDirectory() as td:
@@ -50,8 +54,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 with self.subTest(calls=calls):
                     _put(root, test, shared + calls)
                     self.assertEqual(build_dependency_graph(root)[0][test], expected)
-                    selected = select_affected(root, ["docs/b.md"])["selected_suites"]
-                    self.assertEqual({f for s in selected for f in s["test_files"]}, {test} if expected else set())
+                    self.assertEqual(_selected(root, "docs/b.md"), {test} if expected else set())
             for statement, expected in (
                 ("if(ok) { " + write + " }", docs),
                 ("if(ok) " + write, docs),
@@ -63,8 +66,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                         _put(root, test, initial + statement + call)
                         self.assertEqual(build_dependency_graph(root)[0][test], expected)
                         for path in docs:
-                            selected = select_affected(root, [path])["selected_suites"]
-                            self.assertEqual({f for s in selected for f in s["test_files"]}, {test} if path in expected else set())
+                            self.assertEqual(_selected(root, path), {test} if path in expected else set())
 
     def test_conditional_ternary_writes(self):
         with tempfile.TemporaryDirectory() as td:
@@ -81,8 +83,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                         _put(root, test, source)
                         self.assertEqual(build_dependency_graph(root)[0][test], docs)
                         for path in docs:
-                            plan = select_affected(root, [path])
-                            self.assertEqual({f for s in plan["selected_suites"] for f in s["test_files"]}, {test})
+                            self.assertEqual(_selected(root, path), {test})
             for statement, expected in (
                 ("if (ok) { " + write + " }", docs),
                 ("if (ok) " + write, docs),
@@ -94,9 +95,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                     _put(root, test, 'let cmd = "cat docs/a.md"; ' + statement + ' execSync(cmd);')
                     self.assertEqual(build_dependency_graph(root)[0][test], expected)
                     for path in docs:
-                        plan = select_affected(root, [path])
-                        selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
-                        self.assertEqual(selected, {test} if path in expected else set())
+                        self.assertEqual(_selected(root, path), {test} if path in expected else set())
 
     def test_grouped_commands_and_diagnostic_branches(self):
         with tempfile.TemporaryDirectory() as td:
@@ -118,6 +117,9 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 ('spawnSync("sh", ["-c", process.env.CMD ?? "cat docs/a.md"]);', {"docs/a.md"}),
                 ('const cmd = ("cat docs/a.md"); execSync(cmd);', {"docs/a.md"}),
                 ('console.log(ok ? "docs/a.md" : "docs/b.md");', set()),
+                ('console.log(debug && "docs/a.md");', set()),
+                ('console.log(debug && readFileSync("docs/a.md"));', {"docs/a.md"}),
+                ('function run(){var cmd="cat docs/a.md"; function other(){var cmd="cat docs/b.md";} execSync(cmd);}', {"docs/a.md"}),
                 ('throw ok ? "docs/a.md" : "docs/b.md";', set()),
                 ('throw ok ? readFileSync("docs/a.md") : "docs/b.md";', {"docs/a.md"}),
                 ('throw ok ? "docs/a.md" : readFileSync("docs/b.md");', {"docs/b.md"}),
@@ -130,9 +132,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                     _put(root, test, source)
                     self.assertEqual(build_dependency_graph(root)[0][test], expected)
                     for path in ("docs/a.md", "docs/b.md"):
-                        plan = select_affected(root, [path])
-                        selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
-                        self.assertEqual(selected, {test} if path in expected else set())
+                        self.assertEqual(_selected(root, path), {test} if path in expected else set())
 
     def test_conditional_string_writes_respect_binding(self):
         with tempfile.TemporaryDirectory() as td:
@@ -149,9 +149,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                         expected = {"docs/a.md"} if local else docs
                         self.assertEqual(build_dependency_graph(root)[0][test], expected)
                         for path in docs:
-                            plan = select_affected(root, [path])
-                            selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
-                            self.assertEqual(selected, {test} if path in expected else set())
+                            self.assertEqual(_selected(root, path), {test} if path in expected else set())
 
     def test_exec_command_dependencies(self):
         with tempfile.TemporaryDirectory() as td:
@@ -161,6 +159,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             for path in docs:
                 _put(root, path, "# input\n")
             for source in (
+                'function run(){if(ok){var cmd="cat docs/a.md";} else {var cmd="cat docs/b.md";} execSync(cmd);}',
                 'const a="cat docs/a.md"; const b="cat docs/b.md"; const c=ok ? a : b\nexecSync(c);',
                 'const a="cat docs/a.md"; const b="cat docs/b.md"; const c=ok\n ? a\n :\n b\nexecSync(c);',
                 'let cmd="cat docs/a.md"; ok && (cmd="cat docs/b.md"); execSync(cmd);',
@@ -176,8 +175,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                     _put(root, test, 'import { execSync } from "node:child_process";\n' + source)
                     self.assertEqual(build_dependency_graph(root)[0][test], docs)
                     for path in docs:
-                        plan = select_affected(root, [path])
-                        self.assertEqual({f for s in plan["selected_suites"] for f in s["test_files"]}, {test})
+                        self.assertEqual(_selected(root, path), {test})
 
     def test_conditional_commands_and_grouped_diagnostics(self):
         with tempfile.TemporaryDirectory() as td:
@@ -208,9 +206,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                     _put(root, entry, source)
                     self.assertEqual(build_dependency_graph(root)[0][entry], expected)
                     for path in both:
-                        plan = select_affected(root, [path])
-                        selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
-                        self.assertEqual(selected, {test} if path in expected else set())
+                        self.assertEqual(_selected(root, path), {test} if path in expected else set())
 
     def test_variable_index_and_diagnostic_error_exclusion(self):
         with tempfile.TemporaryDirectory() as td:
