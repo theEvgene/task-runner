@@ -50,6 +50,7 @@ def build_validate_result(
         ("expected_pipeline_id", "--expected-pipeline-id"),
         ("profile_file", "--profile-file"),
         ("profile_sha256", "--profile-sha256"),
+        ("input_sha256", "--input-sha256"),
         ("reconcile_b64", "--reconcile-b64"),
     ):
         val = out_vp.get(key)

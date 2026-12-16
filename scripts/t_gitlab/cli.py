@@ -376,8 +376,8 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
             elif mode == "bridge" and client is None:
                 bridge_cfg = named_cfg or bridge_cfg_from_args(args)
                 if command == "transfer-review" and not params.get("input_file"):
-                    from .transfer_review_input import prepare_bridge_transfer_input
-                    params = prepare_bridge_transfer_input(params, cfg=bridge_cfg, op_id=op_id)
+                    from .transfer_review_evidence import prepare_bridge_transfer_params
+                    params = prepare_bridge_transfer_params(params, cfg=bridge_cfg, op_id=op_id)
                     logged_args = dict(params)
                 result_payload, exit_code = execute_via_bridge(
                     command=command, params=params, cfg=bridge_cfg, store=store, op_id=op_id

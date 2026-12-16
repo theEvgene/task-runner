@@ -368,16 +368,18 @@ def build_lenovo_argv(
         argv.extend(["--image-file", lenovo_img])
 
     if params.get("input_file"):
-        if params.get("input_file_prestaged"):
-            lenovo_in = str(params["input_file"])
-            dell_ref = params.get("input_file_dell")
-            if staged_out is not None and dell_ref:
-                staged_out.append(Path(str(dell_ref)))
-        else:
-            dell_in, lenovo_in = stage_binary_file(local_file=Path(str(params["input_file"])), cfg=cfg, op_id=op_id)
-            if staged_out is not None:
-                staged_out.append(dell_in)
-        argv.extend(["--input-file", lenovo_in])
+        from .transfer_review_evidence import stage_transfer_input_argv
+
+        argv.extend(
+            stage_transfer_input_argv(
+                params,
+                cfg=cfg,
+                op_id=op_id,
+                stage_binary_file=stage_binary_file,
+                cleanup_staged_files=_cleanup_staged_files,
+                staged_out=staged_out,
+            )
+        )
 
     return argv, script_path
 

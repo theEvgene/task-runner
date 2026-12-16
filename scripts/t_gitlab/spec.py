@@ -125,6 +125,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--apply", "type": "boolean", "help": "Execute approved comment transfers after mandatory safety checks"},
             {"name": "--url", "type": "string", "help": "Target GitLab MR URL override (default: Mirror of <MR_URL> in PR body or snapshot)"},
             {"name": "--input-file", "type": "string", "help": "UTF-8 JSON snapshot of GitHub PR comments, user responses and target MR metadata"},
+            {"name": "--input-sha256", "type": "string", "help": "Verify exact input snapshot bytes; set automatically by the Dell bridge"},
             {"name": "--expected-sha", "type": "string", "help": "Expected 40-hex GitLab MR head SHA for apply freshness checks"},
         ],
     },

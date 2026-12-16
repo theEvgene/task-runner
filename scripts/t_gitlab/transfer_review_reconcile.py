@@ -1,0 +1,116 @@
+"""Readback reconciliation for interrupted transfer-review mutations."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from . import SCHEMA_VERSION
+from .models import EXIT_OK, TGitlabError, parse_mr_url
+from .reconcile_result import _unknown_reconcile
+from .transfer_review import _current_actor, _matching_notes, _mismatch_reason, _scan_notes
+from .transfer_review_evidence import verify_transfer_input
+from .transfer_review_input import load_review_input
+from .transfer_review_rules import classify_response, desired_body_for
+
+
+def _verified(op_id: str | None, cmd: str, mr_url: str, **fields: Any) -> dict[str, Any]:
+    actions = fields.pop("next_actions", [])
+    return {"schema": SCHEMA_VERSION, "ok": True, "verified": True, "reconciled": True,
+            "op_id": op_id, "command": cmd, "mr_url": mr_url, **fields, "next_actions": actions}
+
+
+def reconcile_transfer_review(
+    client: Any, op_record: dict[str, Any], pre_write: dict[str, Any]
+) -> tuple[dict[str, Any], int]:
+    cmd = "transfer-review"
+    op_id = op_record.get("op_id")
+    req = op_record.get("params") if isinstance(op_record.get("params"), dict) else (
+        op_record.get("request") if isinstance(op_record.get("request"), dict) else {}
+    )
+    dest = pre_write.get("destination")
+    if isinstance(dest, dict):
+        dest = dest.get("mr_url")
+    canonical = str(dest or op_record.get("mr_url") or req.get("url") or "")
+    fail = lambda c, m, **kw: _unknown_reconcile(op_id, cmd, canonical, c, m, **kw)
+    frozen = pre_write.get("approved_rows")
+    if frozen is not None:
+        if not isinstance(frozen, list) or not frozen or not isinstance(dest, str) or not dest.strip():
+            return fail("transfer_review_reconcile_frozen_invalid", "Frozen rows or destination missing, empty, or invalid")
+        rows, seen = [], set()
+        for item in frozen:
+            cid = str(item.get("comment", item.get("id")) or "") if isinstance(item, dict) else ""
+            body, path, line = (item.get(k) for k in ("body", "path", "new_line")) if isinstance(item, dict) else (None, None, None)
+            if (not cid or cid in seen or not isinstance(body, str) or not body.strip()
+                    or not isinstance(path, str) or not path.strip() or type(line) is not int or line < 1):
+                return fail("transfer_review_reconcile_frozen_invalid", "Frozen rows malformed, empty, or duplicate IDs")
+            seen.add(cid); rows.append({"id": cid, "comment": cid, "body": body, "path": path, "new_line": line})
+        raw_sha = pre_write.get("expected_sha")
+        sha = str(raw_sha).strip().lower() if isinstance(raw_sha, str) else ""
+        if not sha:
+            return fail("transfer_review_reconcile_sha_missing", "Expected revision missing for readback")
+    else:
+        if not req.get("input_file"):
+            return fail("transfer_review_reconcile_missing_input", "Operation lacks frozen rows and input_file")
+        expected_digest = req.get("input_sha256")
+        if not isinstance(expected_digest, str) or not expected_digest.strip():
+            return fail("transfer_review_reconcile_missing_input", "Operation lacks frozen rows and a bound input digest")
+        try:
+            verify_transfer_input({**req, "input_sha256": expected_digest})
+            snap = load_review_input({**req, **({"url": canonical} if canonical else {})})
+            verify_transfer_input({**req, "input_sha256": expected_digest})
+        except TGitlabError as exc:
+            return fail("transfer_review_reconcile_input_invalid", f"Saved transfer-review input failed verification: {exc.message}", details={"cause": exc.code})
+        canonical = canonical or str(snap.get("mr_url") or "")
+        raw_sha = snap.get("expected_sha")
+        sha = str(raw_sha).strip().lower() if isinstance(raw_sha, str) else ""
+        rows = [{"id": i["id"], "comment": i["id"], "body": desired_body_for(i, b), "path": i["path"], "new_line": i["new_line"]}
+                for i in snap["comments"] for b in (classify_response(i.get("response")),) if b in ("transfer_verbatim", "rewrite_and_transfer")]
+        if not rows:
+            return fail("transfer_review_reconcile_missing_input", "Saved review input contains no approved rows to verify")
+    frozen_actor = pre_write.get("actor")
+    frozen_actor_id = pre_write.get("actor_id")
+    if (not isinstance(frozen_actor, str) or not frozen_actor.strip()
+            or type(frozen_actor_id) is not int or frozen_actor_id < 1):
+        return fail("transfer_review_reconcile_missing_input", "Frozen pre-write actor identity is missing or invalid")
+    sha = sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+    if not sha:
+        return fail("transfer_review_reconcile_sha_missing", "Expected revision missing or invalid for readback")
+    try:
+        ident = parse_mr_url(canonical)
+    except TGitlabError as exc:
+        return fail("transfer_review_reconcile_frozen_invalid", f"Frozen destination is invalid: {exc.message}", details={"cause": exc.code})
+    canonical = ident["url"]
+    if req.get("url"):
+        try:
+            requested_url = parse_mr_url(str(req["url"]))["url"]
+        except TGitlabError as exc:
+            return fail("transfer_review_reconcile_destination_mismatch", f"Requested MR URL is invalid: {exc.message}", details={"cause": exc.code})
+        if requested_url != canonical:
+            return fail("transfer_review_reconcile_destination_mismatch", "Frozen destination differs from requested MR URL")
+    try:
+        actor, actor_id = _current_actor(client, ident["host"])
+    except TGitlabError as exc:
+        return fail("transfer_review_reconcile_actor_mismatch", f"Active GitLab user could not be verified: {exc.message}", details={"cause": exc.code})
+    if str(frozen_actor) != actor or frozen_actor_id != actor_id:
+        return fail("transfer_review_reconcile_actor_mismatch", "Active GitLab user differs from pre-write actor")
+    identity = {"actor": str(frozen_actor), "actor_id": frozen_actor_id, "expected_sha": sha}
+    try:
+        notes = _scan_notes(client, ident)
+    except TGitlabError as exc:
+        return fail("transfer_review_reconcile_incomplete", f"Discussion readback failed: {exc.message}", details={"cause": exc.code})
+    missing, author_bad, rev_bad = [], [], []
+    for row in rows:
+        if _matching_notes(notes, row, **identity):
+            continue
+        missing.append(row["id"])
+        reason = _mismatch_reason(notes, row, **identity)
+        (author_bad if reason == "author" else rev_bad if reason == "revision" else []).append(row["id"])
+    if not missing:
+        return _verified(op_id, "transfer-review", canonical, confirmed=len(rows), pending_retry=0), EXIT_OK
+    details = {"missing_comment_ids": missing, "confirmed": len(rows) - len(missing), "author_mismatch_comment_ids": author_bad, "revision_mismatch_comment_ids": rev_bad}
+    if author_bad:
+        return fail("transfer_review_reconcile_author_mismatch", "Final readback author identity differs from frozen actor", details=details)
+    if rev_bad:
+        return fail("transfer_review_reconcile_revision_mismatch", "Final readback revision differs from frozen expected SHA", details=details)
+    return fail("transfer_review_reconcile_incomplete", f"{len(missing)} approved comment(s) not confirmed; rerun transfer-review --apply", details=details)

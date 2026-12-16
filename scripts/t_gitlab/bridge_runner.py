@@ -156,8 +156,13 @@ def _execute_via_bridge_once(
         key = _load_key_checked(cfg)
         if fetch_job_id is None:
             if command == "transfer-review" and not params.get("input_file"):
-                from .transfer_review_input import prepare_bridge_transfer_input
-                params = prepare_bridge_transfer_input(params, cfg=cfg, op_id=clean_op_id)
+                from .transfer_review_evidence import prepare_bridge_transfer_params
+                params = prepare_bridge_transfer_params(params, cfg=cfg, op_id=clean_op_id)
+                digest = compute_op_request_digest(command, params)
+            elif command == "transfer-review" and params.get("input_file") and not params.get("input_sha256"):
+                from .transfer_review_evidence import bind_transfer_input
+                params = bind_transfer_input(params)
+                digest = compute_op_request_digest(command, params)
             if command in ("pipeline-verify", "ci-wait") and not params.get("plan"):
                 default_interval = 5 if command == "pipeline-verify" else 10
                 sleep_budget = (params.get("max_polls", 1) - 1) * params.get("interval_seconds", default_interval)
