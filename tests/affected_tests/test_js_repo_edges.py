@@ -27,6 +27,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             _put(root, "scripts/unknown-idx-tool.py", "UNK_IDX = 1\n")
             _put(root, "scripts/mut-idx-tool.py", "MUT_IDX = 1\n")
             _put(root, "scripts/nested-comma-tool.py", "NESTED_COMMA = 1\n")
+            _put(root, "scripts/bracket-arr-tool.py", "BRACKET_ARR = 1\n")
             _put(root, "scripts/ls-tool.py", "LS_TOOL = 1\n")
             _put(root, "scripts/win-lit.py", "WIN_LIT = 1\n")
             _put(root, "scripts/win-exec.py", "WIN_EXEC = 1\n")
@@ -49,6 +50,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'let mutI = 0; mutI++; execSync(mutCmds[mutI]);\n'
                 'const nestedCmds = [makeCmd(a, b), "python scripts/nested-comma-tool.py build"];\n'
                 'execSync(nestedCmds[1]);\n'
+                'const bracketCmds = [other[0], "python scripts/bracket-arr-tool.py build"];\n'
+                'execSync(bracketCmds[1]);\n'
                 'const errAborted = new Error("Python scripts/err-aborted-only.py --check aborted");\n'
                 'execSync("python scripts/exec-aborted-tool.py --check aborted");\n'
                 'const shBin = "sh"; const shAlias = shBin;\n'
@@ -70,6 +73,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 "scripts/unknown-idx-tool.py",
                 "scripts/mut-idx-tool.py",
                 "scripts/nested-comma-tool.py",
+                "scripts/bracket-arr-tool.py",
                 "scripts/exec-aborted-tool.py",
                 "scripts/shell-alias-tool.py",
                 "scripts/ls-tool.py",

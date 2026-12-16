@@ -133,9 +133,9 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         )
     ]
     arr_decls = [
-        (m.start(), m.group(1), m.group(2))
+        (m.start(), m.group(1), _bracket_body(code, m.end() - 1))
         for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*\[([^\]]*)\]',
+            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*\[',
             code,
         )
     ]
@@ -152,8 +152,8 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         for m in re.finditer(r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+(\w+)\s*\)', code)
     ]
     for_arr_decls = [
-        (m.start(), m.group(1), m.group(2))
-        for m in re.finditer(r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+\[([^\]]*)\]\s*\)', code)
+        (m.start(), m.group(1), _bracket_body(code, m.end() - 1))
+        for m in re.finditer(r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+\[', code)
     ]
 
     def _resolve_var(
