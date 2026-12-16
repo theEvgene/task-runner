@@ -29,18 +29,28 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 _put(root, path, "# input\n")
             initial = 'import {spawnSync} from "node:child_process"; let args=["-c","cat docs/a.md"];'
             write = 'args=["-c","cat docs/b.md"];'
+            sh = 'spawnSync("sh", ["-c", c]);'
+            cmd = 'spawnSync("cmd.exe", ["/c", c]);'
+            shared = 'const c="echo # & cat docs/b.md";'
+            for calls, expected in ((sh, set()), (cmd, {"docs/b.md"}), (sh + cmd, {"docs/b.md"}), (cmd + sh, {"docs/b.md"})):
+                with self.subTest(calls=calls):
+                    _put(root, test, shared + calls)
+                    self.assertEqual(build_dependency_graph(root)[0][test], expected)
+                    selected = select_affected(root, ["docs/b.md"])["selected_suites"]
+                    self.assertEqual({f for s in selected for f in s["test_files"]}, {test} if expected else set())
             for statement, expected in (
                 ("if(ok) { " + write + " }", docs),
                 ("if(ok) " + write, docs),
                 ("if(ok) { let " + write + " }", {"docs/a.md"}),
                 (write, {"docs/b.md"}),
             ):
-                with self.subTest(statement=statement):
-                    _put(root, test, initial + statement + ' spawnSync("sh", args);')
-                    self.assertEqual(build_dependency_graph(root)[0][test], expected)
-                    for path in docs:
-                        selected = select_affected(root, [path])["selected_suites"]
-                        self.assertEqual({f for s in selected for f in s["test_files"]}, {test} if path in expected else set())
+                for call in ('spawnSync("sh", args);', 'execSync(args[1]);'):
+                    with self.subTest(statement=statement, call=call):
+                        _put(root, test, initial + statement + call)
+                        self.assertEqual(build_dependency_graph(root)[0][test], expected)
+                        for path in docs:
+                            selected = select_affected(root, [path])["selected_suites"]
+                            self.assertEqual({f for s in selected for f in s["test_files"]}, {test} if path in expected else set())
 
     def test_conditional_ternary_writes(self):
         with tempfile.TemporaryDirectory() as td:

@@ -82,9 +82,9 @@ def _cp_aliases(code: str, literals: list[str]) -> dict[str, str]:
 
 
 def collect_js_exec_str_indices(
-    code: str, literals: list[str], cmd_shell_indices: set[int] | None = None
-) -> set[int]:
-    """Find exec/spawn command literals."""
+    code: str, literals: list[str]
+) -> tuple[set[int], set[int]]:
+    """Return ordinary and cmd.exe command indices independently."""
     cp_names = _cp_receivers(code, literals)
     cp_aliases = _cp_aliases(code, literals)
     cp_str_indices = [
@@ -168,60 +168,37 @@ def collect_js_exec_str_indices(
         if key in next_seen:
             return
         next_seen.add(key)
-        best_pos = -1
-        best_kind = ""
-        best_val: object = None
-        guarded: list[tuple[int, int | str | tuple[str, str]]] = []
-        if elem_idx is None:
-            for pos, name, scalar in scalar_writes:
-                if name == var_name and best_pos < pos < use_pos:
-                    if not _in_scope(code, pos, use_pos):
-                        if _writes_outer_binding(code, name, pos, use_pos):
-                            guarded.append((pos, scalar))
-                        continue
-                    if _preceded_by_branch(code, pos):
-                        guarded.append((pos, scalar))
-                        continue
-                    best_pos, best_val = pos, scalar
-                    best_kind = "str" if isinstance(scalar, int) else "pair"
-            for pos, name, body in for_arr_decls:
-                if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
-                    best_pos, best_kind, best_val = pos, "arr", body
-            for pos, name, iter_var in for_var_decls:
-                if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
-                    best_pos, best_kind, best_val = pos, "iter", iter_var
-        for pos, name, target in alias_decls:
-            if name == var_name and best_pos < pos < use_pos:
-                if not _in_scope(code, pos, use_pos):
-                    if _writes_outer_binding(code, name, pos, use_pos):
-                        guarded.append((pos, target))
-                    continue
-                if _preceded_by_branch(code, pos):
-                    guarded.append((pos, target))
-                    continue
-                best_pos, best_kind, best_val = pos, "alias", target
-        for pos, name, body in arr_decls:
-            if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
-                best_pos, best_kind, best_val = pos, "arr", body
-        for pos, value in guarded:
-            if pos <= best_pos:
+        found = False
+        for pos, name, kind, value in writes:
+            if name != var_name or pos >= use_pos:
                 continue
-            if isinstance(value, int):
+            if elem_idx is not None and kind not in ("arr", "alias"):
+                continue
+            visible = _in_scope(code, pos, use_pos)
+            if not visible and not _writes_outer_binding(code, name, pos, use_pos):
+                continue
+            found = True
+            if kind == "alias":
+                _resolve_var(value, pos, elem_idx, next_seen)
+            elif kind == "iter":
+                _resolve_var(value, pos, None, next_seen)
+            elif kind == "arr":
+                elems = _split_top_level_commas(value)
+                for i, elem in enumerate(elems):
+                    if elem_idx is not None and elem_idx != i:
+                        continue
+                    for idx in re.findall(r"""['"`]__JS_STR_(\d+)__['"`]""", elem):
+                        exec_str_indices.add(int(idx))
+                    if re.fullmatch(r'\w+', elem):
+                        _resolve_var(elem, pos, None, next_seen)
+            elif isinstance(value, int):
                 exec_str_indices.add(value)
-            elif isinstance(value, tuple):
+            else:
                 for branch in value:
                     _resolve_cmd_expr(branch, pos, next_seen)
-            else:
-                _resolve_var(value, pos, elem_idx, next_seen)
-        if best_kind == "alias":
-            _resolve_var(str(best_val), best_pos, elem_idx, next_seen)
-            return
-        if best_kind == "str":
-            exec_str_indices.add(int(best_val))
-        elif best_kind == "pair" and isinstance(best_val, tuple):
-            for branch in best_val:
-                _resolve_cmd_expr(branch, best_pos, next_seen)
-        elif best_kind == "" and elem_idx is None:
+            if visible and not _preceded_by_branch(code, pos):
+                break
+        if not found and elem_idx is None:
             bare_pos = -1
             for pos, name in bare_decls:
                 if name == var_name and pos > bare_pos and _in_scope(code, pos, use_pos):
@@ -231,16 +208,6 @@ def collect_js_exec_str_indices(
                     if is_decl and name == var_name and pos > use_pos and code[:pos].count("{") == code[:pos].count("}"):
                         exec_str_indices.add(sidx)
                         break
-        elif best_kind == "iter":
-            _resolve_var(str(best_val), best_pos, None)
-        elif best_kind == "arr":
-            elems = _split_top_level_commas(str(best_val))
-            targets = elems if elem_idx is None else ([elems[elem_idx]] if 0 <= elem_idx < len(elems) else [])
-            for elem in targets:
-                for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', elem):
-                    exec_str_indices.add(int(str_idx))
-                if re.fullmatch(r'\w+', elem):
-                    _resolve_var(elem, best_pos, None, next_seen)
 
     def _resolve_int_idx(idx_tok: str, use_pos: int) -> int | None:
         if idx_tok.isdigit():
@@ -292,15 +259,18 @@ def collect_js_exec_str_indices(
             _resolve_var(m_idx.group(1), use_pos, idx, seen)
 
     def _scan_shell_args(args_body: str, call_pos: int, is_cmd_exe: bool = False) -> None:
-        before = set(exec_str_indices) if (is_cmd_exe and cmd_shell_indices is not None) else None
+        nonlocal exec_str_indices
+        exec_str_indices = set()
         arg_elems = _split_top_level_commas(args_body)
         for idx_a in range(len(arg_elems) - 1):
             m_flag = re.fullmatch(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arg_elems[idx_a])
             if not (m_flag and _is_shell_cmd_flag(literals[int(m_flag.group(1))])):
                 continue
             _resolve_cmd_expr(arg_elems[idx_a + 1], call_pos)
-        if before is not None and cmd_shell_indices is not None:
-            cmd_shell_indices.update(exec_str_indices - before)
+        (cmd_indices if is_cmd_exe else ordinary_indices).update(exec_str_indices)
+
+    ordinary_indices: set[int] = set()
+    cmd_indices: set[int] = set()
 
     spawn_alts = [r'\b(?:execFileSync|execFile|spawnSync|spawn)\b']
     spawn_aliases = sorted(
@@ -331,6 +301,14 @@ def collect_js_exec_str_indices(
             if visible and not _preceded_by_branch(code, pos):
                 break
 
+    writes = sorted(
+        [(p, n, "scalar", v) for p, n, v in scalar_writes]
+        + [(p, n, "arr", v) for p, n, v in arr_decls + for_arr_decls]
+        + [(p, n, "alias", v) for p, n, v in alias_decls]
+        + [(p, n, "iter", v) for p, n, v in for_var_decls],
+        key=lambda write: write[0], reverse=True,
+    )
+
     for m in re.finditer(
         spawn_fn_re + r'\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*,\s*(\[|\w+)',
         code,
@@ -350,10 +328,11 @@ def collect_js_exec_str_indices(
             else:
                 for pos, body in _shell_bindings(second_arg, m.start(), "arr"):
                     _scan_shell_args(body, pos, is_cmd_exe=is_cmd)
+    exec_str_indices = ordinary_indices
     for m in re.finditer(exec_fn_re + r'\s*\(', code):
         if _valid_exec(m):
             _resolve_cmd_expr(_first_call_arg(code, m.end() - 1), m.start())
-    return exec_str_indices
+    return ordinary_indices, cmd_indices
 
 
 def js_command_deps(
