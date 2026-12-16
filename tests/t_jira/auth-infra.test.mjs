@@ -110,6 +110,18 @@ function harness(t) {
           );
         if (providerMode === "credential")
           throw Error("fixture credential detail");
+        if (providerMode === "network")
+          throw new ManagedAuthError(
+            "JIRA_AUTH_LOGIN_FAILED",
+            "fixture provider network",
+            { stage: "jira-callback", reason: "request" }
+          );
+        if (providerMode === "timeout")
+          throw new ManagedAuthError(
+            "JIRA_AUTH_LOGIN_FAILED",
+            "fixture provider timeout",
+            { stage: "jira-callback", reason: "timeout" }
+          );
         if (providerMode === "epoch") epoch = "worker-2";
         return { cookie: "fixture=synthetic" };
       },
@@ -117,6 +129,20 @@ function harness(t) {
         if (providerMode === "close-check") await manager().close();
         if (providerMode === "deny-revoke")
           await options.fetchImpl(options.origin, {});
+        if (providerMode === "proof-network")
+          throw new TypeError("fixture proof network failure");
+        if (providerMode === "proof-timeout")
+          throw Object.assign(new Error("fixture proof timeout"), {
+            name: "TimeoutError",
+          });
+        if (providerMode === "proof-http-401")
+          throw Object.assign(new Error("fixture proof unauthorized"), {
+            status: 401,
+          });
+        if (providerMode === "proof-http-403")
+          throw Object.assign(new Error("fixture proof forbidden"), {
+            status: 403,
+          });
         verifies++;
         if (providerMode === "rotate-proof") providerMode = "rotated";
         if (providerMode === "fail-after-proof") providerMode = "helper-down";
@@ -214,6 +240,68 @@ test("check cannot confirm a session closed during proof", async (t) => {
   h.mode("close-check");
   await assert.rejects(h.manager().check(), code("JIRA_AUTH_REQUIRED"));
 });
+
+for (const [mode, reason] of [
+  ["network", "request"],
+  ["timeout", "timeout"],
+])
+  test(`provider ${reason} failure restores renewal and allows a later login`, async (t) => {
+    const h = await activate(t);
+    h.mode(mode);
+    await assert.rejects(
+      managedTransport(h.manager(), true),
+      (error) =>
+        code("JIRA_AUTH_LOGIN_FAILED")(error) && error.reason === reason
+    );
+    assert.equal(h.state().paused, false);
+    h.mode("ok");
+    const transport = await managedTransport(h.manager(), true);
+    assert.equal((await transport.request(read)).payload.active, true);
+    assert.equal(h.state().paused, false);
+    assert.equal(h.state().infraFailures, undefined);
+  });
+
+for (const [mode, reason] of [
+  ["proof-network", "request"],
+  ["proof-timeout", "timeout"],
+])
+  test(`proof ${reason} failure restores renewal and allows a later login`, async (t) => {
+    const h = await activate(t);
+    h.mode(mode);
+    await assert.rejects(
+      managedTransport(h.manager(), true),
+      (error) =>
+        code("JIRA_AUTH_REQUIRED")(error) &&
+        error.stage === "proof" &&
+        error.reason === reason
+    );
+    assert.equal(h.state().paused, false);
+    h.mode("ok");
+    const transport = await managedTransport(h.manager(), true);
+    assert.equal((await transport.request(read)).payload.active, true);
+    assert.equal(h.state().paused, false);
+    assert.equal(h.state().infraFailures, undefined);
+  });
+
+for (const mode of ["proof-http-401", "proof-http-403"])
+  test(`${mode} proof keeps the durable pause`, async (t) => {
+    const h = await activate(t);
+    h.mode(mode);
+    await assert.rejects(
+      managedTransport(h.manager(), true),
+      (error) =>
+        code("JIRA_AUTH_REQUIRED")(error) &&
+        error.stage === "proof" &&
+        error.reason === "verify"
+    );
+    assert.equal(h.state().paused, true);
+    const calls = h.providers();
+    await assert.rejects(
+      managedTransport(h.manager(), true),
+      code("JIRA_AUTH_PAUSED")
+    );
+    assert.equal(h.providers(), calls);
+  });
 
 test("missing lock directory is a storage error, not contention", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "jira-lock-"));

@@ -23,7 +23,7 @@ export const WORKFLOWS = Object.freeze([
     verification:
       "Login/check return verified=true only after a same-transport account read",
     recovery:
-      "At most one on-demand automatic login per transport; auth-close and failed login pause renewal. Never replay a mutation; inspect a retained login lock before another attempt",
+      "At most one on-demand automatic login per transport; auth-close and failed login pause renewal, while network/timeout failures do not permanently pause renewal. Never replay a mutation; inspect a retained login lock before another attempt",
   },
   {
     name: "discover-and-validate",

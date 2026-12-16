@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, statSync, realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  AUTH_STAGES,
   ManagedAuthError,
   authDiagnostic,
   sessionValues,
@@ -121,7 +122,14 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
           finish(false, undefined, { stage: "otp-request", reason: "otp" });
         }
       });
-      timer = setTimeout(() => finish(false), timeoutMs);
+      timer = setTimeout(
+        () =>
+          finish(false, undefined, {
+            stage: AUTH_STAGES.find((stage) => stage === "provider-startup"),
+            reason: "timeout",
+          }),
+        timeoutMs
+      );
       send({ type: "start", config });
     } catch {
       launchFailure();

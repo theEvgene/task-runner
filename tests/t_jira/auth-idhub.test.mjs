@@ -112,11 +112,19 @@ function fixture(options = {}) {
       );
     }
     if (method === "GET" && url.href === LOGIN)
-      return pick("login", page("<html>login</html>", ["XSRF-TOKEN=initial%2Bfixture; Path=/auth; Secure"]));
+      return pick(
+        "login",
+        page("<html>login</html>", [
+          "XSRF-TOKEN=initial%2Bfixture; Path=/auth; Secure",
+        ])
+      );
     if (method === "POST" && url.href === `${IDP}/auth/api/login/get-state`)
       return pick(
         "getState",
-        json(DB, ["idp_session=idp-one; Path=/auth; HttpOnly", "XSRF-TOKEN=rotated%2Bfixture; Path=/auth; Secure"])
+        json(DB, [
+          "idp_session=idp-one; Path=/auth; HttpOnly",
+          "XSRF-TOKEN=rotated%2Bfixture; Path=/auth; Secure",
+        ])
       );
     if (method === "POST" && url.href === `${IDP}/auth/api/login/request`) {
       const payload = JSON.parse(body);
@@ -183,14 +191,19 @@ test("direct HTTP happy path preserves server state and prompts once for TOTP", 
       "JSESSIONID=callback-session; JiraSDSamlssoLoginV2=synthetic-saml; atlassian.xsrf.token=final-xsrf",
   });
   assert.equal(prompts, 1);
-  assert.deepEqual(idpPost(fx).map((entry) => entry.headers["x-xsrf-token"]), [
-    "initial+fixture",
-    "rotated+fixture",
-    "rotated+fixture",
-  ]);
-  assert.ok(fx.log.filter((entry) => entry.origin !== IDP).every(
-    (entry) => !entry.headers["x-xsrf-token"] && !entry.headers.cookie?.includes("XSRF-TOKEN=")
-  ));
+  assert.deepEqual(
+    idpPost(fx).map((entry) => entry.headers["x-xsrf-token"]),
+    ["initial+fixture", "rotated+fixture", "rotated+fixture"]
+  );
+  assert.ok(
+    fx.log
+      .filter((entry) => entry.origin !== IDP)
+      .every(
+        (entry) =>
+          !entry.headers["x-xsrf-token"] &&
+          !entry.headers.cookie?.includes("XSRF-TOKEN=")
+      )
+  );
   const [state, password, totp] = bodies(fx);
   assert.deepEqual(state, {
     returnUrl: OIDC,
@@ -458,6 +471,65 @@ test("cookie header keeps configured order and drops every unlisted cookie", () 
   );
   assert.equal(cookieHeader([], ["JSESSIONID"]), null);
   assert.equal(cookieHeader(COOKIES, ["JSESSIONID", "unlisted"]), null);
+});
+
+test("transport failures classify timeout separately from network errors", async () => {
+  const login = (fetchImpl) =>
+    runLogin({
+      account: "fixture",
+      password: "synthetic-password",
+      requestOtp: async () => "654321",
+      settings: settings(),
+      fetchImpl,
+      timeoutMs: 1000,
+      now: () => 0,
+    });
+  const errors = [
+    [
+      Object.assign(new Error("timed out"), { name: "TimeoutError" }),
+      "timeout",
+    ],
+    [Object.assign(new Error("aborted"), { name: "AbortError" }), "timeout"],
+    [new TypeError("fetch failed"), "request"],
+    [Object.assign(new Error("reset"), { code: "ECONNRESET" }), "request"],
+  ];
+  for (const [error, reason] of errors) {
+    await assert.rejects(
+      login(async () => {
+        throw error;
+      }),
+      (failure) =>
+        refused("JIRA_AUTH_LOGIN_FAILED")(failure) &&
+        failure.detail?.stage === "jira-redirect" &&
+        failure.detail?.reason === reason
+    );
+  }
+  for (const [error, reason] of [errors[0], errors[2]]) {
+    await assert.rejects(
+      login(async (input, init = {}) => {
+        const url = new URL(String(input));
+        if (url.href === START && (init.method ?? "GET") === "GET")
+          return redirect(LOGIN);
+        if (url.href === LOGIN) return page("<html>login</html>");
+        return {
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          body: {
+            getReader: () => ({
+              read: async () => {
+                throw error;
+              },
+              cancel: async () => {},
+            }),
+          },
+        };
+      }),
+      (failure) =>
+        refused("JIRA_AUTH_LOGIN_FAILED")(failure) &&
+        failure.detail?.stage === "idhub-state" &&
+        failure.detail?.reason === reason
+    );
+  }
 });
 
 test("provider child delivers descriptors and refuses oversized settings", async (t) => {

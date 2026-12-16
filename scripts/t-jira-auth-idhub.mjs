@@ -63,6 +63,10 @@ const formError = (error) => {
   if (!(error instanceof FormError)) throw error;
   loginFail(undefined, error.reason, error.status);
 };
+const timeoutError = (error) =>
+  error?.name === "TimeoutError" ||
+  error?.name === "AbortError" ||
+  error?.code === "ABORT_ERR";
 const phase = (name) => (stage = name);
 const must200 = (r) => {
   if (r.status !== 200) loginFail(undefined, "http-status", r.status);
@@ -190,8 +194,8 @@ async function readText(response, limit) {
     let chunk;
     try {
       chunk = await reader.read();
-    } catch {
-      loginFail(undefined, "request");
+    } catch (error) {
+      loginFail(undefined, timeoutError(error) ? "timeout" : "request");
     }
     if (chunk.done) break;
     size += chunk.value.byteLength;
@@ -236,8 +240,11 @@ async function request(
       },
       ...(body === undefined ? {} : { body }),
     });
-  } catch {
-    loginFail("The local ID Hub login request failed", "request");
+  } catch (error) {
+    loginFail(
+      "The local ID Hub login request failed",
+      timeoutError(error) ? "timeout" : "request"
+    );
   }
   if (!response || typeof response.status !== "number" || !response.headers)
     loginFail();

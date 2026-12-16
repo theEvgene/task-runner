@@ -121,6 +121,32 @@ export class ManagedAuthError extends JiraSessionError {
 const fail = (code, message, diagnostic) => {
   throw new ManagedAuthError(code, message, diagnostic);
 };
+// A confirmed local infrastructure, network or timeout failure must not
+// permanently pause renewal. Credential, binding and close failures keep it.
+export function isTransientLoginFailure(cause) {
+  return (
+    cause?.code === "JIRA_AUTH_LOCAL_UNAVAILABLE" ||
+    cause?.stage === "provider-startup" ||
+    cause?.reason === "request" ||
+    cause?.reason === "timeout"
+  );
+}
+const isTimeoutError = (error) => {
+  for (let current = error, depth = 0; current && depth < 5; depth++) {
+    if (
+      current.name === "TimeoutError" ||
+      current.name === "AbortError" ||
+      current.code === "ABORT_ERR" ||
+      current.code === "ETIMEDOUT" ||
+      current.code === "UND_ERR_CONNECT_TIMEOUT" ||
+      current.code === "UND_ERR_HEADERS_TIMEOUT" ||
+      current.code === "UND_ERR_BODY_TIMEOUT"
+    )
+      return true;
+    current = current.cause;
+  }
+  return false;
+};
 // The CLI serializes only these fields, so no other part of a failure escapes.
 export function authErrorFields(error) {
   return {
@@ -240,6 +266,16 @@ export function createSessionManager({
         error.code === "JIRA_AUTH_LOCAL_UNAVAILABLE"
       )
         fail(error.code, "Session storage unavailable during verification");
+      const status = error?.status ?? error?.cause?.status;
+      if (
+        !(error instanceof ManagedAuthError) &&
+        status !== 401 &&
+        status !== 403
+      )
+        fail("JIRA_AUTH_REQUIRED", "Jira account/session verification failed", {
+          stage: "proof",
+          reason: isTimeoutError(error) ? "timeout" : "request",
+        });
       fail("JIRA_AUTH_REQUIRED", "Jira account/session verification failed", {
         stage: "proof",
         reason: "verify",
@@ -306,13 +342,10 @@ export function createSessionManager({
             if (cause.code === "JIRA_AUTH_LOCAL_UNAVAILABLE")
               fail(cause.code, "Local recovery unavailable");
           }
-          // A provider startup fault is local infrastructure; a login-stage
-          // failure is a failed or uncertain credential attempt.
-          if (
-            cause?.code === "JIRA_AUTH_LOCAL_UNAVAILABLE" ||
-            cause?.stage === "provider-startup"
-          )
-            restore();
+          // A provider startup, network or timeout fault is transient local
+          // infrastructure; a login-stage failure is a failed or uncertain
+          // credential attempt.
+          if (isTransientLoginFailure(cause)) await restore();
           fail(
             "JIRA_AUTH_LOGIN_FAILED",
             "Local login did not complete",
@@ -320,7 +353,12 @@ export function createSessionManager({
           );
         }
         const value = sessionValues(received);
-        await prove(value);
+        try {
+          await prove(value);
+        } catch (cause) {
+          if (isTransientLoginFailure(cause)) await restore();
+          throw cause;
+        }
         let storing = false,
           expiresAt;
         try {
