@@ -346,7 +346,7 @@ def _literal_operand(expr: str, pending: list[str] | None = None) -> int | None:
 
 
 def _static_concat_index(expr: str, literals: list[str]) -> int | None:
-    """Append a synthetic command only when every operand is a literal."""
+    """Keep complete command arguments before the first dynamic operand."""
     parts = _split_top_level_sep(_ungroup(expr), "+")
     if len(parts) < 2:
         return None
@@ -354,7 +354,11 @@ def _static_concat_index(expr: str, literals: list[str]) -> int | None:
     for part in parts:
         index = _literal_operand(_ungroup(part))
         if index is None:
-            return None
+            if not values:
+                return None
+            # Use the template placeholder so a partial last path stays partial.
+            values.append("${_}")
+            break
         values.append(literals[index])
     literals.append("".join(values))
     return len(literals) - 1

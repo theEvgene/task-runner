@@ -110,6 +110,11 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 ("""execSync("git grep '$(cat docs/a.md)'");""", set()),
                 ("""execSync('git grep "$(cat docs/a.md)"');""", {"docs/a.md"}),
                 ('const cmd = "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
+                ('execSync("cat docs/a.md " + extra);', {"docs/a.md"}),
+                ('import {execSync} from "node:child_process"; const extra = process.argv[2] || ""; '
+                 'const cmd = "cat docs/a.md " + extra; execSync(cmd);', {"docs/a.md"}),
+                ('console.log("cat docs/a.md " + extra);', set()),
+                ('const cmd = "cat docs/a.md" + suffix; execSync(cmd);', set()),
                 ('const cmd = "cat docs/a.md".trim(); execSync(cmd);', {"docs/a.md"}),
                 ('console.log(`see ${"docs/a.md"}`);', set()),
                 ('console.log(`see ${"docs/a.md"} ${readFileSync("docs/b.md")}`);', {"docs/b.md"}),
@@ -336,15 +341,11 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 "docs/echo-sub-real.md",
             ):
                 self.assertIn(real, deps)
-                plan = select_affected(root, [real])
-                selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
-                self.assertEqual(selected, {test})
+                self.assertEqual(_selected(root, real), {test})
 
             for fake in ("docs/dyn-unused.md", "scripts/err-aborted-only.py", "scripts/console-arg2-only.py", "scripts/tpl-diag-only.py", "docs/concat-diag-only.md", "docs/bare-error-only.md", "docs/sh-comment-note.md", "docs/echo-sub-prose.md", "docs/ls-comment.md"):
                 self.assertNotIn(fake, deps)
-                plan = select_affected(root, [fake])
-                selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
-                self.assertEqual(selected, set())
+                self.assertEqual(_selected(root, fake), set())
 
 
 class RepoJsPathMentionTests(unittest.TestCase):
@@ -357,9 +358,7 @@ class RepoJsPathMentionTests(unittest.TestCase):
         }
         for path, expected in cases.items():
             with self.subTest(path=path):
-                plan = select_affected(ROOT, [path])
-                selected = {f for suite in plan["selected_suites"] for f in suite["test_files"]}
-                self.assertEqual(selected, expected)
+                self.assertEqual(_selected(ROOT, path), expected)
 
 
 if __name__ == "__main__":
