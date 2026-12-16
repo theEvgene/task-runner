@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   HOST_SCHEMA,
@@ -35,7 +35,11 @@ import {
   retireOwnedLegacyEntries,
 } from "../legacy-cli-jira-migration.mjs";
 
-import { applyWorkerHandoff, handoffToken } from "./worker-handoff.mjs";
+import {
+  applyWorkerHandoff,
+  handoffToken,
+  pinLenovoRevisionMarker,
+} from "./worker-handoff.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
@@ -237,17 +241,7 @@ function finish(code, verdict, reason, detail = "") {
     }[reason] ?? "stop and reconcile before any retry";
   assertNoSecrets("receipt", JSON.stringify(receipt));
   mkdirSync(dirname(receiptPath), { recursive: true });
-  const serialized = `${JSON.stringify(receipt, null, 2)}\n`;
-  writeFileSync(receiptPath, serialized);
-  if (
-    code === 0 &&
-    hostLabel === "lenovo" &&
-    isLatest &&
-    (verdict === "updated" || verdict === "already-current")
-  ) {
-    const markerPath = join(dirname(checkout), `${basename(checkout)}.worker-revision.json`);
-    writeFileSync(markerPath, serialized);
-  }
+  writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
   console.log(JSON.stringify(receipt));
   process.exit(code);
 }
@@ -713,6 +707,17 @@ if (restartToken) {
       "worker-handoff-failed",
       receipt.workerHandoff.reason
     );
+} else if (hostLabel === "lenovo" && isLatest) {
+  try {
+    pinLenovoRevisionMarker(checkout, target);
+  } catch (err) {
+    finishWithFreshReadback(
+      1,
+      "refused",
+      "revision-marker-failed",
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 }
 finish(
   0,

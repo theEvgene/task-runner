@@ -50,11 +50,12 @@ autostart): after reboot, manually verify the canonical Lenovo checkout is on
 `git rev-parse HEAD`), click `1 - Start Worker` (starts configured queues and
 validates `<checkout-parent>/task-runner.worker-revision.json` when present),
 verify live status with `3 - Queue Status`, and use `2 - Stop Worker` for
-immediate shutdown. Latest Lenovo rollouts via `apply-host.mjs` (even without
-`--worker-handoff`) update `task-runner.worker-revision.json` automatically; if
-`1 - Start Worker` ever refuses with `rollout-stale` after a manual update,
-copy the verified `rollout-<sha>.receipt.json` into
-`task-runner.worker-revision.json` and retry.
+immediate shutdown. Latest Lenovo rollouts via `apply-host.mjs` (even without `--worker-handoff`)
+update `task-runner.worker-revision.json` with the `lenovo-worker-revision/1`
+marker automatically after ownership and readback verification; if
+`1 - Start Worker` ever refuses with `rollout-stale`, rerun `apply-host.mjs`
+for the verified `origin/main` SHA (`--is-latest true --host-label lenovo`)
+rather than overwriting the marker file manually.
 
 ## Latest Lenovo rollout handoff
 

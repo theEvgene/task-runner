@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(here, "..", "..");
+const applyHost = join(repoRoot, "scripts", "two_host_rollout", "apply-host.mjs");
+
+function git(cwd, args) {
+  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+}
+
+function makeFixture() {
+  const root = mkdtempSync(join(tmpdir(), "tr-rev-marker-"));
+  const remote = join(root, "remote.git");
+  const work = join(root, "work");
+  const checkout = join(root, "task-runner");
+  const skills = join(root, "skills");
+  mkdirSync(remote, { recursive: true });
+  mkdirSync(work, { recursive: true });
+  mkdirSync(skills, { recursive: true });
+  git(remote, ["init", "--bare"]);
+  git(work, ["init", "-b", "main"]);
+  git(work, ["config", "user.email", "test@example.com"]);
+  git(work, ["config", "user.name", "Test"]);
+  for (const rel of [
+    "scripts/install-cli-jira-skills.mjs",
+    "scripts/t-jira.mjs",
+    "scripts/t-jira-otpauth-vendor.mjs",
+    "scripts/jira_protocol",
+    "skills/t-jira",
+  ]) {
+    const dest = join(work, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(join(repoRoot, rel), dest, { recursive: true });
+  }
+  writeFileSync(join(work, "version.txt"), "v1\n");
+  git(work, ["add", "."]);
+  git(work, ["commit", "-m", "v1"]);
+  git(work, ["remote", "add", "origin", remote]);
+  git(work, ["push", "-u", "origin", "main"]);
+  const sha1 = git(work, ["rev-parse", "HEAD"]);
+  git(root, ["clone", "-b", "main", remote, checkout]);
+  writeFileSync(join(work, "version.txt"), "v2\n");
+  git(work, ["add", "version.txt"]);
+  git(work, ["commit", "-m", "v2"]);
+  git(work, ["push", "origin", "main"]);
+  const sha2 = git(work, ["rev-parse", "HEAD"]);
+  return { root, checkout: resolve(checkout), skills, sha1, sha2 };
+}
+
+function runApply(checkout, sha, skills, receipt) {
+  return spawnSync(
+    process.execPath,
+    [
+      applyHost,
+      "--checkout",
+      checkout,
+      "--target-sha",
+      sha,
+      "--is-latest",
+      "true",
+      "--skills-dir",
+      skills,
+      "--receipt",
+      receipt,
+      "--host-label",
+      "lenovo",
+    ],
+    { encoding: "utf8" }
+  );
+}
+
+test("consecutive latest Lenovo rollouts write and update lenovo-worker-revision/1", () => {
+  const { root, checkout, skills, sha2 } = makeFixture();
+  const marker = join(root, "task-runner.worker-revision.json");
+  const r1 = runApply(checkout, sha2, skills, join(root, "r1.json"));
+  assert.equal(r1.status, 0, r1.stderr);
+  const m1 = JSON.parse(readFileSync(marker, "utf8"));
+  assert.equal(m1.schema, "lenovo-worker-revision/1");
+  assert.equal(m1.head, sha2);
+  assert.equal(m1.checkout, checkout);
+
+  const r2 = runApply(checkout, sha2, skills, join(root, "r2.json"));
+  assert.equal(r2.status, 0, r2.stderr);
+  const m2 = JSON.parse(readFileSync(marker, "utf8"));
+  assert.equal(m2.schema, "lenovo-worker-revision/1");
+  assert.equal(m2.head, sha2);
+});
+
+test("foreign marker file is refused without overwriting", () => {
+  const { root, checkout, skills, sha2 } = makeFixture();
+  const marker = join(root, "task-runner.worker-revision.json");
+  writeFileSync(marker, '{"schema":"foreign/1"}\n');
+  const res = runApply(checkout, sha2, skills, join(root, "r.json"));
+  assert.equal(res.status, 1);
+  const body = JSON.parse(res.stdout);
+  assert.equal(body.verdict, "refused");
+  assert.equal(body.reason, "revision-marker-failed");
+  assert.equal(readFileSync(marker, "utf8"), '{"schema":"foreign/1"}\n');
+});
+
+test("non-file marker path refuses before reporting success", () => {
+  const { root, checkout, skills, sha2 } = makeFixture();
+  const marker = join(root, "task-runner.worker-revision.json");
+  mkdirSync(marker, { recursive: true });
+  const res = runApply(checkout, sha2, skills, join(root, "r.json"));
+  assert.equal(res.status, 1);
+  const body = JSON.parse(res.stdout);
+  assert.equal(body.verdict, "refused");
+  assert.equal(body.reason, "revision-marker-failed");
+});

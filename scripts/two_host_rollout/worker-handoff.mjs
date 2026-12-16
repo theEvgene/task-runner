@@ -1,6 +1,13 @@
 // Execute only the post-update checkout's narrow worker handoff route.
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import {
+  lstatSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { HANDOFF_TOKEN, verifiedHandoff } from "./worker-handoff-contract.mjs";
 
 export function handoffToken(opts, host, isLatest, usage) {
@@ -50,4 +57,59 @@ export function applyWorkerHandoff(
       reason: evidence.reason ?? "worker-handoff-unverified",
     };
   return { state: "refused", reason: "worker-handoff-unavailable" };
+}
+
+export function pinLenovoRevisionMarker(checkout, target) {
+  const markerPath = join(
+    dirname(checkout),
+    `${basename(checkout)}.worker-revision.json`
+  );
+  const markerData = {
+    schema: "lenovo-worker-revision/1",
+    verdict: "updated",
+    checkout,
+    head: target,
+    targetSha: target,
+    originMain: target,
+    branch: "main",
+    clean: true,
+  };
+  let exists = false;
+  try {
+    const st = lstatSync(markerPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error("revision-marker-conflict");
+    }
+    exists = true;
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  if (exists) {
+    const prev = JSON.parse(readFileSync(markerPath, "utf8"));
+    if (
+      !prev ||
+      prev.schema !== "lenovo-worker-revision/1" ||
+      typeof prev.checkout !== "string" ||
+      resolve(prev.checkout) !== checkout
+    ) {
+      throw new Error("revision-marker-conflict");
+    }
+  }
+  const serialized = `${JSON.stringify(markerData)}\n`;
+  const tmpPath = `${markerPath}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmpPath, serialized, { encoding: "utf8", flag: "wx" });
+    renameSync(tmpPath, markerPath);
+  } finally {
+    rmSync(tmpPath, { force: true });
+  }
+  const readback = JSON.parse(readFileSync(markerPath, "utf8"));
+  if (
+    readback?.schema !== markerData.schema ||
+    readback?.head !== target ||
+    readback?.targetSha !== target ||
+    readback?.checkout !== checkout
+  ) {
+    throw new Error("revision-marker-unverified");
+  }
 }
