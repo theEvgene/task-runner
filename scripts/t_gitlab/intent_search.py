@@ -211,6 +211,10 @@ INTENT_SYNONYMS: dict[str, tuple[str, ...]] = {
         "восстановить операцию", "резюмировать операцию", "сверить op id",
         "восстановить прерванную операцию",
     ),
+    "search": (
+        "search", "find a command", "search commands by intent",
+        "найти команду", "поиск команд", "подобрать команду по описанию",
+    ),
     "workflows": (
         "workflows", "workflow examples", "end to end examples", "how to guide",
         "сценарии работы", "примеры workflows", "воркфлоу",
