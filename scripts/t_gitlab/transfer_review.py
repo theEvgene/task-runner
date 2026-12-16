@@ -10,6 +10,7 @@ from .diff_parser import HUNK_HEADER_RE, _norm_path, resolve_new_side_position
 from .gitlab_client import GitLabClient
 from .models import (EXIT_BLOCKED, EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION,
                      TGitlabError, build_next_actions, parse_mr_url, valid_note_id)
+from .transfer_review_matching import _known_discussion_id, _matching_notes, _mismatch_reason
 from .transfer_review_input import load_review_input
 from .transfer_review_rules import (ACTION_LABELS, _counts_en, _counts_ru, classify_response, desired_body_for,
                                     format_summary_report, render_table, validate_transfer_content)
@@ -43,55 +44,6 @@ def _scan_notes(client: GitLabClient, ident: dict[str, Any]) -> list[dict[str, A
             notes.append({"id": note.get("id"), "body": str(note.get("body") or ""), "position": pos, "author": author.get("username"),
                           "author_id": author.get("id"), "discussion_id": disc.get("id")})
     return notes
-
-
-def _known_discussion_id(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
-
-
-def _note_identity_mismatch(note: dict[str, Any], *, actor: str | None = None,
-                            actor_id: int | None = None, expected_sha: str | None = None) -> str | None:
-    author = note.get("author")
-    author_id = note.get("author_id")
-    if not isinstance(author, str) or not author.strip() or not valid_note_id(author_id):
-        return "author"
-    if (actor is not None and author != actor) or (actor_id is not None and author_id != actor_id):
-        return "author"
-    pos = note.get("position")
-    if expected_sha is not None and (not isinstance(pos, dict) or str(pos.get("head_sha") or "").lower() != expected_sha.lower()):
-        return "revision"
-    return None
-
-
-def _content_matches(note: dict[str, Any], row: dict[str, Any]) -> bool:
-    if str(note.get("body") or "") != str(row.get("body") or ""):
-        return False
-    pos = note.get("position")
-    if bool(row.get("path")) or row.get("new_line") is not None:
-        if not isinstance(pos, dict) or pos.get("new_line") != row.get("new_line"):
-            return False
-        if _norm_path(str(pos.get("new_path") or pos.get("old_path") or "")) != _norm_path(str(row.get("path") or "")):
-            return False
-    elif isinstance(pos, dict):
-        return False
-    return True
-
-
-def _note_matches(note: dict[str, Any], row: dict[str, Any], **identity: Any) -> bool:
-    if not _content_matches(note, row):
-        return False
-    if not valid_note_id(note.get("id")) or not _known_discussion_id(note.get("discussion_id")):
-        return False
-    return _note_identity_mismatch(note, **identity) is None
-
-
-def _matching_notes(notes: list[dict[str, Any]], row: dict[str, Any], **identity: Any) -> list[dict[str, Any]]:
-    return [note for note in notes if _note_matches(note, row, **identity)]
-
-
-def _mismatch_reason(notes: list[dict[str, Any]], row: dict[str, Any], **identity: Any) -> str | None:
-    reasons = [r for n in notes if _content_matches(n, row) if (r := _note_identity_mismatch(n, **identity)) is not None]
-    return "author" if "author" in reasons else ("revision" if reasons else None)
 
 
 def _build_rows(comments: list[dict[str, Any]], notes: list[dict[str, Any]], **identity: Any) -> list[dict[str, Any]]:
