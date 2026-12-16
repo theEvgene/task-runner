@@ -415,7 +415,8 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     # Only exact repo-path string literals or executable command literals are
     # runtime inputs. Comments and human-readable prose/error strings that
     # mention a path are not dependencies.
-    exec_str_indices = _collect_js_exec_str_indices(code, literals)
+    cmd_shell_indices: set[int] = set()
+    exec_str_indices = _collect_js_exec_str_indices(code, literals, cmd_shell_indices)
     diag_str_indices = _collect_js_diag_str_indices(code)
     for idx, literal in enumerate(literals):
         value = re.sub(
@@ -446,6 +447,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                 _normalize_rel,
                 JS_PATH_TOKEN_RE,
                 in_exec_call=idx in exec_str_indices,
+                strip_hash_comments=idx not in cmd_shell_indices,
             )
         )
 

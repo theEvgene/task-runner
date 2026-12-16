@@ -77,7 +77,9 @@ def _cp_aliases(code: str, literals: list[str]) -> dict[str, str]:
     return aliases
 
 
-def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
+def collect_js_exec_str_indices(
+    code: str, literals: list[str], cmd_shell_indices: set[int] | None = None
+) -> set[int]:
     """Return literal indices passed as command strings to JS exec/spawn calls."""
     cp_names = _cp_receivers(code, literals)
     cp_aliases = _cp_aliases(code, literals)
@@ -255,7 +257,8 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             return None
         return best_v
 
-    def _scan_shell_args(args_body: str, call_pos: int) -> None:
+    def _scan_shell_args(args_body: str, call_pos: int, is_cmd_exe: bool = False) -> None:
+        before = set(exec_str_indices) if (is_cmd_exe and cmd_shell_indices is not None) else None
         arg_elems = _split_top_level_commas(args_body)
         for idx_a in range(len(arg_elems) - 1):
             m_flag = re.fullmatch(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arg_elems[idx_a])
@@ -277,6 +280,8 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                 m_idx = re.fullmatch(r'(\w+)\s*\[\s*(\w+)\s*\]', nxt)
                 if m_idx:
                     _resolve_var(m_idx.group(1), call_pos, _resolve_int_idx(m_idx.group(2), call_pos))
+        if before is not None and cmd_shell_indices is not None:
+            cmd_shell_indices.update(exec_str_indices - before)
 
     spawn_alts = [r'\b(?:execFileSync|execFile|spawnSync|spawn)\b']
     spawn_aliases = sorted(
@@ -317,8 +322,9 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             exe_val = _resolve_str_val(exe_var, m.start())
         if not _is_shell_exe(exe_val):
             continue
+        is_cmd = exe_val.strip().lower().replace("\\", "/").rsplit("/", 1)[-1] in ("cmd", "cmd.exe")
         if second_arg == "[":
-            _scan_shell_args(_bracket_body(code, m.end() - 1), m.start())
+            _scan_shell_args(_bracket_body(code, m.end() - 1), m.start(), is_cmd_exe=is_cmd)
         else:
             best_p = -1
             best_body = ""
@@ -326,7 +332,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                 if name == second_arg and pos > best_p and _in_scope(code, pos, m.start()):
                     best_p, best_body = pos, body
             if best_p >= 0:
-                _scan_shell_args(best_body, best_p)
+                _scan_shell_args(best_body, best_p, is_cmd_exe=is_cmd)
     for m in re.finditer(exec_fn_re + r'\s*\(', code):
         if not _valid_exec(m):
             continue
@@ -362,11 +368,12 @@ def js_command_deps(
     normalize_rel,
     path_token_re: re.Pattern[str],
     in_exec_call: bool = False,
+    strip_hash_comments: bool = True,
 ) -> set[str]:
     """Extract repo-path dependencies from an actual JS command literal (not prose)."""
     cmd_text = stripped
     if in_exec_call:
-        subcmds = _split_unquoted_subcmds(cmd_text)
+        subcmds = _split_unquoted_subcmds(cmd_text, strip_hash_comments=strip_hash_comments)
         if not subcmds:
             return set()
         if len(subcmds) == 1:
@@ -376,7 +383,13 @@ def js_command_deps(
             for sub in subcmds:
                 found_all.update(
                     js_command_deps(
-                        sub, rel, all_set, normalize_rel, path_token_re, in_exec_call=True
+                        sub,
+                        rel,
+                        all_set,
+                        normalize_rel,
+                        path_token_re,
+                        in_exec_call=True,
+                        strip_hash_comments=strip_hash_comments,
                     )
                 )
             return found_all
@@ -461,6 +474,7 @@ def js_command_deps(
                         normalize_rel,
                         path_token_re,
                         in_exec_call=True,
+                        strip_hash_comments=head.lower() not in ("cmd", "cmd.exe"),
                     )
                 )
     for raw in parts:

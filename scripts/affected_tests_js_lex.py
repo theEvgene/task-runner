@@ -333,11 +333,12 @@ def collect_js_diag_str_indices(code: str) -> set[int]:
     return out
 
 
-def _split_unquoted_subcmds(cmd_text: str) -> list[str]:
+def _split_unquoted_subcmds(cmd_text: str, strip_hash_comments: bool = True) -> list[str]:
     """Split a shell command string on unquoted &&, ||, &, ;, |, or newline."""
     out: list[str] = []
     buf: list[str] = []
     quote = ""
+    paren_depth = 0
     i = 0
     n = len(cmd_text)
     while i < n:
@@ -358,11 +359,21 @@ def _split_unquoted_subcmds(cmd_text: str) -> list[str]:
             buf.append(ch)
             i += 1
             continue
-        if ch == "#" and (not buf or buf[-1].isspace()):
+        if ch == "(":
+            paren_depth += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+            buf.append(ch)
+            i += 1
+            continue
+        if strip_hash_comments and paren_depth == 0 and ch == "#" and (not buf or buf[-1].isspace()):
             while i < n and cmd_text[i] != "\n":
                 i += 1
             continue
-        if ch in ("&", "|", ";", "\n"):
+        if paren_depth == 0 and ch in ("&", "|", ";", "\n"):
             seg = "".join(buf).strip()
             if seg:
                 out.append(seg)

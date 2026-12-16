@@ -35,6 +35,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             _put(root, "scripts/arr-var-elem.py", "ARR_VAR = 1\n")
             _put(root, "scripts/tpl-diag-only.py", "TPL_DIAG = 1\n")
             _put(root, "scripts/tpl-nested-read.py", "TPL_READ = 1\n")
+            _put(root, "docs/pipe-sub-a.md", "# pipe sub\n")
+            _put(root, "scripts/cmd-hash-tool.py", "CMD_HASH = 1\n")
             _put(root, "scripts/nested-comma-tool.py", "NESTED_COMMA = 1\n")
             _put(root, "scripts/bracket-arr-tool.py", "BRACKET_ARR = 1\n")
             _put(root, "scripts/ls-tool.py", "LS_TOOL = 1\n")
@@ -69,6 +71,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'const arrVarCmd = "python scripts/arr-var-elem.py build";\n'
                 'const arrVarList = [arrVarCmd]; execSync(arrVarList[0]);\n'
                 'console.log(`python scripts/tpl-diag-only.py ${readFileSync("scripts/tpl-nested-read.py")}`);\n'
+                'execSync("echo $(cat docs/pipe-sub-a.md | sort)");\n'
+                'spawnSync("cmd.exe", ["/c", "echo # & python scripts/cmd-hash-tool.py build"]);\n'
                 'const nestedCmds = [makeCmd(a, b), "python scripts/nested-comma-tool.py build"];\n'
                 'execSync(nestedCmds[1]);\n'
                 'const bracketCmds = [other[0], "python scripts/bracket-arr-tool.py build"];\n'
@@ -100,6 +104,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 "scripts/after-huge-num.py",
                 "scripts/arr-var-elem.py",
                 "scripts/tpl-nested-read.py",
+                "docs/pipe-sub-a.md",
+                "scripts/cmd-hash-tool.py",
                 "scripts/nested-comma-tool.py",
                 "scripts/bracket-arr-tool.py",
                 "scripts/exec-aborted-tool.py",
