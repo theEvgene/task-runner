@@ -56,12 +56,14 @@ function makeFixture() {
   git(work, ["push", "-u", "origin", "main"]);
   const sha1 = git(work, ["rev-parse", "HEAD"]);
   git(root, ["clone", "-b", "main", remote, checkout]);
-  writeFileSync(join(work, "version.txt"), "v2\n");
-  git(work, ["add", "version.txt"]);
-  git(work, ["commit", "-m", "v2"]);
-  git(work, ["push", "origin", "main"]);
-  const sha2 = git(work, ["rev-parse", "HEAD"]);
-  return { root, checkout: resolve(checkout), skills, sha1, sha2 };
+  function advanceToV2() {
+    writeFileSync(join(work, "version.txt"), "v2\n");
+    git(work, ["add", "version.txt"]);
+    git(work, ["commit", "-m", "v2"]);
+    git(work, ["push", "origin", "main"]);
+    return git(work, ["rev-parse", "HEAD"]);
+  }
+  return { root, checkout: resolve(checkout), skills, sha1, advanceToV2 };
 }
 
 function runApply(checkout, sha, skills, receipt) {
@@ -87,24 +89,27 @@ function runApply(checkout, sha, skills, receipt) {
 }
 
 test("consecutive latest Lenovo rollouts write and update lenovo-worker-revision/1", () => {
-  const { root, checkout, skills, sha2 } = makeFixture();
+  const { root, checkout, skills, sha1, advanceToV2 } = makeFixture();
   const marker = join(root, "task-runner.worker-revision.json");
-  const r1 = runApply(checkout, sha2, skills, join(root, "r1.json"));
+  const r1 = runApply(checkout, sha1, skills, join(root, "r1.json"));
   assert.equal(r1.status, 0, r1.stderr);
   const m1 = JSON.parse(readFileSync(marker, "utf8"));
   assert.equal(m1.schema, "lenovo-worker-revision/1");
-  assert.equal(m1.head, sha2);
+  assert.equal(m1.head, sha1);
   assert.equal(m1.checkout, checkout);
 
+  const sha2 = advanceToV2();
   const r2 = runApply(checkout, sha2, skills, join(root, "r2.json"));
   assert.equal(r2.status, 0, r2.stderr);
   const m2 = JSON.parse(readFileSync(marker, "utf8"));
   assert.equal(m2.schema, "lenovo-worker-revision/1");
   assert.equal(m2.head, sha2);
+  assert.notEqual(m1.head, m2.head);
 });
 
 test("foreign marker file is refused without overwriting", () => {
-  const { root, checkout, skills, sha2 } = makeFixture();
+  const { root, checkout, skills, advanceToV2 } = makeFixture();
+  const sha2 = advanceToV2();
   const marker = join(root, "task-runner.worker-revision.json");
   writeFileSync(marker, '{"schema":"foreign/1"}\n');
   const res = runApply(checkout, sha2, skills, join(root, "r.json"));
@@ -116,7 +121,8 @@ test("foreign marker file is refused without overwriting", () => {
 });
 
 test("non-file marker path refuses before reporting success", () => {
-  const { root, checkout, skills, sha2 } = makeFixture();
+  const { root, checkout, skills, advanceToV2 } = makeFixture();
+  const sha2 = advanceToV2();
   const marker = join(root, "task-runner.worker-revision.json");
   mkdirSync(marker, { recursive: true });
   const res = runApply(checkout, sha2, skills, join(root, "r.json"));
@@ -127,7 +133,8 @@ test("non-file marker path refuses before reporting success", () => {
 });
 
 test("empty checkout in marker is refused; Windows case-different checkout is accepted", () => {
-  const { root, checkout, skills, sha2 } = makeFixture();
+  const { root, checkout, skills, advanceToV2 } = makeFixture();
+  const sha2 = advanceToV2();
   const marker = join(root, "task-runner.worker-revision.json");
   writeFileSync(
     marker,

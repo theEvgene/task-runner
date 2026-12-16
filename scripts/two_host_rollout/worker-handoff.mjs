@@ -1,6 +1,6 @@
 // Execute only the post-update checkout's narrow worker handoff route.
 import { randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   lstatSync,
   readFileSync,
@@ -61,6 +61,14 @@ export function applyWorkerHandoff(
 }
 
 export function pinLenovoRevisionMarker(checkout, target) {
+  const originMain = execFileSync(
+    "git",
+    ["rev-parse", "--verify", "refs/remotes/origin/main"],
+    { cwd: checkout, encoding: "utf8" }
+  ).trim();
+  if (originMain !== target) {
+    throw new Error("revision-marker-stale");
+  }
   const markerPath = join(
     dirname(checkout),
     `${basename(checkout)}.worker-revision.json`
