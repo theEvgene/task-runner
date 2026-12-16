@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -123,6 +124,13 @@ try {
 }
 
 const restartToken = handoffToken(opts, hostLabel, isLatest, usage);
+try {
+  if (lstatSync(receiptPath).isSymbolicLink()) {
+    usage("--receipt must not be a symbolic link");
+  }
+} catch (err) {
+  if (err?.code !== "ENOENT") throw err;
+}
 if (sameLocalPath(receiptPath, workerRevisionMarkerPath(checkout))) {
   usage("--receipt must not match the worker revision marker path");
 }

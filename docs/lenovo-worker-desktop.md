@@ -54,7 +54,8 @@ immediate shutdown. Latest Lenovo rollouts via `apply-host.mjs` (even without `-
 update `task-runner.worker-revision.json` with the `lenovo-worker-revision/1`
 marker automatically after ownership and readback verification; if
 `1 - Start Worker` ever refuses with `rollout-stale`, rerun `apply-host.mjs`
-for the verified `origin/main` SHA (`--is-latest true --host-label lenovo`)
+for the verified `origin/main` SHA (`--is-latest true --host-label lenovo`,
+passing any explicit `rolloutMarker` from `lenovo-worker.json` as `--receipt`)
 rather than overwriting the marker file manually.
 
 ## Latest Lenovo rollout handoff
