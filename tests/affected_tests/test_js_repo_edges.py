@@ -142,6 +142,9 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             for path in docs:
                 _put(root, path, "# input\n")
             for source in (
+                'let cmd="cat docs/a.md"; ok && (cmd="cat docs/b.md"); execSync(cmd);',
+                'let cmd="cat docs/a.md"; ok || ((cmd="cat docs/b.md")); execSync(cmd);',
+                'let cmd="cat docs/a.md"; ok ?? (cmd="cat docs/b.md"); execSync(cmd);',
                 'execSync("cat " + "docs/a.md docs/b.md");',
                 'const cmd = "cat " + "docs/a.md docs/b.md"; execSync(cmd);',
                 'let cmd="cat docs/a.md"; cmd=ok ? cmd : "cat docs/b.md"; execSync(cmd);',
@@ -171,6 +174,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             both = {"scripts/a.py", "scripts/b.py"}
             for source, expected in (
                 (commands + "execSync(cmd);", both),
+                (initial + '(cmd = "python scripts/b.py build"); execSync(cmd);', {"scripts/b.py"}),
                 (initial + "if(ok) { cmd = alt; } execSync(cmd);", both),
                 (initial + "if(ok) { let cmd = alt; } execSync(cmd);", {"scripts/a.py"}),
                 (initial + "if(ok) { let cmd; cmd = alt; } execSync(cmd);", {"scripts/a.py"}),

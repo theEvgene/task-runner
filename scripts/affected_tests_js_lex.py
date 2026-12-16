@@ -271,12 +271,14 @@ def _first_call_arg(code: str, open_paren_pos: int) -> str:
 
 
 def _preceded_by_branch(code: str, pos: int) -> bool:
-    """Return True if code[:pos] ends with `else` or `if (...)` (with balanced parens)."""
+    """Recognize writes guarded by if/else or a short-circuit operator."""
     i = pos - 1
-    while i >= 0 and code[i].isspace():
+    while i >= 0 and (code[i].isspace() or code[i] == "("):
         i -= 1
     if i < 0:
         return False
+    if i >= 1 and code[i - 1 : i + 1] in ("&&", "||", "??"):
+        return True
     if i >= 3 and code[i - 3 : i + 1] == "else" and (i == 3 or not (code[i - 4].isalnum() or code[i - 4] in ("_", "$"))):
         return True
     if code[i] != ")":
