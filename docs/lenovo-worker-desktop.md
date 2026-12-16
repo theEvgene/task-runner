@@ -48,8 +48,13 @@ Post-reboot startup on live Lenovo stays strictly operator-driven (no
 autostart): after reboot, manually verify the canonical Lenovo checkout is on
 `main` at the target SHA (for example via `git branch --show-current` and
 `git rev-parse HEAD`), click `1 - Start Worker` (starts configured queues and
-validates any present revision marker), verify live status with
-`3 - Queue Status`, and use `2 - Stop Worker` for immediate shutdown.
+validates `<checkout-parent>/task-runner.worker-revision.json` when present),
+verify live status with `3 - Queue Status`, and use `2 - Stop Worker` for
+immediate shutdown. Latest Lenovo rollouts via `apply-host.mjs` (even without
+`--worker-handoff`) update `task-runner.worker-revision.json` automatically; if
+`1 - Start Worker` ever refuses with `rollout-stale` after a manual update,
+copy the verified `rollout-<sha>.receipt.json` into
+`task-runner.worker-revision.json` and retry.
 
 ## Latest Lenovo rollout handoff
 
