@@ -68,6 +68,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/for-of-build-tool.py", "FOR_OF_BUILD = 1\n")
             put(root, "scripts/indexed-tool.py", "INDEXED = 1\n")
             put(root, "scripts/sh-c-tool.py", "SH_C = 1\n")
+            put(root, "scripts/sh-c-tpl-tool.py", "SH_C_TPL = 1\n")
             put(root, "scripts/bash-lc-tool.py", "BASH_LC = 1\n")
             put(root, "scripts/sh-c-var-tool.py", "SH_C_VAR = 1\n")
             put(root, "scripts/sh-args-var-tool.py", "SH_ARGS_VAR = 1\n")
@@ -142,6 +143,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'const optCmd = "node --require=./scripts/hook.js app.js";\n'
                 'spawnSync("node", ["--require=./scripts/spawn-hook.js", "app.js"]);\n'
                 'spawnSync("sh", ["-c", "python scripts/sh-c-tool.py build"]);\n'
+                'spawnSync("sh", ["-c", `python scripts/sh-c-tpl-tool.py build ${mode}`]);\n'
                 'spawnSync("bash", ["-lc", "python scripts/bash-lc-tool.py build"]);\n'
                 'const shVarCmd = "python scripts/sh-c-var-tool.py build";\n'
                 'spawnSync("sh", ["-c", shVarCmd]);\n'
@@ -196,7 +198,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/quoted-tool.py", "scripts/url-helper-tool.mjs",
                 "scripts/hook.js", "scripts/flag-only-hook.js",
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
-                "scripts/sh-c-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py", "scripts/sh-args-var-tool.py",
+                "scripts/sh-c-tool.py", "scripts/sh-c-tpl-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py", "scripts/sh-args-var-tool.py",
                 "scripts/cp-exec-tool.py", "scripts/req-exec-tool.py", "scripts/scoped-tool.py",
                 "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py",
             )

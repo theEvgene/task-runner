@@ -108,7 +108,6 @@ def _scan_js_range(
     start: int,
     code_out: list[str],
     literals: list[str],
-    deferred_exprs: list[str],
     stop_brace: bool = False,
 ) -> int:
     """Scan JS code from start, appending code/placeholders to code_out and strings to literals."""
@@ -159,7 +158,7 @@ def _scan_js_range(
                     expr_start = i + 2
                     expr_buf: list[str] = []
                     i = _scan_js_range(
-                        src, expr_start, expr_buf, literals, deferred_exprs, stop_brace=True
+                        src, expr_start, expr_buf, literals, stop_brace=True
                     )
                     chars.append("${_}")
                     inline_exprs.append("".join(expr_buf))
@@ -228,23 +227,13 @@ def scan_js_code_and_strings(src: str) -> tuple[str, list[str]]:
     """Strip JS comments and regex literals, replacing strings with indexed placeholders."""
     code_out: list[str] = []
     literals: list[str] = []
-    deferred_exprs: list[str] = []
-    _scan_js_range(src, 0, code_out, literals, deferred_exprs, stop_brace=False)
-    if deferred_exprs:
-        code_out.append("\n")
-        code_out.append("\n".join(deferred_exprs))
+    _scan_js_range(src, 0, code_out, literals, stop_brace=False)
     return "".join(code_out), literals
 
 
 def decode_js_str(token: str, literals: list[str]) -> str:
     m = _JS_STR_TOKEN_RE.match(token)
     return literals[int(m.group(1))] if m else token
-
-
-_JS_EXEC_FN_RE = r'(?:(?<!\.)\bexec\b|\b(?:execSync|execFileSync|execFile|spawnSync|spawn)\b)'
-JS_EXEC_CALL_RE = re.compile(
-    _JS_EXEC_FN_RE + r'\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]'
-)
 
 
 _SHELL_EXE_RE = re.compile(
@@ -410,7 +399,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             if not (m_flag and _is_shell_cmd_flag(literals[int(m_flag.group(1))])):
                 continue
             nxt = arg_elems[idx_a + 1]
-            m_str = re.fullmatch(r'[\'"`]__JS_STR_(\d+)__[\'"`]', nxt)
+            m_str = re.match(r'[\'"`]__JS_STR_(\d+)__[\'"`]', nxt)
             if m_str:
                 exec_str_indices.add(int(m_str.group(1)))
             elif re.fullmatch(r'\w+', nxt):
