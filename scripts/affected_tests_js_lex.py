@@ -321,18 +321,28 @@ def _ungroup(expr: str) -> str:
     return expr
 
 
-def _literal_operand(expr: str) -> int | None:
-    """Skip balanced interpolation groups locally, leaving their code available to the scanner."""
+def _literal_operand(expr: str, pending: list[str] | None = None) -> int | None:
+    """Keep each interpolation separate for callers handling diagnostic output."""
+    methods = "trim|trimStart|trimEnd|toString"
+    if pending is not None:
+        methods += "|toLowerCase|toUpperCase"
+    expr = _ungroup(re.sub(rf'(?:\s*\.\s*(?:{methods})\s*\(\s*\))+$', '', expr))
     match = re.match(r"""['"`]__JS_STR_(\d+)__['"`]""", expr)
     if not match:
         return None
     rest = expr[match.end():].lstrip()
+    groups = []
     while expr.startswith("`") and rest.startswith("("):
         body = _bracket_body(rest, 0, "(", ")")
         if not body:
             return None
+        groups.append(body)
         rest = rest[len(body) + 2:].lstrip()
-    return int(match.group(1)) if not rest else None
+    if rest:
+        return None
+    if pending is not None:
+        pending.extend(groups)
+    return int(match.group(1))
 
 
 def _static_concat_index(expr: str, literals: list[str]) -> int | None:
@@ -446,13 +456,9 @@ def collect_js_diag_str_indices(code: str) -> set[int]:
             if len(terms) > 1:
                 pending.extend(terms)
                 continue
-            part = _ungroup(re.sub(
-                r'(?:\s*\.\s*(?:trim|trimStart|trimEnd|toString|toLowerCase|toUpperCase)\s*\(\s*\))+$',
-                '', part,
-            ))
-            m_str = re.match(r'^[\'"`]__JS_STR_(\d+)__[\'"`](?:\s*(?:\(|$))', part)
-            if m_str:
-                out.add(int(m_str.group(1)))
+            index = _literal_operand(part, pending)
+            if index is not None:
+                out.add(index)
     return out
 
 

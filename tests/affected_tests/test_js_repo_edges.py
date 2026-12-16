@@ -110,6 +110,9 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 ("""execSync("git grep '$(cat docs/a.md)'");""", set()),
                 ("""execSync('git grep "$(cat docs/a.md)"');""", {"docs/a.md"}),
                 ('const cmd = "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
+                ('const cmd = "cat docs/a.md".trim(); execSync(cmd);', {"docs/a.md"}),
+                ('console.log(`see ${"docs/a.md"}`);', set()),
+                ('console.log(`see ${"docs/a.md"} ${readFileSync("docs/b.md")}`);', {"docs/b.md"}),
                 ('import {execSync} from "node:child_process"; '
                  'const cmd = `cat docs/a.md ${mode}`; execSync(cmd);', {"docs/a.md"}),
                 ('const cmd = `cat docs/a.md ${mode} ${readFileSync("docs/b.md")}`; '
