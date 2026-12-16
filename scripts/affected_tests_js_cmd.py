@@ -119,7 +119,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             exec_str_indices.add(int(m.group(2)))
 
     str_decls = [
-        (m.start(), m.group(1), int(m.group(2)))
+        (m.start(), m.group(1), int(m.group(2)), bool(m.group(0).lstrip().startswith(("const ", "let ", "var "))))
         for m in re.finditer(
             r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*[\'"`]__JS_STR_(\d+)__[\'"`]',
             code,
@@ -153,7 +153,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         best_kind = ""
         best_val: object = None
         if elem_idx is None:
-            for pos, name, sidx in str_decls:
+            for pos, name, sidx, _is_decl in str_decls:
                 if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
                     best_pos, best_kind, best_val = pos, "str", sidx
             for pos, name, pair in ternary_decls:
@@ -170,6 +170,15 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                 best_pos, best_kind, best_val = pos, "arr", body
         if best_kind == "str":
             exec_str_indices.add(int(best_val))
+            for pos, name, sidx, is_decl in str_decls:
+                if (
+                    not is_decl
+                    and name == var_name
+                    and best_pos < pos < use_pos
+                    and not _in_scope(code, pos, use_pos)
+                    and "function" not in code[best_pos:pos]
+                ):
+                    exec_str_indices.add(sidx)
         elif best_kind == "pair":
             exec_str_indices.update(best_val)
         elif best_kind == "iter":
@@ -225,7 +234,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             exe_val = literals[int(exe_str_idx)]
         elif exe_var is not None:
             best_p = -1
-            for pos, name, sidx in str_decls:
+            for pos, name, sidx, _is_decl in str_decls:
                 if name == exe_var and pos > best_p and _in_scope(code, pos, m.start()):
                     best_p, exe_val = pos, literals[sidx]
         if not _is_shell_exe(exe_val):
@@ -277,6 +286,44 @@ def _has_prose_tokens(tokens: list[str]) -> bool:
     return False
 
 
+def _split_unquoted_subcmds(cmd_text: str) -> list[str]:
+    """Split a shell command string on unquoted &&, ||, &, ;, |, or newline."""
+    out: list[str] = []
+    buf: list[str] = []
+    quote = ""
+    i = 0
+    n = len(cmd_text)
+    while i < n:
+        ch = cmd_text[i]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in ("&", "|", ";", "\n"):
+            seg = "".join(buf).strip()
+            if seg:
+                out.append(seg)
+            buf = []
+            if ch in ("&", "|") and i + 1 < n and cmd_text[i + 1] == ch:
+                i += 2
+            else:
+                i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    seg = "".join(buf).strip()
+    if seg:
+        out.append(seg)
+    return out
+
+
 def js_command_deps(
     stripped: str,
     rel: str,
@@ -287,6 +334,17 @@ def js_command_deps(
 ) -> set[str]:
     """Extract repo-path dependencies from an actual JS command literal (not prose)."""
     cmd_text = re.sub(r"(?<!\\)\\n", "\n", stripped.replace('\\"', '"').replace("\\'", "'"))
+    if in_exec_call:
+        subcmds = _split_unquoted_subcmds(cmd_text)
+        if len(subcmds) > 1:
+            found_all: set[str] = set()
+            for sub in subcmds:
+                found_all.update(
+                    js_command_deps(
+                        sub, rel, all_set, normalize_rel, path_token_re, in_exec_call=True
+                    )
+                )
+            return found_all
     parts = [
         m.group(1) or m.group(2) or m.group(3)
         for m in re.finditer(r'"([^"]*)"|\'([^\']*)\'|([^\s"\';|&()<>]+)', cmd_text)

@@ -57,6 +57,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/echo-prose.md",
                 "docs/echo-bare.md",
                 "docs/echo-amp-prose.md",
+                "docs/echo-chain-prose.md",
                 "docs/other-scope.md",
                 "docs/git-prose.md",
                 "docs/git-diff-prose.md",
@@ -90,6 +91,9 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/win-amp-tool.py", "WIN_AMP = 1\n")
             put(root, "scripts/paren-tool.py", "PAREN = 1\n")
             put(root, "scripts/nl-tool.py", "NL_TOOL = 1\n")
+            put(root, "scripts/branch-a.py", "BRANCH_A = 1\n")
+            put(root, "scripts/branch-b.py", "BRANCH_B = 1\n")
+            put(root, "scripts/chain-tool.py", "CHAIN = 1\n")
             put(root, "docs/echo-subshell.md", "# subshell\n")
             put(root, "scripts/spawn-hook.js", "export const spawnHook = 1;\n")
             put(root, "scripts/py-prose-only.py", "PY_PROSE = 1\n")
@@ -187,6 +191,10 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'execSync(("python scripts/paren-tool.py build"));\n'
                 'execSync("echo hi\\npython scripts/nl-tool.py build");\n'
                 'execSync(\'echo "a & b" docs/echo-amp-prose.md\');\n'
+                'let branchCmd = "python scripts/branch-a.py build";\n'
+                'if (ok) { branchCmd = "python scripts/branch-b.py build"; }\n'
+                'execSync(branchCmd);\n'
+                'execSync("echo docs/echo-chain-prose.md && python scripts/chain-tool.py build");\n'
                 'spawnSync("sh", ["-c", ok ? "python scripts/sh-cond-a.py build" : "python scripts/sh-cond-b.py build"]);\n'
                 'const idxCmds = ["python scripts/indexed-tool.py build", "see docs/unused-help.md"];\n'
                 'execSync(idxCmds[0]);\n'
@@ -226,7 +234,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
                 "scripts/sh-c-tool.py", "scripts/sh-c-tpl-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py", "scripts/sh-args-var-tool.py",
                 "scripts/cp-exec-tool.py", "scripts/req-exec-tool.py", "scripts/scoped-tool.py",
-                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "scripts/nl-tool.py", "docs/echo-subshell.md",
+                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "scripts/nl-tool.py", "scripts/branch-a.py", "scripts/branch-b.py", "scripts/chain-tool.py", "docs/echo-subshell.md",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",
@@ -234,7 +242,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/help-url.md", "docs/tpl-prose.md",
                 "docs/tpl-path-prose.md", "docs/interp-prose.md",
                 "docs/interp-doc-prose.md", "docs/node-prose.md",
-                "docs/node-flag-prose.md", "docs/unused-help.md", "docs/regex-exec-prose.md", "docs/comment-dot-exec.md", "docs/py-c-prose.md", "docs/outer-tpl-prose.md", "docs/echo-prose.md", "docs/echo-bare.md", "docs/echo-amp-prose.md", "docs/other-scope.md", "docs/git-prose.md",
+                "docs/node-flag-prose.md", "docs/unused-help.md", "docs/regex-exec-prose.md", "docs/comment-dot-exec.md", "docs/py-c-prose.md", "docs/outer-tpl-prose.md", "docs/echo-prose.md", "docs/echo-bare.md", "docs/echo-amp-prose.md", "docs/echo-chain-prose.md", "docs/other-scope.md", "docs/git-prose.md",
                 "docs/git-diff-prose.md", "docs/tpl-cmd-comment.md",
                 "scripts/bak-only.py", "scripts/diag-only.py",
                 "scripts/direct-err-only.py", "scripts/py-prose-only.py",
