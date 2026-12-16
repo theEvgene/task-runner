@@ -347,11 +347,15 @@ def _static_concat_index(expr: str, literals: list[str]) -> int | None:
 def _string_assignments(code: str, literals: list[str]):
     literal = r"""['"`]__JS_STR_\d+__['"`]"""
     pattern = (r'(?:(\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*'
-               rf'({literal}(?:\s*\+\s*{literal})*)')
+               rf'({literal}(?:\s*\+\s*{literal})*|\()')
     for match in re.finditer(pattern, code):
         expr = match.group(3)
+        if expr == "(":
+            expr = _ungroup(_bracket_body(code, match.start(3), "(", ")"))
         index = _static_concat_index(expr, literals) if "+" in expr else None
         if index is None:
+            if not re.fullmatch(literal, expr):
+                continue
             index = int(re.search(r"\d+", expr).group())
         yield match.start(), match.group(2), index, bool(match.group(1))
 
@@ -373,12 +377,22 @@ def collect_js_diag_str_indices(code: str) -> set[int]:
     out: set[int] = set()
     for m in re.finditer(r'(?:(?:\bnew\s+)?\b\w*Error|\bconsole\.\w+)\s*\(', code):
         body = _bracket_body(code, m.end() - 1, "(", ")")
-        for arg in _split_top_level_commas(body):
-            for part in _split_top_level_sep(_ungroup(arg), "+"):
-                part = _ungroup(part)
-                m_str = re.match(r'^[\'"`]__JS_STR_(\d+)__[\'"`](?:\s*(?:\(|$))', part)
-                if m_str:
-                    out.add(int(m_str.group(1)))
+        pending = _split_top_level_commas(body)
+        while pending:
+            part = _ungroup(pending.pop())
+            branches = _split_top_level_sep(part, ":")
+            if len(branches) > 1:
+                # Only branch results are diagnostic, never the condition.
+                for branch in branches:
+                    pending.append(_split_top_level_sep(branch, "?")[-1])
+                continue
+            terms = _split_top_level_sep(part, "+")
+            if len(terms) > 1:
+                pending.extend(terms)
+                continue
+            m_str = re.match(r'^[\'"`]__JS_STR_(\d+)__[\'"`](?:\s*(?:\(|$))', part)
+            if m_str:
+                out.add(int(m_str.group(1)))
     for m in re.finditer(r'\bthrow\s+[\'"`]__JS_STR_(\d+)__[\'"`]', code):
         out.add(int(m.group(1)))
     return out

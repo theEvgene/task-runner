@@ -20,6 +20,27 @@ def _put(root: Path, rel: str, content: str) -> None:
 
 
 class JsDynamicAndDiagTests(unittest.TestCase):
+    def test_grouped_commands_and_diagnostic_branches(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            test = "tests/feature/entry.test.mjs"
+            for path in ("docs/a.md", "docs/b.md"):
+                _put(root, path, "# input\n")
+            for source, expected in (
+                ('const cmd = "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
+                ('const cmd = ("cat docs/a.md"); execSync(cmd);', {"docs/a.md"}),
+                ('console.log(ok ? "docs/a.md" : "docs/b.md");', set()),
+                ('console.log(ok ? readFileSync("docs/a.md") : "docs/b.md");', {"docs/a.md"}),
+                ('console.log(ok ? "docs/a.md" : readFileSync("docs/b.md"));', {"docs/b.md"}),
+            ):
+                with self.subTest(source=source):
+                    _put(root, test, source)
+                    self.assertEqual(build_dependency_graph(root)[0][test], expected)
+                    for path in ("docs/a.md", "docs/b.md"):
+                        plan = select_affected(root, [path])
+                        selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
+                        self.assertEqual(selected, {test} if path in expected else set())
+
     def test_conditional_string_writes_respect_binding(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
