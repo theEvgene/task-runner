@@ -31,7 +31,7 @@ REPO_ANCHOR_NAMES = {
 # values are excluded: help=Path(...).read_text() remains a real input.
 DISPLAY_FIELDS = frozenset({"guide", "help", "hint", "summary", "description", "message"})
 COMMAND_LITERAL_RE = re.compile(
-    r"^(?:&\s|(?:python[\d.]*|node|powershell(?:\.exe)?|pwsh|cmd(?:\.exe)?|"
+    r"^(?:&\s|(?:python[\d.]*|py(?:\.exe)?|node|powershell(?:\.exe)?|pwsh|cmd(?:\.exe)?|"
     r"bash|sh|cat|type|Get-Content)\s|(?:scripts|skills)/[\w./-]+\.(?:py|mjs|js|ps1|sh)(?:\s|$))"
 )
 
