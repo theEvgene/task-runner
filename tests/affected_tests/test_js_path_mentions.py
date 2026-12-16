@@ -75,6 +75,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/req-exec-tool.py", "REQ_EXEC = 1\n")
             put(root, "scripts/scoped-tool.py", "SCOPED = 1\n")
             put(root, "scripts/alias-exec-tool.py", "ALIAS_EXEC = 1\n")
+            put(root, "scripts/alias-spawn-tool.py", "ALIAS_SPAWN = 1\n")
             put(root, "scripts/inner-tpl-tool.py", "INNER_TPL = 1\n")
             put(root, "scripts/spawn-hook.js", "export const spawnHook = 1;\n")
             put(root, "scripts/py-prose-only.py", "PY_PROSE = 1\n")
@@ -154,10 +155,11 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'require("node:child_process").exec("python scripts/req-exec-tool.py build");\n'
                 'function scopeA() { const scopedCmd = "python scripts/scoped-tool.py build"; execSync(scopedCmd); }\n'
                 'function scopeB() { const scopedCmd = "see docs/other-scope.md"; return scopedCmd; }\n'
-                'import { execSync as run } from "node:child_process";\n'
+                'import { execSync as run, spawnSync as runSpawn } from "node:child_process";\n'
                 'run("python scripts/alias-exec-tool.py build");\n'
-                'const tplCmd = "see docs/outer-tpl-prose.md";\n'
-                'function runTpl() { const tplCmd = "python scripts/inner-tpl-tool.py build"; return `${execSync(tplCmd)}`; }\n'
+                'runSpawn("sh", ["-c", "python scripts/alias-spawn-tool.py build"]);\n'
+                'const tplScopeCmd = "see docs/outer-tpl-prose.md";\n'
+                'function runTpl() { const tplScopeCmd = "python scripts/inner-tpl-tool.py build"; return `${execSync(tplScopeCmd)}`; }\n'
                 'const idxCmds = ["python scripts/indexed-tool.py build", "see docs/unused-help.md"];\n'
                 'execSync(idxCmds[0]);\n'
                 'const flagOnlyCmd = "node --require=./scripts/flag-only-hook.js --test";\n'
@@ -196,7 +198,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
                 "scripts/sh-c-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py", "scripts/sh-args-var-tool.py",
                 "scripts/cp-exec-tool.py", "scripts/req-exec-tool.py", "scripts/scoped-tool.py",
-                "scripts/alias-exec-tool.py", "scripts/inner-tpl-tool.py",
+                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",

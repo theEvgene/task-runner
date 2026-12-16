@@ -298,8 +298,8 @@ _CP_EXEC_EXPORTS = frozenset(
 )
 
 
-def _cp_aliases(code: str, literals: list[str]) -> set[str]:
-    aliases: set[str] = set()
+def _cp_aliases(code: str, literals: list[str]) -> dict[str, str]:
+    aliases: dict[str, str] = {}
     for body, str_idx in re.findall(
         r'\bimport\s*\{([^}]*)\}\s*from\s*[\'"`]__JS_STR_(\d+)__[\'"`]', code
     ):
@@ -307,7 +307,7 @@ def _cp_aliases(code: str, literals: list[str]) -> set[str]:
             continue
         for orig, alias in re.findall(r'\b(\w+)\s+as\s+(\w+)\b', body):
             if orig in _CP_EXEC_EXPORTS:
-                aliases.add(alias)
+                aliases[alias] = orig
     for body, str_idx in re.findall(
         r'\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*\)',
         code,
@@ -316,7 +316,7 @@ def _cp_aliases(code: str, literals: list[str]) -> set[str]:
             continue
         for orig, alias in re.findall(r'\b(\w+)\s*:\s*(\w+)\b', body):
             if orig in _CP_EXEC_EXPORTS:
-                aliases.add(alias)
+                aliases[alias] = orig
     return aliases
 
 
@@ -416,10 +416,21 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             elif re.fullmatch(r'\w+', nxt):
                 _resolve_var(nxt, call_pos, None)
 
+    spawn_alts = [r'\b(?:execFileSync|execFile|spawnSync|spawn)\b']
+    spawn_aliases = sorted(
+        a for a, orig in cp_aliases.items() if orig in ("execFileSync", "execFile", "spawnSync", "spawn")
+    )
+    if spawn_aliases:
+        spawn_alts.append(r'\b(?:' + "|".join(re.escape(a) for a in spawn_aliases) + r')\b')
+    spawn_fn_re = "(?:" + "|".join(spawn_alts) + ")"
+
     for m in re.finditer(
-        r'\b(?:execFileSync|execFile|spawnSync|spawn)\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*,\s*(?:\[([^\]]*)\]|(\w+))',
+        spawn_fn_re + r'\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*,\s*(?:\[([^\]]*)\]|(\w+))',
         code,
     ):
+        if spawn_aliases and m.group(0).split("(", 1)[0].strip() in spawn_aliases:
+            if code[:m.start()].rstrip().endswith("."):
+                continue
         exe_str_idx, exe_var, inline_args, args_var = m.group(1), m.group(2), m.group(3), m.group(4)
         exe_val = ""
         if exe_str_idx is not None:
