@@ -131,10 +131,13 @@ def collect_js_exec_str_indices(
             code,
         )
     ]
+    _tern_re = re.compile(
+        r'\?\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*(?:\)\s*)*:\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))'
+    )
     ternary_decls = [
-        (m.start(), m.group(1), (int(m.group(2)), int(m.group(3))))
+        (m.start(), m.group(1), _tern_re.search(m.group(0)))
         for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)[^;]*?\?\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*:\s*[\'"`]__JS_STR_(\d+)__[\'"`]',
+            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)[^;]*?' + _tern_re.pattern,
             code,
         )
     ]
@@ -209,8 +212,8 @@ def collect_js_exec_str_indices(
                     and not _inside_nested_fn(code, best_pos, pos)
                 ):
                     exec_str_indices.add(sidx)
-        elif best_kind == "pair":
-            exec_str_indices.update(best_val)
+        elif best_kind == "pair" and isinstance(best_val, re.Match):
+            _resolve_ternary(best_val, best_pos, next_seen)
         elif best_kind == "" and elem_idx is None:
             bare_pos = -1
             for pos, name in bare_decls:
@@ -257,6 +260,18 @@ def collect_js_exec_str_indices(
             return None
         return best_v
 
+    def _resolve_ternary(
+        m_tern: re.Match[str], use_pos: int, seen: frozenset[str] = frozenset()
+    ) -> None:
+        if m_tern.group(1) is not None:
+            exec_str_indices.add(int(m_tern.group(1)))
+        elif m_tern.group(2) is not None:
+            _resolve_var(m_tern.group(2), use_pos, None, seen)
+        if m_tern.group(3) is not None:
+            exec_str_indices.add(int(m_tern.group(3)))
+        elif m_tern.group(4) is not None:
+            _resolve_var(m_tern.group(4), use_pos, None, seen)
+
     def _scan_shell_args(args_body: str, call_pos: int, is_cmd_exe: bool = False) -> None:
         before = set(exec_str_indices) if (is_cmd_exe and cmd_shell_indices is not None) else None
         arg_elems = _split_top_level_commas(args_body)
@@ -266,14 +281,11 @@ def collect_js_exec_str_indices(
                 continue
             nxt = arg_elems[idx_a + 1]
             m_str = re.match(r'[\'"`]__JS_STR_(\d+)__[\'"`]', nxt)
-            m_tern = re.search(
-                r'\?\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*:\s*[\'"`]__JS_STR_(\d+)__[\'"`]', nxt
-            )
+            m_tern = _tern_re.search(nxt)
             if m_str:
                 exec_str_indices.add(int(m_str.group(1)))
             elif m_tern:
-                exec_str_indices.add(int(m_tern.group(1)))
-                exec_str_indices.add(int(m_tern.group(2)))
+                _resolve_ternary(m_tern, call_pos)
             elif re.fullmatch(r'\w+', nxt):
                 _resolve_var(nxt, call_pos, None)
             else:
@@ -337,19 +349,9 @@ def collect_js_exec_str_indices(
         if not _valid_exec(m):
             continue
         arg0 = _first_call_arg(code, m.end() - 1)
-        m_tern = re.search(
-            r'\?\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*(?:\)\s*)*:\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))',
-            arg0,
-        )
+        m_tern = _tern_re.search(arg0)
         if m_tern:
-            if m_tern.group(1) is not None:
-                exec_str_indices.add(int(m_tern.group(1)))
-            elif m_tern.group(2) is not None:
-                _resolve_var(m_tern.group(2), m.start(), None)
-            if m_tern.group(3) is not None:
-                exec_str_indices.add(int(m_tern.group(3)))
-            elif m_tern.group(4) is not None:
-                _resolve_var(m_tern.group(4), m.start(), None)
+            _resolve_ternary(m_tern, m.start())
     for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*[,)]', code):
         if _valid_exec(m):
             _resolve_var(m.group(1), m.start(), None)

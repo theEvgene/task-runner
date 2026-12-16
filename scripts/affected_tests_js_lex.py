@@ -325,9 +325,10 @@ def collect_js_diag_str_indices(code: str) -> set[int]:
     for m in re.finditer(r'(?:\bnew\s+\w*Error|\bconsole\.\w+)\s*\(', code):
         body = _bracket_body(code, m.end() - 1, "(", ")")
         for arg in _split_top_level_commas(body):
-            m_str = re.match(r'^[\'"`]__JS_STR_(\d+)__[\'"`](?:\s*(?:\(|$))', arg.strip())
-            if m_str:
-                out.add(int(m_str.group(1)))
+            for part in _split_top_level_sep(arg, "+"):
+                m_str = re.match(r'^[\'"`]__JS_STR_(\d+)__[\'"`](?:\s*(?:\(|$))', part)
+                if m_str:
+                    out.add(int(m_str.group(1)))
     for m in re.finditer(r'\bthrow\s+[\'"`]__JS_STR_(\d+)__[\'"`]', code):
         out.add(int(m.group(1)))
     return out
@@ -391,8 +392,8 @@ def _split_unquoted_subcmds(cmd_text: str, strip_hash_comments: bool = True) -> 
     return out
 
 
-def _split_top_level_commas(body: str) -> list[str]:
-    """Split a JS array/argument body on top-level commas only (respecting (), [], {})."""
+def _split_top_level_sep(body: str, sep: str) -> list[str]:
+    """Split a JS expression body on top-level sep only (respecting (), [], {})."""
     out: list[str] = []
     buf: list[str] = []
     depth = 0
@@ -403,13 +404,18 @@ def _split_top_level_commas(body: str) -> list[str]:
         elif ch in ")]}":
             depth = max(0, depth - 1)
             buf.append(ch)
-        elif ch == "," and depth == 0:
+        elif ch == sep and depth == 0:
             out.append("".join(buf).strip())
             buf = []
         else:
             buf.append(ch)
     out.append("".join(buf).strip())
     return out
+
+
+def _split_top_level_commas(body: str) -> list[str]:
+    """Split a JS array/argument body on top-level commas only (respecting (), [], {})."""
+    return _split_top_level_sep(body, ",")
 
 
 _JS_CMD_HEAD_RE = re.compile(
