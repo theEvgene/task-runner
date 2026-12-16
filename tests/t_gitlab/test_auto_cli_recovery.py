@@ -14,16 +14,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from auto_cli_fixtures import (
-    EXIT_INVALID,
-    EXIT_OK,
-    EXIT_UNKNOWN,
-    LOG_SCHEMA_VERSION,
-    SCHEMA_VERSION,
-    StateStore,
-    _cli,
-    _read_log,
-)
+if __package__:
+    from .auto_cli_fixtures import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN, LOG_SCHEMA_VERSION, SCHEMA_VERSION, StateStore, _cli, _read_log
+else:
+    from auto_cli_fixtures import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN, LOG_SCHEMA_VERSION, SCHEMA_VERSION, StateStore, _cli, _read_log
 
 MR_URL = "https://gitlab.example/group/project/-/merge_requests/7"
 
