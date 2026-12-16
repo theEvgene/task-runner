@@ -125,13 +125,17 @@ def collect_js_exec_str_indices(
     _tern_re = re.compile(
         r'\?\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*(?:\)\s*)*:\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))'
     )
-    ternary_decls = [
-        (m.start(), m.group(1), _tern_re.search(m.group(0)))
+    scalar_writes: list[tuple[int, str, int | re.Match[str]]] = [
+        (pos, name, idx) for pos, name, idx, _ in str_decls
+    ]
+    scalar_writes.extend(
+        (m.start(), m.group(1), pair)
         for m in re.finditer(
             r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)[^;]*?' + _tern_re.pattern,
             code,
         )
-    ]
+        if (pair := _tern_re.search(m.group(0)))
+    )
     arr_decls = [
         (m.start(), m.group(1), _bracket_body(code, m.end() - 1))
         for m in re.finditer(
@@ -165,21 +169,19 @@ def collect_js_exec_str_indices(
         best_pos = -1
         best_kind = ""
         best_val: object = None
-        guarded: list[tuple[int, int | str]] = []
+        guarded: list[tuple[int, int | str | re.Match[str]]] = []
         if elem_idx is None:
-            for pos, name, sidx, is_decl in str_decls:
+            for pos, name, scalar in scalar_writes:
                 if name == var_name and best_pos < pos < use_pos:
                     if not _in_scope(code, pos, use_pos):
-                        if not is_decl and _writes_outer_binding(code, name, pos, use_pos):
-                            guarded.append((pos, sidx))
+                        if _writes_outer_binding(code, name, pos, use_pos):
+                            guarded.append((pos, scalar))
                         continue
-                    if not is_decl and _preceded_by_branch(code, pos):
-                        guarded.append((pos, sidx))
+                    if _preceded_by_branch(code, pos):
+                        guarded.append((pos, scalar))
                         continue
-                    best_pos, best_kind, best_val = pos, "str", sidx
-            for pos, name, pair in ternary_decls:
-                if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
-                    best_pos, best_kind, best_val = pos, "pair", pair
+                    best_pos, best_val = pos, scalar
+                    best_kind = "str" if isinstance(scalar, int) else "pair"
             for pos, name, body in for_arr_decls:
                 if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
                     best_pos, best_kind, best_val = pos, "arr", body
@@ -204,6 +206,8 @@ def collect_js_exec_str_indices(
                 continue
             if isinstance(value, int):
                 exec_str_indices.add(value)
+            elif isinstance(value, re.Match):
+                _resolve_ternary(value, pos, next_seen)
             else:
                 _resolve_var(value, pos, elem_idx, next_seen)
         if best_kind == "alias":

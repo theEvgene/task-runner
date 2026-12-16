@@ -20,6 +20,29 @@ def _put(root: Path, rel: str, content: str) -> None:
 
 
 class JsDynamicAndDiagTests(unittest.TestCase):
+    def test_conditional_ternary_writes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            test = "tests/feature/entry.test.mjs"
+            docs = {"docs/a.md", "docs/b.md", "docs/c.md"}
+            for path in docs:
+                _put(root, path, "# input\n")
+            write = 'cmd = flag ? "cat docs/b.md" : "cat docs/c.md";'
+            for statement, expected in (
+                ("if (ok) { " + write + " }", docs),
+                ("if (ok) " + write, docs),
+                ("if (ok) { let " + write + " }", {"docs/a.md"}),
+                ("if (ok) { let cmd; " + write + " }", {"docs/a.md"}),
+                (write, {"docs/b.md", "docs/c.md"}),
+            ):
+                with self.subTest(statement=statement):
+                    _put(root, test, 'let cmd = "cat docs/a.md"; ' + statement + ' execSync(cmd);')
+                    self.assertEqual(build_dependency_graph(root)[0][test], expected)
+                    for path in docs:
+                        plan = select_affected(root, [path])
+                        selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
+                        self.assertEqual(selected, {test} if path in expected else set())
+
     def test_grouped_commands_and_diagnostic_branches(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
