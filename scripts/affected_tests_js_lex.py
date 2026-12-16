@@ -178,7 +178,7 @@ def _scan_js_range(
         if ch == "/" and i + 1 < n and src[i + 1] == "/":
             code_out.append(" ")
             i += 2
-            while i < n and src[i] not in "\r\n":
+            while i < n and src[i] not in "\r\n\u2028\u2029":
                 i += 1
             continue
         if ch == "/" and i + 1 < n and src[i + 1] == "*":
@@ -213,7 +213,7 @@ def _scan_js_range(
                     while i < n and src[i].isalpha():
                         i += 1
                     break
-                if c in "\r\n":
+                if c in "\r\n\u2028\u2029":
                     break
                 i += 1
             code_out.append(" __JS_RE__ ")

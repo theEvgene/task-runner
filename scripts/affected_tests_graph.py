@@ -418,7 +418,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     exec_str_indices = _collect_js_exec_str_indices(code, literals)
     diag_str_indices = _collect_js_diag_str_indices(code)
     for idx, literal in enumerate(literals):
-        value = literal.replace("\\/", "/")
+        value = literal.replace("\\\\", "\\").replace("\\/", "/")
         stripped = value.strip()
         if not stripped:
             continue

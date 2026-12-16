@@ -27,6 +27,10 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             _put(root, "scripts/unknown-idx-tool.py", "UNK_IDX = 1\n")
             _put(root, "scripts/mut-idx-tool.py", "MUT_IDX = 1\n")
             _put(root, "scripts/nested-comma-tool.py", "NESTED_COMMA = 1\n")
+            _put(root, "scripts/ls-tool.py", "LS_TOOL = 1\n")
+            _put(root, "scripts/win-lit.py", "WIN_LIT = 1\n")
+            _put(root, "scripts/win-exec.py", "WIN_EXEC = 1\n")
+            _put(root, "docs/ls-comment.md", "# ls comment\n")
             _put(root, "scripts/err-aborted-only.py", "ERR_ABORTED = 1\n")
             _put(root, "scripts/exec-aborted-tool.py", "EXEC_ABORTED = 1\n")
             _put(root, "scripts/shell-alias-tool.py", "SHELL_ALIAS = 1\n")
@@ -49,7 +53,10 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'execSync("python scripts/exec-aborted-tool.py --check aborted");\n'
                 'const shBin = "sh"; const shAlias = shBin;\n'
                 'spawnSync(shAlias, ["-c", "python scripts/shell-alias-tool.py build"]);\n'
-                'execSync(\'echo "$(cat docs/echo-sub-real.md)" docs/echo-sub-prose.md\');\n',
+                'execSync(\'echo "$(cat docs/echo-sub-real.md)" docs/echo-sub-prose.md\');\n'
+                '// ignore docs/ls-comment.md\u2028const afterLs = "scripts/ls-tool.py";\n'
+                'const winLit = "scripts\\\\win-lit.py";\n'
+                'execSync("python scripts\\\\win-exec.py build");\n',
             )
             _put(root, "tests/feature/entry.test.mjs", 'import "../../scripts/feature/entry.mjs";\n')
 
@@ -65,6 +72,9 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 "scripts/nested-comma-tool.py",
                 "scripts/exec-aborted-tool.py",
                 "scripts/shell-alias-tool.py",
+                "scripts/ls-tool.py",
+                "scripts/win-lit.py",
+                "scripts/win-exec.py",
                 "docs/echo-sub-real.md",
             ):
                 self.assertIn(real, deps)
@@ -72,7 +82,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
                 self.assertEqual(selected, {test})
 
-            for fake in ("docs/dyn-unused.md", "scripts/err-aborted-only.py", "docs/echo-sub-prose.md"):
+            for fake in ("docs/dyn-unused.md", "scripts/err-aborted-only.py", "docs/echo-sub-prose.md", "docs/ls-comment.md"):
                 self.assertNotIn(fake, deps)
                 plan = select_affected(root, [fake])
                 selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
