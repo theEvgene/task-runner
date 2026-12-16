@@ -367,15 +367,18 @@ def _writes_outer_binding(code: str, name: str, pos: int, use: int) -> bool:
 
 
 def _conditional_branches(expr: str) -> tuple[str, str] | None:
-    """Match the first top-level conditional with its own colon."""
+    """Split a ternary first, then a top-level logical or nullish fallback."""
     expr = _ungroup(expr)
     depth = pending = start = 0
+    fallback = None
     for i, ch in enumerate(expr):
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
             depth -= 1
         elif depth == 0:
+            if fallback is None and expr.startswith(("||", "??"), i):
+                fallback = i
             if ch == "?" and not expr.startswith(("?.", "??"), i) and expr[i-1:i] != "?":
                 if not pending:
                     start = i + 1
@@ -384,6 +387,8 @@ def _conditional_branches(expr: str) -> tuple[str, str] | None:
                 pending -= 1
                 if not pending:
                     return expr[start:i].strip(), expr[i+1:].strip()
+    if fallback is not None:
+        return expr[:fallback].strip(), expr[fallback+2:].strip()
     return None
 
 
