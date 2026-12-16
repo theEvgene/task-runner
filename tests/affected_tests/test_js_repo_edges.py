@@ -26,6 +26,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             _put(root, "scripts/dyn-idx-tool.py", "DYN_IDX = 1\n")
             _put(root, "scripts/unknown-idx-tool.py", "UNK_IDX = 1\n")
             _put(root, "scripts/mut-idx-tool.py", "MUT_IDX = 1\n")
+            _put(root, "scripts/expr-idx-tool.py", "EXPR_IDX = 1\n")
             _put(root, "scripts/nested-comma-tool.py", "NESTED_COMMA = 1\n")
             _put(root, "scripts/bracket-arr-tool.py", "BRACKET_ARR = 1\n")
             _put(root, "scripts/ls-tool.py", "LS_TOOL = 1\n")
@@ -49,6 +50,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'execSync(unkCmds[runtimeIdx]);\n'
                 'const mutCmds = ["echo hi", "python scripts/mut-idx-tool.py build"];\n'
                 'let mutI = 0; mutI++; execSync(mutCmds[mutI]);\n'
+                'const exprCmds = ["echo hi", "python scripts/expr-idx-tool.py build"];\n'
+                'const exprI = 0 + 1; execSync(exprCmds[exprI]);\n'
                 'const nestedCmds = [makeCmd(a, b), "python scripts/nested-comma-tool.py build"];\n'
                 'execSync(nestedCmds[1]);\n'
                 'const bracketCmds = [other[0], "python scripts/bracket-arr-tool.py build"];\n'
@@ -74,6 +77,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 "scripts/dyn-idx-tool.py",
                 "scripts/unknown-idx-tool.py",
                 "scripts/mut-idx-tool.py",
+                "scripts/expr-idx-tool.py",
                 "scripts/nested-comma-tool.py",
                 "scripts/bracket-arr-tool.py",
                 "scripts/exec-aborted-tool.py",

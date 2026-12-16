@@ -110,7 +110,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     int_decls = [
         (m.start(), m.end(), m.group(1), int(m.group(2)))
         for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*(\d+)\b',
+            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*(\d+)(?=\s*(?:;|,|\r|\n|\)|$))',
             code,
         )
     ]
