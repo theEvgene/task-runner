@@ -134,13 +134,13 @@ class TaskDefinitionTests(RuntimeCase):
         self.assertTrue(auto_runtime._task_owned(xml_text))
         for foreign in (FOREIGN_XML, "", "<Task>", "<Task><Description>other</Description></Task>"):
             self.assertFalse(auto_runtime._task_owned(foreign), foreign)
-        self.assertEqual([n.text for n in root.findall(".//t:Repetition/t:Interval", NS)], ["PT5M", "PT5M"])
-        for trigger in ("LogonTrigger", "BootTrigger"):
-            node = root.find(f"t:Triggers/t:{trigger}", NS)
-            self.assertEqual((node.find("t:Enabled", NS).text,
-                              node.find("t:Repetition/t:Interval", NS).text,
-                              node.find("t:Repetition/t:StopAtDurationEnd", NS).text),
-                             ("true", "PT5M", "false"))
+        self.assertEqual(len(root.find("t:Triggers", NS)), 1)
+        node = root.find("t:Triggers/t:TimeTrigger", NS)
+        self.assertTrue(node.findtext("t:StartBoundary", namespaces=NS))
+        self.assertEqual((node.find("t:Enabled", NS).text,
+                          node.find("t:Repetition/t:Interval", NS).text,
+                          node.find("t:Repetition/t:StopAtDurationEnd", NS).text),
+                         ("true", "PT5M", "false"))
         settings = root.find("t:Settings", NS)
         self.assertEqual(settings.find("t:ExecutionTimeLimit", NS).text, "PT10M")
         self.assertEqual(settings.find("t:RestartOnFailure/t:Count", NS).text, "3")
@@ -197,7 +197,7 @@ class EnableDisableTests(RuntimeCase):
         self.assertTrue(auto_runtime._task_owned(stored_xml))
         self.assertTrue(auto_runtime._task_matches(stored_xml, auto_runtime.build_task_xml(self.db)))
         root = ET.fromstring(stored_xml)
-        self.assertEqual([n.text for n in root.findall(".//t:Repetition/t:Interval", NS)], ["PT5M", "PT5M"])
+        self.assertEqual([n.text for n in root.findall(".//t:Repetition/t:Interval", NS)], ["PT5M"])
         self.assertIn(f'"{Path(auto_runtime.__file__).resolve()}" --tick --db "{self.db}"',
                       root.find("t:Actions/t:Exec/t:Arguments", NS).text)
         self.assertEqual(Store(self.db).config(), payload["config"])
@@ -373,7 +373,7 @@ class ControlTests(RuntimeCase):
         self.assertEqual((calls[0][2], self.provider_log), (777, [("init",)]))
         with mock.patch.object(auto_runtime, "tick", make_tick({"ok": True, "exit_code": EXIT_UNKNOWN}, [])):
             nonzero = auto_runtime.tick_once(store_path=self.db, now=1)
-        self.assertEqual((nonzero["exit_code"], nonzero["ok"]), (EXIT_UNKNOWN, True))
+        self.assertEqual((nonzero["exit_code"], nonzero["ok"]), (EXIT_UNKNOWN, False))
 
         with mock.patch.object(auto_runtime, "tick", make_tick(tick_result, [])), \
                 mock.patch.object(auto_runtime, "Provider", self.ProviderDouble):
