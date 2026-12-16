@@ -545,6 +545,19 @@ def js_command_deps(
                 if _has_prose_tokens(parts[first_pos_idx + 1:]):
                     return set()
     found: set[str] = set()
+    if in_exec_call and _is_shell_exe(head):
+        for i_p in range(1, len(parts) - 1):
+            if _is_shell_cmd_flag(parts[i_p]) and any(c.isspace() for c in parts[i_p + 1]):
+                found.update(
+                    js_command_deps(
+                        parts[i_p + 1],
+                        rel,
+                        all_set,
+                        normalize_rel,
+                        path_token_re,
+                        in_exec_call=True,
+                    )
+                )
     for raw in parts:
         if raw.startswith("-") and "=" in raw:
             raw = raw.split("=", 1)[1]
