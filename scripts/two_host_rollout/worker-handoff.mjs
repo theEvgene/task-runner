@@ -61,8 +61,18 @@ export function applyWorkerHandoff(
   return { state: "refused", reason: "worker-handoff-unavailable" };
 }
 
+function physicalPath(p) {
+  const abs = resolve(p);
+  try {
+    return realpathSync.native ? realpathSync.native(abs) : realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
 export function workerRevisionMarkerPath(checkout) {
-  return join(dirname(checkout), `${basename(checkout)}.worker-revision.json`);
+  const phys = physicalPath(checkout);
+  return join(dirname(phys), `${basename(phys)}.worker-revision.json`);
 }
 
 function canonicalLocalPath(p) {
@@ -92,19 +102,20 @@ export function sameLocalPath(a, b) {
 }
 
 export function pinLenovoRevisionMarker(checkout, target) {
+  const physCheckout = physicalPath(checkout);
   const originMain = execFileSync(
     "git",
     ["rev-parse", "--verify", "refs/remotes/origin/main"],
-    { cwd: checkout, encoding: "utf8" }
+    { cwd: physCheckout, encoding: "utf8" }
   ).trim();
   if (originMain !== target) {
     throw new Error("revision-marker-stale");
   }
-  const markerPath = workerRevisionMarkerPath(checkout);
+  const markerPath = workerRevisionMarkerPath(physCheckout);
   const markerData = {
     schema: "lenovo-worker-revision/1",
     verdict: "updated",
-    checkout,
+    checkout: physCheckout,
     head: target,
     targetSha: target,
     originMain: target,
@@ -128,7 +139,7 @@ export function pinLenovoRevisionMarker(checkout, target) {
       prev.schema !== "lenovo-worker-revision/1" ||
       typeof prev.checkout !== "string" ||
       !isAbsolute(prev.checkout) ||
-      !sameLocalPath(prev.checkout, checkout)
+      !sameLocalPath(prev.checkout, physCheckout)
     ) {
       throw new Error("revision-marker-conflict");
     }
@@ -149,7 +160,7 @@ export function pinLenovoRevisionMarker(checkout, target) {
     readback?.schema !== markerData.schema ||
     readback?.head !== target ||
     readback?.targetSha !== target ||
-    readback?.checkout !== checkout
+    readback?.checkout !== physCheckout
   ) {
     throw new Error("revision-marker-unverified");
   }

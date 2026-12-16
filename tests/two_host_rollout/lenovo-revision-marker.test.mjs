@@ -183,3 +183,21 @@ test("receipt path matching worker revision marker is refused before mutation", 
     );
   }
 });
+
+test("checkout passed via renamed Windows junction updates physical marker", () => {
+  if (process.platform !== "win32") return;
+  const { root, checkout, skills, sha1, advanceToV2 } = makeFixture();
+  const physMarker = join(root, "task-runner.worker-revision.json");
+  const r1 = runApply(checkout, sha1, skills, join(root, "r1.json"));
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.equal(JSON.parse(readFileSync(physMarker, "utf8")).head, sha1);
+
+  const aliasCheckout = join(root, "alias-checkout");
+  symlinkSync(checkout, aliasCheckout, "junction");
+  const sha2 = advanceToV2();
+  const r2 = runApply(aliasCheckout, sha2, skills, join(root, "r2.json"));
+  assert.equal(r2.status, 0, r2.stderr);
+  const updated = JSON.parse(readFileSync(physMarker, "utf8"));
+  assert.equal(updated.head, sha2);
+  assert.equal(updated.checkout.toLowerCase(), checkout.toLowerCase());
+});
