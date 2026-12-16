@@ -708,6 +708,8 @@ if (restartToken) {
       receipt.workerHandoff.reason
     );
 } else if (hostLabel === "lenovo" && isLatest) {
+  // Skills are already verified; a marker refusal must not undo their migration.
+  legacyResult = null;
   try {
     pinLenovoRevisionMarker(checkout, target);
   } catch (err) {

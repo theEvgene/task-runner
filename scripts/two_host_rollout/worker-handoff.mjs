@@ -1,4 +1,5 @@
 // Execute only the post-update checkout's narrow worker handoff route.
+import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   lstatSync,
@@ -96,12 +97,15 @@ export function pinLenovoRevisionMarker(checkout, target) {
     }
   }
   const serialized = `${JSON.stringify(markerData)}\n`;
-  const tmpPath = `${markerPath}.${process.pid}.tmp`;
+  const tmpPath = `${markerPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  let createdTmp = false;
   try {
     writeFileSync(tmpPath, serialized, { encoding: "utf8", flag: "wx" });
+    createdTmp = true;
     renameSync(tmpPath, markerPath);
+    createdTmp = false;
   } finally {
-    rmSync(tmpPath, { force: true });
+    if (createdTmp) rmSync(tmpPath, { force: true });
   }
   const readback = JSON.parse(readFileSync(markerPath, "utf8"));
   if (
