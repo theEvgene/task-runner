@@ -468,7 +468,9 @@ def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,
             continue
         state = str(entity.get("state") or
                     ("active" if entity.get("github_comment_id") else "pending"))
-        if state == "active":
+        if state == "active" or (mode == "open-only"
+                                 and state == "hidden"
+                                 and entity.get("github_comment_id")):
             op = "delete" if mode == "open-only" else "hide"
             actions.append({
                 "op": op, "key": key, "entity": entity, "body": "",
