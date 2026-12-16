@@ -20,6 +20,28 @@ def _put(root: Path, rel: str, content: str) -> None:
 
 
 class JsDynamicAndDiagTests(unittest.TestCase):
+    def test_shell_argument_bindings(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            test = "tests/feature/entry.test.mjs"
+            docs = {"docs/a.md", "docs/b.md"}
+            for path in docs:
+                _put(root, path, "# input\n")
+            initial = 'import {spawnSync} from "node:child_process"; let args=["-c","cat docs/a.md"];'
+            write = 'args=["-c","cat docs/b.md"];'
+            for statement, expected in (
+                ("if(ok) { " + write + " }", docs),
+                ("if(ok) " + write, docs),
+                ("if(ok) { let " + write + " }", {"docs/a.md"}),
+                (write, {"docs/b.md"}),
+            ):
+                with self.subTest(statement=statement):
+                    _put(root, test, initial + statement + ' spawnSync("sh", args);')
+                    self.assertEqual(build_dependency_graph(root)[0][test], expected)
+                    for path in docs:
+                        selected = select_affected(root, [path])["selected_suites"]
+                        self.assertEqual({f for s in selected for f in s["test_files"]}, {test} if path in expected else set())
+
     def test_conditional_ternary_writes(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

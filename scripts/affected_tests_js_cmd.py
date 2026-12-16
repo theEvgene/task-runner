@@ -317,14 +317,19 @@ def collect_js_exec_str_indices(
         reverse=True,
     )
 
-    def _shell_binding(name: str, use: int, kind: str) -> tuple[int, str]:
+    def _shell_bindings(name: str, use: int, kind: str):
         for pos, key, tag, value in bindings:
-            if key != name or not _in_scope(code, pos, use):
+            if key != name or pos >= use:
                 continue
-            if tag != "alias":
-                return (pos, value) if tag == kind else (-1, "")
-            name, use = value, pos
-        return -1, ""
+            visible = _in_scope(code, pos, use)
+            if not visible and not _writes_outer_binding(code, name, pos, use):
+                continue
+            if tag == "alias":
+                yield from _shell_bindings(value, pos, kind)
+            elif tag == kind:
+                yield pos, value
+            if visible and not _preceded_by_branch(code, pos):
+                break
 
     for m in re.finditer(
         spawn_fn_re + r'\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*,\s*(\[|\w+)',
@@ -334,20 +339,17 @@ def collect_js_exec_str_indices(
             if code[:m.start()].rstrip().endswith("."):
                 continue
         exe_str_idx, exe_var, second_arg = m.group(1), m.group(2), m.group(3)
-        exe_val = ""
-        if exe_str_idx is not None:
-            exe_val = literals[int(exe_str_idx)]
-        elif exe_var is not None:
-            _, exe_val = _shell_binding(exe_var, m.start(), "str")
-        if not _is_shell_exe(exe_val):
-            continue
-        is_cmd = exe_val.strip().lower().replace("\\", "/").rsplit("/", 1)[-1] in ("cmd", "cmd.exe")
-        if second_arg == "[":
-            _scan_shell_args(_bracket_body(code, m.end() - 1), m.start(), is_cmd_exe=is_cmd)
-        else:
-            best_p, best_body = _shell_binding(second_arg, m.start(), "arr")
-            if best_p >= 0:
-                _scan_shell_args(best_body, best_p, is_cmd_exe=is_cmd)
+        exes = ([literals[int(exe_str_idx)]] if exe_str_idx is not None else
+                [v for _, v in _shell_bindings(exe_var, m.start(), "str")])
+        for exe in exes:
+            if not _is_shell_exe(exe):
+                continue
+            is_cmd = exe.strip().lower().replace("\\", "/").rsplit("/", 1)[-1] in ("cmd", "cmd.exe")
+            if second_arg == "[":
+                _scan_shell_args(_bracket_body(code, m.end() - 1), m.start(), is_cmd_exe=is_cmd)
+            else:
+                for pos, body in _shell_bindings(second_arg, m.start(), "arr"):
+                    _scan_shell_args(body, pos, is_cmd_exe=is_cmd)
     for m in re.finditer(exec_fn_re + r'\s*\(', code):
         if _valid_exec(m):
             _resolve_cmd_expr(_first_call_arg(code, m.end() - 1), m.start())
