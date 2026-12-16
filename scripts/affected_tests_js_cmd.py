@@ -164,6 +164,14 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             code,
         )
     ]
+    alias_decls = [
+        (m.start(), m.group(1), m.group(2))
+        for m in re.finditer(
+            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*(\w+)\s*(?:;|,|\n|$)',
+            code,
+        )
+        if m.group(2) not in ("true", "false", "null", "undefined", "this", "new", "await")
+    ]
     for_var_decls = [
         (m.start(), m.group(1), m.group(2))
         for m in re.finditer(r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+(\w+)\s*\)', code)
@@ -173,7 +181,12 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         for m in re.finditer(r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+\[([^\]]*)\]\s*\)', code)
     ]
 
-    def _resolve_var(var_name: str, use_pos: int, elem_idx: int | None = None) -> None:
+    def _resolve_var(
+        var_name: str, use_pos: int, elem_idx: int | None = None, seen: frozenset[str] = frozenset()
+    ) -> None:
+        if var_name in seen:
+            return
+        next_seen = seen | {var_name}
         best_pos = -1
         best_kind = ""
         best_val: object = None
@@ -192,9 +205,15 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             for pos, name, iter_var in for_var_decls:
                 if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
                     best_pos, best_kind, best_val = pos, "iter", iter_var
+        for pos, name, target in alias_decls:
+            if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
+                best_pos, best_kind, best_val = pos, "alias", target
         for pos, name, body in arr_decls:
             if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
                 best_pos, best_kind, best_val = pos, "arr", body
+        if best_kind == "alias":
+            _resolve_var(str(best_val), best_pos, elem_idx, next_seen)
+            return
         if best_kind == "str":
             exec_str_indices.add(int(best_val))
             for pos, name, sidx, is_decl in str_decls:
@@ -313,12 +332,19 @@ _JS_GIT_SUBCOMMANDS = {
 }
 
 
+_DIAG_PROSE_WORDS = frozenset(
+    {"failed", "error", "errors", "exited", "crashed", "missing", "invalid", "unavailable"}
+)
+
+
 def _has_prose_tokens(tokens: list[str]) -> bool:
     prev_flag = False
     for t in tokens:
         if t.startswith("-"):
             prev_flag = "=" not in t
             continue
+        if t.lower() in _DIAG_PROSE_WORDS:
+            return True
         if prev_flag:
             prev_flag = False
             continue
