@@ -312,7 +312,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                     best_p, best_body = pos, body
             if best_p >= 0:
                 _scan_shell_args(best_body, best_p)
-    for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*(?:\)\s*)*[,)]', code):
+    for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*[,)]', code):
         if _valid_exec(m):
             _resolve_var(m.group(1), m.start(), None)
     for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*\[\s*(\d+)\s*\]\s*(?:\)\s*)*[,)]', code):
