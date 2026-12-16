@@ -31,6 +31,26 @@ updated, unchanged, deleted (relative names). Verified means actual readback
 of all three links and exactly three folder entries; refused/partial exits 2.
 Repeated verified installation makes no changes. No credentials in argv.
 
+## Live Lenovo Infosec constraint (#223)
+
+On live corporate Lenovo hosts, Kaspersky reports `HEUR:Trojan.Multi.Agent.c`
+for persistence-like patterns (Registry writes, Task Scheduler restart tasks,
+and `cmd.exe /c ... > %TEMP%\...` log redirection).
+
+For the `#223` live Lenovo cutover, **explicitly exclude** the
+`--worker-handoff` / Task Scheduler restart procedure in the section below:
+because step 4 registers a Task Scheduler action, running it violates this
+constraint even if you also stop/start manually. Stop before invoking any
+`--worker-handoff` or Task Scheduler registration unless an Infosec-approved
+non-scheduled update mechanism is agreed first.
+
+Post-reboot startup on live Lenovo stays strictly operator-driven (no
+autostart): after reboot, manually verify the canonical Lenovo checkout is on
+`main` at the target SHA (for example via `git branch --show-current` and
+`git rev-parse HEAD`), click `1 - Start Worker` (starts configured queues and
+validates any present revision marker), verify live status with
+`3 - Queue Status`, and use `2 - Stop Worker` for immediate shutdown.
+
 ## Latest Lenovo rollout handoff
 
 The existing latest request builders include a fresh --worker-handoff nonce
