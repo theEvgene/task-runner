@@ -20,6 +20,21 @@ def _put(root: Path, rel: str, content: str) -> None:
 
 
 class JsDynamicAndDiagTests(unittest.TestCase):
+    def test_static_command_concatenation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            test = "tests/feature/entry.test.mjs"
+            docs = {"docs/a.md", "docs/b.md"}
+            for path in docs:
+                _put(root, path, "# input\n")
+            _put(root, test, 'import { execSync } from "node:child_process";\n'
+                             'execSync("cat " + "docs/a.md docs/b.md");\n')
+            self.assertEqual(build_dependency_graph(root)[0][test], docs)
+            for path in docs:
+                with self.subTest(path=path):
+                    plan = select_affected(root, [path])
+                    self.assertEqual({f for s in plan["selected_suites"] for f in s["test_files"]}, {test})
+
     def test_conditional_commands_and_grouped_diagnostics(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

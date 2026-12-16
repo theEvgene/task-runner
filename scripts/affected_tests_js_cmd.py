@@ -16,6 +16,7 @@ from affected_tests_js_lex import (
     _preceded_by_branch,
     _split_top_level_commas,
     _split_unquoted_subcmds,
+    _static_concat_index,
 )
 
 _SHELL_EXE_RE = re.compile(
@@ -101,17 +102,12 @@ def collect_js_exec_str_indices(
 
     def _valid_exec(m: re.Match[str]) -> bool:
         tok = m.group(0)
-        if tok.startswith("exec") and not tok.startswith(("execSync", "execFile")):
-            return not code[:m.start()].rstrip().endswith(".")
-        if cp_aliases and tok.split("(", 1)[0].strip() in cp_aliases:
+        name = tok.split("(", 1)[0].strip()
+        if name == "exec" or name in cp_aliases:
             return not code[:m.start()].rstrip().endswith(".")
         return True
 
-    exec_str_indices = {
-        int(m.group(1))
-        for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]', code)
-        if _valid_exec(m)
-    }
+    exec_str_indices: set[int] = set()
 
     int_decls = [
         (m.start(), m.end(), m.group(1), int(m.group(2)) if len(m.group(2)) <= 9 else None)
@@ -281,6 +277,10 @@ def collect_js_exec_str_indices(
 
     def _resolve_cmd_expr(expr: str, use_pos: int) -> None:
         expr = expr.strip()
+        joined = _static_concat_index(expr, literals)
+        if joined is not None:
+            exec_str_indices.add(joined)
+            return
         m_str = re.match(r'^(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]', expr)
         m_tern = _tern_re.search(expr)
         if m_str and not m_tern:

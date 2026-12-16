@@ -329,6 +329,21 @@ def _ungroup(expr: str) -> str:
     return expr
 
 
+def _static_concat_index(expr: str, literals: list[str]) -> int | None:
+    """Append a synthetic command only when every operand is a literal."""
+    parts = _split_top_level_sep(_ungroup(expr), "+")
+    if len(parts) < 2:
+        return None
+    values = []
+    for part in parts:
+        match = re.fullmatch(r"""['"`]__JS_STR_(\d+)__['"`]""", _ungroup(part))
+        if not match:
+            return None
+        values.append(literals[int(match.group(1))])
+    literals.append("".join(values))
+    return len(literals) - 1
+
+
 def collect_js_diag_str_indices(code: str) -> set[int]:
     """Return literal indices passed directly to Error/console/throw diagnostics."""
     out: set[int] = set()
