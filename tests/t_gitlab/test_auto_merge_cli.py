@@ -7,7 +7,6 @@ import json
 import os
 import sys
 import tempfile
-import types
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -18,7 +17,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from bridge_target_fixtures import TargetFixture, parser_double  # noqa: E402
+if __package__:
+    from .bridge_target_fixtures import TargetFixture, parser_double
+else:
+    from bridge_target_fixtures import TargetFixture, parser_double
 from t_gitlab.bridge_stage import build_lenovo_argv  # noqa: E402
 from t_gitlab.cli import main  # noqa: E402
 from t_gitlab.models import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN  # noqa: E402
@@ -39,12 +41,6 @@ def _cli_text(argv: list[str]) -> tuple[int, str]:
     with redirect_stdout(buf):
         code = main(argv)
     return code, buf.getvalue()
-
-
-def _runtime(handler):
-    module = types.ModuleType("t_gitlab.auto_runtime")
-    module.control = handler
-    return module
 
 
 class AutoMergeCliContractTests(unittest.TestCase):
@@ -172,8 +168,7 @@ class AutoMergeLocalAndBridgeTests(unittest.TestCase):
                 return {"ok": True, "action": action, "result": {"count": len(calls)}}, 0
 
             common = ["--mode", "lenovo-local", "--state-dir", str(root / "state"), "--log-file", str(root / "log.jsonl")]
-            module = _runtime(control)
-            with mock.patch.dict(sys.modules, {"t_gitlab.auto_runtime": module}):
+            with mock.patch("t_gitlab.auto_runtime.control", new=control):
                 argv = [
                     "auto-merge", "enable", "--host", "gitlab.example", "--project", "group/proj",
                     "--target-branch", "main", "--observe-only", "--resolve-discussions",
