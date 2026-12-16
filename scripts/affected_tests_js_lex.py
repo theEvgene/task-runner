@@ -279,3 +279,41 @@ def _first_call_arg(code: str, open_paren_pos: int) -> str:
         elif ch == "," and depth == 1:
             return code[start:i]
     return ""
+
+
+def _preceded_by_branch(code: str, pos: int) -> bool:
+    """Return True if code[:pos] ends with `else` or `if (...)` (with balanced parens)."""
+    i = pos - 1
+    while i >= 0 and code[i].isspace():
+        i -= 1
+    if i < 0:
+        return False
+    if i >= 3 and code[i - 3 : i + 1] == "else" and (i == 3 or not (code[i - 4].isalnum() or code[i - 4] in ("_", "$"))):
+        return True
+    if code[i] != ")":
+        return False
+    depth = 0
+    while i >= 0:
+        if code[i] == ")":
+            depth += 1
+        elif code[i] == "(":
+            depth -= 1
+            if depth == 0:
+                j = i - 1
+                while j >= 0 and code[j].isspace():
+                    j -= 1
+                return (
+                    j >= 1
+                    and code[j - 1 : j + 1] == "if"
+                    and (j == 1 or not (code[j - 2].isalnum() or code[j - 2] in ("_", "$")))
+                )
+        i -= 1
+    return False
+
+
+def _inside_nested_fn(code: str, start: int, end: int) -> bool:
+    """Return True if end is inside a function body opened after start."""
+    for m in re.finditer(r'\bfunction\b[^{]*\{', code[start:end]):
+        if _in_scope(code, start + m.end(), end):
+            return True
+    return False

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import re
 
-from affected_tests_js_lex import _bracket_body, _first_call_arg, _in_scope
+from affected_tests_js_lex import (
+    _bracket_body,
+    _first_call_arg,
+    _in_scope,
+    _inside_nested_fn,
+    _preceded_by_branch,
+)
 
 _SHELL_EXE_RE = re.compile(
     r"^(?:sh|bash|zsh|dash|ash|cmd|powershell|pwsh)(?:\.exe)?$", re.IGNORECASE
@@ -65,44 +71,6 @@ def _cp_aliases(code: str, literals: list[str]) -> dict[str, str]:
     return aliases
 
 
-def _preceded_by_branch(code: str, pos: int) -> bool:
-    """Return True if code[:pos] ends with `else` or `if (...)` (with balanced parens)."""
-    i = pos - 1
-    while i >= 0 and code[i].isspace():
-        i -= 1
-    if i < 0:
-        return False
-    if i >= 3 and code[i - 3 : i + 1] == "else" and (i == 3 or not (code[i - 4].isalnum() or code[i - 4] in ("_", "$"))):
-        return True
-    if code[i] != ")":
-        return False
-    depth = 0
-    while i >= 0:
-        if code[i] == ")":
-            depth += 1
-        elif code[i] == "(":
-            depth -= 1
-            if depth == 0:
-                j = i - 1
-                while j >= 0 and code[j].isspace():
-                    j -= 1
-                return (
-                    j >= 1
-                    and code[j - 1 : j + 1] == "if"
-                    and (j == 1 or not (code[j - 2].isalnum() or code[j - 2] in ("_", "$")))
-                )
-        i -= 1
-    return False
-
-
-def _inside_nested_fn(code: str, start: int, end: int) -> bool:
-    """Return True if end is inside a function body opened after start."""
-    for m in re.finditer(r'\bfunction\b[^{]*\{', code[start:end]):
-        if _in_scope(code, start + m.end(), end):
-            return True
-    return False
-
-
 def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     """Return literal indices passed as command strings to JS exec/spawn calls."""
     cp_names = _cp_receivers(code, literals)
@@ -136,17 +104,6 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]', code)
         if _valid_exec(m)
     }
-    for m in re.finditer(exec_fn_re + r'\s*\(', code):
-        if not _valid_exec(m):
-            continue
-        arg0 = _first_call_arg(code, m.end() - 1)
-        m_tern = re.search(
-            r'\?\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]\s*(?:\)\s*)*:\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]',
-            arg0,
-        )
-        if m_tern:
-            exec_str_indices.add(int(m_tern.group(1)))
-            exec_str_indices.add(int(m_tern.group(2)))
 
     bare_decls = [
         (m.start(), m.group(1))
@@ -330,6 +287,23 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                     best_p, best_body = pos, body
             if best_p >= 0:
                 _scan_shell_args(best_body, best_p)
+    for m in re.finditer(exec_fn_re + r'\s*\(', code):
+        if not _valid_exec(m):
+            continue
+        arg0 = _first_call_arg(code, m.end() - 1)
+        m_tern = re.search(
+            r'\?\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*(?:\)\s*)*:\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))',
+            arg0,
+        )
+        if m_tern:
+            if m_tern.group(1) is not None:
+                exec_str_indices.add(int(m_tern.group(1)))
+            elif m_tern.group(2) is not None:
+                _resolve_var(m_tern.group(2), m.start(), None)
+            if m_tern.group(3) is not None:
+                exec_str_indices.add(int(m_tern.group(3)))
+            elif m_tern.group(4) is not None:
+                _resolve_var(m_tern.group(4), m.start(), None)
     for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*[,)]', code):
         if _valid_exec(m):
             _resolve_var(m.group(1), m.start(), None)

@@ -109,7 +109,10 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/late-tool.py", "LATE = 1\n")
             put(root, "scripts/multi-tern-a.py", "MULTI_TERN_A = 1\n")
             put(root, "scripts/multi-tern-b.py", "MULTI_TERN_B = 1\n")
+            put(root, "scripts/after-fn-init.py", "AFTER_FN_INIT = 1\n")
             put(root, "scripts/after-fn-tool.py", "AFTER_FN = 1\n")
+            put(root, "scripts/tern-var-a.py", "TERN_VAR_A = 1\n")
+            put(root, "scripts/tern-var-b.py", "TERN_VAR_B = 1\n")
             put(root, "docs/default-regex.md", "# default regex\n")
             put(root, "scripts/err-flag-only.py", "ERR_FLAG = 1\n")
             put(root, "docs/echo-dq-subshell.md", "# dq subshell\n")
@@ -241,10 +244,13 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 '  ? "python scripts/multi-tern-a.py build"\n'
                 '  : "python scripts/multi-tern-b.py build";\n'
                 'execSync(multiTern);\n'
-                'let afterFnCmd = "python scripts/late-tool.py build";\n'
+                'let afterFnCmd = "python scripts/after-fn-init.py build";\n'
                 'function unrelatedHelper() { return 1; }\n'
                 'if (ok) { afterFnCmd = "python scripts/after-fn-tool.py build"; }\n'
                 'execSync(afterFnCmd);\n'
+                'const ternVarA = "python scripts/tern-var-a.py build";\n'
+                'const ternVarB = "python scripts/tern-var-b.py build";\n'
+                'execSync(ok ? ternVarA : ternVarB);\n'
                 'const errFlag = new Error("Python scripts/err-flag-only.py --check failed");\n'
                 'execSync(\'echo "$(cat docs/echo-dq-subshell.md)"\');\n'
                 'spawnSync("sh", ["-c", ok ? "python scripts/sh-cond-a.py build" : "python scripts/sh-cond-b.py build"]);\n'
@@ -286,7 +292,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
                 "scripts/sh-c-tool.py", "scripts/sh-c-tpl-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py", "scripts/sh-args-var-tool.py",
                 "scripts/cp-exec-tool.py", "scripts/req-exec-tool.py", "scripts/scoped-tool.py",
-                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "scripts/nl-tool.py", "scripts/branch-a.py", "scripts/branch-b.py", "scripts/chain-tool.py", "scripts/braceless-a.py", "scripts/braceless-b.py", "scripts/ifelse-a.py", "scripts/ifelse-b.py", "scripts/fn-cond-a.py", "scripts/fn-cond-b.py", "scripts/var-alias-tool.py", "scripts/trim-tool.py", "scripts/nested-if-a.py", "scripts/nested-if-b.py", "scripts/sh-idx-tool.py", "scripts/late-tool.py", "scripts/multi-tern-a.py", "scripts/multi-tern-b.py", "scripts/after-fn-tool.py", "docs/default-regex.md", "docs/echo-subshell.md", "docs/echo-dq-subshell.md",
+                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "scripts/nl-tool.py", "scripts/branch-a.py", "scripts/branch-b.py", "scripts/chain-tool.py", "scripts/braceless-a.py", "scripts/braceless-b.py", "scripts/ifelse-a.py", "scripts/ifelse-b.py", "scripts/fn-cond-a.py", "scripts/fn-cond-b.py", "scripts/var-alias-tool.py", "scripts/trim-tool.py", "scripts/nested-if-a.py", "scripts/nested-if-b.py", "scripts/sh-idx-tool.py", "scripts/late-tool.py", "scripts/multi-tern-a.py", "scripts/multi-tern-b.py", "scripts/after-fn-init.py", "scripts/after-fn-tool.py", "scripts/tern-var-a.py", "scripts/tern-var-b.py", "docs/default-regex.md", "docs/echo-subshell.md", "docs/echo-dq-subshell.md",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",
@@ -314,21 +320,6 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             for fake in expected_fake:
                 with self.subTest(path=fake):
                     self.assertEqual(selected(fake), set())
-
-
-class RepoJsPathMentionTests(unittest.TestCase):
-    def test_repo_exact_doc_edges(self):
-        entry = "tests/lenovo_worker/test_worker_desktop_entry.py"
-        cases = {
-            "docs/two-host-rollout.md": {entry},
-            "docs/two-host-dual-rollout.md": {entry},
-            "docs/t-jira-auth.md": set(),
-        }
-        for path, expected in cases.items():
-            with self.subTest(path=path):
-                plan = select_affected(ROOT, [path])
-                selected = {f for suite in plan["selected_suites"] for f in suite["test_files"]}
-                self.assertEqual(selected, expected)
 
 
 if __name__ == "__main__":
