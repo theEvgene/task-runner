@@ -95,6 +95,14 @@ def _preceded_by_branch(code: str, pos: int) -> bool:
     return False
 
 
+def _inside_nested_fn(code: str, start: int, end: int) -> bool:
+    """Return True if end is inside a function body opened after start."""
+    for m in re.finditer(r'\bfunction\b[^{]*\{', code[start:end]):
+        if _in_scope(code, start + m.end(), end):
+            return True
+    return False
+
+
 def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     """Return literal indices passed as command strings to JS exec/spawn calls."""
     cp_names = _cp_receivers(code, literals)
@@ -154,7 +162,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     ternary_decls = [
         (m.start(), m.group(1), (int(m.group(2)), int(m.group(3))))
         for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)[^;\n]*\?\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*:\s*[\'"`]__JS_STR_(\d+)__[\'"`]',
+            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)[^;]*?\?\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*:\s*[\'"`]__JS_STR_(\d+)__[\'"`]',
             code,
         )
     ]
@@ -226,7 +234,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                         not _in_scope(code, pos, use_pos)
                         or _preceded_by_branch(code, pos)
                     )
-                    and "function" not in code[best_pos:pos]
+                    and not _inside_nested_fn(code, best_pos, pos)
                 ):
                     exec_str_indices.add(sidx)
         elif best_kind == "pair":
@@ -242,7 +250,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                         not is_decl
                         and name == var_name
                         and bare_pos < pos < use_pos
-                        and "function" not in code[bare_pos:pos]
+                        and not _inside_nested_fn(code, bare_pos, pos)
                     ):
                         exec_str_indices.add(sidx)
             elif code[:use_pos].count("{") > code[:use_pos].count("}"):
