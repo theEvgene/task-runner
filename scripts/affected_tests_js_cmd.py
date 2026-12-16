@@ -5,8 +5,12 @@ from __future__ import annotations
 import re
 
 from affected_tests_js_lex import (
+    _JS_CMD_HEAD_RE,
+    _JS_GIT_SUBCOMMANDS,
+    _JS_SCRIPT_EXT_RE,
     _bracket_body,
     _first_call_arg,
+    _has_prose_tokens,
     _in_scope,
     _inside_nested_fn,
     _preceded_by_branch,
@@ -108,7 +112,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     }
 
     int_decls = [
-        (m.start(), m.end(), m.group(1), int(m.group(2)))
+        (m.start(), m.end(), m.group(1), int(m.group(2)) if len(m.group(2)) <= 9 else None)
         for m in re.finditer(
             r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*(\d+)(?=\s*(?:;|,|\r|\n|\)|$))',
             code,
@@ -239,7 +243,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
 
     def _resolve_int_idx(idx_tok: str, use_pos: int) -> int | None:
         if idx_tok.isdigit():
-            return int(idx_tok)
+            return int(idx_tok) if len(idx_tok) <= 9 else None
         best_p = -1
         best_end = -1
         best_v: int | None = None
@@ -351,41 +355,6 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             idx = _resolve_int_idx(idx_expr, m.start()) if re.fullmatch(r'\w+', idx_expr) else None
             _resolve_var(m.group(1), m.start(), idx)
     return exec_str_indices
-_JS_CMD_HEAD_RE = re.compile(
-    r"^(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?$",
-    re.IGNORECASE,
-)
-_JS_SCRIPT_EXT_RE = re.compile(r"\.(?:py|mjs|js|ps1|bat|cmd|sh)$", re.IGNORECASE)
-
-
-_JS_GIT_SUBCOMMANDS = {
-    "diff", "show", "log", "status", "checkout", "add", "ls-files",
-    "rev-parse", "apply", "grep", "cat-file", "hash-object", "check-ignore", "ls-tree",
-}
-
-
-_DIAG_PROSE_WORDS = frozenset(
-    {"failed", "error", "errors", "exited", "crashed", "missing", "invalid", "unavailable"}
-)
-
-
-def _has_prose_tokens(tokens: list[str]) -> bool:
-    prev_flag = False
-    for t in tokens:
-        if t.startswith("-"):
-            prev_flag = "=" not in t
-            continue
-        if t.lower() in _DIAG_PROSE_WORDS:
-            return True
-        if prev_flag:
-            prev_flag = False
-            continue
-        if t == "${_}":
-            prev_flag = False
-            continue
-        if "/" not in t and "\\" not in t and not _JS_SCRIPT_EXT_RE.search(t):
-            return True
-    return False
 
 
 def js_command_deps(
@@ -400,7 +369,11 @@ def js_command_deps(
     cmd_text = stripped
     if in_exec_call:
         subcmds = _split_unquoted_subcmds(cmd_text)
-        if len(subcmds) > 1:
+        if not subcmds:
+            return set()
+        if len(subcmds) == 1:
+            cmd_text = subcmds[0]
+        else:
             found_all: set[str] = set()
             for sub in subcmds:
                 found_all.update(

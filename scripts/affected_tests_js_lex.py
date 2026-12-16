@@ -348,10 +348,19 @@ def _split_unquoted_subcmds(cmd_text: str) -> list[str]:
                 quote = ""
             i += 1
             continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(ch)
+            buf.append(cmd_text[i + 1])
+            i += 2
+            continue
         if ch in ('"', "'"):
             quote = ch
             buf.append(ch)
             i += 1
+            continue
+        if ch == "#" and (not buf or buf[-1].isspace()):
+            while i < n and cmd_text[i] != "\n":
+                i += 1
             continue
         if ch in ("&", "|", ";", "\n"):
             seg = "".join(buf).strip()
@@ -390,3 +399,36 @@ def _split_top_level_commas(body: str) -> list[str]:
             buf.append(ch)
     out.append("".join(buf).strip())
     return out
+
+
+_JS_CMD_HEAD_RE = re.compile(
+    r"^(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?$",
+    re.IGNORECASE,
+)
+_JS_SCRIPT_EXT_RE = re.compile(r"\.(?:py|mjs|js|ps1|bat|cmd|sh)$", re.IGNORECASE)
+_JS_GIT_SUBCOMMANDS = {
+    "diff", "show", "log", "status", "checkout", "add", "ls-files",
+    "rev-parse", "apply", "grep", "cat-file", "hash-object", "check-ignore", "ls-tree",
+}
+_DIAG_PROSE_WORDS = frozenset(
+    {"failed", "error", "errors", "exited", "crashed", "missing", "invalid", "unavailable"}
+)
+
+
+def _has_prose_tokens(tokens: list[str]) -> bool:
+    prev_flag = False
+    for t in tokens:
+        if t.startswith("-"):
+            prev_flag = "=" not in t
+            continue
+        if t.lower() in _DIAG_PROSE_WORDS:
+            return True
+        if prev_flag:
+            prev_flag = False
+            continue
+        if t == "${_}":
+            prev_flag = False
+            continue
+        if "/" not in t and "\\" not in t and not _JS_SCRIPT_EXT_RE.search(t):
+            return True
+    return False
