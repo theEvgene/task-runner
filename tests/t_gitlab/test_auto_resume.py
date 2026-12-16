@@ -16,7 +16,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from auto_cli_fixtures import EXIT_OK, EXIT_UNKNOWN, SCHEMA_VERSION, StateStore, _cli
+if __package__:
+    from .auto_cli_fixtures import EXIT_OK, EXIT_UNKNOWN, SCHEMA_VERSION, StateStore, _cli
+else:
+    from auto_cli_fixtures import EXIT_OK, EXIT_UNKNOWN, SCHEMA_VERSION, StateStore, _cli
 from t_gitlab.models import EXIT_UNKNOWN_MUTATION  # noqa: E402
 
 COMMON = ["--mode", "lenovo-local"]
