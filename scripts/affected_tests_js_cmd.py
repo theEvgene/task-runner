@@ -118,6 +118,10 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             exec_str_indices.add(int(m.group(1)))
             exec_str_indices.add(int(m.group(2)))
 
+    bare_decls = [
+        (m.start(), m.group(1))
+        for m in re.finditer(r'\b(?:let|var)\s+(\w+)\s*(?:;|,)', code)
+    ]
     str_decls = [
         (m.start(), m.group(1), int(m.group(2)), bool(m.group(0).lstrip().startswith(("const ", "let ", "var "))))
         for m in re.finditer(
@@ -186,6 +190,20 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                     exec_str_indices.add(sidx)
         elif best_kind == "pair":
             exec_str_indices.update(best_val)
+        elif best_kind == "" and elem_idx is None:
+            bare_pos = -1
+            for pos, name in bare_decls:
+                if name == var_name and pos > bare_pos and _in_scope(code, pos, use_pos):
+                    bare_pos = pos
+            if bare_pos >= 0:
+                for pos, name, sidx, is_decl in str_decls:
+                    if (
+                        not is_decl
+                        and name == var_name
+                        and bare_pos < pos < use_pos
+                        and "function" not in code[bare_pos:pos]
+                    ):
+                        exec_str_indices.add(sidx)
         elif best_kind == "iter":
             _resolve_var(str(best_val), best_pos, None)
         elif best_kind == "arr":
