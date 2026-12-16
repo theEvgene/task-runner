@@ -19,6 +19,9 @@ def _put(root: Path, rel: str, content: str) -> None:
     p.write_text(content, encoding="utf-8")
 
 
+ENTRY_TEST = "tests/feature/entry.test.mjs"
+
+
 def _selected(root: Path, path: str) -> set[str]:
     suites = select_affected(root, [path])["selected_suites"]
     return {f for s in suites for f in s["test_files"]}
@@ -28,7 +31,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
     def test_command_identifiers(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            test = "tests/feature/entry.test.mjs"
+            test = ENTRY_TEST
             doc = "docs/a.md"
             _put(root, doc, "# input\n")
             for name in ("cmd", "$cmd", "c$md", "cmd$", "$"):
@@ -41,7 +44,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
     def test_shell_argument_bindings(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            test = "tests/feature/entry.test.mjs"
+            test = ENTRY_TEST
             docs = {"docs/a.md", "docs/b.md"}
             for path in docs:
                 _put(root, path, "# input\n")
@@ -71,7 +74,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
     def test_conditional_ternary_writes(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            test = "tests/feature/entry.test.mjs"
+            test = ENTRY_TEST
             docs = {"docs/a.md", "docs/b.md", "docs/c.md"}
             for path in docs:
                 _put(root, path, "# input\n")
@@ -100,7 +103,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
     def test_grouped_commands_and_diagnostic_branches(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            test = "tests/feature/entry.test.mjs"
+            test = ENTRY_TEST
             for path in ("docs/a.md", "docs/b.md"):
                 _put(root, path, "# input\n")
             for source, expected in (
@@ -110,6 +113,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 ("""execSync("git grep '$(cat docs/a.md)'");""", set()),
                 ("""execSync('git grep "$(cat docs/a.md)"');""", {"docs/a.md"}),
                 ('const cmd = "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
+                ('const ok = value instanceof /"/.constructor; readFileSync("docs/a.md");', {"docs/a.md"}),
                 ('execSync("cat docs/a.md " + extra);', {"docs/a.md"}),
                 ('import {execSync} from "node:child_process"; const extra = process.argv[2] || ""; '
                  'const cmd = "cat docs/a.md " + extra; execSync(cmd);', {"docs/a.md"}),
@@ -151,7 +155,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
     def test_conditional_string_writes_respect_binding(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            test = "tests/feature/entry.test.mjs"
+            test = ENTRY_TEST
             docs = {"docs/a.md", "docs/b.md"}
             for path in docs:
                 _put(root, path, "# input\n")
@@ -168,7 +172,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
     def test_exec_command_dependencies(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            test = "tests/feature/entry.test.mjs"
+            test = ENTRY_TEST
             docs = {"docs/a.md", "docs/b.md"}
             for path in docs:
                 _put(root, path, "# input\n")
@@ -195,7 +199,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             entry = "scripts/feature/entry.mjs"
-            test = "tests/feature/entry.test.mjs"
+            test = ENTRY_TEST
             _put(root, test, 'import "../../scripts/feature/entry.mjs";')
             for path in ("scripts/a.py", "scripts/b.py", "docs/fake.md", "docs/read.md"):
                 _put(root, path, "")
@@ -305,10 +309,10 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'execSync("python scripts\\\\win-exec.py build");\n'
                 'execSync("python scripts\\\\new-win-tool.py build");\n',
             )
-            _put(root, "tests/feature/entry.test.mjs", 'import "../../scripts/feature/entry.mjs";\n')
+            _put(root, ENTRY_TEST, 'import "../../scripts/feature/entry.mjs";\n')
 
             entry = "scripts/feature/entry.mjs"
-            test = "tests/feature/entry.test.mjs"
+            test = ENTRY_TEST
             forward, _, _, _ = build_dependency_graph(root)
             deps = forward[entry]
 

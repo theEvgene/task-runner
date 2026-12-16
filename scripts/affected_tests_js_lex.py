@@ -2,7 +2,7 @@
 import re
 
 _JS_REGEX_PREV_KEYWORDS = {
-    "return", "case", "throw", "in", "typeof", "void",
+    "return", "case", "throw", "in", "instanceof", "typeof", "void",
     "delete", "new", "else", "do", "yield", "await", "default",
 }
 _JS_REGEX_CONDITION_KEYWORDS = {"if", "while", "for", "with"}
