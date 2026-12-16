@@ -20,6 +20,34 @@ def _put(root: Path, rel: str, content: str) -> None:
 
 
 class JsDynamicAndDiagTests(unittest.TestCase):
+    def test_conditional_commands_and_grouped_diagnostics(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            entry = "scripts/feature/entry.mjs"
+            test = "tests/feature/entry.test.mjs"
+            _put(root, test, 'import "../../scripts/feature/entry.mjs";')
+            for path in ("scripts/a.py", "scripts/b.py", "docs/fake.md", "docs/read.md"):
+                _put(root, path, "")
+            commands = ('const alt = "python scripts/b.py build"; '
+                        'let cmd = "python scripts/a.py build"; if(ok) cmd = alt; ')
+            index = ('const cmds = ["python scripts/a.py build", "python scripts/b.py build"]; '
+                     'let i = 0; if(ok) i = 1; ')
+            both = {"scripts/a.py", "scripts/b.py"}
+            for source, expected in (
+                (commands + "execSync(cmd);", both),
+                (commands + "cmd = alt; execSync(cmd);", {"scripts/b.py"}),
+                (index, set()),
+                (index + "execSync(cmds[i]);", both),
+                ('console.log(("docs/fake.md"), (readFileSync("docs/read.md")));', {"docs/read.md"}),
+            ):
+                with self.subTest(source=source):
+                    _put(root, entry, source)
+                    self.assertEqual(build_dependency_graph(root)[0][entry], expected)
+                    for path in both:
+                        plan = select_affected(root, [path])
+                        selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
+                        self.assertEqual(selected, {test} if path in expected else set())
+
     def test_variable_index_and_diagnostic_error_exclusion(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -87,7 +115,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'const trimCmd = "python scripts/spawn-trim-tool.py build";\n'
                 'spawnSync("sh", ["-c", trimCmd.trim()]);\n'
                 'const bareErr = Error("see docs/bare-error-only.md");\n'
-                'const condIdxCmds = ["python scripts/cond-idx-a.py", "python scripts/cond-idx-b.py"];\n'
+                'const condIdxCmds = ["python scripts/cond-idx-a.py build", "python scripts/cond-idx-b.py build"];\n'
                 'let ci = 0; if (ok) ci = 1; execSync(condIdxCmds[ci]);\n'
                 'const nestedCmds = [makeCmd(a, b), "python scripts/nested-comma-tool.py build"];\n'
                 'execSync(nestedCmds[1]);\n'

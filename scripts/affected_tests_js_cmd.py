@@ -80,7 +80,7 @@ def _cp_aliases(code: str, literals: list[str]) -> dict[str, str]:
 def collect_js_exec_str_indices(
     code: str, literals: list[str], cmd_shell_indices: set[int] | None = None
 ) -> set[int]:
-    """Return literal indices passed as command strings to JS exec/spawn calls."""
+    """Find exec/spawn command literals."""
     cp_names = _cp_receivers(code, literals)
     cp_aliases = _cp_aliases(code, literals)
     cp_str_indices = [
@@ -189,12 +189,19 @@ def collect_js_exec_str_indices(
             for pos, name, iter_var in for_var_decls:
                 if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
                     best_pos, best_kind, best_val = pos, "iter", iter_var
+        guarded = []
         for pos, name, target in alias_decls:
             if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
+                if _preceded_by_branch(code, pos):
+                    guarded.append((pos, target))
+                    continue
                 best_pos, best_kind, best_val = pos, "alias", target
         for pos, name, body in arr_decls:
             if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
                 best_pos, best_kind, best_val = pos, "arr", body
+        for pos, target in guarded:
+            if pos > best_pos:
+                _resolve_var(target, pos, elem_idx, next_seen)
         if best_kind == "alias":
             _resolve_var(str(best_val), best_pos, elem_idx, next_seen)
             return
@@ -374,7 +381,7 @@ def js_command_deps(
     in_exec_call: bool = False,
     strip_hash_comments: bool = True,
 ) -> set[str]:
-    """Extract repo-path dependencies from an actual JS command literal (not prose)."""
+    """Extract command dependencies."""
     cmd_text = stripped
     if in_exec_call:
         subcmds = _split_unquoted_subcmds(cmd_text, strip_hash_comments=strip_hash_comments)

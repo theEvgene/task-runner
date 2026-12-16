@@ -319,13 +319,24 @@ def _inside_nested_fn(code: str, start: int, end: int) -> bool:
     return False
 
 
+def _ungroup(expr: str) -> str:
+    expr = expr.strip()
+    while expr.startswith("(") and expr.endswith(")"):
+        body = _bracket_body(expr, 0, "(", ")")
+        if len(body) != len(expr) - 2:
+            break
+        expr = body.strip()
+    return expr
+
+
 def collect_js_diag_str_indices(code: str) -> set[int]:
     """Return literal indices passed directly to Error/console/throw diagnostics."""
     out: set[int] = set()
     for m in re.finditer(r'(?:(?:\bnew\s+)?\b\w*Error|\bconsole\.\w+)\s*\(', code):
         body = _bracket_body(code, m.end() - 1, "(", ")")
         for arg in _split_top_level_commas(body):
-            for part in _split_top_level_sep(arg, "+"):
+            for part in _split_top_level_sep(_ungroup(arg), "+"):
+                part = _ungroup(part)
                 m_str = re.match(r'^[\'"`]__JS_STR_(\d+)__[\'"`](?:\s*(?:\(|$))', part)
                 if m_str:
                     out.add(int(m_str.group(1)))
