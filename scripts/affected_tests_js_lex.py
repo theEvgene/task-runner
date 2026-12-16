@@ -244,6 +244,16 @@ JS_EXEC_CALL_RE = re.compile(
 )
 
 
+_SHELL_EXE_RE = re.compile(
+    r"^(?:sh|bash|zsh|dash|ash|cmd|powershell|pwsh)(?:\.exe)?$", re.IGNORECASE
+)
+
+
+def _is_shell_exe(exe: str) -> bool:
+    base = exe.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    return bool(_SHELL_EXE_RE.match(base))
+
+
 def _is_shell_cmd_flag(flag: str) -> bool:
     f = flag.strip().lower()
     if f in ("-c", "/c", "-command"):
@@ -306,13 +316,6 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         for m in re.finditer(exec_fn_re + r'\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]', code)
         if _valid_exec(m)
     }
-    for args_body in re.findall(
-        r'\b(?:execFileSync|execFile|spawnSync|spawn)\s*\([^,]+,\s*\[([^\]]*)\]', code
-    ):
-        arg_indices = [int(i) for i in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', args_body)]
-        for prev_i, next_i in zip(arg_indices, arg_indices[1:]):
-            if _is_shell_cmd_flag(literals[prev_i]):
-                exec_str_indices.add(next_i)
 
     str_decls = [
         (m.start(), m.group(1), int(m.group(2)))
@@ -363,6 +366,23 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                     for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', elems[elem_idx]):
                         exec_str_indices.add(int(str_idx))
 
+    for m in re.finditer(
+        r'\b(?:execFileSync|execFile|spawnSync|spawn)\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*,\s*\[([^\]]*)\]',
+        code,
+    ):
+        if not _is_shell_exe(literals[int(m.group(1))]):
+            continue
+        arg_elems = [e.strip() for e in m.group(2).split(",")]
+        for idx_a in range(len(arg_elems) - 1):
+            m_flag = re.fullmatch(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arg_elems[idx_a])
+            if not (m_flag and _is_shell_cmd_flag(literals[int(m_flag.group(1))])):
+                continue
+            nxt = arg_elems[idx_a + 1]
+            m_str = re.fullmatch(r'[\'"`]__JS_STR_(\d+)__[\'"`]', nxt)
+            if m_str:
+                exec_str_indices.add(int(m_str.group(1)))
+            elif re.fullmatch(r'\w+', nxt):
+                _resolve_var(nxt, m.start(), None)
     for m in re.finditer(exec_fn_re + r'\s*\(\s*(\w+)\s*[,)]', code):
         if _valid_exec(m):
             _resolve_var(m.group(1), m.start(), None)
