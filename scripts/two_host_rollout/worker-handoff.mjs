@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   lstatSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -64,10 +65,30 @@ export function workerRevisionMarkerPath(checkout) {
   return join(dirname(checkout), `${basename(checkout)}.worker-revision.json`);
 }
 
+function canonicalLocalPath(p) {
+  let cur = resolve(p);
+  const tail = [];
+  while (true) {
+    try {
+      const real = realpathSync.native
+        ? realpathSync.native(cur)
+        : realpathSync(cur);
+      const full = tail.length ? join(real, ...tail.reverse()) : real;
+      return process.platform === "win32" ? full.toLowerCase() : full;
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) {
+        const full = tail.length ? join(cur, ...tail.reverse()) : cur;
+        return process.platform === "win32" ? full.toLowerCase() : full;
+      }
+      tail.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 export function sameLocalPath(a, b) {
-  return process.platform === "win32"
-    ? resolve(a).toLowerCase() === resolve(b).toLowerCase()
-    : resolve(a) === resolve(b);
+  return canonicalLocalPath(a) === canonicalLocalPath(b);
 }
 
 export function pinLenovoRevisionMarker(checkout, target) {

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -169,4 +170,16 @@ test("receipt path matching worker revision marker is refused before mutation", 
     readFileSync(marker, "utf8"),
     '{"schema":"lenovo-worker-revision/1","keep":true}\n'
   );
+
+  if (process.platform === "win32") {
+    const junc = join(root, "root-junction");
+    symlinkSync(root, junc, "junction");
+    const viaJunc = join(junc, "task-runner.worker-revision.json");
+    const rj = runApply(checkout, sha2, skills, viaJunc);
+    assert.equal(rj.status, 2);
+    assert.equal(
+      readFileSync(marker, "utf8"),
+      '{"schema":"lenovo-worker-revision/1","keep":true}\n'
+    );
+  }
 });
