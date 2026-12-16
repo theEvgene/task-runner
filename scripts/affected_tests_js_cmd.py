@@ -107,11 +107,11 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
 
     exec_str_indices = {
         int(m.group(1))
-        for m in re.finditer(exec_fn_re + r'\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]', code)
+        for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]', code)
         if _valid_exec(m)
     }
     for m in re.finditer(
-        exec_fn_re + r'\s*\([^,)]*\?\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*:\s*[\'"`]__JS_STR_(\d+)__[\'"`]',
+        exec_fn_re + r'\s*\([^,)]*\?\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]\s*(?:\)\s*)*:\s*(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]',
         code,
     ):
         if _valid_exec(m):
@@ -240,10 +240,10 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                     best_p, best_body = pos, body
             if best_p >= 0:
                 _scan_shell_args(best_body, best_p)
-    for m in re.finditer(exec_fn_re + r'\s*\(\s*(\w+)\s*[,)]', code):
+    for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*(?:\)\s*)*[,)]', code):
         if _valid_exec(m):
             _resolve_var(m.group(1), m.start(), None)
-    for m in re.finditer(exec_fn_re + r'\s*\(\s*(\w+)\s*\[\s*(\d+)\s*\]\s*[,)]', code):
+    for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*\[\s*(\d+)\s*\]\s*(?:\)\s*)*[,)]', code):
         if _valid_exec(m):
             _resolve_var(m.group(1), m.start(), int(m.group(2)))
     return exec_str_indices
@@ -296,7 +296,7 @@ def js_command_deps(
         return set()
     head = parts[0]
     if head.lower() in ("echo", "printf", "write-output", "write-host") and not any(
-        op in cmd_text for op in ("&&", "||", ";", "|", "$(", "`", "<")
+        op in cmd_text for op in ("&", ";", "|", "$(", "`", "<")
     ):
         return set()
     head_norm = normalize_rel(re.sub(r"^(?:\$\{_\}[/\\])+", "", head))

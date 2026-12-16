@@ -86,6 +86,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/cond-b-tool.py", "COND_B = 1\n")
             put(root, "scripts/sh-cond-a.py", "SH_COND_A = 1\n")
             put(root, "scripts/sh-cond-b.py", "SH_COND_B = 1\n")
+            put(root, "scripts/win-amp-tool.py", "WIN_AMP = 1\n")
+            put(root, "scripts/paren-tool.py", "PAREN = 1\n")
             put(root, "docs/echo-subshell.md", "# subshell\n")
             put(root, "scripts/spawn-hook.js", "export const spawnHook = 1;\n")
             put(root, "scripts/py-prose-only.py", "PY_PROSE = 1\n")
@@ -179,6 +181,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'execSync(ok ? "python scripts/cond-a-tool.py build" : "python scripts/cond-b-tool.py build");\n'
                 'execSync("echo docs/echo-bare.md");\n'
                 'execSync("echo $(cat docs/echo-subshell.md)");\n'
+                'execSync("echo hi & python scripts/win-amp-tool.py build");\n'
+                'execSync(("python scripts/paren-tool.py build"));\n'
                 'spawnSync("sh", ["-c", ok ? "python scripts/sh-cond-a.py build" : "python scripts/sh-cond-b.py build"]);\n'
                 'const idxCmds = ["python scripts/indexed-tool.py build", "see docs/unused-help.md"];\n'
                 'execSync(idxCmds[0]);\n'
@@ -218,7 +222,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
                 "scripts/sh-c-tool.py", "scripts/sh-c-tpl-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py", "scripts/sh-args-var-tool.py",
                 "scripts/cp-exec-tool.py", "scripts/req-exec-tool.py", "scripts/scoped-tool.py",
-                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "docs/echo-subshell.md",
+                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "docs/echo-subshell.md",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",
