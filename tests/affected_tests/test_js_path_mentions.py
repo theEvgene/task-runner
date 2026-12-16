@@ -51,6 +51,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/node-flag-prose.md",
                 "docs/unused-help.md",
                 "docs/regex-exec-prose.md",
+                "docs/comment-dot-exec.md",
                 "docs/other-scope.md",
                 "docs/git-prose.md",
                 "docs/git-diff-prose.md",
@@ -67,6 +68,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/sh-c-tool.py", "SH_C = 1\n")
             put(root, "scripts/bash-lc-tool.py", "BASH_LC = 1\n")
             put(root, "scripts/cp-exec-tool.py", "CP_EXEC = 1\n")
+            put(root, "scripts/req-exec-tool.py", "REQ_EXEC = 1\n")
             put(root, "scripts/scoped-tool.py", "SCOPED = 1\n")
             put(root, "scripts/spawn-hook.js", "export const spawnHook = 1;\n")
             put(root, "scripts/py-prose-only.py", "PY_PROSE = 1\n")
@@ -135,8 +137,10 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'spawnSync("sh", ["-c", "python scripts/sh-c-tool.py build"]);\n'
                 'spawnSync("bash", ["-lc", "python scripts/bash-lc-tool.py build"]);\n'
                 'const rxMatch = /foo/.exec("see docs/regex-exec-prose.md");\n'
+                'const rxMatch2 = /foo/. /* c */ exec("see docs/comment-dot-exec.md");\n'
                 'import * as cp from "node:child_process";\n'
                 'cp.exec("python scripts/cp-exec-tool.py build");\n'
+                'require("node:child_process").exec("python scripts/req-exec-tool.py build");\n'
                 'function scopeA() { const scopedCmd = "python scripts/scoped-tool.py build"; execSync(scopedCmd); }\n'
                 'function scopeB() { const scopedCmd = "see docs/other-scope.md"; return scopedCmd; }\n'
                 'const idxCmds = ["python scripts/indexed-tool.py build", "see docs/unused-help.md"];\n'
@@ -176,7 +180,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/hook.js", "scripts/flag-only-hook.js",
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
                 "scripts/sh-c-tool.py", "scripts/bash-lc-tool.py",
-                "scripts/cp-exec-tool.py", "scripts/scoped-tool.py",
+                "scripts/cp-exec-tool.py", "scripts/req-exec-tool.py", "scripts/scoped-tool.py",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",
@@ -184,7 +188,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "docs/help-url.md", "docs/tpl-prose.md",
                 "docs/tpl-path-prose.md", "docs/interp-prose.md",
                 "docs/interp-doc-prose.md", "docs/node-prose.md",
-                "docs/node-flag-prose.md", "docs/unused-help.md", "docs/regex-exec-prose.md", "docs/other-scope.md", "docs/git-prose.md",
+                "docs/node-flag-prose.md", "docs/unused-help.md", "docs/regex-exec-prose.md", "docs/comment-dot-exec.md", "docs/other-scope.md", "docs/git-prose.md",
                 "docs/git-diff-prose.md", "docs/tpl-cmd-comment.md",
                 "scripts/bak-only.py", "scripts/diag-only.py",
                 "scripts/direct-err-only.py", "scripts/py-prose-only.py",

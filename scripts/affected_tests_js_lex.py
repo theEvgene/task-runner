@@ -283,14 +283,28 @@ def _cp_receivers(code: str, literals: list[str]) -> set[str]:
 def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     """Return literal indices passed as command strings to JS exec/spawn calls."""
     cp_names = _cp_receivers(code, literals)
+    cp_str_indices = [
+        str(i) for i, lit in enumerate(literals) if lit in ("child_process", "node:child_process")
+    ]
+    exec_alts = [r'\b(?:execSync|execFileSync|execFile|spawnSync|spawn)\b']
     if cp_names:
         cp_alt = "|".join(re.escape(n) for n in sorted(cp_names))
-        exec_fn_re = rf'(?:(?:\b(?:{cp_alt})\s*\.\s*|(?<!\.))\bexec\b|\b(?:execSync|execFileSync|execFile|spawnSync|spawn)\b)'
-    else:
-        exec_fn_re = _JS_EXEC_FN_RE
+        exec_alts.append(rf'\b(?:{cp_alt})\s*\.\s*exec\b')
+    if cp_str_indices:
+        idx_alt = "|".join(cp_str_indices)
+        exec_alts.append(rf'\brequire\s*\(\s*[\'"`]__JS_STR_(?:{idx_alt})__[\'"`]\s*\)\s*\.\s*exec\b')
+    exec_alts.append(r'\bexec\b')
+    exec_fn_re = "(?:" + "|".join(exec_alts) + ")"
+
+    def _valid_exec(m: re.Match[str]) -> bool:
+        if m.group(0).startswith("exec") and not m.group(0).startswith(("execSync", "execFile")):
+            return not code[:m.start()].rstrip().endswith(".")
+        return True
+
     exec_str_indices = {
         int(m.group(1))
         for m in re.finditer(exec_fn_re + r'\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]', code)
+        if _valid_exec(m)
     }
     for args_body in re.findall(
         r'\b(?:execFileSync|execFile|spawnSync|spawn)\s*\([^,]+,\s*\[([^\]]*)\]', code
@@ -350,9 +364,11 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                         exec_str_indices.add(int(str_idx))
 
     for m in re.finditer(exec_fn_re + r'\s*\(\s*(\w+)\s*[,)]', code):
-        _resolve_var(m.group(1), m.start(), None)
+        if _valid_exec(m):
+            _resolve_var(m.group(1), m.start(), None)
     for m in re.finditer(exec_fn_re + r'\s*\(\s*(\w+)\s*\[\s*(\d+)\s*\]\s*[,)]', code):
-        _resolve_var(m.group(1), m.start(), int(m.group(2)))
+        if _valid_exec(m):
+            _resolve_var(m.group(1), m.start(), int(m.group(2)))
     return exec_str_indices
 _JS_CMD_HEAD_RE = re.compile(
     r"^(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?$",
