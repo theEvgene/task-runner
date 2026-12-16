@@ -48,6 +48,7 @@ from .auto_scheduler import (
     TASK_START as _TASK_START,
     TASK_VERSION as _TASK_VERSION,
 )
+from . import auto_feedback
 from .models import (
     EXIT_BLOCKED,
     EXIT_INCOMPLETE,
@@ -276,7 +277,7 @@ def _disable_task() -> bool:
 
 # -- control actions ---------------------------------------------------------
 def _normalize_cfg(raw: Any) -> dict[str, Any]:
-    return dict(raw) if isinstance(raw, dict) else {}
+    return auto_feedback.public_config(raw)
 
 
 def _enable(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
@@ -318,6 +319,7 @@ def _enable(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
     changed_task = _ensure_task(store_path, state=state, desired=desired_xml)
     updates = {**values, "enabled": True, "user_id": int(user_id)}
     store.configure(**updates)
+    auto_feedback.reset_stale(store)
     config = _normalize_cfg(store.config())
     payload = _payload(
         "enable",
@@ -347,19 +349,22 @@ def _disable(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
 
 
 def _status(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
-    config = _normalize_cfg(store.config())
+    raw = store.config()
+    config = _normalize_cfg(raw)
     payload = _payload(
         "status",
         config=config,
         enabled=bool(config.get("enabled", False)),
         task={"name": TASK_NAME, "owner": TASK_OWNER},
+        last_tick=auto_feedback.read_feedback(raw),
     )
     return payload, EXIT_OK
 
 
 def _list(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
     rows = list(store.rows() or [])
-    return _payload("list", rows=rows, count=len(rows)), EXIT_OK
+    shown, meta = auto_feedback.bound_rows(rows)
+    return _payload("list", rows=shown, **meta), EXIT_OK
 
 
 def _history(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
@@ -408,7 +413,13 @@ def _sync(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
         now = int(time.time())
     if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
         raise _error("invalid_params", "now must be epoch seconds", exit_code=EXIT_INVALID)
-    result = tick(store, Provider(), int(now))
+    stamp = int(now)
+    try:
+        result = tick(store, Provider(), stamp)
+    except Exception as exc:
+        auto_feedback.record_failure(store, exc, now=stamp)
+        raise
+    auto_feedback.record_tick(store, result, now=stamp)
     return _tick_payload("sync", result)
 
 
@@ -422,7 +433,13 @@ def tick_once(store_path: Path | str | None = None, now: int | None = None, prov
     if active_provider is None:
         raise _error("provider_unavailable", "Auto-merge provider is unavailable", exit_code=EXIT_BLOCKED)
     stamp = int(time.time() if now is None else now)
-    payload, _ = _tick_payload("tick", tick(store, active_provider, stamp))
+    try:
+        result = tick(store, active_provider, stamp)
+    except Exception as exc:
+        auto_feedback.record_failure(store, exc, now=stamp)
+        raise
+    auto_feedback.record_tick(store, result, now=stamp)
+    payload, _ = _tick_payload("tick", result)
     return payload
 
 
