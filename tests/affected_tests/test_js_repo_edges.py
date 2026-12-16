@@ -67,6 +67,9 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 ('const cmd = "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
                 ('const cmd = ("cat docs/a.md"); execSync(cmd);', {"docs/a.md"}),
                 ('console.log(ok ? "docs/a.md" : "docs/b.md");', set()),
+                ('throw ok ? "docs/a.md" : "docs/b.md";', set()),
+                ('throw ok ? readFileSync("docs/a.md") : "docs/b.md";', {"docs/a.md"}),
+                ('throw ok ? "docs/a.md" : readFileSync("docs/b.md");', {"docs/b.md"}),
                 ('console.log("docs/a.md".trim());', set()),
                 ('console.log(readFileSync("docs/a.md".trim()));', {"docs/a.md"}),
                 ('console.log(ok ? readFileSync("docs/a.md") : "docs/b.md");', {"docs/a.md"}),
@@ -111,6 +114,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'const cmd = "cat " + "docs/a.md docs/b.md"; execSync(cmd);',
                 'let cmd="cat docs/a.md"; cmd=ok ? cmd : "cat docs/b.md"; execSync(cmd);',
                 'execSync([a,b].length ? "cat docs/a.md" : "cat docs/b.md", {timeout: 1});',
+                'const cmd = [a,b].length ? "cat docs/a.md" : "cat docs/b.md"; execSync(cmd);',
             ):
                 with self.subTest(source=source):
                     _put(root, test, 'import { execSync } from "node:child_process";\n' + source)

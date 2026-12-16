@@ -382,12 +382,28 @@ def _conditional_branches(expr: str) -> tuple[str, str] | None:
     return None
 
 
+def _expression_at(code: str, start: int) -> str:
+    """Read a masked expression up to its enclosing delimiter."""
+    depth = 0
+    for i in range(start, len(code)):
+        ch = code[i]
+        if not depth and ch in ",;)]}":
+            return code[start:i].strip()
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+    return code[start:].strip()
+
+
 def collect_js_diag_str_indices(code: str) -> set[int]:
     """Return literal indices passed directly to Error/console/throw diagnostics."""
     out: set[int] = set()
-    for m in re.finditer(r'(?:(?:\bnew\s+)?\b\w*Error|\bconsole\.\w+)\s*\(', code):
-        body = _bracket_body(code, m.end() - 1, "(", ")")
-        pending = _split_top_level_commas(body)
+    for m in re.finditer(r'\bthrow\b|(?:(?:\bnew\s+)?\b\w*Error|\bconsole\.\w+)\s*\(', code):
+        if m.group() == "throw":
+            pending = [_expression_at(code, m.end())]
+        else:
+            pending = _split_top_level_commas(_bracket_body(code, m.end() - 1, "(", ")"))
         while pending:
             part = _ungroup(pending.pop())
             branches = _conditional_branches(part)
@@ -405,8 +421,6 @@ def collect_js_diag_str_indices(code: str) -> set[int]:
             m_str = re.match(r'^[\'"`]__JS_STR_(\d+)__[\'"`](?:\s*(?:\(|$))', part)
             if m_str:
                 out.add(int(m_str.group(1)))
-    for m in re.finditer(r'\bthrow\s+[\'"`]__JS_STR_(\d+)__[\'"`]', code):
-        out.add(int(m.group(1)))
     return out
 
 

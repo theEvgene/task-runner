@@ -10,6 +10,7 @@ from affected_tests_js_lex import (
     _JS_SCRIPT_EXT_RE,
     _bracket_body,
     _conditional_branches,
+    _expression_at,
     _first_call_arg,
     _has_prose_tokens,
     _in_scope,
@@ -129,10 +130,10 @@ def collect_js_exec_str_indices(
     scalar_writes.extend(
         (m.start(), m.group(1), pair)
         for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)([^;,]+)',
+            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?![=>])',
             code,
         )
-        if (pair := _conditional_branches(m.group(2)))
+        if (pair := _conditional_branches(_expression_at(code, m.end())))
     )
     arr_decls = [
         (m.start(), m.group(1), _bracket_body(code, m.end() - 1))
