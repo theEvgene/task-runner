@@ -12,7 +12,6 @@ from affected_tests_js_lex import (
     _first_call_arg,
     _has_prose_tokens,
     _in_scope,
-    _inside_nested_fn,
     _preceded_by_branch,
     _split_top_level_commas,
     _split_unquoted_subcmds,
@@ -166,10 +165,16 @@ def collect_js_exec_str_indices(
         best_pos = -1
         best_kind = ""
         best_val: object = None
+        guarded: list[tuple[int, int | str]] = []
         if elem_idx is None:
             for pos, name, sidx, is_decl in str_decls:
-                if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
+                if name == var_name and best_pos < pos < use_pos:
+                    if not _in_scope(code, pos, use_pos):
+                        if not is_decl and _writes_outer_binding(code, name, pos, use_pos):
+                            guarded.append((pos, sidx))
+                        continue
                     if not is_decl and _preceded_by_branch(code, pos):
+                        guarded.append((pos, sidx))
                         continue
                     best_pos, best_kind, best_val = pos, "str", sidx
             for pos, name, pair in ternary_decls:
@@ -181,7 +186,6 @@ def collect_js_exec_str_indices(
             for pos, name, iter_var in for_var_decls:
                 if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
                     best_pos, best_kind, best_val = pos, "iter", iter_var
-        guarded = []
         for pos, name, target in alias_decls:
             if name == var_name and best_pos < pos < use_pos:
                 if not _in_scope(code, pos, use_pos):
@@ -195,26 +199,18 @@ def collect_js_exec_str_indices(
         for pos, name, body in arr_decls:
             if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
                 best_pos, best_kind, best_val = pos, "arr", body
-        for pos, target in guarded:
-            if pos > best_pos:
-                _resolve_var(target, pos, elem_idx, next_seen)
+        for pos, value in guarded:
+            if pos <= best_pos:
+                continue
+            if isinstance(value, int):
+                exec_str_indices.add(value)
+            else:
+                _resolve_var(value, pos, elem_idx, next_seen)
         if best_kind == "alias":
             _resolve_var(str(best_val), best_pos, elem_idx, next_seen)
             return
         if best_kind == "str":
             exec_str_indices.add(int(best_val))
-            for pos, name, sidx, is_decl in str_decls:
-                if (
-                    not is_decl
-                    and name == var_name
-                    and best_pos < pos < use_pos
-                    and (
-                        not _in_scope(code, pos, use_pos)
-                        or _preceded_by_branch(code, pos)
-                    )
-                    and not _inside_nested_fn(code, best_pos, pos)
-                ):
-                    exec_str_indices.add(sidx)
         elif best_kind == "pair" and isinstance(best_val, re.Match):
             _resolve_ternary(best_val, best_pos, next_seen)
         elif best_kind == "" and elem_idx is None:
@@ -222,16 +218,7 @@ def collect_js_exec_str_indices(
             for pos, name in bare_decls:
                 if name == var_name and pos > bare_pos and _in_scope(code, pos, use_pos):
                     bare_pos = pos
-            if bare_pos >= 0:
-                for pos, name, sidx, is_decl in str_decls:
-                    if (
-                        not is_decl
-                        and name == var_name
-                        and bare_pos < pos < use_pos
-                        and not _inside_nested_fn(code, bare_pos, pos)
-                    ):
-                        exec_str_indices.add(sidx)
-            elif code[:use_pos].count("{") > code[:use_pos].count("}"):
+            if bare_pos < 0 and code[:use_pos].count("{") > code[:use_pos].count("}"):
                 for pos, name, sidx, is_decl in str_decls:
                     if is_decl and name == var_name and pos > use_pos and code[:pos].count("{") == code[:pos].count("}"):
                         exec_str_indices.add(sidx)

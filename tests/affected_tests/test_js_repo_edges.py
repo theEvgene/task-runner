@@ -20,6 +20,25 @@ def _put(root: Path, rel: str, content: str) -> None:
 
 
 class JsDynamicAndDiagTests(unittest.TestCase):
+    def test_conditional_string_writes_respect_binding(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            test = "tests/feature/entry.test.mjs"
+            docs = {"docs/a.md", "docs/b.md"}
+            for path in docs:
+                _put(root, path, "# input\n")
+            for initial in ('const base="cat docs/a.md"; let cmd=base;', 'let cmd="cat docs/a.md";'):
+                for local in ("", "let cmd;"):
+                    with self.subTest(initial=initial, local=local):
+                        source = initial + 'if(ok){' + local + 'cmd="cat docs/b.md";} execSync(cmd);'
+                        _put(root, test, 'import { execSync } from "node:child_process";\n' + source)
+                        expected = {"docs/a.md"} if local else docs
+                        self.assertEqual(build_dependency_graph(root)[0][test], expected)
+                        for path in docs:
+                            plan = select_affected(root, [path])
+                            selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
+                            self.assertEqual(selected, {test} if path in expected else set())
+
     def test_static_command_concatenation(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
