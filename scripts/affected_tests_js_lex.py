@@ -372,6 +372,27 @@ def _writes_outer_binding(code: str, name: str, pos: int, use: int) -> bool:
     return False
 
 
+def _conditional_branches(expr: str) -> tuple[str, str] | None:
+    """Match the first top-level conditional with its own colon."""
+    expr = _ungroup(expr)
+    depth = pending = start = 0
+    for i, ch in enumerate(expr):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0:
+            if ch == "?" and not expr.startswith(("?.", "??"), i) and expr[i-1:i] != "?":
+                if not pending:
+                    start = i + 1
+                pending += 1
+            elif ch == ":" and pending:
+                pending -= 1
+                if not pending:
+                    return expr[start:i].strip(), expr[i+1:].strip()
+    return None
+
+
 def collect_js_diag_str_indices(code: str) -> set[int]:
     """Return literal indices passed directly to Error/console/throw diagnostics."""
     out: set[int] = set()
@@ -380,16 +401,18 @@ def collect_js_diag_str_indices(code: str) -> set[int]:
         pending = _split_top_level_commas(body)
         while pending:
             part = _ungroup(pending.pop())
-            branches = _split_top_level_sep(part, ":")
-            if len(branches) > 1:
-                # Only branch results are diagnostic, never the condition.
-                for branch in branches:
-                    pending.append(_split_top_level_sep(branch, "?")[-1])
+            branches = _conditional_branches(part)
+            if branches:
+                pending.extend(branches)
                 continue
             terms = _split_top_level_sep(part, "+")
             if len(terms) > 1:
                 pending.extend(terms)
                 continue
+            part = _ungroup(re.sub(
+                r'(?:\s*\.\s*(?:trim|trimStart|trimEnd|toString|toLowerCase|toUpperCase)\s*\(\s*\))+$',
+                '', part,
+            ))
             m_str = re.match(r'^[\'"`]__JS_STR_(\d+)__[\'"`](?:\s*(?:\(|$))', part)
             if m_str:
                 out.add(int(m_str.group(1)))

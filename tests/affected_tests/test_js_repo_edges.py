@@ -28,6 +28,15 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             for path in docs:
                 _put(root, path, "# input\n")
             write = 'cmd = flag ? "cat docs/b.md" : "cat docs/c.md";'
+            nested = 'x ? "cat docs/a.md" : y ? "cat docs/b.md" : "cat docs/c.md"'
+            for expr in (nested, 'x ? (y ? "cat docs/a.md" : "cat docs/b.md") : "cat docs/c.md"'):
+                for source in (f"execSync({expr});", f"const cmd = {expr}; execSync(cmd);"):
+                    with self.subTest(source=source):
+                        _put(root, test, source)
+                        self.assertEqual(build_dependency_graph(root)[0][test], docs)
+                        for path in docs:
+                            plan = select_affected(root, [path])
+                            self.assertEqual({f for s in plan["selected_suites"] for f in s["test_files"]}, {test})
             for statement, expected in (
                 ("if (ok) { " + write + " }", docs),
                 ("if (ok) " + write, docs),
@@ -53,6 +62,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 ('const cmd = "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
                 ('const cmd = ("cat docs/a.md"); execSync(cmd);', {"docs/a.md"}),
                 ('console.log(ok ? "docs/a.md" : "docs/b.md");', set()),
+                ('console.log("docs/a.md".trim());', set()),
+                ('console.log(readFileSync("docs/a.md".trim()));', {"docs/a.md"}),
                 ('console.log(ok ? readFileSync("docs/a.md") : "docs/b.md");', {"docs/a.md"}),
                 ('console.log(ok ? "docs/a.md" : readFileSync("docs/b.md"));', {"docs/b.md"}),
             ):

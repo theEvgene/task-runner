@@ -9,6 +9,7 @@ from affected_tests_js_lex import (
     _JS_GIT_SUBCOMMANDS,
     _JS_SCRIPT_EXT_RE,
     _bracket_body,
+    _conditional_branches,
     _first_call_arg,
     _has_prose_tokens,
     _in_scope,
@@ -122,19 +123,16 @@ def collect_js_exec_str_indices(
         for m in re.finditer(r'\b(?:let|var)\s+(\w+)\s*(?:;|,)', code)
     ]
     str_decls = list(_string_assignments(code, literals))
-    _tern_re = re.compile(
-        r'\?\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*(?:\)\s*)*:\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))'
-    )
-    scalar_writes: list[tuple[int, str, int | re.Match[str]]] = [
+    scalar_writes: list[tuple[int, str, int | tuple[str, str]]] = [
         (pos, name, idx) for pos, name, idx, _ in str_decls
     ]
     scalar_writes.extend(
         (m.start(), m.group(1), pair)
         for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)[^;]*?' + _tern_re.pattern,
+            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)([^;,]+)',
             code,
         )
-        if (pair := _tern_re.search(m.group(0)))
+        if (pair := _conditional_branches(m.group(2)))
     )
     arr_decls = [
         (m.start(), m.group(1), _bracket_body(code, m.end() - 1))
@@ -169,7 +167,7 @@ def collect_js_exec_str_indices(
         best_pos = -1
         best_kind = ""
         best_val: object = None
-        guarded: list[tuple[int, int | str | re.Match[str]]] = []
+        guarded: list[tuple[int, int | str | tuple[str, str]]] = []
         if elem_idx is None:
             for pos, name, scalar in scalar_writes:
                 if name == var_name and best_pos < pos < use_pos:
@@ -206,8 +204,9 @@ def collect_js_exec_str_indices(
                 continue
             if isinstance(value, int):
                 exec_str_indices.add(value)
-            elif isinstance(value, re.Match):
-                _resolve_ternary(value, pos, next_seen)
+            elif isinstance(value, tuple):
+                for branch in value:
+                    _resolve_cmd_expr(branch, pos, next_seen)
             else:
                 _resolve_var(value, pos, elem_idx, next_seen)
         if best_kind == "alias":
@@ -215,8 +214,9 @@ def collect_js_exec_str_indices(
             return
         if best_kind == "str":
             exec_str_indices.add(int(best_val))
-        elif best_kind == "pair" and isinstance(best_val, re.Match):
-            _resolve_ternary(best_val, best_pos, next_seen)
+        elif best_kind == "pair" and isinstance(best_val, tuple):
+            for branch in best_val:
+                _resolve_cmd_expr(branch, best_pos, next_seen)
         elif best_kind == "" and elem_idx is None:
             bare_pos = -1
             for pos, name in bare_decls:
@@ -254,38 +254,27 @@ def collect_js_exec_str_indices(
             return None
         return best_v
 
-    def _resolve_ternary(
-        m_tern: re.Match[str], use_pos: int, seen: frozenset[str] = frozenset()
-    ) -> None:
-        if m_tern.group(1) is not None:
-            exec_str_indices.add(int(m_tern.group(1)))
-        elif m_tern.group(2) is not None:
-            _resolve_var(m_tern.group(2), use_pos, None, seen)
-        if m_tern.group(3) is not None:
-            exec_str_indices.add(int(m_tern.group(3)))
-        elif m_tern.group(4) is not None:
-            _resolve_var(m_tern.group(4), use_pos, None, seen)
-
-    def _resolve_cmd_expr(expr: str, use_pos: int) -> None:
+    def _resolve_cmd_expr(expr: str, use_pos: int, seen: frozenset[str] = frozenset()) -> None:
         expr = expr.strip()
+        branches = _conditional_branches(expr)
+        if branches:
+            for branch in branches:
+                _resolve_cmd_expr(branch, use_pos, seen)
+            return
         joined = _static_concat_index(expr, literals)
         if joined is not None:
             exec_str_indices.add(joined)
             return
         m_str = re.match(r'^(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]', expr)
-        m_tern = _tern_re.search(expr)
-        if m_str and not m_tern:
+        if m_str:
             exec_str_indices.add(int(m_str.group(1)))
-            return
-        if m_tern:
-            _resolve_ternary(m_tern, use_pos)
             return
         m_var = re.fullmatch(
             r'(?:\(\s*)*(\w+)\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*',
             expr,
         )
         if m_var:
-            _resolve_var(m_var.group(1), use_pos, None)
+            _resolve_var(m_var.group(1), use_pos, None, seen)
             return
         m_idx = re.fullmatch(
             r'(?:\(\s*)*(\w+)\s*\[\s*([^\]]+)\s*\]\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*',
@@ -294,7 +283,7 @@ def collect_js_exec_str_indices(
         if m_idx:
             idx_expr = m_idx.group(2).strip()
             idx = _resolve_int_idx(idx_expr, use_pos) if re.fullmatch(r'\w+', idx_expr) else None
-            _resolve_var(m_idx.group(1), use_pos, idx)
+            _resolve_var(m_idx.group(1), use_pos, idx, seen)
 
     def _scan_shell_args(args_body: str, call_pos: int, is_cmd_exe: bool = False) -> None:
         before = set(exec_str_indices) if (is_cmd_exe and cmd_shell_indices is not None) else None
