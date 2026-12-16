@@ -193,8 +193,14 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                 continue
             nxt = arg_elems[idx_a + 1]
             m_str = re.match(r'[\'"`]__JS_STR_(\d+)__[\'"`]', nxt)
+            m_tern = re.search(
+                r'\?\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*:\s*[\'"`]__JS_STR_(\d+)__[\'"`]', nxt
+            )
             if m_str:
                 exec_str_indices.add(int(m_str.group(1)))
+            elif m_tern:
+                exec_str_indices.add(int(m_tern.group(1)))
+                exec_str_indices.add(int(m_tern.group(2)))
             elif re.fullmatch(r'\w+', nxt):
                 _resolve_var(nxt, call_pos, None)
 
@@ -290,7 +296,7 @@ def js_command_deps(
         return set()
     head = parts[0]
     if head.lower() in ("echo", "printf", "write-output", "write-host") and not any(
-        op in cmd_text for op in ("&&", "||", ";", "|")
+        op in cmd_text for op in ("&&", "||", ";", "|", "$(", "`", "<")
     ):
         return set()
     head_norm = normalize_rel(re.sub(r"^(?:\$\{_\}[/\\])+", "", head))
