@@ -325,7 +325,7 @@ def collect_js_diag_str_indices(code: str) -> set[int]:
     for m in re.finditer(r'(?:\bnew\s+\w*Error|\bconsole\.\w+)\s*\(', code):
         body = _bracket_body(code, m.end() - 1, "(", ")")
         for arg in _split_top_level_commas(body):
-            m_str = re.fullmatch(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arg.strip())
+            m_str = re.match(r'^[\'"`]__JS_STR_(\d+)__[\'"`](?:\s*(?:\(|$))', arg.strip())
             if m_str:
                 out.add(int(m_str.group(1)))
     for m in re.finditer(r'\bthrow\s+[\'"`]__JS_STR_(\d+)__[\'"`]', code):

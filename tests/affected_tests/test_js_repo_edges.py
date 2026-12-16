@@ -32,6 +32,9 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             _put(root, "docs/sh-comment-note.md", "# sh comment\n")
             _put(root, "scripts/sh-after-comment.py", "SH_AFTER = 1\n")
             _put(root, "scripts/after-huge-num.py", "AFTER_HUGE = 1\n")
+            _put(root, "scripts/arr-var-elem.py", "ARR_VAR = 1\n")
+            _put(root, "scripts/tpl-diag-only.py", "TPL_DIAG = 1\n")
+            _put(root, "scripts/tpl-nested-read.py", "TPL_READ = 1\n")
             _put(root, "scripts/nested-comma-tool.py", "NESTED_COMMA = 1\n")
             _put(root, "scripts/bracket-arr-tool.py", "BRACKET_ARR = 1\n")
             _put(root, "scripts/ls-tool.py", "LS_TOOL = 1\n")
@@ -63,6 +66,9 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'spawnSync("sh", ["-c", "true # see docs/sh-comment-note.md\\npython scripts/sh-after-comment.py"]);\n'
                 f'const hugeNum = {"1" * 4301};\n'
                 'execSync("python scripts/after-huge-num.py build");\n'
+                'const arrVarCmd = "python scripts/arr-var-elem.py build";\n'
+                'const arrVarList = [arrVarCmd]; execSync(arrVarList[0]);\n'
+                'console.log(`python scripts/tpl-diag-only.py ${readFileSync("scripts/tpl-nested-read.py")}`);\n'
                 'const nestedCmds = [makeCmd(a, b), "python scripts/nested-comma-tool.py build"];\n'
                 'execSync(nestedCmds[1]);\n'
                 'const bracketCmds = [other[0], "python scripts/bracket-arr-tool.py build"];\n'
@@ -92,6 +98,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 "scripts/postinc-idx-tool.py",
                 "scripts/sh-after-comment.py",
                 "scripts/after-huge-num.py",
+                "scripts/arr-var-elem.py",
+                "scripts/tpl-nested-read.py",
                 "scripts/nested-comma-tool.py",
                 "scripts/bracket-arr-tool.py",
                 "scripts/exec-aborted-tool.py",
@@ -107,7 +115,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
                 self.assertEqual(selected, {test})
 
-            for fake in ("docs/dyn-unused.md", "scripts/err-aborted-only.py", "scripts/console-arg2-only.py", "docs/sh-comment-note.md", "docs/echo-sub-prose.md", "docs/ls-comment.md"):
+            for fake in ("docs/dyn-unused.md", "scripts/err-aborted-only.py", "scripts/console-arg2-only.py", "scripts/tpl-diag-only.py", "docs/sh-comment-note.md", "docs/echo-sub-prose.md", "docs/ls-comment.md"):
                 self.assertNotIn(fake, deps)
                 plan = select_affected(root, [fake])
                 selected = {f for s in plan["selected_suites"] for f in s["test_files"]}

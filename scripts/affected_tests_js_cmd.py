@@ -231,15 +231,13 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         elif best_kind == "iter":
             _resolve_var(str(best_val), best_pos, None)
         elif best_kind == "arr":
-            body_str = str(best_val)
-            if elem_idx is None:
-                for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', body_str):
+            elems = _split_top_level_commas(str(best_val))
+            targets = elems if elem_idx is None else ([elems[elem_idx]] if 0 <= elem_idx < len(elems) else [])
+            for elem in targets:
+                for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', elem):
                     exec_str_indices.add(int(str_idx))
-            else:
-                elems = _split_top_level_commas(body_str)
-                if 0 <= elem_idx < len(elems):
-                    for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', elems[elem_idx]):
-                        exec_str_indices.add(int(str_idx))
+                if re.fullmatch(r'\w+', elem):
+                    _resolve_var(elem, best_pos, None, next_seen)
 
     def _resolve_int_idx(idx_tok: str, use_pos: int) -> int | None:
         if idx_tok.isdigit():
