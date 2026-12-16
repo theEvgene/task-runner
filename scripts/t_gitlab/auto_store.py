@@ -106,14 +106,18 @@ class Store:
             )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS auto_rows ("
-                "url TEXT PRIMARY KEY, data TEXT NOT NULL)"
+                "scope TEXT NOT NULL, url TEXT NOT NULL, data TEXT NOT NULL, "
+                "PRIMARY KEY (scope, url))"
             )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS auto_history ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, "
-                "kind TEXT NOT NULL, at NUMERIC NOT NULL)"
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, "
+                "url TEXT NOT NULL, kind TEXT NOT NULL, at NUMERIC NOT NULL)"
             )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_auto_history_url ON auto_history(url)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_auto_history_scope_url "
+                "ON auto_history(scope, url)"
+            )
 
         with self._connection() as conn:
             if not self._memory:
@@ -190,6 +194,18 @@ class Store:
         result.update(stored)
         return result
 
+    def _scope_key(self, conn: sqlite3.Connection) -> str:
+        config = self._config_row(conn)
+        host = config.get("host")
+        project = config.get("project")
+        host = host if isinstance(host, str) else ("" if host is None else str(host))
+        project = project if isinstance(project, str) else ("" if project is None else str(project))
+        try:
+            user_id = int(config.get("user_id") or 0)
+        except (TypeError, ValueError):
+            user_id = 0
+        return json.dumps([host, project, user_id], ensure_ascii=False, separators=(",", ":"))
+
     def config(self) -> dict[str, Any]:
         with self._connection() as conn:
             return self._config_row(conn)
@@ -244,7 +260,10 @@ class Store:
 
     def get(self, url: str) -> dict[str, Any]:
         with self._connection() as conn:
-            row = conn.execute("SELECT data FROM auto_rows WHERE url = ?", (url,)).fetchone()
+            scope = self._scope_key(conn)
+            row = conn.execute(
+                "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (scope, url)
+            ).fetchone()
         if row is None:
             return {}
         return self._decode_row(url, row[0])
@@ -253,14 +272,17 @@ class Store:
         clean_fields = {k: v for k, v in fields.items() if k != "url"}
 
         def apply(conn: sqlite3.Connection) -> dict[str, Any]:
-            row = conn.execute("SELECT data FROM auto_rows WHERE url = ?", (url,)).fetchone()
+            scope = self._scope_key(conn)
+            row = conn.execute(
+                "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (scope, url)
+            ).fetchone()
             current = self._decode_row(url, row[0] if row is not None else None)
             for key, value in clean_fields.items():
                 current[key] = value
             conn.execute(
-                "INSERT INTO auto_rows(url, data) VALUES (?, ?) "
-                "ON CONFLICT(url) DO UPDATE SET data = excluded.data",
-                (url, self._encode_row(current)),
+                "INSERT INTO auto_rows(scope, url, data) VALUES (?, ?, ?) "
+                "ON CONFLICT(scope, url) DO UPDATE SET data = excluded.data",
+                (scope, url, self._encode_row(current)),
             )
             return current
 
@@ -268,37 +290,50 @@ class Store:
 
     def rows(self) -> list[dict[str, Any]]:
         with self._connection() as conn:
-            found = conn.execute("SELECT url, data FROM auto_rows ORDER BY url").fetchall()
+            scope = self._scope_key(conn)
+            found = conn.execute(
+                "SELECT url, data FROM auto_rows WHERE scope = ? ORDER BY url", (scope,)
+            ).fetchall()
         return [self._decode_row(url, data) for url, data in found]
 
     def reconcile(self, urls: Any, now: float) -> None:
         """Reconcile tracked rows against the complete list of own open MR URLs."""
+        if urls is None or isinstance(urls, (str, bytes, bytearray, dict)):
+            raise TypeError("reconcile URLs must be an iterable of strings")
+        try:
+            iterator = iter(urls)
+        except TypeError as exc:
+            raise TypeError("reconcile URLs must be an iterable of strings") from exc
         incoming: list[str] = []
         seen: set[str] = set()
-        for url in urls or []:
-            key = str(url)
-            if key and key not in seen:
-                seen.add(key)
-                incoming.append(key)
+        for url in iterator:
+            if not isinstance(url, str) or not url:
+                raise ValueError("reconcile URLs must be non-empty strings")
+            if url not in seen:
+                seen.add(url)
+                incoming.append(url)
 
         def apply(conn: sqlite3.Connection) -> None:
+            scope = self._scope_key(conn)
             existing = {
                 url: self._decode_row(url, data)
-                for url, data in conn.execute("SELECT url, data FROM auto_rows").fetchall()
+                for url, data in conn.execute(
+                    "SELECT url, data FROM auto_rows WHERE scope = ?", (scope,)
+                ).fetchall()
             }
             for url in incoming:
                 row = existing.get(url)
                 if row is None:
                     row = {"url": url, **ROW_DEFAULTS}
                     conn.execute(
-                        "INSERT INTO auto_rows(url, data) VALUES (?, ?)",
-                        (url, self._encode_row(row)),
+                        "INSERT INTO auto_rows(scope, url, data) VALUES (?, ?, ?)",
+                        (scope, url, self._encode_row(row)),
                     )
                 elif row.get("absent_since") is not None:
                     row["absent_since"] = None
                     conn.execute(
-                        "UPDATE auto_rows SET data = ? WHERE url = ?",
-                        (self._encode_row(row), url),
+                        "UPDATE auto_rows SET data = ? WHERE scope = ? AND url = ?",
+                        (self._encode_row(row), scope, url),
                     )
             for url, row in existing.items():
                 if url in seen:
@@ -307,8 +342,8 @@ class Store:
                 if absent_since is None:
                     row["absent_since"] = now
                     conn.execute(
-                        "UPDATE auto_rows SET data = ? WHERE url = ?",
-                        (self._encode_row(row), url),
+                        "UPDATE auto_rows SET data = ? WHERE scope = ? AND url = ?",
+                        (self._encode_row(row), scope, url),
                     )
                     continue
                 try:
@@ -316,27 +351,33 @@ class Store:
                 except (TypeError, ValueError):
                     continue
                 if absent_for >= ABSENT_TTL_SECONDS:
-                    conn.execute("DELETE FROM auto_history WHERE url = ?", (url,))
-                    conn.execute("DELETE FROM auto_rows WHERE url = ?", (url,))
+                    conn.execute(
+                        "DELETE FROM auto_history WHERE scope = ? AND url = ?", (scope, url)
+                    )
+                    conn.execute(
+                        "DELETE FROM auto_rows WHERE scope = ? AND url = ?", (scope, url)
+                    )
 
         return self._run_write(apply)
 
     # -- history -------------------------------------------------------
     def event(self, url: str, kind: str, now: float) -> dict[str, Any]:
         def apply(conn: sqlite3.Connection) -> None:
+            scope = self._scope_key(conn)
             conn.execute(
-                "INSERT INTO auto_history(url, kind, at) VALUES (?, ?, ?)",
-                (url, str(kind), now),
+                "INSERT INTO auto_history(scope, url, kind, at) VALUES (?, ?, ?, ?)",
+                (scope, url, str(kind), now),
             )
             conn.execute(
-                "DELETE FROM auto_history WHERE url = ? AND id NOT IN ("
-                "SELECT id FROM auto_history WHERE url = ? ORDER BY id DESC LIMIT ?)",
-                (url, url, HISTORY_PER_URL_MAX),
+                "DELETE FROM auto_history WHERE scope = ? AND url = ? AND id NOT IN ("
+                "SELECT id FROM auto_history WHERE scope = ? AND url = ? "
+                "ORDER BY id DESC LIMIT ?)",
+                (scope, url, scope, url, HISTORY_PER_URL_MAX),
             )
             conn.execute(
-                "DELETE FROM auto_history WHERE id NOT IN ("
-                "SELECT id FROM auto_history ORDER BY id DESC LIMIT ?)",
-                (HISTORY_TOTAL_MAX,),
+                "DELETE FROM auto_history WHERE scope = ? AND id NOT IN ("
+                "SELECT id FROM auto_history WHERE scope = ? ORDER BY id DESC LIMIT ?)",
+                (scope, scope, HISTORY_TOTAL_MAX),
             )
 
         self._run_write(apply)
@@ -350,8 +391,10 @@ class Store:
         if bounded <= 0:
             return []
         with self._connection() as conn:
+            scope = self._scope_key(conn)
             found = conn.execute(
-                "SELECT url, kind, at FROM auto_history ORDER BY id DESC LIMIT ?",
-                (bounded,),
+                "SELECT url, kind, at FROM auto_history WHERE scope = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (scope, bounded),
             ).fetchall()
         return [_Event(url=url, kind=kind, at=at) for url, kind, at in found]

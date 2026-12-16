@@ -18,7 +18,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from t_gitlab.auto_lock import mr_lock  # noqa: E402
-from t_gitlab.auto_store import Store  # noqa: E402
+from t_gitlab.auto_store import ABSENT_TTL_SECONDS, Store  # noqa: E402
 
 URL1 = "https://gitlab.example.com/group/app/-/merge_requests/1"
 URL2 = "https://gitlab.example.com/group/app/-/merge_requests/2"
@@ -107,6 +107,77 @@ class AutoStoreTests(unittest.TestCase):
             final = store.get(URL2)
             for index in range(8):
                 self.assertEqual(final[f"field_{index}"], index)
+
+    def test_scope_isolation_reopen_restore_and_deletion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "auto.sqlite3"
+            store = Store(db)
+            base = dict(host="gitlab.example.com", project="group/app",
+                        target_branch="main", user_id=7)
+            store.configure(**base)
+            store.reconcile([URL1, URL2], 1000)
+            store.update(URL1, status="active", sha="abc")
+            store.event(URL1, "merged", 1000)
+
+            # Switching project hides old rows/history without marking them absent.
+            store.configure(project="group/other")
+            self.assertEqual((store.rows(), store.history(), store.get(URL1)), ([], [], {}))
+            store.reconcile([URL2], 2000)
+            self.assertEqual({r["url"] for r in store.rows()}, {URL2})
+            self.assertEqual(store.history(), [])
+
+            # Same project under another account or host is an isolated scope.
+            store.configure(project="group/app", user_id=8)
+            self.assertEqual((store.rows(), store.history()), ([], []))
+            store.event(URL1, "other-account", 1500)
+            store.configure(host="gitlab.other.example", user_id=7)
+            self.assertEqual((store.rows(), store.history()), ([], []))
+
+            # Reopening under the original scope restores its records untouched.
+            store.configure(**base)
+            reopened = Store(db)
+            self.assertEqual({r["url"] for r in reopened.rows()}, {URL1, URL2})
+            self.assertEqual((reopened.get(URL1)["sha"], reopened.get(URL1)["absent_since"]),
+                             ("abc", None))
+            self.assertEqual([e["kind"] for e in reopened.history()], ["merged"])
+            reopened.event(URL2, "app-url2", 2100)
+
+            # TTL deletion in one scope never purges rows/history of another scope,
+            # including history recorded for the very same URL.
+            reopened.configure(project="group/other")
+            reopened.event(URL2, "other-history", 2500)
+            reopened.reconcile([], 3000)
+            self.assertEqual(reopened.get(URL2)["absent_since"], 3000)
+            renewed = Store(db)
+            renewed.configure(project="group/other")
+            self.assertEqual([e["kind"] for e in renewed.history()], ["other-history"])
+            renewed.reconcile([], 3000 + ABSENT_TTL_SECONDS)
+            self.assertEqual((renewed.rows(), renewed.history()), ([], []))
+            reopened.configure(project="group/app", user_id=7)
+            self.assertEqual({r["url"] for r in reopened.rows()}, {URL1, URL2})
+            self.assertEqual([e["kind"] for e in reopened.history()], ["app-url2", "merged"])
+            reopened.configure(user_id=8)
+            self.assertEqual([e["kind"] for e in reopened.history()], ["other-account"])
+
+    def test_reconcile_rejects_malformed_input_without_state_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "auto.sqlite3")
+            store.reconcile([URL1], 1000)
+            store.event(URL1, "merge", 1000)
+            bad_inputs = [
+                None, "url", b"url", {"url": URL1}, 123,
+                [URL1, None], [123], [""], iter([URL2, object()]),
+            ]
+            for bad in bad_inputs:
+                with self.subTest(bad=bad):
+                    with self.assertRaises((TypeError, ValueError)):
+                        store.reconcile(bad, 1000 + ABSENT_TTL_SECONDS * 2)
+                    self.assertEqual([r["url"] for r in store.rows()], [URL1])
+                    self.assertIsNone(store.get(URL1)["absent_since"])
+                    self.assertEqual([e["kind"] for e in store.history()], ["merge"])
+            # A genuinely empty list is still a valid complete discovery result.
+            store.reconcile([], 1000)
+            self.assertEqual(store.get(URL1)["absent_since"], 1000)
 
 
 class AutoLockTests(unittest.TestCase):
