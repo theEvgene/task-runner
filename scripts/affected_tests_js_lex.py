@@ -366,3 +366,24 @@ def _split_unquoted_subcmds(cmd_text: str) -> list[str]:
     if seg:
         out.append(seg)
     return out
+
+
+def _split_top_level_commas(body: str) -> list[str]:
+    """Split a JS array/argument body on top-level commas only (respecting (), [], {})."""
+    out: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in body:
+        if ch in "([{":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            out.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    out.append("".join(buf).strip())
+    return out

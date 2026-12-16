@@ -10,6 +10,7 @@ from affected_tests_js_lex import (
     _in_scope,
     _inside_nested_fn,
     _preceded_by_branch,
+    _split_top_level_commas,
     _split_unquoted_subcmds,
 )
 
@@ -107,7 +108,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     }
 
     int_decls = [
-        (m.start(), m.group(1), int(m.group(2)))
+        (m.start(), m.end(), m.group(1), int(m.group(2)))
         for m in re.finditer(
             r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*(\d+)\b',
             code,
@@ -231,7 +232,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                 for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', body_str):
                     exec_str_indices.add(int(str_idx))
             else:
-                elems = [e.strip() for e in body_str.split(",")]
+                elems = _split_top_level_commas(body_str)
                 if 0 <= elem_idx < len(elems):
                     for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', elems[elem_idx]):
                         exec_str_indices.add(int(str_idx))
@@ -240,14 +241,20 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         if idx_tok.isdigit():
             return int(idx_tok)
         best_p = -1
+        best_end = -1
         best_v: int | None = None
-        for pos, name, val in int_decls:
+        for pos, end, name, val in int_decls:
             if name == idx_tok and pos > best_p and _in_scope(code, pos, use_pos):
-                best_p, best_v = pos, val
+                best_p, best_end, best_v = pos, end, val
+        if best_v is not None and re.search(
+            rf'(?:(?<![.\w$]){re.escape(idx_tok)}\s*(?:\+\+|--|[+\-*/%&|^]?=(?!=))|(?:\+\+|--)\s*{re.escape(idx_tok)}\b)',
+            code[best_end:use_pos],
+        ):
+            return None
         return best_v
 
     def _scan_shell_args(args_body: str, call_pos: int) -> None:
-        arg_elems = [e.strip() for e in args_body.split(",")]
+        arg_elems = _split_top_level_commas(args_body)
         for idx_a in range(len(arg_elems) - 1):
             m_flag = re.fullmatch(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arg_elems[idx_a])
             if not (m_flag and _is_shell_cmd_flag(literals[int(m_flag.group(1))])):
