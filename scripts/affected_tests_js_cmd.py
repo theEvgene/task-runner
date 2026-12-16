@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from affected_tests_js_lex import (
+    _IDENT,
     _JS_CMD_HEAD_RE,
     _JS_GIT_SUBCOMMANDS,
     _JS_SCRIPT_EXT_RE,
@@ -42,12 +43,12 @@ def _is_shell_cmd_flag(flag: str) -> bool:
 def _cp_receivers(code: str, literals: list[str]) -> set[str]:
     receivers: set[str] = set()
     for name, str_idx in re.findall(
-        r'\bimport\s+(?:\*\s+as\s+)?(\w+)\s+from\s+[\'"`]__JS_STR_(\d+)__[\'"`]', code
+        rf'\bimport\s+(?:\*\s+as\s+)?({_IDENT})\s+from\s+[\'"`]__JS_STR_(\d+)__[\'"`]', code
     ):
         if literals[int(str_idx)] in ("child_process", "node:child_process"):
             receivers.add(name)
     for name, str_idx in re.findall(
-        r'\b(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*\)', code
+        rf'\b(?:const|let|var)\s+({_IDENT})\s*=\s*require\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*\)', code
     ):
         if literals[int(str_idx)] in ("child_process", "node:child_process"):
             receivers.add(name)
@@ -66,7 +67,7 @@ def _cp_aliases(code: str, literals: list[str]) -> dict[str, str]:
     ):
         if literals[int(str_idx)] not in ("child_process", "node:child_process"):
             continue
-        for orig, alias in re.findall(r'\b(\w+)\s+as\s+(\w+)\b', body):
+        for orig, alias in re.findall(rf'\b({_IDENT})\s+as\s+({_IDENT})(?![\w$])', body):
             if orig in _CP_EXEC_EXPORTS:
                 aliases[alias] = orig
     for body, str_idx in re.findall(
@@ -75,7 +76,7 @@ def _cp_aliases(code: str, literals: list[str]) -> dict[str, str]:
     ):
         if literals[int(str_idx)] not in ("child_process", "node:child_process"):
             continue
-        for orig, alias in re.findall(r'\b(\w+)\s*:\s*(\w+)\b', body):
+        for orig, alias in re.findall(rf'\b({_IDENT})\s*:\s*({_IDENT})(?![\w$])', body):
             if orig in _CP_EXEC_EXPORTS:
                 aliases[alias] = orig
     return aliases
@@ -93,10 +94,10 @@ def collect_js_exec_str_indices(
     exec_alts = [r'\b(?:execSync|execFileSync|execFile|spawnSync|spawn)\b']
     if cp_aliases:
         alias_alt = "|".join(re.escape(n) for n in sorted(cp_aliases))
-        exec_alts.append(rf'\b(?:{alias_alt})\b')
+        exec_alts.append(rf'(?<![\w$])(?:{alias_alt})(?![\w$])')
     if cp_names:
         cp_alt = "|".join(re.escape(n) for n in sorted(cp_names))
-        exec_alts.append(rf'\b(?:{cp_alt})\s*\.\s*exec\b')
+        exec_alts.append(rf'(?<![\w$])(?:{cp_alt})\s*\.\s*exec\b')
     if cp_str_indices:
         idx_alt = "|".join(cp_str_indices)
         exec_alts.append(rf'\brequire\s*\(\s*[\'"`]__JS_STR_(?:{idx_alt})__[\'"`]\s*\)\s*\.\s*exec\b')
@@ -115,13 +116,13 @@ def collect_js_exec_str_indices(
     int_decls = [
         (m.start(), m.end(), m.group(1), int(m.group(2)) if len(m.group(2)) <= 9 else None)
         for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*(\d+)(?=\s*(?:;|,|\r|\n|\)|$))',
+            rf'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))({_IDENT})\s*=(?!=)\s*(\d+)(?=\s*(?:;|,|\r|\n|\)|$))',
             code,
         )
     ]
     bare_decls = [
         (m.start(), m.group(1))
-        for m in re.finditer(r'\b(?:let|var)\s+(\w+)\s*(?:;|,)', code)
+        for m in re.finditer(rf'\b(?:let|var)\s+({_IDENT})\s*(?:;|,)', code)
     ]
     str_decls = list(_string_assignments(code, literals))
     scalar_writes: list[tuple[int, str, int | tuple[str, str]]] = [
@@ -130,7 +131,7 @@ def collect_js_exec_str_indices(
     scalar_writes.extend(
         (m.start(), m.group(1), pair)
         for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?![=>])',
+            rf'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))({_IDENT})\s*=(?![=>])',
             code,
         )
         if (pair := _conditional_branches(_expression_at(code, m.end())))
@@ -138,25 +139,25 @@ def collect_js_exec_str_indices(
     arr_decls = [
         (m.start(), m.group(1), _bracket_body(code, m.end() - 1))
         for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*\[',
+            rf'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))({_IDENT})\s*=(?!=)\s*\[',
             code,
         )
     ]
     alias_decls = [
         (m.start(), m.group(1), m.group(2))
         for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*(\w+)\s*(?:;|,|\n|$)',
+            rf'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))({_IDENT})\s*=(?!=)\s*({_IDENT})\s*(?:;|,|\n|$)',
             code,
         )
         if m.group(2) not in ("true", "false", "null", "undefined", "this", "new", "await")
     ]
     for_var_decls = [
         (m.start(), m.group(1), m.group(2))
-        for m in re.finditer(r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+(\w+)\s*\)', code)
+        for m in re.finditer(rf'\bfor\s*\(\s*(?:const|let|var)\s+({_IDENT})\s+of\s+({_IDENT})\s*\)', code)
     ]
     for_arr_decls = [
         (m.start(), m.group(1), _bracket_body(code, m.end() - 1))
-        for m in re.finditer(r'\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+\[', code)
+        for m in re.finditer(rf'\bfor\s*\(\s*(?:const|let|var)\s+({_IDENT})\s+of\s+\[', code)
     ]
 
     def _resolve_var(
@@ -189,7 +190,7 @@ def collect_js_exec_str_indices(
                         continue
                     for idx in re.findall(r"""['"`]__JS_STR_(\d+)__['"`]""", elem):
                         exec_str_indices.add(int(idx))
-                    if re.fullmatch(r'\w+', elem):
+                    if re.fullmatch(_IDENT, elem):
                         _resolve_var(elem, pos, None, next_seen)
             elif isinstance(value, int):
                 exec_str_indices.add(value)
@@ -219,7 +220,7 @@ def collect_js_exec_str_indices(
             if name == idx_tok and pos > best_p and _in_scope(code, pos, use_pos):
                 best_p, best_end, best_v = pos, end, (None if _preceded_by_branch(code, pos) else val)
         if best_v is not None and re.search(
-            rf'(?:(?<![.\w$]){re.escape(idx_tok)}\s*(?:\+\+|--|[+\-*/%&|^]?=(?!=))|(?:\+\+|--)\s*{re.escape(idx_tok)}\b)',
+            rf'(?:(?<![.\w$]){re.escape(idx_tok)}\s*(?:\+\+|--|[+\-*/%&|^]?=(?!=))|(?:\+\+|--)\s*{re.escape(idx_tok)}(?![\w$]))',
             code[best_end:use_pos],
         ):
             return None
@@ -243,19 +244,19 @@ def collect_js_exec_str_indices(
             exec_str_indices.add(int(m_str.group(1)))
             return
         m_var = re.fullmatch(
-            r'(?:\(\s*)*(\w+)\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*',
+            rf'(?:\(\s*)*({_IDENT})\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*',
             expr,
         )
         if m_var:
             _resolve_var(m_var.group(1), use_pos, None, seen)
             return
         m_idx = re.fullmatch(
-            r'(?:\(\s*)*(\w+)\s*\[\s*([^\]]+)\s*\]\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*',
+            rf'(?:\(\s*)*({_IDENT})\s*\[\s*([^\]]+)\s*\]\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*',
             expr,
         )
         if m_idx:
             idx_expr = m_idx.group(2).strip()
-            idx = _resolve_int_idx(idx_expr, use_pos) if re.fullmatch(r'\w+', idx_expr) else None
+            idx = _resolve_int_idx(idx_expr, use_pos) if re.fullmatch(rf'(?:\d+|{_IDENT})', idx_expr) else None
             _resolve_var(m_idx.group(1), use_pos, idx, seen)
 
     def _scan_shell_args(args_body: str, call_pos: int, is_cmd_exe: bool = False) -> None:
@@ -277,7 +278,7 @@ def collect_js_exec_str_indices(
         a for a, orig in cp_aliases.items() if orig in ("execFileSync", "execFile", "spawnSync", "spawn")
     )
     if spawn_aliases:
-        spawn_alts.append(r'\b(?:' + "|".join(re.escape(a) for a in spawn_aliases) + r')\b')
+        spawn_alts.append(r'(?<![\w$])(?:' + "|".join(re.escape(a) for a in spawn_aliases) + r')(?![\w$])')
     spawn_fn_re = "(?:" + "|".join(spawn_alts) + ")"
 
     bindings = sorted(
@@ -310,7 +311,7 @@ def collect_js_exec_str_indices(
     )
 
     for m in re.finditer(
-        spawn_fn_re + r'\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*,\s*(\[|\w+)',
+        spawn_fn_re + rf'\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|({_IDENT}))\s*,\s*(\[|{_IDENT})',
         code,
     ):
         if spawn_aliases and m.group(0).split("(", 1)[0].strip() in spawn_aliases:

@@ -20,6 +20,20 @@ def _put(root: Path, rel: str, content: str) -> None:
 
 
 class JsDynamicAndDiagTests(unittest.TestCase):
+    def test_command_identifiers(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            test = "tests/feature/entry.test.mjs"
+            doc = "docs/a.md"
+            _put(root, doc, "# input\n")
+            for name in ("cmd", "$cmd", "c$md", "cmd$", "$"):
+                with self.subTest(name=name):
+                    _put(root, test, 'import { execSync } from "node:child_process";\n'
+                         f'const {name} = "cat docs/a.md"; execSync({name});')
+                    self.assertEqual(build_dependency_graph(root)[0][test], {doc})
+                    suites = select_affected(root, [doc])["selected_suites"]
+                    self.assertEqual({f for s in suites for f in s["test_files"]}, {test})
+
     def test_shell_argument_bindings(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

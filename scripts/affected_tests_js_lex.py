@@ -335,9 +335,12 @@ def _static_concat_index(expr: str, literals: list[str]) -> int | None:
     return len(literals) - 1
 
 
+_IDENT = r"(?!\d)[\w$]+"
+
+
 def _string_assignments(code: str, literals: list[str]):
     literal = r"""['"`]__JS_STR_\d+__['"`]"""
-    pattern = (r'(?:(\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*'
+    pattern = (rf'(?:(\b(?:const|let|var)\s+)|(?<![.\w$]))({_IDENT})\s*=(?!=)\s*'
                rf'({literal}(?:\s*\+\s*{literal})*|\()')
     for match in re.finditer(pattern, code):
         expr = match.group(3)
@@ -355,7 +358,7 @@ def _writes_outer_binding(code: str, name: str, pos: int, use: int) -> bool:
     """A closed block can update a visible binding, but not through a local declaration."""
     if re.match(r"(?:let|const|var)\s", code[pos:]):
         return False
-    declarations = re.finditer(rf"\b(?:let|const|var)\s+{re.escape(name)}\b", code[:pos])
+    declarations = re.finditer(rf"\b(?:let|const|var)\s+{re.escape(name)}(?![\w$])", code[:pos])
     for decl in reversed(list(declarations)):
         start = decl.start()
         if _in_scope(code, start, pos):
