@@ -266,19 +266,8 @@ def _bracket_body(code: str, open_pos: int, open_ch: str = "[", close_ch: str = 
 
 def _first_call_arg(code: str, open_paren_pos: int) -> str:
     """Return the first argument slice inside (...) starting at open_paren_pos."""
-    depth = 0
-    start = open_paren_pos + 1
-    for i in range(open_paren_pos, len(code)):
-        ch = code[i]
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return code[start:i]
-        elif ch == "," and depth == 1:
-            return code[start:i]
-    return ""
+    body = _bracket_body(code, open_paren_pos, "(", ")")
+    return _split_top_level_commas(body)[0]
 
 
 def _preceded_by_branch(code: str, pos: int) -> bool:

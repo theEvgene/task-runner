@@ -94,7 +94,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                             selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
                             self.assertEqual(selected, {test} if path in expected else set())
 
-    def test_static_command_concatenation(self):
+    def test_exec_command_dependencies(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             test = "tests/feature/entry.test.mjs"
@@ -104,6 +104,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             for source in (
                 'execSync("cat " + "docs/a.md docs/b.md");',
                 'const cmd = "cat " + "docs/a.md docs/b.md"; execSync(cmd);',
+                'let cmd="cat docs/a.md"; cmd=ok ? cmd : "cat docs/b.md"; execSync(cmd);',
+                'execSync([a,b].length ? "cat docs/a.md" : "cat docs/b.md", {timeout: 1});',
             ):
                 with self.subTest(source=source):
                     _put(root, test, 'import { execSync } from "node:child_process";\n' + source)

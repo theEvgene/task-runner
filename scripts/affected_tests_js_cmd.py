@@ -159,11 +159,14 @@ def collect_js_exec_str_indices(
     ]
 
     def _resolve_var(
-        var_name: str, use_pos: int, elem_idx: int | None = None, seen: frozenset[str] = frozenset()
+        var_name: str, use_pos: int, elem_idx: int | None = None,
+        seen: set[tuple[str, int, int | None]] | None = None,
     ) -> None:
-        if var_name in seen:
+        next_seen = set() if seen is None else seen
+        key = (var_name, use_pos, elem_idx)
+        if key in next_seen:
             return
-        next_seen = seen | {var_name}
+        next_seen.add(key)
         best_pos = -1
         best_kind = ""
         best_val: object = None
@@ -254,7 +257,9 @@ def collect_js_exec_str_indices(
             return None
         return best_v
 
-    def _resolve_cmd_expr(expr: str, use_pos: int, seen: frozenset[str] = frozenset()) -> None:
+    def _resolve_cmd_expr(
+        expr: str, use_pos: int, seen: set[tuple[str, int, int | None]] | None = None
+    ) -> None:
         expr = expr.strip()
         branches = _conditional_branches(expr)
         if branches:
