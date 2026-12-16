@@ -6,6 +6,7 @@ points remain on ``auto_runtime``.
 """
 from __future__ import annotations
 
+import codecs
 import os
 import subprocess
 import tempfile
@@ -29,10 +30,13 @@ _NOT_FOUND_MARKERS = (
     "does not exist",
     "no such",
     "not exist",
+    "не может найти",
+    "не удается найти",
     "не удал",
     "не удаёт",
     "не существ",
     "не найден",
+    "не найдено",
 )
 
 
@@ -46,11 +50,52 @@ def _error(
     return TGitlabError(code, message, exit_code=exit_code, details=details or {})
 
 
+_BOM_DECODES = (
+    (codecs.BOM_UTF32_LE, "utf-32"),
+    (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF16_LE, "utf-16"),
+    (codecs.BOM_UTF16_BE, "utf-16"),
+)
+_CONSOLE_DECODES = ("oem", "mbcs")
+
+
+def _decode_bytes(value: bytes) -> str:
+    """Decode ``schtasks`` console/XML output byte-safely.
+
+    ``schtasks`` writes redirected XML and console text as UTF-16 (usually
+    UTF-16 LE with a BOM) or, on older hosts, in the console OEM/ANSI code
+    page.  Decode strictly in that order instead of blind UTF-8 with
+    ``replace`` so localized error text is never silently corrupted.
+    """
+    for bom, encoding in _BOM_DECODES:
+        if value.startswith(bom):
+            return value.decode(encoding)
+    try:
+        text = value.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    if text is not None:
+        if "\x00" not in text:
+            return text
+        try:  # BOM-less UTF-16 LE output decodes as UTF-8 with NUL bytes.
+            return value.decode("utf-16-le")
+        except UnicodeDecodeError:
+            return text
+    for encoding in _CONSOLE_DECODES:
+        try:
+            return value.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return value.decode("utf-8", "replace")
+
+
 def _decode(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, bytes):
-        return value.decode("utf-8", "replace")
+        return _decode_bytes(value)
+    if isinstance(value, bytearray):
+        return _decode_bytes(bytes(value))
     return str(value)
 
 
@@ -67,9 +112,6 @@ def run_schtasks(args: list[str], *, exe: str, runner: Callable[..., Any]) -> An
         return runner(
             [exe, *args],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             check=False,
             timeout=TASK_TIMEOUT,
         )
@@ -107,7 +149,7 @@ def build_task_xml(
     user: str | None = None,
 ) -> str:
     """Return the owned, reboot-persistent single 5-minute TimeTrigger task."""
-    db_path = Path(store_path)
+    db_path = Path(store_path).resolve()
     script = Path(script_path).resolve()
     root = script.parents[2]
     executable = str(python_exe)
@@ -118,7 +160,7 @@ def build_task_xml(
         f'<Task version="{TASK_VERSION}" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
         "<RegistrationInfo>"
         f"<Author>{TASK_OWNER}</Author>"
-        f"<Description>{TASK_OWNER}: one independent Lenovo-local auto-merge tick every 5 minutes</Description>"
+        f"<Description>{TASK_OWNER}</Description>"
         f"<URI>\\{TASK_NAME}</URI>"
         "</RegistrationInfo>"
         "<Triggers><TimeTrigger>"
@@ -189,7 +231,9 @@ def task_owned(value: str) -> bool:
         return False
     author = _find_local_text(root, "Author")
     description = _find_local_text(root, "Description")
-    return TASK_OWNER in author or TASK_OWNER in description
+    # Exact ownership marker only: a foreign task whose author or description
+    # merely contains the owner token must never count as owned.
+    return author == TASK_OWNER or description == TASK_OWNER
 
 
 def _text_equal(actual: str, expected: str) -> bool:
@@ -201,6 +245,12 @@ def _text_equal(actual: str, expected: str) -> bool:
     return False
 
 
+# RegistrationInfo/Author is rewritten to the registering account by
+# schtasks on readback; tolerate only this benign normalization here.
+# Ownership itself stays exact via task_owned().
+_BENIGN_READBACK_TAGS = frozenset({"author"})
+
+
 def _expected_subset(actual: ET.Element, expected: ET.Element) -> bool:
     if _local(actual.tag) != _local(expected.tag):
         return False
@@ -209,7 +259,11 @@ def _expected_subset(actual: ET.Element, expected: ET.Element) -> bool:
         if actual_attrs.get(_local(key)) != value:
             return False
     expected_text = _text(expected)
-    if expected_text and not _text_equal(_text(actual), expected_text):
+    if (
+        expected_text
+        and _local(expected.tag) not in _BENIGN_READBACK_TAGS
+        and not _text_equal(_text(actual), expected_text)
+    ):
         return False
     unused = list(actual)
     for wanted in list(expected):
