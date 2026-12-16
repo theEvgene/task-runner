@@ -32,6 +32,16 @@ def render_workflows() -> dict[str, Any]:
             {"name": "Apply one local commit to an open MR from its Dell project", "steps": [
                 "t-gitlab apply-commit --url <MR_URL> --commit <LOCAL_COMMIT>",
             ]},
+            {"name": "Control Lenovo auto-merge from Dell over the signed bridge", "steps": [
+                "t-gitlab auto-merge enable --host <GITLAB_HOST> --project <GROUP/PROJECT> --target-branch <BRANCH> --observe-only --plan  # offline validation",
+                "t-gitlab auto-merge enable --host <GITLAB_HOST> --project <GROUP/PROJECT> --target-branch <BRANCH> --observe-only --op-id <OP_ID>",
+                "t-gitlab auto-merge enable --host <GITLAB_HOST> --project <GROUP/PROJECT> --resolve-discussions --op-id <OP_ID>",
+                "t-gitlab auto-merge status --op-id <OP_ID>  # or: list, history --limit 20",
+                "t-gitlab auto-merge exclude --url <MR_URL> --op-id <OP_ID>  # include restores an excluded MR",
+                "t-gitlab auto-merge sync --op-id <OP_ID>",
+                "t-gitlab auto-merge disable --op-id <OP_ID>",
+                "On an unknown outcome recover with t-gitlab status/resume --op-id <OP_ID>; never resubmit with a fresh --op-id.",
+            ]},
             {"name": "Publish a branch without an MR", "steps": [
                 BRANCH_PUSH_COMMAND,
                 "Read the same job with --config <CONFIG> --job-id <ID>. Use --reconcile for a terminal unknown result.",

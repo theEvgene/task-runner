@@ -15,6 +15,8 @@ From the Dell project in cmd.exe, run the installed launcher.
 
 For approvals and merge blockers use `overview --url <MR_URL>`. Read `approval_evidence` and `mergeability` alongside their SHA and reason fields. Overview discussion counts cover only resolvable threads; `discussions` lists resolvable threads by default and offers `--include-non-resolvable` / `--include-system` for raw non-blocking notes.
 
+For Lenovo auto-merge control use one positional action: `auto-merge <enable|disable|status|list|history|exclude|include|sync>`. Example: `auto-merge enable --host <GITLAB_HOST> --project <GROUP/PROJECT> --target-branch <BRANCH> --observe-only --plan` (offline) then repeat without `--plan` and with `--op-id <OP_ID>`. Use `exclude|include --url <MR_URL>`, `history --limit <N>`, `sync`, `disable`, and read `status`/`list`. Dell sends one signed `control(action, params)` call to Lenovo; on an unknown outcome use `status --op-id` / `resume --op-id`, never a duplicate call. Per-MR manual locks stay in the auto-merge runtime storage worker.
+
 Thin pointer. [docs/t-gitlab.md](../../docs/t-gitlab.md) and `scripts/t-gitlab.py` inside the installed `task-runner` checkout own command schemas, `--plan` applicability, chunking, exit codes, and safety gates; [docs/lan-bridge-config.md](../../docs/lan-bridge-config.md) owns LAN config. Auth (`dp glab api`) stays on Lenovo only.
 
 ## Discover CLI and Python from any cwd (PowerShell)
@@ -52,6 +54,7 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - Single Ready/Draft toggle -> `set-draft --ready|--draft` after Dell-side history, gate, and description checks; strict SHA + profile gate -> `pipeline-verify --url <MR_URL> --expected-sha <SHA> --profile-file <PROFILE_JSON>`; legacy `docs/pipeline-observer.md` `probe.py` uses the same strict gate through the t-gitlab transport.
 - Single CI overview / job log / job retry -> `overview|job-log|job-retry`; strict SHA + `pipeline-observer-checks/1` verdict -> `pipeline-verify` (legacy [docs/pipeline-observer.md](../../docs/pipeline-observer.md) `probe.py` uses the same gate via t-gitlab transport).
 - Several MRs in one read-only call -> `mr-summary` (independent per-MR outcomes, optional strict profile gate); exact post-push SHA wait -> `ci-wait`; explicit merge -> `merge-mr` (GitLab alone enforces native merge policy; no implicit local approval/CI/discussion/mergeability gate). Use `--profile-file` only if the caller explicitly requests a separate CI gate.
+- Automated merges and exclusions -> `auto-merge` positional actions (`enable`, `disable`, `status`, `list`, `history`, `exclude`, `include`, `sync`) through the signed Dell-to-Lenovo bridge; `--plan`/`validate` stay offline, writes use `--op-id` recovery without duplicate control calls. Manual MR locks remain owned by the storage worker runtime.
 - Dell-to-Lenovo branch transfer / publish -> [docs/dell-lan.md](../../docs/dell-lan.md) or [docs/dell-lan-standalone.md](../../docs/dell-lan-standalone.md); explicit private GitHub mirroring -> [skills/mirror-mr/SKILL.md](../mirror-mr/SKILL.md).
 
 - Branch-only push through the signed Dell transport -> [docs/dell-lan-branch.md](../../docs/dell-lan-branch.md).

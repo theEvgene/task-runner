@@ -114,6 +114,33 @@ share used by `read-chunk`. Both continue to use their existing owners and
 signed transport. Calls without `--target` or a saved named route retain the
 previous manual configuration contract.
 
+## Auto-merge control
+
+`t-gitlab auto-merge <action>` manages the Lenovo auto-merge runtime with one positional action:
+
+- `enable --host <HOST> --project <GROUP/PROJECT> [--target-branch <BRANCH>] [--observe-only] [--resolve-discussions]`
+- `disable`, `status`, `list`, `sync`
+- `history [--limit <1-500>]`
+- `exclude --url <MR_URL>`, `include --url <MR_URL>`
+
+`--observe-only` and `--resolve-discussions` are boolean switches for `enable`; action-inappropriate options fail with a typed error (`unexpected_auto_merge_option`) and invalid actions fail with `invalid_auto_merge_action`. Unknown or missing required options produce clear offline errors before any queue or runtime access.
+
+From Dell, execution uses the existing signed LAN bridge: the validated `control(action, params)` request is sent once to Lenovo, where the runtime executes it. `--plan` / `--dry-run` and `validate --target-command auto-merge ...` run completely offline and return the validated action and parameters without queue publication. Use `--op-id <OP_ID>` on writes; repeating the same request with the same `--op-id` returns the saved result without a duplicate control call, and `status` / `resume --op-id <OP_ID>` recover an interrupted job. A different action/parameter payload with an existing `--op-id` is rejected (`op_id_request_mismatch`).
+
+```powershell
+& $py -X utf8 $cli auto-merge enable --host <GITLAB_HOST> --project <GROUP/PROJECT> --target-branch <BRANCH> --observe-only --plan
+& $py -X utf8 $cli auto-merge enable --host <GITLAB_HOST> --project <GROUP/PROJECT> --target-branch <BRANCH> --observe-only --op-id <OP_ID>
+& $py -X utf8 $cli auto-merge exclude --url <MR_URL> --op-id <OP_ID>
+& $py -X utf8 $cli auto-merge include --url <MR_URL> --op-id <OP_ID>
+& $py -X utf8 $cli auto-merge sync --op-id <OP_ID>
+& $py -X utf8 $cli auto-merge status --op-id <OP_ID>
+& $py -X utf8 $cli auto-merge list
+& $py -X utf8 $cli auto-merge history --limit 20
+& $py -X utf8 $cli auto-merge disable --op-id <OP_ID>
+```
+
+Manual per-MR locks are not implemented by the CLI or bridge; they stay in the storage worker runtime.
+
 ## Agent Discovery & Route Boundaries
 
 Root `--help` and `--help --json` report the effective absolute path to the local JSONL call log (`log_file` in JSON). `--log-file` takes precedence over `T_GITLAB_LOG_FILE`, then the user default. Relative overrides resolve from the invocation's working directory. To read that log after switching directories, keep its absolute path in `$log` or copy the command printed by human help. Successful and failed calls, including help, append one record when the file is writable. After the PowerShell bootstrap below, get the path using the original call's working directory and log override:
@@ -145,7 +172,7 @@ Acceptance: root human and JSON help must show the actual effective path, and su
    - `& $py -X utf8 $cli --help` (human guide; pass `--help --json` for derived machine schema + constraints)
    - `& $py -X utf8 $cli workflows` (structured JSON examples + `invocation` mapping)
    - `& $py -X utf8 $cli validate --target-command reply --url <MR_URL> --discussion-id <ID> --body <TEXT>`
-   - Pass `--plan` / `--dry-run` on GitLab read/write commands only (`overview`, `diff`, `discussions`, `reply`, `resolve`, `comment-line`, `create-mr`, `set-draft`, `close-mr`, `append-image`, `rebase`, `approve`, `job-log`, `job-retry`, `pipeline-verify`, `mr-summary`, `ci-wait`, `merge-mr`; unsupported on local/reconcile commands `read-chunk`, `validate`, `status`, `resume`, `workflows`, `eval`). `close-mr` runs immediately without a mandatory second confirmation.
+   - Pass `--plan` / `--dry-run` on GitLab read/write commands only (`overview`, `diff`, `discussions`, `reply`, `resolve`, `comment-line`, `create-mr`, `set-draft`, `close-mr`, `append-image`, `rebase`, `approve`, `job-log`, `job-retry`, `pipeline-verify`, `mr-summary`, `ci-wait`, `merge-mr`, `auto-merge`; unsupported on local/reconcile commands `read-chunk`, `validate`, `status`, `resume`, `workflows`, `eval`). `close-mr` runs immediately without a mandatory second confirmation.
 2. **Triage discussions & reply (`discussions -> reply -> resolve`)**:
    - `& $py -X utf8 $cli discussions --url <MR_URL> --unresolved` (resolvable threads by default; opt-in `--include-non-resolvable` / `--include-system`; `--discussion-id` / `--note-id` inspect targeted non-resolvable threads; oversized previews link `read-chunk`).
    - `& $py -X utf8 $cli reply --url <MR_URL> --discussion-id <ID> --body-file <PATH> --op-id <OP_ID>` (requires non-empty actor, complete baseline IDs, exact body, and single readback match).

@@ -117,6 +117,8 @@ def _build_parser(command: str | None = None, target_command: str | None = None)
                     _add_spec_options(parser, t_spec.get("options") or [], seen)
 
     parser.add_argument("command", nargs="?")
+    if command in (None, "auto-merge") or (command == "validate" and target_command == "auto-merge"):
+        parser.add_argument("action", nargs="?")
     return parser
 
 
@@ -363,6 +365,13 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                         )
                     else:
                         raise
+            elif command == "auto-merge" and args.plan:
+                result_payload = {
+                    "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,
+                    "action": params["action"], "op_id": op_id, "mode": mode,
+                    "validated_params": params, "next_actions": [],
+                }
+                exit_code = EXIT_OK
             elif args.plan:
                 if command in ("overview", "diff", "discussions", "job-log", "job-artifacts", "source-identity", "mr-summary", "ci-wait", "remediation-overview"):
                     result_payload = {
