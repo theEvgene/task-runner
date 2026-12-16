@@ -340,20 +340,16 @@ _IDENT = r"(?!\d)[\w$]+"
 _NEXT_IDENT = re.compile(rf"\s*({_IDENT})")
 
 
-def _string_assignments(code: str, literals: list[str]):
-    literal = r"""['"`]__JS_STR_\d+__['"`]"""
-    pattern = (rf'(?:(\b(?:const|let|var)\s+)|(?<![.\w$]))({_IDENT})\s*=(?!=)\s*'
-               rf'({literal}(?:\s*\+\s*{literal})*|\()')
+def _scalar_assignments(code: str, literals: list[str]):
+    pattern = rf'(?:(\b(?:const|let|var)\s+)|(?<![.\w$]))({_IDENT})\s*=(?![=>])'
     for match in re.finditer(pattern, code):
-        expr = match.group(3)
-        if expr == "(":
-            expr = _ungroup(_bracket_body(code, match.start(3), "(", ")"))
-        index = _static_concat_index(expr, literals) if "+" in expr else None
-        if index is None:
-            if not re.fullmatch(literal, expr):
-                continue
-            index = int(re.search(r"\d+", expr).group())
-        yield match.start(), match.group(2), index, bool(match.group(1))
+        expr = _ungroup(_expression_at(code, match.end()))
+        value = _conditional_branches(expr)
+        if value is None:
+            literal = re.fullmatch(r"""['"`]__JS_STR_(\d+)__['"`]""", expr)
+            value = int(literal.group(1)) if literal else _static_concat_index(expr, literals)
+        if value is not None:
+            yield match.start(), match.group(2), value, bool(match.group(1))
 
 
 def _writes_outer_binding(code: str, name: str, pos: int, use: int) -> bool:

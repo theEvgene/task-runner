@@ -114,6 +114,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 ('execSync(process.env.CMD || "cat docs/a.md");', {"docs/a.md"}),
                 ('execSync(process.env.CMD ?? "cat docs/a.md");', {"docs/a.md"}),
                 ('const cmd = process.env.CMD || "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
+                ('import {execSync} from "node:child_process"; '
+                 'const cmd = "" || "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
                 ('spawnSync("sh", ["-c", process.env.CMD ?? "cat docs/a.md"]);', {"docs/a.md"}),
                 ('const cmd = ("cat docs/a.md"); execSync(cmd);', {"docs/a.md"}),
                 ('console.log(ok ? "docs/a.md" : "docs/b.md");', set()),

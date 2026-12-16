@@ -11,7 +11,6 @@ from affected_tests_js_lex import (
     _JS_SCRIPT_EXT_RE,
     _bracket_body,
     _conditional_branches,
-    _expression_at,
     _first_call_arg,
     _has_prose_tokens,
     _in_scope,
@@ -20,7 +19,7 @@ from affected_tests_js_lex import (
     _split_top_level_sep,
     _split_unquoted_subcmds,
     _static_concat_index,
-    _string_assignments,
+    _scalar_assignments,
     _writes_outer_binding,
 )
 
@@ -125,18 +124,8 @@ def collect_js_exec_str_indices(
         (m.start(), m.group(1))
         for m in re.finditer(rf'\b(?:let|var)\s+({_IDENT})\s*(?:;|,)', code)
     ]
-    str_decls = list(_string_assignments(code, literals))
-    scalar_writes: list[tuple[int, str, int | tuple[str, str]]] = [
-        (pos, name, idx) for pos, name, idx, _ in str_decls
-    ]
-    scalar_writes.extend(
-        (m.start(), m.group(1), pair)
-        for m in re.finditer(
-            rf'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))({_IDENT})\s*=(?![=>])',
-            code,
-        )
-        if (pair := _conditional_branches(_expression_at(code, m.end())))
-    )
+    scalar_writes = list(_scalar_assignments(code, literals))
+    str_decls = [write for write in scalar_writes if isinstance(write[2], int)]
     arr_decls = [
         (m.start(), m.group(1), _bracket_body(code, m.end() - 1))
         for m in re.finditer(
@@ -304,7 +293,7 @@ def collect_js_exec_str_indices(
                 break
 
     writes = sorted(
-        [(p, n, "scalar", v) for p, n, v in scalar_writes]
+        [(p, n, "scalar", v) for p, n, v, _ in scalar_writes]
         + [(p, n, "arr", v) for p, n, v in arr_decls + for_arr_decls]
         + [(p, n, "alias", v) for p, n, v in alias_decls]
         + [(p, n, "iter", v) for p, n, v in for_var_decls],
