@@ -153,8 +153,10 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         best_kind = ""
         best_val: object = None
         if elem_idx is None:
-            for pos, name, sidx, _is_decl in str_decls:
+            for pos, name, sidx, is_decl in str_decls:
                 if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
+                    if not is_decl and re.search(r'\b(?:if\s*\([^)]*\)|else)\s*$', code[:pos]):
+                        continue
                     best_pos, best_kind, best_val = pos, "str", sidx
             for pos, name, pair in ternary_decls:
                 if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
@@ -175,7 +177,10 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                     not is_decl
                     and name == var_name
                     and best_pos < pos < use_pos
-                    and not _in_scope(code, pos, use_pos)
+                    and (
+                        not _in_scope(code, pos, use_pos)
+                        or bool(re.search(r'\b(?:if\s*\([^)]*\)|else)\s*$', code[:pos]))
+                    )
                     and "function" not in code[best_pos:pos]
                 ):
                     exec_str_indices.add(sidx)
@@ -418,6 +423,18 @@ def js_command_deps(
                     )
                 )
     for raw in parts:
+        if in_exec_call and ("$(" in raw or "`" in raw):
+            for sub_a, sub_b in re.findall(r'\$\(([^)]+)\)|`([^`]+)`', raw):
+                found.update(
+                    js_command_deps(
+                        sub_a or sub_b,
+                        rel,
+                        all_set,
+                        normalize_rel,
+                        path_token_re,
+                        in_exec_call=True,
+                    )
+                )
         if raw.startswith("-") and "=" in raw:
             raw = raw.split("=", 1)[1]
         raw = re.sub(r"^(?:\$\{_\}[/\\])+", "", raw)
