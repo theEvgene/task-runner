@@ -27,13 +27,16 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             docs = {"docs/a.md", "docs/b.md"}
             for path in docs:
                 _put(root, path, "# input\n")
-            _put(root, test, 'import { execSync } from "node:child_process";\n'
-                             'execSync("cat " + "docs/a.md docs/b.md");\n')
-            self.assertEqual(build_dependency_graph(root)[0][test], docs)
-            for path in docs:
-                with self.subTest(path=path):
-                    plan = select_affected(root, [path])
-                    self.assertEqual({f for s in plan["selected_suites"] for f in s["test_files"]}, {test})
+            for source in (
+                'execSync("cat " + "docs/a.md docs/b.md");',
+                'const cmd = "cat " + "docs/a.md docs/b.md"; execSync(cmd);',
+            ):
+                with self.subTest(source=source):
+                    _put(root, test, 'import { execSync } from "node:child_process";\n' + source)
+                    self.assertEqual(build_dependency_graph(root)[0][test], docs)
+                    for path in docs:
+                        plan = select_affected(root, [path])
+                        self.assertEqual({f for s in plan["selected_suites"] for f in s["test_files"]}, {test})
 
     def test_conditional_commands_and_grouped_diagnostics(self):
         with tempfile.TemporaryDirectory() as td:
@@ -43,13 +46,17 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             _put(root, test, 'import "../../scripts/feature/entry.mjs";')
             for path in ("scripts/a.py", "scripts/b.py", "docs/fake.md", "docs/read.md"):
                 _put(root, path, "")
-            commands = ('const alt = "python scripts/b.py build"; '
-                        'let cmd = "python scripts/a.py build"; if(ok) cmd = alt; ')
+            initial = ('const alt = "python scripts/b.py build"; '
+                       'let cmd = "python scripts/a.py build"; ')
+            commands = initial + 'if(ok) cmd = alt; '
             index = ('const cmds = ["python scripts/a.py build", "python scripts/b.py build"]; '
                      'let i = 0; if(ok) i = 1; ')
             both = {"scripts/a.py", "scripts/b.py"}
             for source, expected in (
                 (commands + "execSync(cmd);", both),
+                (initial + "if(ok) { cmd = alt; } execSync(cmd);", both),
+                (initial + "if(ok) { let cmd = alt; } execSync(cmd);", {"scripts/a.py"}),
+                (initial + "if(ok) { let cmd; cmd = alt; } execSync(cmd);", {"scripts/a.py"}),
                 (commands + "cmd = alt; execSync(cmd);", {"scripts/b.py"}),
                 (index, set()),
                 (index + "execSync(cmds[i]);", both),

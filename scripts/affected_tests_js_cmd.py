@@ -17,6 +17,8 @@ from affected_tests_js_lex import (
     _split_top_level_commas,
     _split_unquoted_subcmds,
     _static_concat_index,
+    _string_assignments,
+    _writes_outer_binding,
 )
 
 _SHELL_EXE_RE = re.compile(
@@ -120,13 +122,7 @@ def collect_js_exec_str_indices(
         (m.start(), m.group(1))
         for m in re.finditer(r'\b(?:let|var)\s+(\w+)\s*(?:;|,)', code)
     ]
-    str_decls = [
-        (m.start(), m.group(1), int(m.group(2)), bool(re.match(r"\s*(?:const|let|var)\s", m.group(0))))
-        for m in re.finditer(
-            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*[\'"`]__JS_STR_(\d+)__[\'"`]',
-            code,
-        )
-    ]
+    str_decls = list(_string_assignments(code, literals))
     _tern_re = re.compile(
         r'\?\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*(?:\)\s*)*:\s*(?:\(\s*)*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))'
     )
@@ -187,7 +183,11 @@ def collect_js_exec_str_indices(
                     best_pos, best_kind, best_val = pos, "iter", iter_var
         guarded = []
         for pos, name, target in alias_decls:
-            if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
+            if name == var_name and best_pos < pos < use_pos:
+                if not _in_scope(code, pos, use_pos):
+                    if _writes_outer_binding(code, name, pos, use_pos):
+                        guarded.append((pos, target))
+                    continue
                 if _preceded_by_branch(code, pos):
                     guarded.append((pos, target))
                     continue

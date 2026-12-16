@@ -344,6 +344,30 @@ def _static_concat_index(expr: str, literals: list[str]) -> int | None:
     return len(literals) - 1
 
 
+def _string_assignments(code: str, literals: list[str]):
+    literal = r"""['"`]__JS_STR_\d+__['"`]"""
+    pattern = (r'(?:(\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*'
+               rf'({literal}(?:\s*\+\s*{literal})*)')
+    for match in re.finditer(pattern, code):
+        expr = match.group(3)
+        index = _static_concat_index(expr, literals) if "+" in expr else None
+        if index is None:
+            index = int(re.search(r"\d+", expr).group())
+        yield match.start(), match.group(2), index, bool(match.group(1))
+
+
+def _writes_outer_binding(code: str, name: str, pos: int, use: int) -> bool:
+    """A closed block can update a visible binding, but not through a local declaration."""
+    if re.match(r"(?:let|const|var)\s", code[pos:]):
+        return False
+    declarations = re.finditer(rf"\b(?:let|const|var)\s+{re.escape(name)}\b", code[:pos])
+    for decl in reversed(list(declarations)):
+        start = decl.start()
+        if _in_scope(code, start, pos):
+            return _in_scope(code, start, use) and not _inside_nested_fn(code, start, pos)
+    return False
+
+
 def collect_js_diag_str_indices(code: str) -> set[int]:
     """Return literal indices passed directly to Error/console/throw diagnostics."""
     out: set[int] = set()
