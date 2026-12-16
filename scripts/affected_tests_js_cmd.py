@@ -272,6 +272,32 @@ def collect_js_exec_str_indices(
         elif m_tern.group(4) is not None:
             _resolve_var(m_tern.group(4), use_pos, None, seen)
 
+    def _resolve_cmd_expr(expr: str, use_pos: int) -> None:
+        expr = expr.strip()
+        m_str = re.match(r'^(?:\(\s*)*[\'"`]__JS_STR_(\d+)__[\'"`]', expr)
+        m_tern = _tern_re.search(expr)
+        if m_str and not m_tern:
+            exec_str_indices.add(int(m_str.group(1)))
+            return
+        if m_tern:
+            _resolve_ternary(m_tern, use_pos)
+            return
+        m_var = re.fullmatch(
+            r'(?:\(\s*)*(\w+)\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*',
+            expr,
+        )
+        if m_var:
+            _resolve_var(m_var.group(1), use_pos, None)
+            return
+        m_idx = re.fullmatch(
+            r'(?:\(\s*)*(\w+)\s*\[\s*([^\]]+)\s*\]\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*',
+            expr,
+        )
+        if m_idx:
+            idx_expr = m_idx.group(2).strip()
+            idx = _resolve_int_idx(idx_expr, use_pos) if re.fullmatch(r'\w+', idx_expr) else None
+            _resolve_var(m_idx.group(1), use_pos, idx)
+
     def _scan_shell_args(args_body: str, call_pos: int, is_cmd_exe: bool = False) -> None:
         before = set(exec_str_indices) if (is_cmd_exe and cmd_shell_indices is not None) else None
         arg_elems = _split_top_level_commas(args_body)
@@ -279,19 +305,7 @@ def collect_js_exec_str_indices(
             m_flag = re.fullmatch(r'[\'"`]__JS_STR_(\d+)__[\'"`]', arg_elems[idx_a])
             if not (m_flag and _is_shell_cmd_flag(literals[int(m_flag.group(1))])):
                 continue
-            nxt = arg_elems[idx_a + 1]
-            m_str = re.match(r'[\'"`]__JS_STR_(\d+)__[\'"`]', nxt)
-            m_tern = _tern_re.search(nxt)
-            if m_str:
-                exec_str_indices.add(int(m_str.group(1)))
-            elif m_tern:
-                _resolve_ternary(m_tern, call_pos)
-            elif re.fullmatch(r'\w+', nxt):
-                _resolve_var(nxt, call_pos, None)
-            else:
-                m_idx = re.fullmatch(r'(\w+)\s*\[\s*(\w+)\s*\]', nxt)
-                if m_idx:
-                    _resolve_var(m_idx.group(1), call_pos, _resolve_int_idx(m_idx.group(2), call_pos))
+            _resolve_cmd_expr(arg_elems[idx_a + 1], call_pos)
         if before is not None and cmd_shell_indices is not None:
             cmd_shell_indices.update(exec_str_indices - before)
 
@@ -346,20 +360,8 @@ def collect_js_exec_str_indices(
             if best_p >= 0:
                 _scan_shell_args(best_body, best_p, is_cmd_exe=is_cmd)
     for m in re.finditer(exec_fn_re + r'\s*\(', code):
-        if not _valid_exec(m):
-            continue
-        arg0 = _first_call_arg(code, m.end() - 1)
-        m_tern = _tern_re.search(arg0)
-        if m_tern:
-            _resolve_ternary(m_tern, m.start())
-    for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*[,)]', code):
         if _valid_exec(m):
-            _resolve_var(m.group(1), m.start(), None)
-    for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*\[\s*([^\]]+)\s*\]\s*(?:\)\s*)*[,)]', code):
-        if _valid_exec(m):
-            idx_expr = m.group(2).strip()
-            idx = _resolve_int_idx(idx_expr, m.start()) if re.fullmatch(r'\w+', idx_expr) else None
-            _resolve_var(m.group(1), m.start(), idx)
+            _resolve_cmd_expr(_first_call_arg(code, m.end() - 1), m.start())
     return exec_str_indices
 
 

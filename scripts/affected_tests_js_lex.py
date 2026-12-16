@@ -322,7 +322,7 @@ def _inside_nested_fn(code: str, start: int, end: int) -> bool:
 def collect_js_diag_str_indices(code: str) -> set[int]:
     """Return literal indices passed directly to Error/console/throw diagnostics."""
     out: set[int] = set()
-    for m in re.finditer(r'(?:\bnew\s+\w*Error|\bconsole\.\w+)\s*\(', code):
+    for m in re.finditer(r'(?:(?:\bnew\s+)?\b\w*Error|\bconsole\.\w+)\s*\(', code):
         body = _bracket_body(code, m.end() - 1, "(", ")")
         for arg in _split_top_level_commas(body):
             for part in _split_top_level_sep(arg, "+"):

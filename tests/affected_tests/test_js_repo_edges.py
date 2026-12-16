@@ -41,6 +41,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             _put(root, "docs/tern-var-b.md", "# tern b\n")
             _put(root, "docs/concat-diag-only.md", "# concat diag\n")
             _put(root, "scripts/concat-nested-read.py", "CONCAT_READ = 1\n")
+            _put(root, "scripts/spawn-trim-tool.py", "SPAWN_TRIM = 1\n")
+            _put(root, "docs/bare-error-only.md", "# bare error\n")
             _put(root, "scripts/nested-comma-tool.py", "NESTED_COMMA = 1\n")
             _put(root, "scripts/bracket-arr-tool.py", "BRACKET_ARR = 1\n")
             _put(root, "scripts/ls-tool.py", "LS_TOOL = 1\n")
@@ -80,6 +82,9 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 'const tvA = "cat docs/tern-var-a.md", tvB = "cat docs/tern-var-b.md";\n'
                 'const tvCmd = ok ? tvA : tvB; execSync(tvCmd);\n'
                 'console.warn("docs/concat-diag-only.md" + " is missing " + readFileSync("scripts/concat-nested-read.py"));\n'
+                'const trimCmd = "python scripts/spawn-trim-tool.py build";\n'
+                'spawnSync("sh", ["-c", trimCmd.trim()]);\n'
+                'const bareErr = Error("see docs/bare-error-only.md");\n'
                 'const nestedCmds = [makeCmd(a, b), "python scripts/nested-comma-tool.py build"];\n'
                 'execSync(nestedCmds[1]);\n'
                 'const bracketCmds = [other[0], "python scripts/bracket-arr-tool.py build"];\n'
@@ -116,6 +121,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 "docs/tern-var-a.md",
                 "docs/tern-var-b.md",
                 "scripts/concat-nested-read.py",
+                "scripts/spawn-trim-tool.py",
                 "scripts/nested-comma-tool.py",
                 "scripts/bracket-arr-tool.py",
                 "scripts/exec-aborted-tool.py",
@@ -131,7 +137,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
                 self.assertEqual(selected, {test})
 
-            for fake in ("docs/dyn-unused.md", "scripts/err-aborted-only.py", "scripts/console-arg2-only.py", "scripts/tpl-diag-only.py", "docs/concat-diag-only.md", "docs/sh-comment-note.md", "docs/echo-sub-prose.md", "docs/ls-comment.md"):
+            for fake in ("docs/dyn-unused.md", "scripts/err-aborted-only.py", "scripts/console-arg2-only.py", "scripts/tpl-diag-only.py", "docs/concat-diag-only.md", "docs/bare-error-only.md", "docs/sh-comment-note.md", "docs/echo-sub-prose.md", "docs/ls-comment.md"):
                 self.assertNotIn(fake, deps)
                 plan = select_affected(root, [fake])
                 selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
