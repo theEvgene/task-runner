@@ -238,9 +238,17 @@ def decode_js_str(token: str, literals: list[str]) -> str:
     return literals[int(m.group(1))] if m else token
 
 
+_JS_EXEC_FN_RE = r'(?:(?<!\.)\bexec\b|\b(?:execSync|execFileSync|execFile|spawnSync|spawn)\b)'
 JS_EXEC_CALL_RE = re.compile(
-    r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]'
+    _JS_EXEC_FN_RE + r'\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]'
 )
+
+
+def _is_shell_cmd_flag(flag: str) -> bool:
+    f = flag.strip().lower()
+    if f in ("-c", "/c", "-command"):
+        return True
+    return f.startswith("-") and not f.startswith("--") and f.endswith("c") and f[1:].isalpha()
 
 
 def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
@@ -251,14 +259,14 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     ):
         arg_indices = [int(i) for i in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', args_body)]
         for prev_i, next_i in zip(arg_indices, arg_indices[1:]):
-            if literals[prev_i].strip().lower() in ("-c", "/c", "-command"):
+            if _is_shell_cmd_flag(literals[prev_i]):
                 exec_str_indices.add(next_i)
     exec_vars = set(
-        re.findall(r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\s*[,)]', code)
+        re.findall(_JS_EXEC_FN_RE + r'\s*\(\s*(\w+)\s*[,)]', code)
     )
     exec_var_indices: dict[str, set[int]] = {}
     for var_name, elem_idx in re.findall(
-        r'\b(?:execSync|exec|execFileSync|execFile|spawnSync|spawn)\s*\(\s*(\w+)\s*\[\s*(\d+)\s*\]\s*[,)]',
+        _JS_EXEC_FN_RE + r'\s*\(\s*(\w+)\s*\[\s*(\d+)\s*\]\s*[,)]',
         code,
     ):
         exec_var_indices.setdefault(var_name, set()).add(int(elem_idx))
