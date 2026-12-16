@@ -35,7 +35,9 @@ from .core_write import (
     resolve_discussion,
 )
 from .gitlab_client import GitLabClient
+from . import auto_lock as _auto_lock
 from .models import (
+    EXIT_BLOCKED,
     EXIT_INVALID,
     EXIT_OK,
     EXIT_UNKNOWN,
@@ -306,7 +308,69 @@ def execute_local(
         )
         store.upsert_operation(op_id, {"status": next_status, "result": res})
         return res, code
+_MR_WRITE_COMMANDS = frozenset(
+    {
+        "reply",
+        "resolve",
+        "comment-line",
+        "set-draft",
+        "close-mr",
+        "append-image",
+        "approve",
+        "rebase",
+        "merge-mr",
+    }
+)
+
+
+def mr_lock(url: str, manual: bool = False):
+    """Indirection over auto_lock.mr_lock so callers/tests can observe locking."""
+    return _auto_lock.mr_lock(url, manual=manual)
+
+
 def _mutate(
+    command: str,
+    params: dict[str, Any],
+    client: GitLabClient,
+    op_id: str,
+    pre: dict[str, Any],
+    *,
+    plan_only: bool,
+    on_uploaded: Any | None = None,
+    on_sent: Any | None = None,
+    on_before: Any | None = None,
+) -> tuple[dict[str, Any], int]:
+    url = params.get("url")
+    if (
+        not plan_only
+        and command in _MR_WRITE_COMMANDS
+        and isinstance(url, str)
+        and url.strip()
+    ):
+        with mr_lock(url, manual=True) as locked:
+            if not locked:
+                raise TGitlabError(
+                    "mr_lock_unavailable",
+                    f"Could not acquire the manual MR lock for {url}",
+                    exit_code=EXIT_BLOCKED,
+                )
+            return _mutate_unlocked(
+                command, params, client, op_id, pre,
+                plan_only=plan_only,
+                on_uploaded=on_uploaded,
+                on_sent=on_sent,
+                on_before=on_before,
+            )
+    return _mutate_unlocked(
+        command, params, client, op_id, pre,
+        plan_only=plan_only,
+        on_uploaded=on_uploaded,
+        on_sent=on_sent,
+        on_before=on_before,
+    )
+
+
+def _mutate_unlocked(
     command: str,
     params: dict[str, Any],
     client: GitLabClient,
