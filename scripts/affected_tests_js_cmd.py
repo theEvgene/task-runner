@@ -286,7 +286,7 @@ def js_command_deps(
     in_exec_call: bool = False,
 ) -> set[str]:
     """Extract repo-path dependencies from an actual JS command literal (not prose)."""
-    cmd_text = stripped.replace('\\"', '"').replace("\\'", "'")
+    cmd_text = re.sub(r"(?<!\\)\\n", "\n", stripped.replace('\\"', '"').replace("\\'", "'"))
     parts = [
         m.group(1) or m.group(2) or m.group(3)
         for m in re.finditer(r'"([^"]*)"|\'([^\']*)\'|([^\s"\';|&()<>]+)', cmd_text)
@@ -295,8 +295,12 @@ def js_command_deps(
     if not parts:
         return set()
     head = parts[0]
-    if head.lower() in ("echo", "printf", "write-output", "write-host") and not any(
-        op in cmd_text for op in ("&", ";", "|", "$(", "`", "<")
+    unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', " ", cmd_text)
+    has_cmd_sub = bool(re.search(r'\$\(|`', re.sub(r"'[^']*'", " ", cmd_text)))
+    if (
+        head.lower() in ("echo", "printf", "write-output", "write-host")
+        and not has_cmd_sub
+        and not any(op in unquoted for op in ("&", ";", "|", "<", "\n"))
     ):
         return set()
     head_norm = normalize_rel(re.sub(r"^(?:\$\{_\}[/\\])+", "", head))
