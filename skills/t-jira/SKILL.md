@@ -35,6 +35,14 @@ Bridge receipts keep the Lenovo result and add `mode`, `job_id`, the original `o
 
 Managed HTTP (opt-in): use `auth-login` locally on Lenovo for first proof (interactive without the optional approved OTP binding). With that binding, ordinary commands renew on demand; `auth-check` only checks and `auth-close` pauses renewal. A pause recorded before this revision, with no active session, is recoverable once: `auth-login --mode bridge --confirm-legacy-pause` from Dell (same flag locally) forwards only the flag over the existing signed transport and runs the unchanged Lenovo login; the single use is recorded before the provider, so a replay after a failure or a later close is refused, and unconfirmed bridge login and bridge `auth-close` stay refused. See `docs/t-jira-auth.md` and `docs/t-jira-auth-otp.md`; never forward the login inputs through the queue. The shipped direct-HTTP provider performs the observed single-field legacy cookie handoff, a bounded login re-entry that only re-prompts for Totp, and the post-reentry second handoff only as a strict repeat of the authorize context already validated; it never repeats the password. For uncertain writes, status/resume the original operation after restoring access.
 
+When asking the operator to run `auth-login` locally on Lenovo (for example after `JIRA_AUTH_REQUIRED`), do **not** give bare `t-jira auth-login --mode lenovo-local` (it is not on `PATH` and requires `T_JIRA_HTTP_AUTH` + `T_JIRA_AUTH_CONFIG` from `$env:LOCALAPPDATA\task-runner\jira-auth`, not `Documents`). Always give this exact ready-to-run PowerShell command:
+
+```powershell
+$env:T_JIRA_HTTP_AUTH = "managed"
+$env:T_JIRA_AUTH_CONFIG = (Get-ChildItem "$env:LOCALAPPDATA\task-runner\jira-auth\*.json" | Where-Object { (Get-Content $_.FullName -Raw) -match 't-jira-auth-config/1' } | Select-Object -First 1 -ExpandProperty FullName)
+& "$env:USERPROFILE\.agents\skills\t-jira\scripts\resolve.ps1" auth-login --mode lenovo-local
+```
+
 ## Standby broker after a worker epoch
 
 Only the legacy memory broker needs this recovery. With the installed owner-only
