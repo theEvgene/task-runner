@@ -17,6 +17,7 @@ from affected_tests_js_lex import (
     _in_scope,
     _preceded_by_branch,
     _split_top_level_commas,
+    _split_top_level_sep,
     _split_unquoted_subcmds,
     _static_concat_index,
     _string_assignments,
@@ -379,7 +380,8 @@ def js_command_deps(
     unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', " ", cmd_text)
     has_cmd_sub = bool(re.search(r'\$\(|`', re.sub(r"'[^']*'", " ", cmd_text)))
     if head.lower() in ("echo", "printf", "write-output", "write-host") and not any(
-        op in unquoted for op in ("&", ";", "|", "<", "\n")
+        op in unquoted and len(_split_top_level_sep(unquoted, op)) > 1
+        for op in ("&", ";", "|", "<", "\n")
     ):
         found_sub: set[str] = set()
         if in_exec_call and has_cmd_sub:

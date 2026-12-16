@@ -111,6 +111,7 @@ class JsDynamicAndDiagTests(unittest.TestCase):
                 ("""execSync("git grep '$(cat docs/a.md)'");""", set()),
                 ("""execSync('git grep "$(cat docs/a.md)"');""", {"docs/a.md"}),
                 ('const cmd = "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
+                ('execSync("echo docs/b.md $(cat docs/a.md | sort)");', {"docs/a.md"}),
                 ('execSync(process.env.CMD || "cat docs/a.md");', {"docs/a.md"}),
                 ('execSync(process.env.CMD ?? "cat docs/a.md");', {"docs/a.md"}),
                 ('const cmd = process.env.CMD || "cat docs/a.md"; execSync(cmd);', {"docs/a.md"}),
@@ -160,6 +161,8 @@ class JsDynamicAndDiagTests(unittest.TestCase):
             for path in docs:
                 _put(root, path, "# input\n")
             for source in (
+                'const a="cat docs/a.md"; const b="cat docs/b.md"; const c=ok ? a : b\nexecSync(c);',
+                'const a="cat docs/a.md"; const b="cat docs/b.md"; const c=ok\n ? a\n :\n b\nexecSync(c);',
                 'let cmd="cat docs/a.md"; ok && (cmd="cat docs/b.md"); execSync(cmd);',
                 'let cmd="cat docs/a.md"; ok || ((cmd="cat docs/b.md")); execSync(cmd);',
                 'let cmd="cat docs/a.md"; ok ?? (cmd="cat docs/b.md"); execSync(cmd);',

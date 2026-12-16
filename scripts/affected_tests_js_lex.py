@@ -336,6 +336,7 @@ def _static_concat_index(expr: str, literals: list[str]) -> int | None:
 
 
 _IDENT = r"(?!\d)[\w$]+"
+_NEXT_IDENT = re.compile(rf"\s*({_IDENT})")
 
 
 def _string_assignments(code: str, literals: list[str]):
@@ -399,6 +400,13 @@ def _expression_at(code: str, start: int) -> str:
         ch = code[i]
         if not depth and ch in ",;)]}":
             return code[start:i].strip()
+        if not depth and ch in "\r\n\u2028\u2029":
+            # A new identifier after a complete operand starts another statement.
+            left = code[start:i].rstrip()
+            if left and (left[-1].isalnum() or left[-1] in "_$)]}'\"`"):
+                following = _NEXT_IDENT.match(code, i)
+                if following and following.group(1) not in ("in", "instanceof"):
+                    return left.lstrip()
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
