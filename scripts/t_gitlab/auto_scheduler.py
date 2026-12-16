@@ -1,0 +1,341 @@
+"""Windows Task Scheduler helpers for the Lenovo auto-merge runtime.
+
+This module owns the task XML and the low-level ``schtasks.exe`` calls.  The
+runtime supplies the executable and subprocess runner so existing test patch
+points remain on ``auto_runtime``.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any, Callable
+
+from .models import EXIT_BLOCKED, EXIT_INVALID, EXIT_UNKNOWN, TGitlabError
+
+TASK_NAME = "t-gitlab-auto-merge"
+TASK_OWNER = "t-gitlab-auto-merge-runtime/1"
+TASK_INTERVAL = "PT5M"
+TASK_VERSION = "1.4"
+TASK_START = "2026-01-01T00:00:00"
+TASK_TIMEOUT = 20
+
+_NOT_FOUND_MARKERS = (
+    "cannot find",
+    "not find",
+    "not found",
+    "does not exist",
+    "no such",
+    "not exist",
+    "не удал",
+    "не удаёт",
+    "не существ",
+    "не найден",
+)
+
+
+def _error(
+    code: str,
+    message: str,
+    *,
+    exit_code: int = EXIT_INVALID,
+    details: dict[str, Any] | None = None,
+) -> TGitlabError:
+    return TGitlabError(code, message, exit_code=exit_code, details=details or {})
+
+
+def _decode(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def proc_text(proc: Any) -> str:
+    return f"{_decode(getattr(proc, 'stdout', ''))}\n{_decode(getattr(proc, 'stderr', ''))}".strip()
+
+
+def xml_text(proc: Any) -> str:
+    return _decode(getattr(proc, "stdout", ""))
+
+
+def run_schtasks(args: list[str], *, exe: str, runner: Callable[..., Any]) -> Any:
+    try:
+        return runner(
+            [exe, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=TASK_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _error(
+            "scheduler_unavailable",
+            f"Windows Task Scheduler call failed: {exc}",
+            exit_code=EXIT_BLOCKED,
+        ) from exc
+
+
+def task_user() -> str:
+    import getpass
+
+    try:
+        return getpass.getuser()
+    except Exception:
+        return os.environ.get("USERNAME") or "SYSTEM"
+
+
+def _esc(value: str) -> str:
+    return (
+        value.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def build_task_xml(
+    store_path: Path | str,
+    *,
+    script_path: Path | str,
+    python_exe: str,
+    user: str | None = None,
+) -> str:
+    """Return the owned, reboot-persistent single 5-minute TimeTrigger task."""
+    db_path = Path(store_path)
+    script = Path(script_path).resolve()
+    root = script.parents[2]
+    executable = str(python_exe)
+    arguments = f'"{script}" --tick --db "{db_path}"'
+    principal_user = user if user is not None else task_user()
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<Task version="{TASK_VERSION}" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+        "<RegistrationInfo>"
+        f"<Author>{TASK_OWNER}</Author>"
+        f"<Description>{TASK_OWNER}: one independent Lenovo-local auto-merge tick every 5 minutes</Description>"
+        f"<URI>\\{TASK_NAME}</URI>"
+        "</RegistrationInfo>"
+        "<Triggers><TimeTrigger>"
+        f"<Repetition><Interval>{TASK_INTERVAL}</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>"
+        f"<StartBoundary>{TASK_START}</StartBoundary>"
+        "<Enabled>true</Enabled>"
+        "</TimeTrigger></Triggers>"
+        '<Principals><Principal id="Author">'
+        f"<UserId>{_esc(principal_user)}</UserId><LogonType>InteractiveToken</LogonType>"
+        "<RunLevel>LeastPrivilege</RunLevel>"
+        "</Principal></Principals>"
+        "<Settings>"
+        "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+        "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+        "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+        "<AllowHardTerminate>true</AllowHardTerminate>"
+        "<StartWhenAvailable>true</StartWhenAvailable>"
+        "<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>"
+        "<IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>"
+        "<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden>"
+        "<RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun>"
+        "<ExecutionTimeLimit>PT10M</ExecutionTimeLimit><Priority>7</Priority>"
+        "<RestartOnFailure><Interval>PT5M</Interval><Count>3</Count></RestartOnFailure>"
+        "</Settings>"
+        '<Actions Context="Author"><Exec>'
+        f"<Command>{_esc(executable)}</Command><Arguments>{_esc(arguments)}</Arguments>"
+        f"<WorkingDirectory>{_esc(str(root))}</WorkingDirectory>"
+        "</Exec></Actions></Task>\n"
+    )
+
+
+def _local(name: str) -> str:
+    return name.rsplit("}", 1)[-1]
+
+
+def _children(node: ET.Element, local: str | None = None) -> list[ET.Element]:
+    return [
+        child
+        for child in list(node)
+        if local is None or _local(child.tag) == local
+    ]
+
+
+def _child(node: ET.Element, local: str) -> ET.Element | None:
+    for child in list(node):
+        if _local(child.tag) == local:
+            return child
+    return None
+
+
+def _text(node: ET.Element | None) -> str:
+    return ((node.text or "") if node is not None else "").strip()
+
+
+def _find_local_text(root: ET.Element, local: str) -> str:
+    for node in root.iter():
+        if _local(node.tag) == local:
+            return _text(node)
+    return ""
+
+
+def task_owned(value: str) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        root = ET.fromstring(value)
+    except ET.ParseError:
+        return False
+    author = _find_local_text(root, "Author")
+    description = _find_local_text(root, "Description")
+    return TASK_OWNER in author or TASK_OWNER in description
+
+
+def _text_equal(actual: str, expected: str) -> bool:
+    a, e = actual.strip(), expected.strip()
+    if a == e:
+        return True
+    if e.lower() in ("true", "false") or a.lower() in ("true", "false"):
+        return a.lower() == e.lower()
+    return False
+
+
+def _expected_subset(actual: ET.Element, expected: ET.Element) -> bool:
+    if _local(actual.tag) != _local(expected.tag):
+        return False
+    actual_attrs = {_local(key): value for key, value in actual.attrib.items()}
+    for key, value in expected.attrib.items():
+        if actual_attrs.get(_local(key)) != value:
+            return False
+    expected_text = _text(expected)
+    if expected_text and not _text_equal(_text(actual), expected_text):
+        return False
+    unused = list(actual)
+    for wanted in list(expected):
+        for index, candidate in enumerate(unused):
+            if _expected_subset(candidate, wanted):
+                del unused[index]
+                break
+        else:
+            return False
+    return True
+
+
+def _trigger_matches(actual_trigger: ET.Element, desired_trigger: ET.Element) -> bool:
+    actual_tags = sorted(_local(child.tag) for child in list(actual_trigger))
+    desired_tags = sorted(_local(child.tag) for child in list(desired_trigger))
+    if actual_tags != desired_tags:
+        return False
+    return _expected_subset(actual_trigger, desired_trigger)
+
+
+def task_matches(xml_value: str, desired_xml: str) -> bool:
+    """Verify an existing owned task has the desired schedule, user, and action."""
+    if not task_owned(xml_value):
+        return False
+    try:
+        existing_root = ET.fromstring(xml_value)
+        desired_root = ET.fromstring(desired_xml)
+    except (ET.ParseError, TypeError):
+        return False
+    if _local(existing_root.tag) != "Task" or _local(desired_root.tag) != "Task":
+        return False
+
+    existing_triggers = _child(existing_root, "Triggers")
+    desired_triggers = _child(desired_root, "Triggers")
+    if existing_triggers is None or desired_triggers is None:
+        return False
+    existing_trigger_list = list(existing_triggers)
+    desired_trigger_list = list(desired_triggers)
+    if len(existing_trigger_list) != 1 or len(desired_trigger_list) != 1:
+        return False
+    if _local(existing_trigger_list[0].tag) != "TimeTrigger":
+        return False
+    if not _trigger_matches(existing_trigger_list[0], desired_trigger_list[0]):
+        return False
+
+    existing_principals = _child(existing_root, "Principals")
+    desired_principals = _child(desired_root, "Principals")
+    if existing_principals is None or desired_principals is None:
+        return False
+    existing_principal_list = list(existing_principals)
+    desired_principal_list = list(desired_principals)
+    if len(existing_principal_list) != 1 or len(desired_principal_list) != 1:
+        return False
+    if not _expected_subset(existing_principal_list[0], desired_principal_list[0]):
+        return False
+
+    existing_actions = _child(existing_root, "Actions")
+    desired_actions = _child(desired_root, "Actions")
+    if existing_actions is None or desired_actions is None:
+        return False
+    existing_action_list = list(existing_actions)
+    desired_action_list = list(desired_actions)
+    if len(existing_action_list) != 1 or len(desired_action_list) != 1:
+        return False
+    if _local(existing_action_list[0].tag) != "Exec":
+        return False
+    if not _expected_subset(existing_action_list[0], desired_action_list[0]):
+        return False
+
+    for section in ("RegistrationInfo", "Settings"):
+        existing_section = _child(existing_root, section)
+        desired_section = _child(desired_root, section)
+        if existing_section is None or desired_section is None:
+            return False
+        if not _expected_subset(existing_section, desired_section):
+            return False
+    return True
+
+
+def query_task(run: Callable[[list[str]], Any]) -> dict[str, Any]:
+    proc = run(["/Query", "/TN", TASK_NAME, "/XML"])
+    returncode = getattr(proc, "returncode", 1)
+    if returncode == 0:
+        value = xml_text(proc)
+        return {"exists": True, "owned": task_owned(value), "xml": value}
+    output = proc_text(proc).lower()
+    if returncode == 1 and output and any(marker in output for marker in _NOT_FOUND_MARKERS):
+        return {"exists": False, "owned": False, "xml": ""}
+    raise _error(
+        "scheduler_query_failed",
+        "Could not verify the scheduled auto-merge task state",
+        exit_code=EXIT_BLOCKED,
+        details={"returncode": returncode, "output": proc_text(proc)[:300]},
+    )
+
+
+def register_task(xml_value: str, run: Callable[[list[str]], Any]) -> None:
+    handle, name = tempfile.mkstemp(prefix=".t-gitlab-auto-task-", suffix=".xml")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(xml_value)
+        proc = run(["/Create", "/TN", TASK_NAME, "/XML", name, "/F"])
+    finally:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+    if getattr(proc, "returncode", 1) != 0:
+        raise _error(
+            "scheduler_register_failed",
+            "Could not register the scheduled auto-merge task",
+            exit_code=EXIT_BLOCKED,
+            details={"output": proc_text(proc)[:300]},
+        )
+
+
+def remove_task(run: Callable[[list[str]], Any]) -> None:
+    proc = run(["/Delete", "/TN", TASK_NAME, "/F"])
+    if getattr(proc, "returncode", 1) == 0:
+        return
+    output = proc_text(proc).lower()
+    if output and any(marker in output for marker in _NOT_FOUND_MARKERS):
+        return
+    raise _error(
+        "scheduler_delete_failed",
+        "Could not remove the scheduled auto-merge task",
+        exit_code=EXIT_BLOCKED,
+        details={"output": proc_text(proc)[:300]},
+    )

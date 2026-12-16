@@ -1,17 +1,18 @@
 """Lenovo-local control runtime for scheduled t-gitlab auto-merge.
 
 The runtime owns one independent Windows scheduled task that runs a local
-engine tick every five minutes.  Control calls never use the signed LAN
-bridge; the scheduled action invokes this module directly on Lenovo.
+engine tick every five minutes through a single persistent TimeTrigger.
+Control calls never use the signed LAN bridge; the scheduled action invokes
+this module directly on Lenovo.
 """
 from __future__ import annotations
 
+import json
+import math
 import os
 import subprocess
 import sys
-import tempfile
 import time
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -22,13 +23,15 @@ if __package__ in (None, ""):
     __package__ = "t_gitlab"
 
 try:
+    from . import auto_scheduler
+except ImportError:  # pragma: no cover - direct script bootstrap
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from t_gitlab import auto_scheduler  # type: ignore[no-redef]
+
+try:
     from .auto_engine import tick
 except ImportError:  # pragma: no cover - sibling module is merged in the feature branch
     tick = None  # type: ignore[assignment]
-try:
-    from .auto_lock import mr_lock
-except ImportError:  # pragma: no cover
-    mr_lock = None  # type: ignore[assignment]
 try:
     from .auto_provider import Provider
 except ImportError:  # pragma: no cover
@@ -37,6 +40,14 @@ try:
     from .auto_store import Store
 except ImportError:  # pragma: no cover
     Store = None  # type: ignore[assignment]
+
+from .auto_scheduler import (
+    TASK_INTERVAL,
+    TASK_NAME,
+    TASK_OWNER,
+    TASK_START as _TASK_START,
+    TASK_VERSION as _TASK_VERSION,
+)
 from .models import (
     EXIT_BLOCKED,
     EXIT_INCOMPLETE,
@@ -49,12 +60,6 @@ from .models import (
 
 SCHEMA_VERSION = "t-gitlab-auto-runtime/1"
 STORE_FILENAME = "t-gitlab-auto.sqlite3"
-TASK_NAME = "t-gitlab-auto-merge"
-TASK_OWNER = "t-gitlab-auto-merge-runtime/1"
-TASK_INTERVAL = "PT5M"
-_TASK_VERSION = "1.4"
-_TASK_START = "2026-01-01T00:00:00"
-
 _CONFIG_FIELDS = (
     "host",
     "project",
@@ -171,218 +176,72 @@ def _provider_user_id(provider: Any, host: str) -> int:
     return value
 
 
+# -- scheduler patch points (delegated to auto_scheduler) -------------------
 def _schtasks_exe() -> str:
     return str(os.environ.get("T_GITLAB_AUTO_SCHTASKS") or "schtasks.exe")
 
 
-def _proc_text(proc: Any) -> str:
-    out = getattr(proc, "stdout", "") or ""
-    err = getattr(proc, "stderr", "") or ""
-    if isinstance(out, bytes):
-        out = out.decode("utf-8", "replace")
-    if isinstance(err, bytes):
-        err = err.decode("utf-8", "replace")
-    return f"{out}\n{err}".strip()
-
-
 def _run_schtasks(args: list[str]) -> Any:
-    try:
-        return subprocess.run(
-            [_schtasks_exe(), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=20,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise _error("scheduler_unavailable", f"Windows Task Scheduler call failed: {exc}", exit_code=EXIT_BLOCKED) from exc
+    return auto_scheduler.run_schtasks(args, exe=_schtasks_exe(), runner=subprocess.run)
+
+
+def _proc_text(proc: Any) -> str:
+    return auto_scheduler.proc_text(proc)
 
 
 def _xml_text(proc: Any) -> str:
-    out = getattr(proc, "stdout", "") or ""
-    if isinstance(out, bytes):
-        out = out.decode("utf-8", "replace")
-    return str(out)
+    return auto_scheduler.xml_text(proc)
 
 
-def _task_owned(xml_text: str) -> bool:
-    if not isinstance(xml_text, str) or not xml_text.strip():
-        return False
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        return False
-    for node in root.iter():
-        local = node.tag.rsplit("}", 1)[-1]
-        if local in ("Author", "Description") and TASK_OWNER in (node.text or ""):
-            return True
-    return False
+def _task_owned(xml_value: str) -> bool:
+    return auto_scheduler.task_owned(xml_value)
 
 
-def _canonical(node: ET.Element) -> Any:
-    attrs = tuple(sorted((k.rsplit("}", 1)[-1], v) for k, v in node.attrib.items()))
-    children = tuple(_canonical(child) for child in list(node))
-    text = (node.text or "").strip()
-    return (node.tag.rsplit("}", 1)[-1], attrs, text, children)
-
-
-def _find_text(root: ET.Element, local_name: str) -> str | None:
-    for node in root.iter():
-        if node.tag.rsplit("}", 1)[-1] == local_name:
-            return (node.text or "").strip()
-    return None
-
-
-def _task_matches(xml_text: str, desired_xml: str) -> bool:
-    try:
-        existing_root = ET.fromstring(xml_text)
-        desired_root = ET.fromstring(desired_xml)
-    except (ET.ParseError, TypeError):
-        return False
-    if _canonical(existing_root) == _canonical(desired_root):
-        return True
-    if not _task_owned(xml_text):
-        return False
-    for name in ("Command", "Arguments", "WorkingDirectory", "Interval"):
-        if _find_text(existing_root, name) != _find_text(desired_root, name):
-            return False
-    return True
+def _task_matches(xml_value: str, desired_xml: str) -> bool:
+    return _task_owned(xml_value) and auto_scheduler.task_matches(xml_value, desired_xml)
 
 
 def _query_task() -> dict[str, Any]:
-    proc = _run_schtasks(["/Query", "/TN", TASK_NAME, "/XML"])
-    rc = getattr(proc, "returncode", 1)
-    if rc == 0:
-        xml_text = _xml_text(proc)
-        return {"exists": True, "owned": _task_owned(xml_text), "xml": xml_text}
-    text = _proc_text(proc).lower()
-    not_found_markers = (
-        "cannot find", "not find", "does not exist", "no such", "not exist",
-        "не удал", "не удаёт", "не существ", "не найден",
-    )
-    if rc == 1 and (not text or any(marker in text for marker in not_found_markers)):
-        return {"exists": False, "owned": False, "xml": ""}
-    raise _error(
-        "scheduler_query_failed",
-        "Could not verify the scheduled auto-merge task state",
-        exit_code=EXIT_BLOCKED,
-        details={"returncode": rc, "output": _proc_text(proc)[:300]},
-    )
+    return auto_scheduler.query_task(_run_schtasks)
 
 
 def _task_user() -> str:
-    import getpass
-
-    try:
-        return getpass.getuser()
-    except Exception:
-        return os.environ.get("USERNAME") or "SYSTEM"
+    return auto_scheduler.task_user()
 
 
 def build_task_xml(store_path: Path | str | None = None) -> str:
-    """Return the owned, reboot-persistent 5-minute task definition."""
-    db_path = Path(store_path) if store_path is not None else default_store_path()
-    script = Path(__file__).resolve()
-    root = script.parents[2]
-    python_exe = str(Path(sys.executable).resolve())
-    arguments = f'"{script}" --tick --db "{db_path}"'
-    user = _task_user()
-
-    def esc(value: str) -> str:
-        return (value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                .replace('"', "&quot;"))
-
-    trigger = (
-        f"<LogonTrigger><Enabled>true</Enabled><StartBoundary>{_TASK_START}</StartBoundary>"
-        f"<Repetition><Interval>{TASK_INTERVAL}</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>"
-        "</LogonTrigger>"
-        f"<BootTrigger><Enabled>true</Enabled><StartBoundary>{_TASK_START}</StartBoundary>"
-        f"<Repetition><Interval>{TASK_INTERVAL}</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>"
-        "</BootTrigger>"
-    )
-    return (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        f'<Task version="{_TASK_VERSION}" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
-        "<RegistrationInfo>"
-        f"<Author>{TASK_OWNER}</Author>"
-        f"<Description>{TASK_OWNER}: one independent Lenovo-local auto-merge tick every 5 minutes</Description>"
-        f"<URI>\\{TASK_NAME}</URI>"
-        "</RegistrationInfo>"
-        f"<Triggers>{trigger}</Triggers>"
-        "<Principals><Principal id=\"Author\">"
-        f"<UserId>{esc(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>"
-        "</Principal></Principals>"
-        "<Settings>"
-        "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
-        "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
-        "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
-        "<AllowHardTerminate>true</AllowHardTerminate>"
-        "<StartWhenAvailable>true</StartWhenAvailable>"
-        "<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>"
-        "<IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>"
-        "<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden>"
-        "<RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun>"
-        "<ExecutionTimeLimit>PT10M</ExecutionTimeLimit><Priority>7</Priority>"
-        "<RestartOnFailure><Interval>PT5M</Interval><Count>3</Count></RestartOnFailure>"
-        "</Settings>"
-        "<Actions Context=\"Author\"><Exec>"
-        f"<Command>{esc(python_exe)}</Command><Arguments>{esc(arguments)}</Arguments>"
-        f"<WorkingDirectory>{esc(str(root))}</WorkingDirectory>"
-        "</Exec></Actions></Task>\n"
+    path = Path(store_path) if store_path is not None else default_store_path()
+    return auto_scheduler.build_task_xml(
+        path,
+        script_path=Path(__file__).resolve(),
+        python_exe=str(Path(sys.executable).resolve()),
+        user=_task_user(),
     )
 
 
-def _register_task(xml_text: str) -> None:
-    fd, name = tempfile.mkstemp(prefix=".t-gitlab-auto-task-", suffix=".xml")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(xml_text)
-        proc = _run_schtasks(["/Create", "/TN", TASK_NAME, "/XML", name, "/F"])
-    finally:
-        try:
-            os.unlink(name)
-        except OSError:
-            pass
-    if getattr(proc, "returncode", 1) != 0:
-        raise _error(
-            "scheduler_register_failed",
-            "Could not register the scheduled auto-merge task",
-            exit_code=EXIT_BLOCKED,
-            details={"output": _proc_text(proc)[:300]},
-        )
+def _register_task(xml_value: str) -> None:
+    auto_scheduler.register_task(xml_value, _run_schtasks)
 
 
 def _remove_task() -> None:
-    proc = _run_schtasks(["/Delete", "/TN", TASK_NAME, "/F"])
-    if getattr(proc, "returncode", 1) != 0:
-        text = _proc_text(proc).lower()
-        if any(marker in text for marker in ("cannot find", "not exist", "no such", "не удал", "не существ", "не найден")):
-            return
-        raise _error(
-            "scheduler_delete_failed",
-            "Could not remove the scheduled auto-merge task",
-            exit_code=EXIT_BLOCKED,
-            details={"output": _proc_text(proc)[:300]},
-        )
+    auto_scheduler.remove_task(_run_schtasks)
 
 
 def _ensure_task(store_path: Path, state: dict[str, Any] | None = None, desired: str | None = None) -> bool:
     desired = build_task_xml(store_path) if desired is None else desired
     state = _query_task() if state is None else state
-    if state["exists"] and not state["owned"]:
+    if state.get("exists") and not state.get("owned"):
         raise _error(
             "task_ownership_conflict",
             "A scheduled task with the auto-merge name exists but is not owned by this runtime",
             exit_code=EXIT_INVALID,
             details={"task_name": TASK_NAME},
         )
-    if state["exists"] and _task_matches(state["xml"], desired):
+    if state.get("exists") and _task_matches(state.get("xml", ""), desired):
         return False
     _register_task(desired)
     readback = _query_task()
-    if not readback["exists"] or not readback["owned"] or not _task_matches(readback["xml"], desired):
+    if not readback.get("exists") or not readback.get("owned") or not _task_matches(readback.get("xml", ""), desired):
         raise _error(
             "task_readback_mismatch",
             "Scheduled auto-merge task registration could not be verified",
@@ -394,9 +253,9 @@ def _ensure_task(store_path: Path, state: dict[str, Any] | None = None, desired:
 
 def _disable_task() -> bool:
     state = _query_task()
-    if not state["exists"]:
+    if not state.get("exists"):
         return False
-    if not state["owned"]:
+    if not state.get("owned"):
         raise _error(
             "task_ownership_conflict",
             "Refusing to delete an unowned scheduled task with the auto-merge name",
@@ -405,7 +264,7 @@ def _disable_task() -> bool:
         )
     _remove_task()
     readback = _query_task()
-    if readback["exists"]:
+    if readback.get("exists"):
         raise _error(
             "task_removal_unverified",
             "Scheduled auto-merge task still exists after removal",
@@ -415,6 +274,7 @@ def _disable_task() -> bool:
     return True
 
 
+# -- control actions ---------------------------------------------------------
 def _normalize_cfg(raw: Any) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
@@ -433,7 +293,7 @@ def _enable(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
     # without any live GitLab call.
     desired_xml = build_task_xml(store_path)
     state = _query_task()
-    if state["exists"] and not state["owned"]:
+    if state.get("exists") and not state.get("owned"):
         raise _error(
             "task_ownership_conflict",
             "A scheduled task with the auto-merge name exists but is not owned by this runtime",
@@ -457,8 +317,8 @@ def _enable(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
             )
     changed_task = _ensure_task(store_path, state=state, desired=desired_xml)
     updates = {**values, "enabled": True, "user_id": int(user_id)}
-    configured = store.configure(**updates)
-    config = _normalize_cfg(configured) or _normalize_cfg(store.config())
+    store.configure(**updates)
+    config = _normalize_cfg(store.config())
     payload = _payload(
         "enable",
         config=config,
@@ -522,6 +382,22 @@ def _set_excluded(params: dict[str, Any], store: Any, excluded: bool) -> tuple[d
     return _payload(action, url=url, excluded=excluded, row=row), EXIT_OK
 
 
+def _tick_payload(action: str, result: Any, **extra: Any) -> tuple[dict[str, Any], int]:
+    if not isinstance(result, dict):
+        raise _error("invalid_tick_result", "Auto-merge engine returned an invalid result", exit_code=EXIT_UNKNOWN)
+    code = EXIT_OK
+    raw_code = result.get("exit_code")
+    if isinstance(raw_code, int) and not isinstance(raw_code, bool) and raw_code != EXIT_OK:
+        code = raw_code
+    if result.get("ok") is False and code == EXIT_OK:
+        code = EXIT_BLOCKED
+    payload = _payload(action, result=result, ticked=True, **extra)
+    if code != EXIT_OK:
+        payload["ok"] = False
+        payload["exit_code"] = code
+    return payload, code
+
+
 def _sync(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
     if tick is None:
         raise _error("engine_unavailable", "Auto-merge engine is unavailable", exit_code=EXIT_BLOCKED)
@@ -530,21 +406,10 @@ def _sync(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
     now = params.get("now")
     if now is None:
         now = int(time.time())
-    if isinstance(now, bool) or not isinstance(now, (int, float)):
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
         raise _error("invalid_params", "now must be epoch seconds", exit_code=EXIT_INVALID)
     result = tick(store, Provider(), int(now))
-    code = EXIT_OK
-    if isinstance(result, dict):
-        raw_code = result.get("exit_code")
-        if isinstance(raw_code, int) and not isinstance(raw_code, bool) and raw_code != EXIT_OK:
-            code = raw_code
-        if result.get("ok") is False and code == EXIT_OK:
-            code = EXIT_BLOCKED
-    payload = _payload("sync", result=result, ticked=True)
-    if code != EXIT_OK:
-        payload["ok"] = False
-        payload["exit_code"] = code
-    return payload, code
+    return _tick_payload("sync", result)
 
 
 def tick_once(store_path: Path | str | None = None, now: int | None = None, provider: Any = None) -> dict[str, Any]:
@@ -556,10 +421,8 @@ def tick_once(store_path: Path | str | None = None, now: int | None = None, prov
     active_provider = provider if provider is not None else (Provider() if Provider is not None else None)
     if active_provider is None:
         raise _error("provider_unavailable", "Auto-merge provider is unavailable", exit_code=EXIT_BLOCKED)
-    result = tick(store, active_provider, int(time.time() if now is None else now))
-    payload = _payload("tick", result=result, ticked=True)
-    if isinstance(result, dict) and isinstance(result.get("exit_code"), int):
-        payload["exit_code"] = int(result["exit_code"])
+    stamp = int(time.time() if now is None else now)
+    payload, _ = _tick_payload("tick", tick(store, active_provider, stamp))
     return payload
 
 
@@ -605,13 +468,14 @@ def _main(argv: list[str] | None = None) -> int:
                 db_path = args[idx + 1]
         try:
             payload = tick_once(db_path)
+            code = int(payload.get("exit_code", EXIT_OK))
         except TGitlabError as exc:
             payload, code = _error_payload("tick", exc)
-        else:
-            code = int(payload.get("exit_code", EXIT_OK))
-        print(__import__("json").dumps(payload, ensure_ascii=True, separators=(",", ":")))
+        except Exception as exc:
+            payload, code = _error_payload("tick", _error("auto_runtime_error", str(exc) or exc.__class__.__name__, exit_code=EXIT_BLOCKED))
+        print(json.dumps(payload, ensure_ascii=True, separators=(",", ":")))
         return code
-    print(__import__("json").dumps({"schema": SCHEMA_VERSION, "ok": False, "error": {"code": "invalid_cli_args", "message": "Use --tick --db <store>"}}, ensure_ascii=True))
+    print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": {"code": "invalid_cli_args", "message": "Use --tick --db <store>"}}, ensure_ascii=True))
     return EXIT_INVALID
 
 
