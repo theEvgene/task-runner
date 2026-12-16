@@ -6,7 +6,7 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 from typing import Any
-from . import SCHEMA_VERSION
+from .auto_merge_cli import execute_auto_merge
 from .bridge_runner import (
     MUTATING_COMMANDS,
     fetch_and_reconcile_job,
@@ -157,85 +157,6 @@ def _run_read_command(
         chunk_dir=chunk_dir,
         handle_prefix=op_id,
     )
-def _execute_auto_merge(
-    command: str,
-    params: dict[str, Any],
-    store: StateStore,
-    op_id: str,
-    mode: str,
-) -> tuple[dict[str, Any], int]:
-    """Run one local Lenovo control(action, params) call with op-id idempotency."""
-    action = str(params.get("action") or "")
-    control_params = {key: value for key, value in params.items() if key != "action"}
-    digest = compute_op_request_digest(command, params)
-    with store.operation_lock(op_id):
-        existing = store.get_operation(op_id)
-        if existing:
-            if not operation_matches_request(existing, command, params):
-                raise TGitlabError(
-                    "op_id_request_mismatch",
-                    f"--op-id {op_id} is already bound to a different request payload",
-                    exit_code=EXIT_INVALID,
-                    hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
-                )
-            saved = existing.get("result")
-            if isinstance(saved, dict):
-                saved_code = existing.get("exit_code")
-                if isinstance(saved_code, bool) or not isinstance(saved_code, int):
-                    saved_code = (existing.get("result_summary") or {}).get("exit_code")
-                if isinstance(saved_code, bool) or not isinstance(saved_code, int):
-                    saved_code = saved.get("exit_code")
-                if isinstance(saved_code, bool) or not isinstance(saved_code, int):
-                    saved_code = EXIT_OK if existing.get("status") == "completed" else 1
-                out = dict(saved)
-                if existing.get("status") == "completed":
-                    out["reconciled"] = True
-                return out, saved_code
-            if existing.get("status") in ("in_progress", "submitting", "unknown"):
-                raise TGitlabError(
-                    "auto_merge_recovery_required",
-                    f"--op-id {op_id} auto-merge outcome is not confirmed; refusing a duplicate control call",
-                    exit_code=EXIT_UNKNOWN,
-                    hint=f"Run `t-gitlab status --op-id {op_id}`; the runtime owns idempotent recovery",
-                )
-            raise TGitlabError(
-                "op_id_terminal_failure",
-                f"--op-id {op_id} reached terminal state; use a fresh --op-id",
-                exit_code=EXIT_UNKNOWN_MUTATION,
-            )
-        store.upsert_operation(
-            op_id,
-            {
-                "command": command,
-                "mode": mode,
-                "params": params,
-                "request_digest": digest,
-                "status": "in_progress",
-                "target": params.get("url") or params.get("host") or "",
-            },
-        )
-        from . import auto_runtime
-        raw, raw_code = auto_runtime.control(action, control_params)
-        code = int(raw_code)
-        out = dict(raw) if isinstance(raw, dict) else {"value": raw}
-        out.setdefault("schema", SCHEMA_VERSION)
-        out.setdefault("command", "auto-merge")
-        out.setdefault("action", action)
-        out.setdefault("ok", code == EXIT_OK)
-        next_status = "completed" if code == EXIT_OK else ("unknown" if code in (EXIT_UNKNOWN, EXIT_UNKNOWN_MUTATION) else "blocked")
-        store.upsert_operation(
-            op_id,
-            {
-                "status": next_status,
-                "exit_code": code,
-                "result": out,
-                "result_summary": {"ok": out.get("ok"), "exit_code": code},
-                "original_could_run": False if code == EXIT_OK else True,
-            },
-        )
-        return out, code
-
-
 def execute_local(
     command: str,
     params: dict[str, Any],
@@ -249,7 +170,7 @@ def execute_local(
     if not params.get("plan") and has_named_route(store.get_operation(op_id)):
         raise TGitlabError("target_requires_bridge", "Named operation cannot use local GitLab execution", exit_code=EXIT_INVALID)
     if command == "auto-merge":
-        return _execute_auto_merge(command, params, store, op_id, mode)
+        return execute_auto_merge(command, params, store, op_id, mode)
     chunk_dir = args.chunk_dir
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))

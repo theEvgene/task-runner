@@ -8,10 +8,9 @@ from . import SCHEMA_VERSION
 from .common_spec import BRIDGE_TARGET_CONTRACT, COMMON_OPTIONS  # noqa: F401
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 30
+MAX_COMMANDS_THRESHOLD = 31
 
-AUTO_MERGE_ACTIONS = ("enable", "disable", "status", "list", "history", "exclude", "include", "sync")
-
+from .auto_merge_spec import AUTO_MERGE_ACTIONS, AUTO_MERGE_SPEC  # noqa: F401
 from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
 
 COMMAND_SPECS: list[dict[str, Any]] = [
@@ -297,25 +296,16 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
         ],
     },
+    AUTO_MERGE_SPEC,
     {
-        "name": "auto-merge",
-        "kind": "write",
-        "supports_plan": True,
-        "summary": "Control Lenovo auto-merge: enable/disable, status/list/history, exclude/include MRs, and sync",
-        "constraints": [
-            "positional action: enable | disable | status | list | history | exclude | include | sync",
-            "enable requires --host and --project; optional --target-branch, --observe-only, --resolve-discussions",
-            "exclude/include require --url; history accepts optional --limit (1-500); other actions take no action-specific options",
-            "writes run on Lenovo via one signed bridge control(action, params) call; use --op-id and recover with status/resume",
-        ],
+        "name": "search",
+        "kind": "local",
+        "supports_plan": False,
+        "summary": "Search CLI commands offline by natural-language intent (English or Russian)",
+        "constraints": ["runs offline without authentication, bridge config, or queue access; --limit is 1-50 (default 5)"],
         "options": [
-            {"name": "--host", "type": "string", "help": "GitLab hostname (enable)"},
-            {"name": "--project", "type": "string", "help": "GitLab group/project path (enable)"},
-            {"name": "--target-branch", "type": "string", "help": "Target branch filter (enable)"},
-            {"name": "--observe-only", "type": "boolean", "help": "Observe and report eligible MRs without merging (enable)"},
-            {"name": "--resolve-discussions", "type": "boolean", "help": "Allow resolving handled discussions when merging (enable)"},
-            {"name": "--url", "type": "string", "help": "Full GitLab MR URL (exclude/include)"},
-            {"name": "--limit", "type": "integer", "help": "History result limit 1-500 (history)"},
+            {"name": "--query", "type": "string", "required": True, "help": "Natural-language command intent or command name"},
+            {"name": "--limit", "type": "integer", "help": "Maximum matches to return (1-50; default 5)"},
         ],
     },
     {

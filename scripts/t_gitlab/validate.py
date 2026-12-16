@@ -28,7 +28,9 @@ from .models import (
     validate_project_path,
     validate_sha,
 )
-from .spec import AUTO_MERGE_ACTIONS, get_command_spec
+from .auto_merge_cli import auto_merge_params
+from .search_cli import search_params
+from .spec import get_command_spec
 
 _PS_BARE_RE = re.compile(r"[A-Za-z0-9._:/@=-]+")
 _TEXT_PAIRS = (
@@ -113,72 +115,6 @@ def read_text_or_file(inline: str | None, file_path: str | None, label: str) -> 
     return inline
 
 
-def _auto_merge_params(args: argparse.Namespace) -> dict[str, Any]:
-    action = getattr(args, "action", None)
-    if action not in AUTO_MERGE_ACTIONS:
-        raise TGitlabError(
-            "invalid_auto_merge_action",
-            "auto-merge requires a positional action: " + " | ".join(AUTO_MERGE_ACTIONS),
-            exit_code=EXIT_INVALID,
-            hint="Example: t-gitlab auto-merge status",
-        )
-    values = {
-        "host": getattr(args, "host", None),
-        "project": getattr(args, "project", None),
-        "target_branch": getattr(args, "target_branch", None),
-        "url": getattr(args, "url", None),
-        "limit": getattr(args, "limit", None),
-        "observe_only": bool(getattr(args, "observe_only", False)),
-        "resolve_discussions": bool(getattr(args, "resolve_discussions", False)),
-    }
-    allowed = {
-        "enable": {"host", "project", "target_branch", "observe_only", "resolve_discussions"},
-        "disable": set(),
-        "status": set(),
-        "list": set(),
-        "history": {"limit"},
-        "exclude": {"url"},
-        "include": {"url"},
-        "sync": set(),
-    }[action]
-    for key, value in values.items():
-        if key not in allowed and value not in (None, False):
-            raise TGitlabError(
-                "unexpected_auto_merge_option",
-                f"--{key.replace('_', '-')} is not valid for auto-merge {action}",
-                exit_code=EXIT_INVALID,
-                hint="Run `t-gitlab auto-merge --help` for action-specific options",
-            )
-    if action == "enable":
-        if not (values["host"] or "").strip():
-            raise TGitlabError("missing_host", "--host is required for auto-merge enable", exit_code=EXIT_INVALID)
-        if not (values["project"] or "").strip():
-            raise TGitlabError("missing_project", "--project is required for auto-merge enable", exit_code=EXIT_INVALID)
-        out: dict[str, Any] = {
-            "action": "enable",
-            "host": validate_host(values["host"]),
-            "project": validate_project_path(values["project"]),
-            "observe_only": values["observe_only"],
-            "resolve_discussions": values["resolve_discussions"],
-        }
-        if values["target_branch"] is not None:
-            out["target_branch"] = validate_branch(values["target_branch"], "--target-branch")
-        return out
-    if action in ("exclude", "include"):
-        if not (values["url"] or "").strip():
-            raise TGitlabError("missing_url", f"--url is required for auto-merge {action}", exit_code=EXIT_INVALID)
-        return {"action": action, "url": parse_mr_url(values["url"])["url"]}
-    if action == "history":
-        out = {"action": "history"}
-        limit = values["limit"]
-        if limit is not None:
-            if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
-                raise TGitlabError("invalid_limit", "--limit must be an integer 1-500", exit_code=EXIT_INVALID)
-            out["limit"] = limit
-        return out
-    return {"action": action}
-
-
 def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[str, Any]:
     if get_command_spec(command) is None:
         raise TGitlabError("unknown_command", f"Unknown command: {command}", exit_code=EXIT_INVALID)
@@ -188,7 +124,10 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         return remediation_params(command, args)
 
     if command == "auto-merge":
-        return _auto_merge_params(args)
+        return auto_merge_params(args)
+
+    if command == "search":
+        return search_params(args)
 
     if command == "apply-commit":
         url = parse_mr_url(args.url or "")["url"]
