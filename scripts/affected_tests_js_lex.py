@@ -147,7 +147,7 @@ def _scan_js_range(
         if ch == "`":
             i += 1
             chars = []
-            expr_code: list[str] = []
+            inline_exprs: list[str] = []
             while i < n:
                 c = src[i]
                 if c == "\\" and i + 1 < n:
@@ -162,7 +162,7 @@ def _scan_js_range(
                         src, expr_start, expr_buf, literals, deferred_exprs, stop_brace=True
                     )
                     chars.append("${_}")
-                    deferred_exprs.append("".join(expr_buf))
+                    inline_exprs.append("".join(expr_buf))
                     continue
                 if c == "`":
                     i += 1
@@ -172,6 +172,9 @@ def _scan_js_range(
             idx = len(literals)
             literals.append("".join(chars))
             code_out.append(f"`__JS_STR_{idx}__`")
+            for expr in inline_exprs:
+                if expr.strip():
+                    code_out.append(f" ({expr}) ")
             continue
         if ch == "/" and i + 1 < n and src[i + 1] == "/":
             code_out.append(" ")
@@ -290,13 +293,44 @@ def _cp_receivers(code: str, literals: list[str]) -> set[str]:
     return receivers
 
 
+_CP_EXEC_EXPORTS = frozenset(
+    {"exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync"}
+)
+
+
+def _cp_aliases(code: str, literals: list[str]) -> set[str]:
+    aliases: set[str] = set()
+    for body, str_idx in re.findall(
+        r'\bimport\s*\{([^}]*)\}\s*from\s*[\'"`]__JS_STR_(\d+)__[\'"`]', code
+    ):
+        if literals[int(str_idx)] not in ("child_process", "node:child_process"):
+            continue
+        for orig, alias in re.findall(r'\b(\w+)\s+as\s+(\w+)\b', body):
+            if orig in _CP_EXEC_EXPORTS:
+                aliases.add(alias)
+    for body, str_idx in re.findall(
+        r'\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*[\'"`]__JS_STR_(\d+)__[\'"`]\s*\)',
+        code,
+    ):
+        if literals[int(str_idx)] not in ("child_process", "node:child_process"):
+            continue
+        for orig, alias in re.findall(r'\b(\w+)\s*:\s*(\w+)\b', body):
+            if orig in _CP_EXEC_EXPORTS:
+                aliases.add(alias)
+    return aliases
+
+
 def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     """Return literal indices passed as command strings to JS exec/spawn calls."""
     cp_names = _cp_receivers(code, literals)
+    cp_aliases = _cp_aliases(code, literals)
     cp_str_indices = [
         str(i) for i, lit in enumerate(literals) if lit in ("child_process", "node:child_process")
     ]
     exec_alts = [r'\b(?:execSync|execFileSync|execFile|spawnSync|spawn)\b']
+    if cp_aliases:
+        alias_alt = "|".join(re.escape(n) for n in sorted(cp_aliases))
+        exec_alts.append(rf'\b(?:{alias_alt})\b')
     if cp_names:
         cp_alt = "|".join(re.escape(n) for n in sorted(cp_names))
         exec_alts.append(rf'\b(?:{cp_alt})\s*\.\s*exec\b')
@@ -307,7 +341,10 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     exec_fn_re = "(?:" + "|".join(exec_alts) + ")"
 
     def _valid_exec(m: re.Match[str]) -> bool:
-        if m.group(0).startswith("exec") and not m.group(0).startswith(("execSync", "execFile")):
+        tok = m.group(0)
+        if tok.startswith("exec") and not tok.startswith(("execSync", "execFile")):
+            return not code[:m.start()].rstrip().endswith(".")
+        if cp_aliases and tok.split("(", 1)[0].strip() in cp_aliases:
             return not code[:m.start()].rstrip().endswith(".")
         return True
 
