@@ -279,6 +279,3 @@ def _first_call_arg(code: str, open_paren_pos: int) -> str:
         elif ch == "," and depth == 1:
             return code[start:i]
     return ""
-
-
-from affected_tests_js_cmd import collect_js_exec_str_indices, js_command_deps  # noqa: F401

@@ -342,10 +342,12 @@ def _resolve_py_imports(
     return deps
 
 
-from affected_tests_js_lex import (
+from affected_tests_js_cmd import (
     collect_js_exec_str_indices as _collect_js_exec_str_indices,
-    decode_js_str as _decode_js_str,
     js_command_deps as _js_command_deps,
+)
+from affected_tests_js_lex import (
+    decode_js_str as _decode_js_str,
     scan_js_code_and_strings as _scan_js_code_and_strings,
 )
 

@@ -245,6 +245,11 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                         and "function" not in code[bare_pos:pos]
                     ):
                         exec_str_indices.add(sidx)
+            elif code[:use_pos].count("{") > code[:use_pos].count("}"):
+                for pos, name, sidx, is_decl in str_decls:
+                    if is_decl and name == var_name and pos > use_pos and code[:pos].count("{") == code[:pos].count("}"):
+                        exec_str_indices.add(sidx)
+                        break
         elif best_kind == "iter":
             _resolve_var(str(best_val), best_pos, None)
         elif best_kind == "arr":
