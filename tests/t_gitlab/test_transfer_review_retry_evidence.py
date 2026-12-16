@@ -112,6 +112,17 @@ class TransferReviewRetryEvidenceTests(unittest.TestCase):
 
 
 class TransferReviewInputDigestTests(unittest.TestCase):
+    def test_parser_rechecks_bytes_after_receiver_verification(self):
+        from t_gitlab.transfer_review_input import load_review_input
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_snapshot(Path(tmp), [comment("C1", "Original", 1, "Согласовано")])
+            params = bind_transfer_input({"pr": 27, "input_file": str(path)})
+            verify_transfer_input(params)
+            write_snapshot(Path(tmp), [comment("C1", "Changed", 1, "Согласовано")])
+            with self.assertRaises(TGitlabError) as caught:
+                load_review_input(params)
+            self.assertEqual(caught.exception.code, "transfer_input_digest_mismatch")
+
     def test_receiver_rejects_wrong_missing_and_empty_input_digest_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

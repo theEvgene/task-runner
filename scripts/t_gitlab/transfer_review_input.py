@@ -11,16 +11,12 @@ from typing import Any
 from .diff_parser import new_side_line_text, parse_unidiff_new_lines
 from .models import EXIT_BLOCKED, EXIT_INVALID, TGitlabError, parse_mr_url, validate_sha
 
-INPUT_SCHEMA = "t-gitlab/transfer-review-input/1"
+from .transfer_review_snapshot import INPUT_SCHEMA, _input_error, _read_snapshot
 _GITLAB_MR_RE = re.compile(r"https://[^\s)<>\]]+/-/merge_requests/[1-9]\d*")
 _GITHUB_PR_RE = re.compile(
     r"^https://github\.com/([^/]+)/([^/]+)/pull/([1-9][0-9]*)(?:/|$)", re.I
 )
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-
-
-def _input_error(message: str, details: dict[str, Any] | None = None) -> TGitlabError:
-    return TGitlabError("transfer_input_invalid", message, exit_code=EXIT_INVALID, details=details or {})
 
 
 def _comment_error(comment_id: Any, message: str, **details: Any) -> TGitlabError:
@@ -34,25 +30,6 @@ def _validate_repo(repo: Any) -> str:
     if (not _GITHUB_REPO_RE.fullmatch(cleaned) or any(part in (".", "..") for part in cleaned.split("/"))):
         raise TGitlabError("invalid_repo", f"--repo must be a GitHub owner/name repository, got {repo!r}", exit_code=EXIT_INVALID)
     return cleaned
-
-
-def _read_snapshot(path: str) -> dict[str, Any]:
-    try:
-        raw = Path(path).read_text(encoding="utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise _input_error(f"--input-file is not valid UTF-8: {path}", {"error": str(exc)}) from exc
-    except OSError as exc:
-        raise TGitlabError("transfer_input_unreadable", f"Cannot read --input-file {path}: {exc}", exit_code=EXIT_INVALID) from exc
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise _input_error(f"--input-file is not valid JSON: {exc}") from exc
-    if not isinstance(data, dict):
-        raise _input_error("--input-file must contain a JSON object")
-    schema = data.get("schema")
-    if schema not in (None, INPUT_SCHEMA):
-        raise _input_error(f"Unsupported input schema {schema!r}; expected {INPUT_SCHEMA}")
-    return data
 
 
 def _gh(args: list[str]) -> str:
@@ -418,7 +395,7 @@ def load_review_input(params: dict[str, Any]) -> dict[str, Any]:
     pr = int(params["pr"])
     input_file = params.get("input_file")
     if input_file:
-        snapshot = _read_snapshot(str(input_file))
+        snapshot = _read_snapshot(str(input_file), params.get("input_sha256"))
         source = "input-file"
     else:
         snapshot = _load_live_snapshot(pr, params.get("repo"))
