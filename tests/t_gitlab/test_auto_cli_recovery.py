@@ -23,7 +23,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from t_gitlab import LOG_SCHEMA_VERSION, SCHEMA_VERSION  # noqa: E402
 from t_gitlab.cli import main  # noqa: E402
-from t_gitlab.models import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN  # noqa: E402
+from t_gitlab.models import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN, TGitlabError  # noqa: E402
 from t_gitlab.state import StateStore  # noqa: E402
 
 MR_URL = "https://gitlab.example/group/project/-/merge_requests/7"
@@ -366,6 +366,119 @@ class AutoMergeRedactionAndResultTests(unittest.TestCase):
             events = [event for event in _read_log(log_path) if event["op_id"] == "am-verified-1"]
             self.assertEqual([event["exit_code"] for event in events], [EXIT_OK] * 3)
             self.assertEqual([event["status"] for event in events], ["ok"] * 3)
+
+    def test_nested_runtime_error_result_secrets_are_redacted_everywhere(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_path, state_dir = root / "log.jsonl", root / "state"
+            common = ["--mode", "lenovo-local", "--state-dir", str(state_dir), "--log-file", str(log_path)]
+            argv = ["auto-merge", "disable", "--op-id", "am-runtime-redact", *common]
+            token = "glpat-ABCDEFGHIJKLMNOP1234"
+            api_key = "super-secret-key"
+            bearer = "abcdefghijklmnop"
+            calls: list[str] = []
+
+            def failing_control(action: str, params: dict) -> tuple[dict, int]:
+                calls.append(action)
+                payload = TGitlabError(
+                    "runtime_failed",
+                    f"auth {token}",
+                    exit_code=1,
+                    hint=f"Authorization: Bearer {bearer}",
+                    details={
+                        "api_key": api_key,
+                        "note": f"password={token}",
+                        "nested": [{"access_token": api_key}, f"Bearer {bearer}"],
+                    },
+                ).to_dict()
+                payload["action"] = action
+                return payload, 1
+
+            with mock.patch("t_gitlab.auto_runtime.control", new=failing_control):
+                code, out, stdout = _cli(argv)
+            self.assertEqual(code, 1, out)
+            self.assertEqual(calls, ["disable"])
+            self.assertEqual(out["error"]["code"], "runtime_failed")
+            self.assertEqual(out["error"]["details"]["api_key"], "<redacted>")
+            self.assertEqual(out["error"]["details"]["note"], "password=<redacted>")
+            self.assertEqual(out["error"]["details"]["nested"][0], {"access_token": "<redacted>"})
+            state_text = (state_dir / "t-gitlab-state.json").read_text(encoding="utf-8")
+            log_text = log_path.read_text(encoding="utf-8")
+            for secret in (token, api_key, bearer):
+                self.assertNotIn(secret, stdout)
+                self.assertNotIn(secret, state_text)
+                self.assertNotIn(secret, log_text)
+            stored = StateStore(state_dir).get_operation("am-runtime-redact")
+            self.assertEqual(stored["status"], "blocked")
+            self.assertEqual(stored["result"]["error"]["details"]["api_key"], "<redacted>")
+
+            with mock.patch("t_gitlab.auto_runtime.control", side_effect=AssertionError("replay must not call control")):
+                code_r, replay, replay_stdout = _cli(argv)
+            self.assertEqual(code_r, 1, replay)
+            self.assertEqual(replay, {**out, "op_id": "am-runtime-redact"})
+            self.assertNotIn("reconciled", replay)
+            self.assertEqual(calls, ["disable"])
+            for secret in (token, api_key, bearer):
+                self.assertNotIn(secret, replay_stdout)
+
+    def test_unexpected_control_exception_is_sanitized_unknown_without_duplicate_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_path, state_dir = root / "log.jsonl", root / "state"
+            common = ["--mode", "lenovo-local", "--state-dir", str(state_dir), "--log-file", str(log_path)]
+            argv = ["auto-merge", "sync", "--op-id", "am-runtime-crash", *common]
+            token = "glpat-CRASHCRASHCRASH1234"
+            secret_password = "topseat-password-value"
+            calls: list[str] = []
+
+            def crashing_control(action: str, params: dict) -> tuple[dict, int]:
+                calls.append(action)
+                raise RuntimeError(f"unexpected auth {token} password={secret_password}")
+
+            with mock.patch("t_gitlab.auto_runtime.control", new=crashing_control):
+                code, out, stdout = _cli(argv)
+            self.assertEqual(code, EXIT_UNKNOWN, out)
+            self.assertNotEqual(code, EXIT_OK)
+            self.assertEqual(calls, ["sync"])
+            self.assertEqual(
+                (out["ok"], out["schema"], out["command"], out["action"], out["op_id"]),
+                (False, SCHEMA_VERSION, "auto-merge", "sync", "am-runtime-crash"),
+            )
+            self.assertEqual(out["error"]["code"], "auto_runtime_error")
+            self.assertIn("failed unexpectedly", out["error"]["message"])
+            self.assertEqual(out["error"]["details"], {})
+
+            stored = StateStore(state_dir).get_operation("am-runtime-crash")
+            self.assertEqual(
+                (stored["status"], stored["exit_code"], stored["error_code"], stored["original_could_run"]),
+                ("unknown", EXIT_UNKNOWN, "auto_runtime_error", True),
+            )
+            self.assertEqual(stored["result"]["error"]["code"], "auto_runtime_error")
+            state_text = (state_dir / "t-gitlab-state.json").read_text(encoding="utf-8")
+            log_text = log_path.read_text(encoding="utf-8")
+            for secret in (token, secret_password):
+                self.assertNotIn(secret, stdout)
+                self.assertNotIn(secret, state_text)
+                self.assertNotIn(secret, log_text)
+
+            with mock.patch("t_gitlab.auto_runtime.control", side_effect=AssertionError("unknown replay must not call control")):
+                code_r, replay, _ = _cli(argv)
+            self.assertEqual(code_r, EXIT_UNKNOWN, replay)
+            self.assertEqual(replay, out)
+            self.assertNotIn("reconciled", replay)
+            self.assertEqual(calls, ["sync"])
+            self.assertEqual(StateStore(state_dir).get_operation("am-runtime-crash")["status"], "unknown")
+
+            code_s, status, _ = _cli(["status", "--op-id", "am-runtime-crash", *common])
+            self.assertEqual(code_s, EXIT_UNKNOWN, status)
+            self.assertFalse(status["ok"])
+            self.assertEqual(status["operation"]["status"], "unknown")
+            self.assertEqual(calls, ["sync"])
+            events = [event for event in _read_log(log_path) if event["op_id"] == "am-runtime-crash"]
+            self.assertEqual([event["exit_code"] for event in events], [EXIT_UNKNOWN] * 3)
+            self.assertEqual([event["status"] for event in events], ["error"] * 3)
+            for secret in (token, secret_password):
+                self.assertNotIn(secret, log_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

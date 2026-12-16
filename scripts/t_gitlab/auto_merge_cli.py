@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from typing import Any
 
 from . import SCHEMA_VERSION
@@ -14,11 +15,29 @@ from .models import (
     EXIT_UNKNOWN_MUTATION,
     TGitlabError,
     parse_mr_url,
+    redact_secrets,
     validate_branch,
     validate_host,
     validate_project_path,
 )
 from .state import StateStore, compute_op_request_digest, operation_matches_request
+
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?i)(password|passwd|secret|token|cookie|api[_-]?key|authorization|key_content)"
+)
+
+
+def _sanitize_result(value: Any, *, key_name: str | None = None) -> Any:
+    """Recursively redact secrets from runtime payloads before storing or printing."""
+    if key_name and _SENSITIVE_KEY_RE.search(key_name) and isinstance(value, str) and value:
+        return "<redacted>"
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {str(key): _sanitize_result(item, key_name=str(key)) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_result(item, key_name=key_name) for item in value]
+    return value
 
 
 def auto_merge_params(args: argparse.Namespace) -> dict[str, Any]:
@@ -117,7 +136,7 @@ def execute_auto_merge(
                     saved_code = saved.get("exit_code")
                 if isinstance(saved_code, bool) or not isinstance(saved_code, int):
                     saved_code = EXIT_OK if existing.get("status") == "completed" else 1
-                out = dict(saved)
+                out = _sanitize_result(dict(saved))
                 if existing.get("status") == "completed":
                     out["reconciled"] = True
                 return out, saved_code
@@ -144,10 +163,37 @@ def execute_auto_merge(
                 "target": params.get("url") or params.get("host") or "",
             },
         )
-        from . import auto_runtime
-        raw, raw_code = auto_runtime.control(action, control_params)
+        try:
+            from . import auto_runtime
+            raw, raw_code = auto_runtime.control(action, control_params)
+        except Exception as exc:  # unexpected control boundary failure leaves outcome unknown
+            failure = TGitlabError(
+                "auto_runtime_error",
+                f"Auto-merge runtime control failed unexpectedly: {str(exc) or exc.__class__.__name__}",
+                exit_code=EXIT_UNKNOWN,
+                hint=f"Run `t-gitlab status --op-id {op_id}`; the runtime owns idempotent recovery",
+            )
+            out = _sanitize_result({
+                "schema": SCHEMA_VERSION,
+                "command": "auto-merge",
+                "action": action,
+                **failure.to_dict(),
+            })
+            code = EXIT_UNKNOWN
+            store.upsert_operation(
+                op_id,
+                {
+                    "status": "unknown",
+                    "exit_code": code,
+                    "error_code": failure.code,
+                    "result": out,
+                    "result_summary": {"ok": False, "exit_code": code},
+                    "original_could_run": True,
+                },
+            )
+            return out, code
         code = int(raw_code)
-        out = dict(raw) if isinstance(raw, dict) else {"value": raw}
+        out = _sanitize_result(dict(raw) if isinstance(raw, dict) else {"value": raw})
         out.setdefault("schema", SCHEMA_VERSION)
         out.setdefault("command", "auto-merge")
         out.setdefault("action", action)
