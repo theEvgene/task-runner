@@ -236,4 +236,49 @@ def decode_js_str(token: str, literals: list[str]) -> str:
     return literals[int(m.group(1))] if m else token
 
 
+def _in_scope(code: str, decl_pos: int, use_pos: int) -> bool:
+    if decl_pos >= use_pos:
+        return False
+    depth = 0
+    for ch in code[decl_pos:use_pos]:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return True
+
+
+def _bracket_body(code: str, open_pos: int) -> str:
+    """Return the slice inside balanced [...] starting at open_pos."""
+    depth = 0
+    for i in range(open_pos, len(code)):
+        ch = code[i]
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return code[open_pos + 1 : i]
+    return ""
+
+
+def _first_call_arg(code: str, open_paren_pos: int) -> str:
+    """Return the first argument slice inside (...) starting at open_paren_pos."""
+    depth = 0
+    start = open_paren_pos + 1
+    for i in range(open_paren_pos, len(code)):
+        ch = code[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return code[start:i]
+        elif ch == "," and depth == 1:
+            return code[start:i]
+    return ""
+
+
 from affected_tests_js_cmd import collect_js_exec_str_indices, js_command_deps  # noqa: F401

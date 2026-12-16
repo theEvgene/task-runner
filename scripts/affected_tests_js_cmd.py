@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from affected_tests_js_lex import _bracket_body, _first_call_arg, _in_scope
+
 _SHELL_EXE_RE = re.compile(
     r"^(?:sh|bash|zsh|dash|ash|cmd|powershell|pwsh)(?:\.exe)?$", re.IGNORECASE
 )
@@ -19,20 +21,6 @@ def _is_shell_cmd_flag(flag: str) -> bool:
     if f in ("-c", "/c", "-command"):
         return True
     return f.startswith("-") and not f.startswith("--") and f.endswith("c") and f[1:].isalpha()
-
-
-def _in_scope(code: str, decl_pos: int, use_pos: int) -> bool:
-    if decl_pos >= use_pos:
-        return False
-    depth = 0
-    for ch in code[decl_pos:use_pos]:
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth < 0:
-                return False
-    return True
 
 
 def _cp_receivers(code: str, literals: list[str]) -> set[str]:
@@ -75,23 +63,6 @@ def _cp_aliases(code: str, literals: list[str]) -> dict[str, str]:
             if orig in _CP_EXEC_EXPORTS:
                 aliases[alias] = orig
     return aliases
-
-
-def _first_call_arg(code: str, open_paren_pos: int) -> str:
-    """Return the first argument slice inside (...) starting at open_paren_pos."""
-    depth = 0
-    start = open_paren_pos + 1
-    for i in range(open_paren_pos, len(code)):
-        ch = code[i]
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return code[start:i]
-        elif ch == "," and depth == 1:
-            return code[start:i]
-    return ""
 
 
 def _preceded_by_branch(code: str, pos: int) -> bool:
@@ -305,6 +276,10 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                 exec_str_indices.add(int(m_tern.group(2)))
             elif re.fullmatch(r'\w+', nxt):
                 _resolve_var(nxt, call_pos, None)
+            else:
+                m_idx = re.fullmatch(r'(\w+)\s*\[\s*(\d+)\s*\]', nxt)
+                if m_idx:
+                    _resolve_var(m_idx.group(1), call_pos, int(m_idx.group(2)))
 
     spawn_alts = [r'\b(?:execFileSync|execFile|spawnSync|spawn)\b']
     spawn_aliases = sorted(
@@ -315,13 +290,13 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     spawn_fn_re = "(?:" + "|".join(spawn_alts) + ")"
 
     for m in re.finditer(
-        spawn_fn_re + r'\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*,\s*(?:\[([^\]]*)\]|(\w+))',
+        spawn_fn_re + r'\s*\(\s*(?:[\'"`]__JS_STR_(\d+)__[\'"`]|(\w+))\s*,\s*(\[|\w+)',
         code,
     ):
         if spawn_aliases and m.group(0).split("(", 1)[0].strip() in spawn_aliases:
             if code[:m.start()].rstrip().endswith("."):
                 continue
-        exe_str_idx, exe_var, inline_args, args_var = m.group(1), m.group(2), m.group(3), m.group(4)
+        exe_str_idx, exe_var, second_arg = m.group(1), m.group(2), m.group(3)
         exe_val = ""
         if exe_str_idx is not None:
             exe_val = literals[int(exe_str_idx)]
@@ -332,13 +307,13 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                     best_p, exe_val = pos, literals[sidx]
         if not _is_shell_exe(exe_val):
             continue
-        if inline_args is not None:
-            _scan_shell_args(inline_args, m.start())
-        elif args_var is not None:
+        if second_arg == "[":
+            _scan_shell_args(_bracket_body(code, m.end() - 1), m.start())
+        else:
             best_p = -1
             best_body = ""
             for pos, name, body in arr_decls:
-                if name == args_var and pos > best_p and _in_scope(code, pos, m.start()):
+                if name == second_arg and pos > best_p and _in_scope(code, pos, m.start()):
                     best_p, best_body = pos, body
             if best_p >= 0:
                 _scan_shell_args(best_body, best_p)

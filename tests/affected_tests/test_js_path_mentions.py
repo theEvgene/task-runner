@@ -105,6 +105,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
             put(root, "scripts/trim-tool.py", "TRIM = 1\n")
             put(root, "scripts/nested-if-a.py", "NESTED_IF_A = 1\n")
             put(root, "scripts/nested-if-b.py", "NESTED_IF_B = 1\n")
+            put(root, "scripts/sh-idx-tool.py", "SH_IDX = 1\n")
             put(root, "scripts/err-flag-only.py", "ERR_FLAG = 1\n")
             put(root, "docs/echo-dq-subshell.md", "# dq subshell\n")
             put(root, "docs/echo-subshell.md", "# subshell\n")
@@ -224,6 +225,8 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 'if (isReady()) nestedIfCmd = "python scripts/nested-if-b.py build";\n'
                 'if (ok) { const\tnestedIfCmd = "see docs/tab-decl-prose.md"; }\n'
                 'execSync(nestedIfCmd);\n'
+                'const shIdxCmds = ["python scripts/sh-idx-tool.py build"];\n'
+                'spawnSync("sh", ["-c", shIdxCmds[0]]);\n'
                 'const errFlag = new Error("Python scripts/err-flag-only.py --check failed");\n'
                 'execSync(\'echo "$(cat docs/echo-dq-subshell.md)"\');\n'
                 'spawnSync("sh", ["-c", ok ? "python scripts/sh-cond-a.py build" : "python scripts/sh-cond-b.py build"]);\n'
@@ -265,7 +268,7 @@ class JsPathMentionSelectionTests(unittest.TestCase):
                 "scripts/spawn-hook.js", "scripts/indexed-tool.py",
                 "scripts/sh-c-tool.py", "scripts/sh-c-tpl-tool.py", "scripts/bash-lc-tool.py", "scripts/sh-c-var-tool.py", "scripts/sh-args-var-tool.py",
                 "scripts/cp-exec-tool.py", "scripts/req-exec-tool.py", "scripts/scoped-tool.py",
-                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "scripts/nl-tool.py", "scripts/branch-a.py", "scripts/branch-b.py", "scripts/chain-tool.py", "scripts/braceless-a.py", "scripts/braceless-b.py", "scripts/ifelse-a.py", "scripts/ifelse-b.py", "scripts/fn-cond-a.py", "scripts/fn-cond-b.py", "scripts/var-alias-tool.py", "scripts/trim-tool.py", "scripts/nested-if-a.py", "scripts/nested-if-b.py", "docs/echo-subshell.md", "docs/echo-dq-subshell.md",
+                "scripts/alias-exec-tool.py", "scripts/alias-spawn-tool.py", "scripts/inner-tpl-tool.py", "scripts/reassigned-tool.py", "scripts/nested-sh-tool.py", "scripts/cond-a-tool.py", "scripts/cond-b-tool.py", "scripts/sh-cond-a.py", "scripts/sh-cond-b.py", "scripts/win-amp-tool.py", "scripts/paren-tool.py", "scripts/nl-tool.py", "scripts/branch-a.py", "scripts/branch-b.py", "scripts/chain-tool.py", "scripts/braceless-a.py", "scripts/braceless-b.py", "scripts/ifelse-a.py", "scripts/ifelse-b.py", "scripts/fn-cond-a.py", "scripts/fn-cond-b.py", "scripts/var-alias-tool.py", "scripts/trim-tool.py", "scripts/nested-if-a.py", "scripts/nested-if-b.py", "scripts/sh-idx-tool.py", "docs/echo-subshell.md", "docs/echo-dq-subshell.md",
             )
             expected_fake = (
                 "docs/comment-line.md", "docs/comment-block.md",
