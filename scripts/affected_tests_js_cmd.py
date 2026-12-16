@@ -94,6 +94,36 @@ def _first_call_arg(code: str, open_paren_pos: int) -> str:
     return ""
 
 
+def _preceded_by_branch(code: str, pos: int) -> bool:
+    """Return True if code[:pos] ends with `else` or `if (...)` (with balanced parens)."""
+    i = pos - 1
+    while i >= 0 and code[i].isspace():
+        i -= 1
+    if i < 0:
+        return False
+    if i >= 3 and code[i - 3 : i + 1] == "else" and (i == 3 or not (code[i - 4].isalnum() or code[i - 4] in ("_", "$"))):
+        return True
+    if code[i] != ")":
+        return False
+    depth = 0
+    while i >= 0:
+        if code[i] == ")":
+            depth += 1
+        elif code[i] == "(":
+            depth -= 1
+            if depth == 0:
+                j = i - 1
+                while j >= 0 and code[j].isspace():
+                    j -= 1
+                return (
+                    j >= 1
+                    and code[j - 1 : j + 1] == "if"
+                    and (j == 1 or not (code[j - 2].isalnum() or code[j - 2] in ("_", "$")))
+                )
+        i -= 1
+    return False
+
+
 def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     """Return literal indices passed as command strings to JS exec/spawn calls."""
     cp_names = _cp_receivers(code, literals)
@@ -144,7 +174,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         for m in re.finditer(r'\b(?:let|var)\s+(\w+)\s*(?:;|,)', code)
     ]
     str_decls = [
-        (m.start(), m.group(1), int(m.group(2)), bool(m.group(0).lstrip().startswith(("const ", "let ", "var "))))
+        (m.start(), m.group(1), int(m.group(2)), bool(re.match(r"\s*(?:const|let|var)\s", m.group(0))))
         for m in re.finditer(
             r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*[\'"`]__JS_STR_(\d+)__[\'"`]',
             code,
@@ -193,7 +223,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         if elem_idx is None:
             for pos, name, sidx, is_decl in str_decls:
                 if name == var_name and pos > best_pos and _in_scope(code, pos, use_pos):
-                    if not is_decl and re.search(r'\b(?:if\s*\([^)]*\)|else)\s*$', code[:pos]):
+                    if not is_decl and _preceded_by_branch(code, pos):
                         continue
                     best_pos, best_kind, best_val = pos, "str", sidx
             for pos, name, pair in ternary_decls:
@@ -223,7 +253,7 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                     and best_pos < pos < use_pos
                     and (
                         not _in_scope(code, pos, use_pos)
-                        or bool(re.search(r'\b(?:if\s*\([^)]*\)|else)\s*$', code[:pos]))
+                        or _preceded_by_branch(code, pos)
                     )
                     and "function" not in code[best_pos:pos]
                 ):
