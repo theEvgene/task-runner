@@ -1,15 +1,74 @@
-"""Repo-level JS doc-edge selection regression tests for affected_tests."""
+"""Repo-level JS doc-edge and dynamic/diagnostic command regression tests."""
 
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from affected_tests import select_affected
+from affected_tests import build_dependency_graph, select_affected
+
+
+def _put(root: Path, rel: str, content: str) -> None:
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+
+
+class JsDynamicAndDiagTests(unittest.TestCase):
+    def test_variable_index_and_diagnostic_error_exclusion(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _put(root, "scripts/dyn-idx-tool.py", "DYN_IDX = 1\n")
+            _put(root, "scripts/unknown-idx-tool.py", "UNK_IDX = 1\n")
+            _put(root, "scripts/err-aborted-only.py", "ERR_ABORTED = 1\n")
+            _put(root, "scripts/exec-aborted-tool.py", "EXEC_ABORTED = 1\n")
+            _put(root, "scripts/shell-alias-tool.py", "SHELL_ALIAS = 1\n")
+            _put(root, "docs/echo-sub-real.md", "# echo sub real\n")
+            _put(root, "docs/echo-sub-prose.md", "# echo sub prose\n")
+            _put(root, "docs/dyn-unused.md", "# unused\n")
+            _put(
+                root,
+                "scripts/feature/entry.mjs",
+                'const dynCmds = ["python scripts/dyn-idx-tool.py build", "see docs/dyn-unused.md"];\n'
+                'const dynI = 0;\n'
+                'execSync(dynCmds[dynI]);\n'
+                'const unkCmds = ["python scripts/unknown-idx-tool.py build"];\n'
+                'execSync(unkCmds[runtimeIdx]);\n'
+                'const errAborted = new Error("Python scripts/err-aborted-only.py --check aborted");\n'
+                'execSync("python scripts/exec-aborted-tool.py --check aborted");\n'
+                'const shBin = "sh"; const shAlias = shBin;\n'
+                'spawnSync(shAlias, ["-c", "python scripts/shell-alias-tool.py build"]);\n'
+                'execSync(\'echo "$(cat docs/echo-sub-real.md)" docs/echo-sub-prose.md\');\n',
+            )
+            _put(root, "tests/feature/entry.test.mjs", 'import "../../scripts/feature/entry.mjs";\n')
+
+            entry = "scripts/feature/entry.mjs"
+            test = "tests/feature/entry.test.mjs"
+            forward, _, _, _ = build_dependency_graph(root)
+            deps = forward[entry]
+
+            for real in (
+                "scripts/dyn-idx-tool.py",
+                "scripts/unknown-idx-tool.py",
+                "scripts/exec-aborted-tool.py",
+                "scripts/shell-alias-tool.py",
+                "docs/echo-sub-real.md",
+            ):
+                self.assertIn(real, deps)
+                plan = select_affected(root, [real])
+                selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
+                self.assertEqual(selected, {test})
+
+            for fake in ("docs/dyn-unused.md", "scripts/err-aborted-only.py", "docs/echo-sub-prose.md"):
+                self.assertNotIn(fake, deps)
+                plan = select_affected(root, [fake])
+                selected = {f for s in plan["selected_suites"] for f in s["test_files"]}
+                self.assertEqual(selected, set())
 
 
 class RepoJsPathMentionTests(unittest.TestCase):

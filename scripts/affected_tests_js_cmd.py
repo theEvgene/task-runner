@@ -10,6 +10,7 @@ from affected_tests_js_lex import (
     _in_scope,
     _inside_nested_fn,
     _preceded_by_branch,
+    _split_unquoted_subcmds,
 )
 
 _SHELL_EXE_RE = re.compile(
@@ -105,6 +106,13 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
         if _valid_exec(m)
     }
 
+    int_decls = [
+        (m.start(), m.group(1), int(m.group(2)))
+        for m in re.finditer(
+            r'(?:(?:\b(?:const|let|var)\s+)|(?<![.\w$]))(\w+)\s*=(?!=)\s*(\d+)\b',
+            code,
+        )
+    ]
     bare_decls = [
         (m.start(), m.group(1))
         for m in re.finditer(r'\b(?:let|var)\s+(\w+)\s*(?:;|,)', code)
@@ -228,6 +236,16 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
                     for str_idx in re.findall(r'[\'"`]__JS_STR_(\d+)__[\'"`]', elems[elem_idx]):
                         exec_str_indices.add(int(str_idx))
 
+    def _resolve_int_idx(idx_tok: str, use_pos: int) -> int | None:
+        if idx_tok.isdigit():
+            return int(idx_tok)
+        best_p = -1
+        best_v: int | None = None
+        for pos, name, val in int_decls:
+            if name == idx_tok and pos > best_p and _in_scope(code, pos, use_pos):
+                best_p, best_v = pos, val
+        return best_v
+
     def _scan_shell_args(args_body: str, call_pos: int) -> None:
         arg_elems = [e.strip() for e in args_body.split(",")]
         for idx_a in range(len(arg_elems) - 1):
@@ -247,9 +265,9 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
             elif re.fullmatch(r'\w+', nxt):
                 _resolve_var(nxt, call_pos, None)
             else:
-                m_idx = re.fullmatch(r'(\w+)\s*\[\s*(\d+)\s*\]', nxt)
+                m_idx = re.fullmatch(r'(\w+)\s*\[\s*(\w+)\s*\]', nxt)
                 if m_idx:
-                    _resolve_var(m_idx.group(1), call_pos, int(m_idx.group(2)))
+                    _resolve_var(m_idx.group(1), call_pos, _resolve_int_idx(m_idx.group(2), call_pos))
 
     spawn_alts = [r'\b(?:execFileSync|execFile|spawnSync|spawn)\b']
     spawn_aliases = sorted(
@@ -320,9 +338,9 @@ def collect_js_exec_str_indices(code: str, literals: list[str]) -> set[int]:
     for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*(?:\)\s*)*(?:\.\s*(?:trim|trimStart|trimEnd|toString)\s*\(\s*\)\s*)*[,)]', code):
         if _valid_exec(m):
             _resolve_var(m.group(1), m.start(), None)
-    for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*\[\s*(\d+)\s*\]\s*(?:\)\s*)*[,)]', code):
+    for m in re.finditer(exec_fn_re + r'\s*\(\s*(?:\(\s*)*(\w+)\s*\[\s*(\w+)\s*\]\s*(?:\)\s*)*[,)]', code):
         if _valid_exec(m):
-            _resolve_var(m.group(1), m.start(), int(m.group(2)))
+            _resolve_var(m.group(1), m.start(), _resolve_int_idx(m.group(2), m.start()))
     return exec_str_indices
 _JS_CMD_HEAD_RE = re.compile(
     r"^(?:python|python3|py|node|pwsh|powershell|cmd|bash|sh|git)(?:\.exe)?$",
@@ -359,44 +377,6 @@ def _has_prose_tokens(tokens: list[str]) -> bool:
         if "/" not in t and "\\" not in t and not _JS_SCRIPT_EXT_RE.search(t):
             return True
     return False
-
-
-def _split_unquoted_subcmds(cmd_text: str) -> list[str]:
-    """Split a shell command string on unquoted &&, ||, &, ;, |, or newline."""
-    out: list[str] = []
-    buf: list[str] = []
-    quote = ""
-    i = 0
-    n = len(cmd_text)
-    while i < n:
-        ch = cmd_text[i]
-        if quote:
-            buf.append(ch)
-            if ch == quote:
-                quote = ""
-            i += 1
-            continue
-        if ch in ('"', "'"):
-            quote = ch
-            buf.append(ch)
-            i += 1
-            continue
-        if ch in ("&", "|", ";", "\n"):
-            seg = "".join(buf).strip()
-            if seg:
-                out.append(seg)
-            buf = []
-            if ch in ("&", "|") and i + 1 < n and cmd_text[i + 1] == ch:
-                i += 2
-            else:
-                i += 1
-            continue
-        buf.append(ch)
-        i += 1
-    seg = "".join(buf).strip()
-    if seg:
-        out.append(seg)
-    return out
 
 
 def js_command_deps(

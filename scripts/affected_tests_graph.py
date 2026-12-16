@@ -347,6 +347,7 @@ from affected_tests_js_cmd import (
     js_command_deps as _js_command_deps,
 )
 from affected_tests_js_lex import (
+    collect_js_diag_str_indices as _collect_js_diag_str_indices,
     decode_js_str as _decode_js_str,
     scan_js_code_and_strings as _scan_js_code_and_strings,
 )
@@ -415,6 +416,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     # runtime inputs. Comments and human-readable prose/error strings that
     # mention a path are not dependencies.
     exec_str_indices = _collect_js_exec_str_indices(code, literals)
+    diag_str_indices = _collect_js_diag_str_indices(code)
     for idx, literal in enumerate(literals):
         value = literal.replace("\\/", "/")
         stripped = value.strip()
@@ -432,15 +434,16 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                     continue
                 if cand in all_set and cand != rel:
                     deps.add(cand)
-        deps.update(
-            _js_command_deps(
-                stripped,
-                rel,
-                all_set,
-                _normalize_rel,
-                JS_PATH_TOKEN_RE,
-                in_exec_call=idx in exec_str_indices,
+        if idx not in diag_str_indices or idx in exec_str_indices:
+            deps.update(
+                _js_command_deps(
+                    stripped,
+                    rel,
+                    all_set,
+                    _normalize_rel,
+                    JS_PATH_TOKEN_RE,
+                    in_exec_call=idx in exec_str_indices,
+                )
             )
-        )
 
     return deps

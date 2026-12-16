@@ -317,3 +317,52 @@ def _inside_nested_fn(code: str, start: int, end: int) -> bool:
         if _in_scope(code, start + m.end(), end):
             return True
     return False
+
+
+def collect_js_diag_str_indices(code: str) -> set[int]:
+    """Return literal indices passed directly to Error/console/throw diagnostics."""
+    return {
+        int(m.group(1))
+        for m in re.finditer(
+            r'(?:\bnew\s+\w*Error\s*\(|\bconsole\.\w+\s*\(|\bthrow\s+)\s*[\'"`]__JS_STR_(\d+)__[\'"`]',
+            code,
+        )
+    }
+
+
+def _split_unquoted_subcmds(cmd_text: str) -> list[str]:
+    """Split a shell command string on unquoted &&, ||, &, ;, |, or newline."""
+    out: list[str] = []
+    buf: list[str] = []
+    quote = ""
+    i = 0
+    n = len(cmd_text)
+    while i < n:
+        ch = cmd_text[i]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in ("&", "|", ";", "\n"):
+            seg = "".join(buf).strip()
+            if seg:
+                out.append(seg)
+            buf = []
+            if ch in ("&", "|") and i + 1 < n and cmd_text[i + 1] == ch:
+                i += 2
+            else:
+                i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    seg = "".join(buf).strip()
+    if seg:
+        out.append(seg)
+    return out
