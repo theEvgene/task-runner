@@ -342,6 +342,14 @@ for (const [name, fetchImpl] of [
     },
   ],
   [
+    "HTTP 302 with blob: Location",
+    async (url) =>
+      new Response(null, {
+        status: 302,
+        headers: { location: `blob:${new URL(url).origin}/fixture` },
+      }),
+  ],
+  [
     "HTTP 302 without Location and unreadable body",
     async () => {
       const response = new Response(null, { status: 302 });

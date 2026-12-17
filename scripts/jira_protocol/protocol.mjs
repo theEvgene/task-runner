@@ -249,7 +249,10 @@ export class JiraTransport {
       } catch {
         failProtocol("Jira redirect location is invalid");
       }
-      if (nextUrl.origin !== this.origin)
+      if (
+        nextUrl.origin !== this.origin ||
+        nextUrl.protocol !== requestUrl.protocol
+      )
         failProtocol("Jira redirect left the configured origin");
       if (nextUrl.username || nextUrl.password)
         failProtocol("Jira redirect location must not contain credentials");
