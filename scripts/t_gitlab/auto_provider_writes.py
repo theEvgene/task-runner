@@ -10,7 +10,7 @@ from .auto_provider_reads import (
     inspect,
     read_thread_snapshot,
 )
-from .core_merge import _native_status, merge_mr
+from .core_merge import merge_mr
 from .core_rebase import rebase_mr
 from .core_write import resolve_discussion
 from .gitlab_client import GitLabClient

@@ -227,10 +227,20 @@ class Store:
         with self._connection() as conn:
             return self._config_row(conn)
 
-    def configure(self, *, expected_scope: str | None = None, **updates: Any) -> dict[str, Any]:
+    def configure(
+        self,
+        *,
+        expected_scope: str | None = None,
+        expected_profile: str | None = None,
+        **updates: Any,
+    ) -> dict[str, Any]:
         def apply(conn: sqlite3.Connection) -> dict[str, Any]:
             self._scoped(conn, expected_scope)
             current = self._config_row(conn)
+            if expected_profile is not None:
+                from .auto_feedback import profile_fingerprint
+                if profile_fingerprint(current) != expected_profile:
+                    raise ScopeChanged("auto-merge profile changed")
             for key, value in updates.items():
                 if key in ("enabled", "observe_only", "resolve_discussions"):
                     current[key] = bool(value)

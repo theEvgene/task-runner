@@ -171,6 +171,22 @@ class FeedbackStatusTests(FeedbackCase):
         self.assertNotIn(auto_feedback.FEEDBACK_KEY, status["config"])
         self.assertEqual(status["config"]["project"], "group/app")
 
+    def test_profile_change_during_tick_rejects_stale_feedback(self):
+        self.enable(observe_only=True)
+        store = Store(self.db)
+        original_scope = store.scope()
+        original_profile = auto_feedback.profile_fingerprint(store.config())
+        store.configure(observe_only=False, target_branch="release")
+        written = auto_feedback.record_tick(
+            store,
+            tick_result(observe_only=True),
+            now=1_700_000_099,
+            expected_scope=original_scope,
+            expected_profile=original_profile,
+        )
+        self.assertIsNone(written)
+        self.assertIsNone(auto_feedback.read_feedback(store.config()))
+
     def test_tick_once_records_blocked_and_raised_tick_outcomes(self):
         self.enable()
         blocked = tick_result(ok=False, blocked="incomplete_discovery",

@@ -189,15 +189,24 @@ def read_feedback(config: Any) -> dict[str, Any] | None:
     return _bounded_feedback(config.get(FEEDBACK_KEY), config)
 
 
-def _persist_feedback(store: Any, summary: dict[str, Any], expected_scope: str | None) -> None:
+def _persist_feedback(
+    store: Any, summary: dict[str, Any], expected_scope: str | None, expected_profile: str | None
+) -> None:
+    kwargs: dict[str, Any] = {FEEDBACK_KEY: summary}
     if expected_scope is not None:
-        store.configure(expected_scope=expected_scope, **{FEEDBACK_KEY: summary})
-    else:
-        store.configure(**{FEEDBACK_KEY: summary})
+        kwargs["expected_scope"] = expected_scope
+    if expected_profile is not None:
+        kwargs["expected_profile"] = expected_profile
+    store.configure(**kwargs)
 
 
 def record_tick(
-    store: Any, result: Any, *, now: Any = None, expected_scope: str | None = None
+    store: Any,
+    result: Any,
+    *,
+    now: Any = None,
+    expected_scope: str | None = None,
+    expected_profile: str | None = None,
 ) -> dict[str, Any] | None:
     """Persist the compact last-tick summary; never fail the tick itself."""
     try:
@@ -205,15 +214,22 @@ def record_tick(
         raw = store.config()
         if expected_scope is not None and isinstance(raw, dict) and scope_for_config(raw) != expected_scope:
             return None
+        if expected_profile is not None and isinstance(raw, dict) and profile_fingerprint(raw) != expected_profile:
+            return None
         summary = summarize_tick(result, raw, now=now)
-        _persist_feedback(store, summary, expected_scope)
+        _persist_feedback(store, summary, expected_scope, expected_profile)
         return summary
     except Exception:
         return None
 
 
 def record_failure(
-    store: Any, exc: BaseException, *, now: Any = None, expected_scope: str | None = None
+    store: Any,
+    exc: BaseException,
+    *,
+    now: Any = None,
+    expected_scope: str | None = None,
+    expected_profile: str | None = None,
 ) -> dict[str, Any] | None:
     """Persist a compact failed-tick summary when the engine raises."""
     try:
@@ -221,9 +237,11 @@ def record_failure(
         raw = store.config()
         if expected_scope is not None and isinstance(raw, dict) and scope_for_config(raw) != expected_scope:
             return None
+        if expected_profile is not None and isinstance(raw, dict) and profile_fingerprint(raw) != expected_profile:
+            return None
         result = {"ok": False, "now": now, "events": [{"event": "error", "error": type(exc).__name__}]}
         summary = summarize_tick(result, raw, now=now)
-        _persist_feedback(store, summary, expected_scope)
+        _persist_feedback(store, summary, expected_scope, expected_profile)
         return summary
     except Exception:
         return None

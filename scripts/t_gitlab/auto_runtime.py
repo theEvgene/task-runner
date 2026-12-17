@@ -436,13 +436,20 @@ def _sync(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
         raise _error("invalid_params", "now must be epoch seconds", exit_code=EXIT_INVALID)
     stamp = int(now)
     scope = store.scope() if hasattr(store, "scope") else None
+    profile = auto_feedback.profile_fingerprint(store.config()) if hasattr(store, "config") else None
     try:
         result = tick(store, Provider(), stamp)
     except Exception as exc:
-        auto_feedback.record_failure(store, exc, now=stamp, expected_scope=scope)
+        auto_feedback.record_failure(store, exc, now=stamp, expected_scope=scope, expected_profile=profile)
         raise
     if not (isinstance(result, dict) and result.get("blocked") == "scope_changed"):
-        auto_feedback.record_tick(store, result, now=stamp, expected_scope=result.get("scope", scope) if isinstance(result, dict) else scope)
+        auto_feedback.record_tick(
+            store,
+            result,
+            now=stamp,
+            expected_scope=result.get("scope", scope) if isinstance(result, dict) else scope,
+            expected_profile=profile,
+        )
     return _tick_payload("sync", result)
 
 
@@ -457,13 +464,20 @@ def tick_once(store_path: Path | str | None = None, now: int | None = None, prov
         raise _error("provider_unavailable", "Auto-merge provider is unavailable", exit_code=EXIT_BLOCKED)
     stamp = int(time.time() if now is None else now)
     scope = store.scope() if hasattr(store, "scope") else None
+    profile = auto_feedback.profile_fingerprint(store.config()) if hasattr(store, "config") else None
     try:
         result = tick(store, active_provider, stamp)
     except Exception as exc:
-        auto_feedback.record_failure(store, exc, now=stamp, expected_scope=scope)
+        auto_feedback.record_failure(store, exc, now=stamp, expected_scope=scope, expected_profile=profile)
         raise
     if not (isinstance(result, dict) and result.get("blocked") == "scope_changed"):
-        auto_feedback.record_tick(store, result, now=stamp, expected_scope=result.get("scope", scope) if isinstance(result, dict) else scope)
+        auto_feedback.record_tick(
+            store,
+            result,
+            now=stamp,
+            expected_scope=result.get("scope", scope) if isinstance(result, dict) else scope,
+            expected_profile=profile,
+        )
     payload, _ = _tick_payload("tick", result)
     return payload
 
