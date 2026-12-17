@@ -189,24 +189,41 @@ def read_feedback(config: Any) -> dict[str, Any] | None:
     return _bounded_feedback(config.get(FEEDBACK_KEY), config)
 
 
-def record_tick(store: Any, result: Any, *, now: Any = None) -> dict[str, Any] | None:
+def _persist_feedback(store: Any, summary: dict[str, Any], expected_scope: str | None) -> None:
+    if expected_scope is not None:
+        store.configure(expected_scope=expected_scope, **{FEEDBACK_KEY: summary})
+    else:
+        store.configure(**{FEEDBACK_KEY: summary})
+
+
+def record_tick(
+    store: Any, result: Any, *, now: Any = None, expected_scope: str | None = None
+) -> dict[str, Any] | None:
     """Persist the compact last-tick summary; never fail the tick itself."""
     try:
+        from .auto_store import scope_for_config
         raw = store.config()
+        if expected_scope is not None and isinstance(raw, dict) and scope_for_config(raw) != expected_scope:
+            return None
         summary = summarize_tick(result, raw, now=now)
-        store.configure(**{FEEDBACK_KEY: summary})
+        _persist_feedback(store, summary, expected_scope)
         return summary
     except Exception:
         return None
 
 
-def record_failure(store: Any, exc: BaseException, *, now: Any = None) -> dict[str, Any] | None:
+def record_failure(
+    store: Any, exc: BaseException, *, now: Any = None, expected_scope: str | None = None
+) -> dict[str, Any] | None:
     """Persist a compact failed-tick summary when the engine raises."""
     try:
+        from .auto_store import scope_for_config
         raw = store.config()
+        if expected_scope is not None and isinstance(raw, dict) and scope_for_config(raw) != expected_scope:
+            return None
         result = {"ok": False, "now": now, "events": [{"event": "error", "error": type(exc).__name__}]}
         summary = summarize_tick(result, raw, now=now)
-        store.configure(**{FEEDBACK_KEY: summary})
+        _persist_feedback(store, summary, expected_scope)
         return summary
     except Exception:
         return None
