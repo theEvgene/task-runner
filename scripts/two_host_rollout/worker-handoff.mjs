@@ -116,7 +116,11 @@ export function sameLocalPath(a, b) {
   }
 }
 
-export function pinLenovoRevisionMarker(checkout, target) {
+export function pinLenovoRevisionMarker(
+  checkout,
+  target,
+  { beforeCreate } = {}
+) {
   const physCheckout = physicalPath(checkout);
   const originMain = execFileSync(
     "git",
@@ -161,15 +165,20 @@ export function pinLenovoRevisionMarker(checkout, target) {
     }
   }
   const serialized = `${JSON.stringify(markerData)}\n`;
-  const tmpPath = `${markerPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  let createdTmp = false;
-  try {
-    writeFileSync(tmpPath, serialized, { encoding: "utf8", flag: "wx" });
-    createdTmp = true;
-    renameSync(tmpPath, markerPath);
-    createdTmp = false;
-  } finally {
-    if (createdTmp) rmSync(tmpPath, { force: true });
+  if (!exists) {
+    if (beforeCreate) beforeCreate(markerPath);
+    writeFileSync(markerPath, serialized, { encoding: "utf8", flag: "wx" });
+  } else {
+    const tmpPath = `${markerPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    let createdTmp = false;
+    try {
+      writeFileSync(tmpPath, serialized, { encoding: "utf8", flag: "wx" });
+      createdTmp = true;
+      renameSync(tmpPath, markerPath);
+      createdTmp = false;
+    } finally {
+      if (createdTmp) rmSync(tmpPath, { force: true });
+    }
   }
   const readback = JSON.parse(readFileSync(markerPath, "utf8"));
   if (

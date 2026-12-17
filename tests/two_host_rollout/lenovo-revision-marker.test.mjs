@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { pinLenovoRevisionMarker } from "../../scripts/two_host_rollout/worker-handoff.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..");
@@ -271,4 +272,18 @@ test("legacy two-host-rollout-host/1 lenovo receipt at marker path migrates A ->
   const migrated = JSON.parse(readFileSync(marker, "utf8"));
   assert.equal(migrated.schema, "lenovo-worker-revision/1");
   assert.equal(migrated.head, sha2);
+});
+
+test("concurrent foreign marker created before exclusive create is preserved", () => {
+  const { root, checkout, sha1 } = makeFixture();
+  const marker = join(root, "task-runner.worker-revision.json");
+  const foreignBytes = '{"schema":"foreign/1","keep":"concurrent"}\n';
+  assert.throws(
+    () =>
+      pinLenovoRevisionMarker(checkout, sha1, {
+        beforeCreate: (p) => writeFileSync(p, foreignBytes, "utf8"),
+      }),
+    (err) => err?.code === "EEXIST"
+  );
+  assert.equal(readFileSync(marker, "utf8"), foreignBytes);
 });
