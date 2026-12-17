@@ -1,0 +1,141 @@
+"""Offline regressions for review findings on auto-merge provider reads/store."""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from test_auto_provider import (  # noqa: E402
+    HOST,
+    PROJECT,
+    SHA1,
+    URL,
+    FakeProviderGitLab,
+)
+from t_gitlab.auto_provider import Provider  # noqa: E402
+from t_gitlab.auto_store import ABSENT_TTL_SECONDS, Store  # noqa: E402
+from t_gitlab.models import TGitlabError  # noqa: E402
+
+MR_PATH = f"/projects/{PROJECT.replace('/', '%2F')}/merge_requests/11"
+
+
+class ReviewR2Tests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fake = FakeProviderGitLab()
+        self.provider = Provider(self.fake)
+        p = patch("t_gitlab.devplatform.read_devplatform", side_effect=self.fake.read_devplatform)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def config(self, **overrides) -> dict:
+        cfg = {
+            "host": HOST, "project": PROJECT, "target_branch": "main",
+            "observe_only": False, "resolve_discussions": True, "enabled": True,
+            "user_id": 42,
+        }
+        cfg.update(overrides)
+        return cfg
+
+    def test_self_approval_excluded_by_user_id_when_usernames_absent(self) -> None:
+        self.fake.user = {"id": 7, "username": None}
+        self.fake.mr["author"] = {"id": 7}
+        self.fake.approvals = {"approved_by": [{"user": {"id": 7, "username": "ghost"}}]}
+        self.fake.approval_state = {"rules": [{"name": "review", "approvals_required": 1, "approved": True}]}
+        snap = self.provider.inspect(URL, self.config(user_id=7))
+        self.assertTrue(snap["eligible"])
+        self.assertFalse(snap["approved"])
+
+        self.fake.approvals = {"approved_by": [{"user": {"id": 8, "username": "reviewer"}}]}
+        external = self.provider.inspect(URL, self.config(user_id=7))
+        self.assertTrue(external["eligible"])
+        self.assertTrue(external["approved"])
+
+    def test_transient_status_change_marks_transient_then_stable_retry(self) -> None:
+        self.fake.mr["detailed_merge_status"] = "ci_still_running"
+        original_get = self.fake.get
+        reads = [0]
+
+        def drift_second_mr_get(host, path):
+            result = original_get(host, path)
+            if path == MR_PATH:
+                reads[0] += 1
+                if reads[0] == 2:
+                    return {**result, "detailed_merge_status": "mergeable"}
+            return result
+
+        self.fake.get = drift_second_mr_get
+        snap = self.provider.inspect(URL, self.config())
+        self.assertIs(snap.get("transient"), True)
+        for key in ("eligible", "approved", "ci_passed", "mergeable", "merged"):
+            self.assertFalse(snap[key])
+        self.assertEqual((snap["sha"], snap["target_branch"], snap["threads"]), ("", "", {}))
+        self.assertEqual(self.fake.put_calls, [])
+
+        self.fake.get = original_get
+        self.fake.mr["detailed_merge_status"] = "mergeable"
+        stable = self.provider.inspect(URL, self.config())
+        self.assertIsNot(stable.get("transient"), True)
+        self.assertTrue(stable["eligible"])
+        self.assertTrue(stable["mergeable"])
+        self.assertTrue(stable["approved"])
+        self.assertEqual(stable["sha"], SHA1)
+
+    def test_transient_second_get_error_marks_transient(self) -> None:
+        original_get = self.fake.get
+        reads = [0]
+
+        def error_second_mr_get(host, path):
+            if path == MR_PATH:
+                reads[0] += 1
+                if reads[0] == 2:
+                    raise TGitlabError("gitlab_unavailable", "temporary second read failure", exit_code=1)
+            return original_get(host, path)
+
+        self.fake.get = error_second_mr_get
+        snap = self.provider.inspect(URL, self.config())
+        self.assertIs(snap.get("transient"), True)
+        for key in ("eligible", "approved", "ci_passed", "mergeable", "merged"):
+            self.assertFalse(snap[key])
+        self.assertEqual(self.fake.put_calls, [])
+
+    def test_excluded_mr_survives_target_branch_change_beyond_absent_ttl(self) -> None:
+        self.fake.add_mr(11)
+        cfg = self.config()
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "auto.sqlite3")
+            store.configure(
+                enabled=True, host=HOST, project=PROJECT, target_branch="main",
+                observe_only=False, resolve_discussions=False, user_id=42,
+            )
+            urls = self.provider.discover(cfg)
+            self.assertEqual(urls, [URL])
+            store.reconcile(urls, 1000)
+            store.update(URL, excluded=True)
+            store.event(URL, "excluded", 1000)
+
+            self.fake.list_items[0]["target_branch"] = "release"
+            later = 1000 + ABSENT_TTL_SECONDS * 2 + 1
+            off_target = self.provider.discover(cfg)
+            self.assertEqual(off_target, [URL])
+            store.reconcile(off_target, later)
+            row = store.get(URL)
+            self.assertTrue(row["excluded"])
+            self.assertIsNone(row["absent_since"])
+            self.assertEqual([e["kind"] for e in store.history()], ["excluded"])
+
+            self.fake.list_items[0]["target_branch"] = "main"
+            rest = self.provider.discover(cfg)
+            self.assertEqual(rest, [URL])
+            store.reconcile(rest, later + 1)
+            self.assertTrue(store.get(URL)["excluded"])
+            self.assertEqual([e["kind"] for e in store.history()], ["excluded"])
+
+
+if __name__ == "__main__":
+    unittest.main()

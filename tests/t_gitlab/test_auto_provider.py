@@ -183,8 +183,8 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(user_id(HOST, self.fake), 42)
         self.fake.add_mr(11, draft=True); self.fake.add_mr(12); self.fake.add_mr(13, state="merged")
         self.fake.add_mr(14, author_id=99); self.fake.add_mr(15, target="release")
-        self.assertEqual(self.provider.discover(self.config()), [
-            f"https://{HOST}/{PROJECT}/-/merge_requests/11", f"https://{HOST}/{PROJECT}/-/merge_requests/12"])
+        expected = [f"https://{HOST}/{PROJECT}/-/merge_requests/{n}" for n in (11, 12, 15)]
+        self.assertEqual(self.provider.discover(self.config()), expected)
         self.fake.list_completeness = {**COMPLETE, "comprehensive": False, "truncated": True}
         with self.assertRaises(TGitlabError) as partial: self.provider.discover(self.config())
         self.assertEqual((partial.exception.code, partial.exception.exit_code), ("discovery_incomplete", EXIT_INCOMPLETE))

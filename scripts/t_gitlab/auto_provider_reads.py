@@ -83,7 +83,7 @@ def active_user(client: GitLabClient, host: str, expected_id: int) -> dict[str, 
 
 
 def discover(client: GitLabClient, config: dict[str, Any]) -> list[str]:
-    """Paginated list of own opened MR URLs (including Draft) for the target branch."""
+    """Paginated list of all own opened MR URLs (including Draft), any target branch."""
     cfg = config_values(config)
     host, project, uid = cfg["host"], cfg["project"], cfg["user_id"]
     active_user(client, host, uid)
@@ -114,7 +114,7 @@ def discover(client: GitLabClient, config: dict[str, Any]) -> list[str]:
         web_url = row.get("web_url")
         if not isinstance(state, str) or not isinstance(target, str) or not isinstance(web_url, str) or not web_url.strip():
             raise _error("discovery_incomplete", "Discovered MR metadata is incomplete", exit_code=EXIT_INCOMPLETE)
-        if state != "opened" or author["id"] != uid or target != cfg["target_branch"]:
+        if state != "opened" or author["id"] != uid:
             continue
         try:
             ident = parse_mr_url(web_url)
@@ -226,8 +226,27 @@ def _approved(
         author = mr.get("author") if isinstance(mr.get("author"), dict) else {}
         author_name = author.get("username") if isinstance(author.get("username"), str) else None
         active_name = active.get("username")
-        excluded = {name for name in (author_name, active_name) if isinstance(name, str) and name}
-        return any(name not in excluded for name in names)
+        excluded_ids = {
+            value for value in (author.get("id"), active.get("id")) if type(value) is int
+        }
+        excluded_names = {
+            name for name in (author_name, active_name) if isinstance(name, str) and name
+        }
+        entries = approvals.get("approved_by") if isinstance(approvals, dict) else None
+        if not isinstance(entries, list):
+            return False
+        for entry in entries:
+            user = entry.get("user") if isinstance(entry, dict) else None
+            if not isinstance(user, dict):
+                return False
+            approver_id = user.get("id")
+            approver_name = user.get("username")
+            if type(approver_id) is int and approver_id in excluded_ids:
+                continue
+            if isinstance(approver_name, str) and approver_name in excluded_names:
+                continue
+            return True
+        return False
     except Exception:
         return False
 
@@ -327,6 +346,7 @@ def inspect(client: GitLabClient, url: str, config: dict[str, Any]) -> dict[str,
             "ci_passed": False,
             "mergeable": False,
             "merged": valid_after and after_state == "merged",
+            **({"transient": True} if after_state != "merged" else {}),
         }
     return {
         "sha": sha,
