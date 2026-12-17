@@ -42,10 +42,24 @@ $matches = @(Get-ChildItem "$env:LOCALAPPDATA\task-runner\jira-auth\*.json" -Err
   try { (Get-Content $_.FullName -Raw | ConvertFrom-Json).schema -eq 't-jira-auth-config/1' } catch { $false }
 })
 if ($matches.Count -ne 1) {
-  Write-Error "Expected exactly 1 t-jira-auth-config/1 profile in $env:LOCALAPPDATA\task-runner\jira-auth, found $($matches.Count). Set `$env:T_JIRA_AUTH_CONFIG = '<path>' explicitly."
+  Write-Error "Expected exactly 1 t-jira-auth-config/1 profile in $env:LOCALAPPDATA\task-runner\jira-auth, found $($matches.Count). Run the explicit-path command below with your chosen profile."
 } else {
   $env:T_JIRA_HTTP_AUTH = "managed"
   $env:T_JIRA_AUTH_CONFIG = $matches[0].FullName
+  & "$env:USERPROFILE\.agents\skills\t-jira\scripts\resolve.ps1" auth-login --mode lenovo-local
+}
+```
+
+If multiple profiles exist (or to target a specific profile explicitly without scanning), validate the chosen file and its schema first, then run `auth-login`:
+
+```powershell
+$profilePath = "$env:LOCALAPPDATA\task-runner\jira-auth\<profile>.json"
+$valid = (Test-Path -LiteralPath $profilePath -PathType Leaf) -and $(try { (Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json).schema -eq 't-jira-auth-config/1' } catch { $false })
+if (-not $valid) {
+  Write-Error "Profile '$profilePath' is missing or does not have schema 't-jira-auth-config/1'. Aborting without launching auth-login."
+} else {
+  $env:T_JIRA_HTTP_AUTH = "managed"
+  $env:T_JIRA_AUTH_CONFIG = (Resolve-Path -LiteralPath $profilePath).Path
   & "$env:USERPROFILE\.agents\skills\t-jira\scripts\resolve.ps1" auth-login --mode lenovo-local
 }
 ```
