@@ -296,16 +296,25 @@ def inspect(client: GitLabClient, url: str, config: dict[str, Any]) -> dict[str,
         after_ready = isinstance(after, dict) and not (
             after.get("draft") is True or after.get("work_in_progress") is True or after_title.startswith(("draft:", "wip:"))
         )
+        after_native = _native_status(after) if isinstance(after, dict) else ""
+        after_hc = after.get("has_conflicts") if isinstance(after, dict) else None
+        after_no_conflict = (
+            isinstance(after, dict)
+            and after_native in KNOWN_NATIVE
+            and (after_hc is None or type(after_hc) is bool)
+            and not (after_hc is True or after_native in CONFLICT_STATES)
+        )
     except TGitlabError:
-        after_sha, after_state, after_target, after_ready = "", None, "", False
+        after_sha, after_state, after_target, after_ready, after_no_conflict = "", None, "", False, False
     if (not SHA_RE.fullmatch(after_sha) or not isinstance(after_state, str) or not after_state
-            or after_sha != sha or after_state != state or after_target != target or after_ready != ready):
+            or after_sha != sha or after_state != state or after_target != target
+            or after_ready != ready or after_no_conflict != no_conflict):
         valid_after = (
             bool(SHA_RE.fullmatch(after_sha))
             and bool(after_target)
             and isinstance(after_state, str)
             and bool(after_state)
-            and (after_state == "merged" or after_ready == ready)
+            and (after_state == "merged" or (after_ready == ready and after_no_conflict == no_conflict))
         )
         return {
             "sha": after_sha if valid_after else "",
