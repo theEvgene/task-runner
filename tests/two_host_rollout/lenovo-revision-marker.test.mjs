@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -146,7 +147,34 @@ test("empty checkout in marker is refused; Windows case-different checkout is ac
   assert.equal(bad.status, 1);
   assert.equal(JSON.parse(bad.stdout).reason, "revision-marker-failed");
 
+  const otherCheckout = join(root, "other-checkout");
+  mkdirSync(otherCheckout, { recursive: true });
+  const otherPayload =
+    JSON.stringify({
+      schema: "lenovo-worker-revision/1",
+      checkout: otherCheckout,
+    }) + "\n";
+  writeFileSync(marker, otherPayload);
+  const badOther = runApply(checkout, sha2, skills, join(root, "r-other.json"));
+  assert.equal(badOther.status, 1);
+  assert.equal(readFileSync(marker, "utf8"), otherPayload);
+
   if (process.platform === "win32") {
+    const drivelessPayload =
+      JSON.stringify({
+        schema: "lenovo-worker-revision/1",
+        checkout: checkout.slice(2),
+      }) + "\n";
+    writeFileSync(marker, drivelessPayload);
+    const badDrive = runApply(
+      checkout,
+      sha2,
+      skills,
+      join(root, "r-driveless.json")
+    );
+    assert.equal(badDrive.status, 1);
+    assert.equal(readFileSync(marker, "utf8"), drivelessPayload);
+
     writeFileSync(
       marker,
       JSON.stringify({
@@ -175,13 +203,17 @@ test("receipt path matching worker revision marker is refused before mutation", 
   if (process.platform === "win32") {
     const junc = join(root, "root-junction");
     symlinkSync(root, junc, "junction");
-    const viaJunc = join(junc, "task-runner.worker-revision.json");
-    const rj = runApply(checkout, sha2, skills, viaJunc);
-    assert.equal(rj.status, 2);
-    assert.equal(
-      readFileSync(marker, "utf8"),
-      '{"schema":"lenovo-worker-revision/1","keep":true}\n'
-    );
+    try {
+      const viaJunc = join(junc, "task-runner.worker-revision.json");
+      const rj = runApply(checkout, sha2, skills, viaJunc);
+      assert.equal(rj.status, 2);
+      assert.equal(
+        readFileSync(marker, "utf8"),
+        '{"schema":"lenovo-worker-revision/1","keep":true}\n'
+      );
+    } finally {
+      rmSync(junc, { force: true });
+    }
   }
 
   const hardlinkReceipt = join(root, "r-hardlink.json");

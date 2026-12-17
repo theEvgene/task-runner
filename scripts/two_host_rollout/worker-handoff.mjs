@@ -97,6 +97,14 @@ function canonicalLocalPath(p) {
   }
 }
 
+function isQualifiedAbsolute(p) {
+  if (typeof p !== "string" || !isAbsolute(p)) return false;
+  if (process.platform === "win32") {
+    return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith("\\\\");
+  }
+  return true;
+}
+
 export function sameLocalPath(a, b) {
   if (canonicalLocalPath(a) === canonicalLocalPath(b)) return true;
   try {
@@ -146,8 +154,7 @@ export function pinLenovoRevisionMarker(checkout, target) {
       (prev?.schema === "two-host-rollout-host/1" && prev?.host === "lenovo");
     if (
       !ownedSchema ||
-      typeof prev.checkout !== "string" ||
-      !isAbsolute(prev.checkout) ||
+      !isQualifiedAbsolute(prev.checkout) ||
       !sameLocalPath(prev.checkout, physCheckout)
     ) {
       throw new Error("revision-marker-conflict");

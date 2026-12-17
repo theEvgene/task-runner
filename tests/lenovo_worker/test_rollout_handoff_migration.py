@@ -42,6 +42,39 @@ class RolloutHandoffMigrationTests(unittest.TestCase):
             self.assertEqual(str(ctx.exception), "revision-marker-conflict")
             self.assertEqual(json.loads(marker.read_text(encoding="utf-8")), foreign)
 
+            # Different existing checkout must be refused without overwriting.
+            other_checkout = root / "other-checkout"
+            other_checkout.mkdir()
+            other_marker = {
+                "schema": rollout_handoff.REVISION_SCHEMA,
+                "checkout": str(other_checkout),
+                "head": sha1,
+            }
+            marker.write_text(json.dumps(other_marker) + "\n", encoding="utf-8")
+            with (
+                mock.patch.object(rollout_handoff, "verify_published"),
+                self.assertRaises(rollout_handoff.Refused) as ctx_other,
+            ):
+                rollout_handoff.pin_revision(checkout, sha2, marker)
+            self.assertEqual(str(ctx_other.exception), "revision-marker-conflict")
+            self.assertEqual(json.loads(marker.read_text(encoding="utf-8")), other_marker)
+
+            # Drive-less rooted Windows path must be refused without overwriting.
+            if os.name == "nt":
+                driveless = {
+                    "schema": rollout_handoff.REVISION_SCHEMA,
+                    "checkout": str(checkout)[2:],
+                    "head": sha1,
+                }
+                marker.write_text(json.dumps(driveless) + "\n", encoding="utf-8")
+                with (
+                    mock.patch.object(rollout_handoff, "verify_published"),
+                    self.assertRaises(rollout_handoff.Refused) as ctx_dl,
+                ):
+                    rollout_handoff.pin_revision(checkout, sha2, marker)
+                self.assertEqual(str(ctx_dl.exception), "revision-marker-conflict")
+                self.assertEqual(json.loads(marker.read_text(encoding="utf-8")), driveless)
+
             # Owned legacy Lenovo receipt for the same checkout must migrate cleanly.
             legacy = {
                 "schema": "two-host-rollout-host/1",
