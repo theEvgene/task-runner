@@ -131,22 +131,6 @@ export function isTransientLoginFailure(cause) {
     cause?.reason === "timeout"
   );
 }
-const isTimeoutError = (error) => {
-  for (let current = error, depth = 0; current && depth < 5; depth++) {
-    if (
-      current.name === "TimeoutError" ||
-      current.name === "AbortError" ||
-      current.code === "ABORT_ERR" ||
-      current.code === "ETIMEDOUT" ||
-      current.code === "UND_ERR_CONNECT_TIMEOUT" ||
-      current.code === "UND_ERR_HEADERS_TIMEOUT" ||
-      current.code === "UND_ERR_BODY_TIMEOUT"
-    )
-      return true;
-    current = current.cause;
-  }
-  return false;
-};
 // The CLI serializes only these fields, so no other part of a failure escapes.
 export function authErrorFields(error) {
   return {
@@ -271,11 +255,19 @@ export function createSessionManager({
         !(error instanceof ManagedAuthError) &&
         status !== 401 &&
         status !== 403
-      )
-        fail("JIRA_AUTH_REQUIRED", "Jira account/session verification failed", {
-          stage: "proof",
-          reason: isTimeoutError(error) ? "timeout" : "request",
-        });
+      ) {
+        const transportError =
+          error?.transportError ?? error?.cause?.transportError;
+        if (transportError === "timeout" || transportError === "network")
+          fail(
+            "JIRA_AUTH_REQUIRED",
+            "Jira account/session verification failed",
+            {
+              stage: "proof",
+              reason: transportError === "timeout" ? "timeout" : "request",
+            }
+          );
+      }
       fail("JIRA_AUTH_REQUIRED", "Jira account/session verification failed", {
         stage: "proof",
         reason: "verify",

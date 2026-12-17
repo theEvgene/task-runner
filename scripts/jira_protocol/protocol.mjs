@@ -1,20 +1,44 @@
 import { createHash } from "node:crypto";
 import { ManagedAuthError } from "../t-jira-auth-core.mjs";
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 5;
 export class JiraProtocolError extends Error {
-  constructor(message, { status, details } = {}) {
+  constructor(message, { status, details, transportError } = {}) {
     super(message);
     this.name = "JiraProtocolError";
     this.status = status;
     this.details = details;
+    if (transportError === "timeout" || transportError === "network")
+      this.transportError = transportError;
   }
+}
+
+function isTimeoutError(error) {
+  for (let current = error, depth = 0; current && depth < 5; depth++) {
+    if (
+      current.name === "TimeoutError" ||
+      current.name === "AbortError" ||
+      current.code === "ABORT_ERR" ||
+      current.code === "ETIMEDOUT" ||
+      current.code === "UND_ERR_CONNECT_TIMEOUT" ||
+      current.code === "UND_ERR_HEADERS_TIMEOUT" ||
+      current.code === "UND_ERR_BODY_TIMEOUT"
+    )
+      return true;
+    current = current.cause;
+  }
+  return false;
 }
 
 export class JiraAmbiguousOutcome extends Error {
   constructor(message, options = {}) {
     super(message, options);
     this.name = "JiraAmbiguousOutcome";
-    if (typeof options.issueKey === "string" && /^LEL-\d+$/.test(options.issueKey))
+    if (
+      typeof options.issueKey === "string" &&
+      /^LEL-\d+$/.test(options.issueKey)
+    )
       this.issueKey = options.issueKey;
     if (options.verification) this.verification = options.verification;
   }
@@ -37,8 +61,6 @@ export function confirmationDigest(operation) {
 
 const SECRET_KEY =
   /(?:atl_?token|auth[_-]?token|formtoken|authorization|set-?cookie|cookie|session|secret|passwd|password|credential)/i;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const MAX_REDIRECTS = 5;
 
 function redactTokenInputs(value) {
   return value.replace(/<input\b[^>]*>/gi, (tag) => {
@@ -212,7 +234,12 @@ export class JiraTransport {
         mutation
           ? "transport failed after a Jira write may have started"
           : "Jira request failed before a readable response",
-        { cause: error }
+        mutation
+          ? { cause: error }
+          : {
+              cause: error,
+              transportError: isTimeoutError(error) ? "timeout" : "network",
+            }
       );
     }
 
@@ -220,9 +247,21 @@ export class JiraTransport {
     try {
       text = await response.text();
     } catch (error) {
-      const ErrorType = mutation ? JiraAmbiguousOutcome : JiraProtocolError;
-      throw new ErrorType("Jira response body could not be read", {
-        cause: error,
+      if (response.status === 401 || response.status === 403) {
+        if (mutation && followedRedirect)
+          throw new JiraAmbiguousOutcome(
+            `Jira returned HTTP ${response.status} after a write may have started`
+          );
+        throw new JiraProtocolError(`Jira returned HTTP ${response.status}`, {
+          status: response.status,
+        });
+      }
+      if (mutation)
+        throw new JiraAmbiguousOutcome("Jira response body could not be read", {
+          cause: error,
+        });
+      throw new JiraProtocolError("Jira response body could not be read", {
+        transportError: isTimeoutError(error) ? "timeout" : "network",
       });
     }
     let payload;

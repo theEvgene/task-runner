@@ -16,6 +16,7 @@ import {
   otpState,
 } from "../../scripts/t-jira-auth-otp.mjs";
 import { managedTransport } from "../../scripts/t-jira-auth-auto.mjs";
+import { JiraTransport } from "../../scripts/jira_protocol/protocol.mjs";
 import {
   ManagedAuthError,
   createSessionManager,
@@ -39,6 +40,7 @@ function harness(t) {
     verifyOk = true,
     failSave = false,
     gate = null,
+    proofFetch = null,
     providers = 0,
     verifies = 0,
     saves = 0;
@@ -129,20 +131,14 @@ function harness(t) {
         if (providerMode === "close-check") await manager().close();
         if (providerMode === "deny-revoke")
           await options.fetchImpl(options.origin, {});
-        if (providerMode === "proof-network")
-          throw new TypeError("fixture proof network failure");
-        if (providerMode === "proof-timeout")
-          throw Object.assign(new Error("fixture proof timeout"), {
-            name: "TimeoutError",
-          });
-        if (providerMode === "proof-http-401")
-          throw Object.assign(new Error("fixture proof unauthorized"), {
-            status: 401,
-          });
-        if (providerMode === "proof-http-403")
-          throw Object.assign(new Error("fixture proof forbidden"), {
-            status: 403,
-          });
+        if (proofFetch) {
+          const { payload } = await new JiraTransport({
+            ...options,
+            fetchImpl: proofFetch,
+          }).request({ path: "/rest/api/2/myself" });
+          verifies++;
+          return payload?.active === true;
+        }
         verifies++;
         if (providerMode === "rotate-proof") providerMode = "rotated";
         if (providerMode === "fail-after-proof") providerMode = "helper-down";
@@ -165,6 +161,9 @@ function harness(t) {
     saves: () => saves,
     mode: (value) => {
       providerMode = value;
+    },
+    proofFetch: (value) => {
+      proofFetch = value;
     },
     denyVerify: () => {
       verifyOk = false;
@@ -261,13 +260,25 @@ for (const [mode, reason] of [
     assert.equal(h.state().infraFailures, undefined);
   });
 
-for (const [mode, reason] of [
-  ["proof-network", "request"],
-  ["proof-timeout", "timeout"],
+for (const [fetchImpl, reason] of [
+  [
+    async () => {
+      throw Object.assign(new Error("fixture proof timeout"), {
+        name: "TimeoutError",
+      });
+    },
+    "timeout",
+  ],
+  [
+    async () => {
+      throw new TypeError("fetch failed");
+    },
+    "request",
+  ],
 ])
   test(`proof ${reason} failure restores renewal and allows a later login`, async (t) => {
     const h = await activate(t);
-    h.mode(mode);
+    h.proofFetch(fetchImpl);
     await assert.rejects(
       managedTransport(h.manager(), true),
       (error) =>
@@ -276,17 +287,40 @@ for (const [mode, reason] of [
         error.reason === reason
     );
     assert.equal(h.state().paused, false);
-    h.mode("ok");
+    h.proofFetch(null);
     const transport = await managedTransport(h.manager(), true);
     assert.equal((await transport.request(read)).payload.active, true);
     assert.equal(h.state().paused, false);
     assert.equal(h.state().infraFailures, undefined);
   });
 
-for (const mode of ["proof-http-401", "proof-http-403"])
-  test(`${mode} proof keeps the durable pause`, async (t) => {
+for (const [name, fetchImpl] of [
+  [
+    "HTTP 403 with unreadable body",
+    async () => {
+      const response = new Response(null, { status: 403 });
+      Object.defineProperty(response, "text", {
+        value: async () => {
+          throw new TypeError("fixture body read failure");
+        },
+      });
+      return response;
+    },
+  ],
+  [
+    "HTTP 200 HTML login page",
+    async () =>
+      new Response("<!doctype html><html><body>login</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      }),
+  ],
+  ["HTTP 401", async () => new Response(null, { status: 401 })],
+  ["HTTP 403", async () => new Response(null, { status: 403 })],
+])
+  test(`proof ${name} keeps the durable pause`, async (t) => {
     const h = await activate(t);
-    h.mode(mode);
+    h.proofFetch(fetchImpl);
     await assert.rejects(
       managedTransport(h.manager(), true),
       (error) =>
