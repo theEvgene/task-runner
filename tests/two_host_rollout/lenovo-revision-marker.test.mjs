@@ -391,6 +391,33 @@ test("interrupted .updating lock recovers with or without marker; foreign and li
   pinLenovoRevisionMarker(checkout, sha1);
   assert.equal(JSON.parse(readFileSync(marker, "utf8")).head, sha1);
   assert.throws(() => readFileSync(updating, "utf8"), { code: "ENOENT" });
+
+  // Concurrent recovery attempt while another owner replaces stale .updating is refused and preserves new owner's lock.
+  writeFileSync(updating, deadLock, "utf8");
+  const ownerBLock = `${JSON.stringify({
+    schema: "lenovo-worker-revision-updating/1",
+    pid: process.pid,
+    token: "owner-b-token",
+    checkout,
+  })}\n`;
+  assert.throws(
+    () =>
+      pinLenovoRevisionMarker(checkout, sha1, {
+        beforeRecover: (p) => writeFileSync(p, ownerBLock, "utf8"),
+      }),
+    /revision-marker-busy/
+  );
+  assert.equal(readFileSync(updating, "utf8"), ownerBLock);
+  const pyBusy = spawnSync(
+    "python",
+    [
+      "-c",
+      `import sys, pathlib; sys.path.insert(0, ${JSON.stringify(join(repoRoot, "scripts", "lenovo_worker"))}); import operator_config; operator_config.revision(pathlib.Path(${JSON.stringify(checkout)}))`,
+    ],
+    { encoding: "utf8" }
+  );
+  assert.notEqual(pyBusy.status, 0);
+  rmSync(updating, { force: true });
 });
 
 test("concurrent origin/main drift during publication is refused", () => {

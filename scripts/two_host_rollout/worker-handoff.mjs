@@ -4,9 +4,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   linkSync,
   lstatSync,
+  mkdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -161,20 +163,43 @@ function isPidAlive(pid) {
   }
 }
 
-function acquireUpdatingLock(updatingPath, physCheckout) {
+function acquireUpdatingLock(
+  updatingPath,
+  physCheckout,
+  { beforeRecover } = {}
+) {
+  const token = randomBytes(12).toString("hex");
   const payload = `${JSON.stringify({
     schema: "lenovo-worker-revision-updating/1",
     pid: process.pid,
+    token,
     checkout: physCheckout,
   })}\n`;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  try {
+    writeFileSync(updatingPath, payload, { encoding: "utf8", flag: "wx" });
+    return token;
+  } catch (err) {
+    if (err?.code !== "EEXIST") throw err;
+  }
+  const recoverDir = `${updatingPath}.recover`;
+  try {
+    mkdirSync(recoverDir);
+  } catch (err) {
+    if (err?.code === "EEXIST") throw new Error("revision-marker-busy");
+    throw err;
+  }
+  try {
+    if (beforeRecover) beforeRecover(updatingPath);
+    let ust;
     try {
-      writeFileSync(updatingPath, payload, { encoding: "utf8", flag: "wx" });
-      return;
+      ust = lstatSync(updatingPath);
     } catch (err) {
-      if (err?.code !== "EEXIST" || attempt === 1) throw err;
+      if (err?.code === "ENOENT") {
+        writeFileSync(updatingPath, payload, { encoding: "utf8", flag: "wx" });
+        return token;
+      }
+      throw err;
     }
-    const ust = lstatSync(updatingPath);
     if (ust.isSymbolicLink() || !ust.isFile()) {
       throw new Error("revision-marker-conflict");
     }
@@ -197,13 +222,32 @@ function acquireUpdatingLock(updatingPath, physCheckout) {
       throw new Error("revision-marker-busy");
     }
     rmSync(updatingPath, { force: true });
+    writeFileSync(updatingPath, payload, { encoding: "utf8", flag: "wx" });
+    return token;
+  } finally {
+    try {
+      rmdirSync(recoverDir);
+    } catch {
+      /* best effort cleanup */
+    }
+  }
+}
+
+function releaseUpdatingLock(updatingPath, token) {
+  try {
+    const cur = JSON.parse(readFileSync(updatingPath, "utf8"));
+    if (cur?.token === token) {
+      rmSync(updatingPath, { force: true });
+    }
+  } catch {
+    /* never remove an unverified or foreign lock */
   }
 }
 
 export function pinLenovoRevisionMarker(
   checkout,
   target,
-  { beforeCreate, beforeReplace } = {}
+  { beforeCreate, beforeReplace, beforeRecover } = {}
 ) {
   const physCheckout = physicalPath(checkout);
   const git = (args) =>
@@ -266,7 +310,9 @@ export function pinLenovoRevisionMarker(
       throw new Error("revision-marker-unverified");
     }
     const updatingPath = `${markerPath}.updating`;
-    acquireUpdatingLock(updatingPath, physCheckout);
+    const lockToken = acquireUpdatingLock(updatingPath, physCheckout, {
+      beforeRecover,
+    });
     let keepUpdating = false;
     try {
       if (!exists) {
@@ -325,7 +371,7 @@ export function pinLenovoRevisionMarker(
         }
       }
     } finally {
-      if (!keepUpdating) rmSync(updatingPath, { force: true });
+      if (!keepUpdating) releaseUpdatingLock(updatingPath, lockToken);
     }
   } finally {
     if (createdTmp) rmSync(tmpPath, { force: true });
