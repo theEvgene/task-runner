@@ -315,6 +315,21 @@ test("foreign file swapped in before replacement is restored and refused", () =>
   assert.equal(readFileSync(marker, "utf8"), foreignBytes);
 });
 
+test("concurrent foreign file created during replace rollback is never overwritten", () => {
+  const { root, checkout, sha1 } = makeFixture();
+  const marker = join(root, "task-runner.worker-revision.json");
+  pinLenovoRevisionMarker(checkout, sha1);
+  const foreignBytes = '{"schema":"foreign/1","keep":"concurrent-replace"}\n';
+  assert.throws(
+    () =>
+      pinLenovoRevisionMarker(checkout, sha1, {
+        beforeCreate: (p) => writeFileSync(p, foreignBytes, "utf8"),
+      }),
+    (err) => err?.code === "EEXIST"
+  );
+  assert.equal(readFileSync(marker, "utf8"), foreignBytes);
+});
+
 test("dual rollout preserves previous marker when PAT fails", () => {
   const { root, checkout, skills, sha1, advanceToV2 } = makeFixture();
   const r1 = runApply(checkout, sha1, skills, join(root, "r1.json"));

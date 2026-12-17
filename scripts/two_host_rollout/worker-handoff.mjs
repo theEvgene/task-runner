@@ -2,6 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  linkSync,
   lstatSync,
   readFileSync,
   realpathSync,
@@ -201,19 +202,26 @@ export function pinLenovoRevisionMarker(
     let movedToBackup = true;
     try {
       if (!isOwnedMarkerFile(backupPath, physCheckout)) {
-        renameSync(backupPath, markerPath);
+        try {
+          linkSync(backupPath, markerPath);
+          rmSync(backupPath, { force: true });
+        } catch {
+          /* never overwrite a concurrently created file at markerPath */
+        }
         movedToBackup = false;
         throw new Error("revision-marker-conflict");
       }
+      if (beforeCreate) beforeCreate(markerPath);
       writeFileSync(markerPath, serialized, { encoding: "utf8", flag: "wx" });
       rmSync(backupPath, { force: true });
       movedToBackup = false;
     } catch (err) {
       if (movedToBackup) {
         try {
-          renameSync(backupPath, markerPath);
+          linkSync(backupPath, markerPath);
+          rmSync(backupPath, { force: true });
         } catch {
-          /* best effort restore */
+          /* never overwrite a concurrently created file at markerPath */
         }
       }
       throw err;
