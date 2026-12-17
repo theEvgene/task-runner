@@ -164,19 +164,23 @@ class AbsoluteDbPathTests(unittest.TestCase):
 
 
 class RegisterReadbackTests(unittest.TestCase):
-    def test_register_task_writes_utf8_xml_and_cleans_temp_file(self):
+    def test_register_task_writes_utf16_xml_and_cleans_temp_file(self):
         seen = {}
 
         def run(args):
             self.assertEqual(args[:3], ["/Create", "/TN", auto_scheduler.TASK_NAME])
             xml_path = Path(args[args.index("/XML") + 1])
-            seen["path"], seen["xml"] = xml_path, xml_path.read_text(encoding="utf-8")
+            seen["path"] = xml_path
+            seen["raw"] = xml_path.read_bytes()
+            seen["xml"] = xml_path.read_text(encoding="utf-16")
             return FakeProc(0, stdout="SUCCESS")
 
         auto_scheduler.register_task(CYRILLIC_OWNED_XML, run)
+        self.assertTrue(seen["raw"].startswith((b"\xff\xfe", b"\xfe\xff")))
         self.assertEqual(seen["xml"], CYRILLIC_OWNED_XML)
         self.assertTrue(auto_scheduler.task_owned(seen["xml"]))
         self.assertFalse(seen["path"].exists(), "temp XML file must be removed")
+        self.assertTrue(built_task_xml().startswith('<?xml version="1.0" encoding="UTF-16"?>\n'))
 
 
 def built_task_xml() -> str:
