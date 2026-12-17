@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -182,6 +183,15 @@ test("receipt path matching worker revision marker is refused before mutation", 
       '{"schema":"lenovo-worker-revision/1","keep":true}\n'
     );
   }
+
+  const hardlinkReceipt = join(root, "r-hardlink.json");
+  linkSync(marker, hardlinkReceipt);
+  const rh = runApply(checkout, sha2, skills, hardlinkReceipt);
+  assert.equal(rh.status, 2);
+  assert.equal(
+    readFileSync(marker, "utf8"),
+    '{"schema":"lenovo-worker-revision/1","keep":true}\n'
+  );
 });
 
 test("checkout passed via renamed Windows junction updates physical marker", () => {

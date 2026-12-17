@@ -98,7 +98,14 @@ function canonicalLocalPath(p) {
 }
 
 export function sameLocalPath(a, b) {
-  return canonicalLocalPath(a) === canonicalLocalPath(b);
+  if (canonicalLocalPath(a) === canonicalLocalPath(b)) return true;
+  try {
+    const sa = lstatSync(a, { bigint: true });
+    const sb = lstatSync(b, { bigint: true });
+    return sa.dev === sb.dev && sa.ino === sb.ino && sa.ino !== 0n;
+  } catch {
+    return false;
+  }
 }
 
 export function pinLenovoRevisionMarker(checkout, target) {
