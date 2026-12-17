@@ -418,6 +418,38 @@ test("interrupted .updating lock recovers with or without marker; foreign and li
   );
   assert.notEqual(pyBusy.status, 0);
   rmSync(updating, { force: true });
+
+  // Crashed recovery leaving stale .updating.recover (with dead PID) blocks operator_config.revision()
+  // and recovers automatically on retry without manual cleanup.
+  const recoverDir = `${updating}.recover`;
+  mkdirSync(recoverDir, { recursive: true });
+  writeFileSync(
+    join(recoverDir, "owner.json"),
+    `${JSON.stringify({ pid: 99999999, checkout })}\n`,
+    "utf8"
+  );
+  writeFileSync(updating, deadLock, "utf8");
+  const pyRecoverGuard = spawnSync(
+    "python",
+    [
+      "-c",
+      `import sys, pathlib; sys.path.insert(0, ${JSON.stringify(join(repoRoot, "scripts", "lenovo_worker"))}); import operator_config; operator_config.revision(pathlib.Path(${JSON.stringify(checkout)}))`,
+    ],
+    { encoding: "utf8" }
+  );
+  assert.notEqual(pyRecoverGuard.status, 0);
+  pinLenovoRevisionMarker(checkout, sha1);
+  assert.throws(() => readFileSync(updating, "utf8"), { code: "ENOENT" });
+  const pyAfterRecover = spawnSync(
+    "python",
+    [
+      "-c",
+      `import sys, pathlib; sys.path.insert(0, ${JSON.stringify(join(repoRoot, "scripts", "lenovo_worker"))}); import operator_config; print(operator_config.revision(pathlib.Path(${JSON.stringify(checkout)}))["head"])`,
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(pyAfterRecover.status, 0, pyAfterRecover.stderr);
+  assert.equal(pyAfterRecover.stdout.trim(), sha1);
 });
 
 test("concurrent origin/main drift during publication is refused", () => {

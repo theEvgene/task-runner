@@ -151,13 +151,15 @@ def revision(checkout, marker=None):
     branch = git("symbolic-ref", "--short", "HEAD", refusal="checkout-detached-or-unverified")
     need(SHA.fullmatch(head) and branch and not git("status", "--porcelain"), "checkout-dirty-or-unverified")
     updating = Path(str(marker or current_marker_path(checkout)) + ".updating")
+    updating_recover = Path(str(updating) + ".recover")
 
     def check_updating():
-        try:
-            updating.lstat()
-        except FileNotFoundError:
-            return
-        raise Refused("rollout-stale")
+        for guard in (updating, updating_recover):
+            try:
+                guard.lstat()
+            except FileNotFoundError:
+                continue
+            raise Refused("rollout-stale")
 
     check_updating()
     if marker is None:

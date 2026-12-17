@@ -8,7 +8,6 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -182,11 +181,33 @@ function acquireUpdatingLock(
     if (err?.code !== "EEXIST") throw err;
   }
   const recoverDir = `${updatingPath}.recover`;
-  try {
-    mkdirSync(recoverDir);
-  } catch (err) {
-    if (err?.code === "EEXIST") throw new Error("revision-marker-busy");
-    throw err;
+  const recoverOwnerPath = join(recoverDir, "owner.json");
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      mkdirSync(recoverDir);
+      writeFileSync(
+        recoverOwnerPath,
+        `${JSON.stringify({ pid: process.pid, checkout: physCheckout })}\n`,
+        "utf8"
+      );
+      break;
+    } catch (err) {
+      if (err?.code !== "EEXIST" || attempt === 1) {
+        if (err?.code === "EEXIST") throw new Error("revision-marker-busy");
+        throw err;
+      }
+      let ownerAlive = false;
+      try {
+        const owner = JSON.parse(readFileSync(recoverOwnerPath, "utf8"));
+        if (owner && Number.isInteger(owner.pid) && isPidAlive(owner.pid)) {
+          ownerAlive = true;
+        }
+      } catch {
+        /* empty or partial recover dir from a crash before owner.json write */
+      }
+      if (ownerAlive) throw new Error("revision-marker-busy");
+      rmSync(recoverDir, { recursive: true, force: true });
+    }
   }
   try {
     if (beforeRecover) beforeRecover(updatingPath);
@@ -221,15 +242,19 @@ function acquireUpdatingLock(
     if (isPidAlive(prev.pid)) {
       throw new Error("revision-marker-busy");
     }
-    rmSync(updatingPath, { force: true });
-    writeFileSync(updatingPath, payload, { encoding: "utf8", flag: "wx" });
+    const nextLockTmp = `${updatingPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    let createdNext = false;
+    try {
+      writeFileSync(nextLockTmp, payload, { encoding: "utf8", flag: "wx" });
+      createdNext = true;
+      renameSync(nextLockTmp, updatingPath);
+      createdNext = false;
+    } finally {
+      if (createdNext) rmSync(nextLockTmp, { force: true });
+    }
     return token;
   } finally {
-    try {
-      rmdirSync(recoverDir);
-    } catch {
-      /* best effort cleanup */
-    }
+    rmSync(recoverDir, { recursive: true, force: true });
   }
 }
 
