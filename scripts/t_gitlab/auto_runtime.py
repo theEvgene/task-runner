@@ -382,6 +382,8 @@ def _set_excluded(params: dict[str, Any], store: Any, excluded: bool) -> tuple[d
         url = parse_mr_url(raw_url)["url"]
     except TGitlabError as exc:
         raise _error("invalid_params", exc.message, exit_code=EXIT_INVALID) from exc
+    from .auto_store import ScopeChanged
+    scope = store.scope() if hasattr(store, "scope") else None
     with mr_lock(url, manual=True) as locked:
         if not locked:
             raise _error(
@@ -389,8 +391,19 @@ def _set_excluded(params: dict[str, Any], store: Any, excluded: bool) -> tuple[d
                 "Could not acquire the per-MR lock for exclusion control",
                 exit_code=EXIT_BLOCKED,
             )
-        store.update(url, excluded=excluded)
-    row = _normalize_cfg(store.get(url))
+        try:
+            if scope is not None:
+                store.update(url, scope=scope, excluded=excluded)
+                row = _normalize_cfg(store.get(url, scope=scope))
+            else:
+                store.update(url, excluded=excluded)
+                row = _normalize_cfg(store.get(url))
+        except ScopeChanged as exc:
+            raise _error(
+                "scope_changed",
+                "Auto-merge configuration scope changed before exclusion update",
+                exit_code=EXIT_BLOCKED,
+            ) from exc
     action = "exclude" if excluded else "include"
     return _payload(action, url=url, excluded=excluded, row=row), EXIT_OK
 
