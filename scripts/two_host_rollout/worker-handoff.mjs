@@ -218,15 +218,20 @@ export function pinLenovoRevisionMarker(
     } else {
       if (beforeReplace) beforeReplace(markerPath);
       const curSt = lstatSync(markerPath);
-      if (
-        curSt.isSymbolicLink() ||
-        !curSt.isFile() ||
-        !isOwnedMarkerFile(markerPath, physCheckout)
-      ) {
+      if (curSt.isSymbolicLink() || !curSt.isFile()) {
         throw new Error("revision-marker-conflict");
       }
-      renameSync(tmpPath, markerPath);
-      createdTmp = false;
+      const backupPath = `${markerPath}.${process.pid}.${randomBytes(6).toString("hex")}.bak`;
+      linkSync(markerPath, backupPath);
+      try {
+        if (!isOwnedMarkerFile(backupPath, physCheckout)) {
+          throw new Error("revision-marker-conflict");
+        }
+        renameSync(tmpPath, markerPath);
+        createdTmp = false;
+      } finally {
+        rmSync(backupPath, { force: true });
+      }
     }
   } finally {
     if (createdTmp) rmSync(tmpPath, { force: true });

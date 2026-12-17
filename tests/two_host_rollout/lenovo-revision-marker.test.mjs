@@ -300,11 +300,11 @@ test("concurrent foreign marker created before exclusive create is preserved", (
   assert.equal(readFileSync(marker, "utf8"), foreignBytes);
 });
 
-test("foreign file swapped in before replacement is restored and refused", () => {
+test("foreign file swapped in after ownership check is preserved and refused", () => {
   const { root, checkout, sha1 } = makeFixture();
   const marker = join(root, "task-runner.worker-revision.json");
   pinLenovoRevisionMarker(checkout, sha1);
-  const foreignBytes = '{"schema":"foreign/1","keep":"swapped"}\n';
+  const foreignBytes = '{"schema":"foreign/1","keep":"swapped-after-check"}\n';
   assert.throws(
     () =>
       pinLenovoRevisionMarker(checkout, sha1, {
