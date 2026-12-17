@@ -419,32 +419,32 @@ def perform(
     discussion_id: str | None = None,
     guard: Any = None,
 ) -> bool:
-    cfg = config_values(config)
-    raw = config if isinstance(config, dict) else {}
-    if raw.get("observe_only") is True:
-        raise _error("auto_observe_only", "observe_only mode forbids mutations", mutation_attempted=False)
-    if raw.get("enabled") is False:
-        raise _error("auto_disabled", "Auto-merge is disabled", mutation_attempted=False)
-    if action not in ("rebase", "resolve", "merge"):
-        raise _error("auto_action_invalid", f"Unsupported auto action: {action!r}", mutation_attempted=False)
-    if action == "resolve" and raw.get("resolve_discussions") is not True:
-        raise _error(
-            "auto_resolve_not_enabled",
-            "Discussion resolution requires explicit resolve_discussions opt-in",
-            mutation_attempted=False,
-        )
-    ident = parse_mr_url(url)
-    if ident["host"] != cfg["host"] or ident["project"] != cfg["project"]:
-        raise _error("auto_scope_violation", "MR URL is outside the configured host/project", mutation_attempted=False)
     try:
+        cfg = config_values(config)
+        raw = config if isinstance(config, dict) else {}
+        if raw.get("observe_only") is True:
+            raise _error("auto_observe_only", "observe_only mode forbids mutations", mutation_attempted=False)
+        if raw.get("enabled") is False:
+            raise _error("auto_disabled", "Auto-merge is disabled", mutation_attempted=False)
+        if action not in ("rebase", "resolve", "merge"):
+            raise _error("auto_action_invalid", f"Unsupported auto action: {action!r}", mutation_attempted=False)
+        if action == "resolve" and raw.get("resolve_discussions") is not True:
+            raise _error(
+                "auto_resolve_not_enabled",
+                "Discussion resolution requires explicit resolve_discussions opt-in",
+                mutation_attempted=False,
+            )
+        ident = parse_mr_url(url)
+        if ident["host"] != cfg["host"] or ident["project"] != cfg["project"]:
+            raise _error("auto_scope_violation", "MR URL is outside the configured host/project", mutation_attempted=False)
         fresh = inspect(client, url, cfg)
+        preflight(fresh, snapshot, cfg, action)
     except TGitlabError as exc:
         if not isinstance(exc.details, dict) or "mutation_attempted" not in exc.details:
             raise _error(exc.code, str(exc), exit_code=exc.exit_code, mutation_attempted=False) from exc
         raise
     except Exception as exc:
-        raise _error("auto_preflight_failed", "Preflight inspect failed before mutation", mutation_attempted=False, cause=type(exc).__name__) from exc
-    preflight(fresh, snapshot, cfg, action)
+        raise _error("auto_preflight_failed", "Preflight failed before mutation", mutation_attempted=False, cause=type(exc).__name__) from exc
     try:
         if action == "rebase":
             return _verify_rebase(client, url, cfg, fresh, guard)

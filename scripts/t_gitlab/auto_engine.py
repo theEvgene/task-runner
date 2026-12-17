@@ -2,7 +2,8 @@
 
 import json
 
-from .auto_store import ScopeChanged, scope_for_config
+from .auto_feedback import profile_fingerprint as _pf
+from .auto_store import ScopeChanged, scope_for_config as _sc
 
 TICK_SECONDS = 300
 ENGINE_SCHEMA = "t-gitlab-auto-engine/1"
@@ -95,29 +96,23 @@ class _Tick:
             row = self._g(url) or {}
         except ScopeChanged: raise
         except Exception: return None
-        if not isinstance(row, dict) or not row or row.get("excluded"): return None
-        if row.get("absent_since") is not None or row.get("status") in (PAUSED, MERGED):
+        if not isinstance(row, dict) or not row or row.get("excluded") or row.get("absent_since") is not None or row.get("status") in (PAUSED, MERGED):
             return None
         return cfg
 
     def inspect(self, url, cfg):
         try: snap = self.provider.inspect(url, cfg)
-        except Exception as exc:
-            self.rec(url, "inspect_error", error=type(exc).__name__)
-            return None
-        if not isinstance(snap, dict):
-            self.rec(url, "inspect_error", error="invalid_snapshot")
-            return None
-        return snap
+        except Exception as exc: return self.rec(url, "inspect_error", error=type(exc).__name__)
+        return snap if isinstance(snap, dict) else self.rec(url, "inspect_error", error="invalid_snapshot")
 
     def run(self):
         try: cfg = self.store.config() or {}
         except ScopeChanged: return self._fail("scope_changed")
         except Exception as exc: return self._fail("config_unavailable", exc)
         if not isinstance(cfg, dict): cfg = {}
-        self.scope = self.summary["scope"] = scope_for_config(cfg)
-        self.summary["enabled"] = bool(cfg.get("enabled"))
-        self.summary["observe_only"] = bool(cfg.get("observe_only"))
+        self.scope = self.summary["scope"] = _sc(cfg)
+        self.summary["profile"] = _pf(cfg)
+        self.summary["enabled"], self.summary["observe_only"] = bool(cfg.get("enabled")), bool(cfg.get("observe_only"))
         if not cfg.get("enabled"):
             self.rec("", "disabled")
             return self.summary

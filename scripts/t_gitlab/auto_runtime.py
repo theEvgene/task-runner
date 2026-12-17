@@ -448,7 +448,7 @@ def _sync(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
             result,
             now=stamp,
             expected_scope=result.get("scope", scope) if isinstance(result, dict) else scope,
-            expected_profile=profile,
+            expected_profile=result.get("profile", profile) if isinstance(result, dict) else profile,
         )
     return _tick_payload("sync", result)
 
@@ -476,7 +476,7 @@ def tick_once(store_path: Path | str | None = None, now: int | None = None, prov
             result,
             now=stamp,
             expected_scope=result.get("scope", scope) if isinstance(result, dict) else scope,
-            expected_profile=profile,
+            expected_profile=result.get("profile", profile) if isinstance(result, dict) else profile,
         )
     payload, _ = _tick_payload("tick", result)
     return payload
