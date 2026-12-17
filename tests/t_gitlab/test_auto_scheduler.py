@@ -193,6 +193,8 @@ class SchedulerFailureNotMissingTests(unittest.TestCase):
         "Не удалось подключиться к службе планировщика заданий.",
         "ERROR: The network path was not found.",
         "ERROR: The specified service does not exist as an installed service.",
+        "ERROR: The specified task name is invalid.",
+        "ОШИБКА: Указанное имя задачи недопустимо.",
     )
 
     def test_query_task_does_not_treat_service_failure_as_absent(self):

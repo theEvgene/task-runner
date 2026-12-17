@@ -26,7 +26,6 @@ TASK_TIMEOUT = 20
 _NOT_FOUND_MARKERS = (
     "cannot find the file specified",
     "cannot find the path specified",
-    "the specified task name",
     "task does not exist",
     "task not found",
     "не удается найти указанный файл",
@@ -36,11 +35,22 @@ _NOT_FOUND_MARKERS = (
     "не удается найти указанный путь",
     "не удаётся найти указанный путь",
     "не удалось найти указанный путь",
-    "указанное имя задачи",
     "задача не найдена",
     "задача не существует",
     "не найден указанный файл",
 )
+
+
+def _is_missing_task_output(output: str) -> bool:
+    if not output:
+        return False
+    if any(marker in output for marker in _NOT_FOUND_MARKERS):
+        return True
+    if "the specified task name" in output and "does not exist" in output:
+        return True
+    if "указанное имя задачи" in output and "не существует" in output:
+        return True
+    return False
 
 
 def _error(
@@ -358,7 +368,7 @@ def query_task(run: Callable[[list[str]], Any]) -> dict[str, Any]:
         value = xml_text(proc)
         return {"exists": True, "owned": task_owned(value), "xml": value}
     output = proc_text(proc).lower()
-    if returncode == 1 and output and any(marker in output for marker in _NOT_FOUND_MARKERS):
+    if returncode == 1 and _is_missing_task_output(output):
         return {"exists": False, "owned": False, "xml": ""}
     raise _error(
         "scheduler_query_failed",
@@ -393,7 +403,7 @@ def remove_task(run: Callable[[list[str]], Any]) -> None:
     if getattr(proc, "returncode", 1) == 0:
         return
     output = proc_text(proc).lower()
-    if output and any(marker in output for marker in _NOT_FOUND_MARKERS):
+    if _is_missing_task_output(output):
         return
     raise _error(
         "scheduler_delete_failed",
