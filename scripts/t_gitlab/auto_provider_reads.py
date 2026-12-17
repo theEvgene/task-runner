@@ -292,10 +292,14 @@ def inspect(client: GitLabClient, url: str, config: dict[str, Any]) -> dict[str,
         after_sha = str(after.get("sha") or "").lower() if isinstance(after, dict) else ""
         after_state = after.get("state") if isinstance(after, dict) else None
         after_target = after.get("target_branch") if isinstance(after, dict) and isinstance(after.get("target_branch"), str) else ""
+        after_title = str(after.get("title") or "").lstrip().lower() if isinstance(after, dict) else ""
+        after_ready = isinstance(after, dict) and not (
+            after.get("draft") is True or after.get("work_in_progress") is True or after_title.startswith(("draft:", "wip:"))
+        )
     except TGitlabError:
-        after_sha, after_state, after_target = "", None, ""
+        after_sha, after_state, after_target, after_ready = "", None, "", False
     if (not SHA_RE.fullmatch(after_sha) or not isinstance(after_state, str) or not after_state
-            or after_sha != sha or after_state != state or after_target != target):
+            or after_sha != sha or after_state != state or after_target != target or after_ready != ready):
         valid_after = bool(SHA_RE.fullmatch(after_sha)) and bool(after_target) and isinstance(after_state, str) and bool(after_state)
         return {
             "sha": after_sha if valid_after else "",
