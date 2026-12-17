@@ -327,7 +327,8 @@ class _Tick:
 
                 def guard():
                     live = self.may_write(url)
-                    return live is not None and snap.get("target_branch") == live.get("target_branch")
+                    return (live is not None and snap.get("target_branch") == live.get("target_branch")
+                            and (action != "resolve" or bool(live.get("resolve_discussions"))))
 
                 try:
                     ok = self.provider.perform(action, url, cfg, snap, discussion_id=did, guard=guard)
