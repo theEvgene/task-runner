@@ -110,6 +110,8 @@ class _Tick:
             except ScopeChanged: return self._fail("scope_changed")
             except Exception as exc:
                 self.rec(str(row.get("url") or ""), "row_error", error=type(exc).__name__)
+        try: self._cp()
+        except ScopeChanged: return self._fail("scope_changed")
         return self.summary
 
     def observe(self, cfg):
@@ -128,6 +130,8 @@ class _Tick:
             if snap is not None:
                 flags = {k: snap.get(k) is True for k in "eligible approved need_rebase ci_passed mergeable merged".split()}
                 self.rec(url, "observed", sha=snap.get("sha"), target_branch=snap.get("target_branch"), target_drift=snap.get("target_branch") != cfg.get("target_branch"), threads=sorted((_threads(snap.get("threads")) or {}).keys()), **flags)
+        try: self._cp()
+        except ScopeChanged: return self._fail("scope_changed")
         return self.summary
 
     @staticmethod
