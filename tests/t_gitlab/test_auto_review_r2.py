@@ -180,6 +180,36 @@ class ReviewR2Tests(unittest.TestCase):
             self.assertTrue(s2["ok"])
             self.assertEqual(store.get(URL)["status"], "merged")
 
+    def test_resolved_discussion_edit_pauses_threads_changed_without_write(self) -> None:
+        from test_auto_provider import thread
+        from t_gitlab import auto_engine
+        from t_gitlab.auto_store import Store
+
+        self.fake.discussions = {"d1": thread("d1", resolved=True, body="initial")}
+        self.fake.list_items = [{"iid": 12, "web_url": URL, "state": "opened", "target_branch": "main", "author": {"id": 42, "username": "alice"}}]
+        orig_paginate = self.fake.paginate
+        calls = [0]
+
+        def edit_closed_before_preflight(host, path, *a, **kw):
+            res = orig_paginate(host, path, *a, **kw)
+            if path.endswith("/discussions"):
+                calls[0] += 1
+                if calls[0] == 2:
+                    self.fake.discussions["d1"]["notes"][0]["body"] = "edited"
+                    return orig_paginate(host, path, *a, **kw)
+            return res
+
+        self.fake.paginate = edit_closed_before_preflight
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "auto.sqlite3")
+            store.configure(**self.config())
+            s1 = auto_engine.tick(store, self.provider, 1000)
+            self.assertTrue(s1["ok"])
+            self.assertEqual(self.fake.put_calls, [])
+            self.assertEqual(self.fake.merge_calls, [])
+            row = store.get(URL)
+            self.assertEqual((row["status"], row["paused_reason"], row["pending"]), ("paused", "threads_changed", None))
+
 
 if __name__ == "__main__":
     unittest.main()

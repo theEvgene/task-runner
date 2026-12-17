@@ -159,20 +159,15 @@ def preflight(fresh: dict[str, Any], snapshot: Any, cfg: dict[str, Any], action:
         raise _error("auto_target_drift", "MR target branch mismatch", mutation_attempted=False, expected_target=cfg["target_branch"], observed_target=fresh.get("target_branch"))
     if snapshot.get("target_branch") is not None and snapshot.get("target_branch") != fresh.get("target_branch"):
         raise _error("auto_target_drift", "MR target branch changed since snapshot", mutation_attempted=False)
-    snap_threads = snapshot.get("threads")
-    if not isinstance(snap_threads, dict) or fresh.get("threads") != snap_threads:
+    snap_threads, snap_all = snapshot.get("threads"), snapshot.get("all_threads")
+    if not isinstance(snap_threads, dict) or fresh.get("threads") != snap_threads or (isinstance(snap_all, dict) and fresh.get("all_threads") != snap_all):
         raise _error("auto_threads_changed", "Resolvable discussion threads changed before mutation", mutation_attempted=False)
     if action == "merge" and fresh.get("merged") is True:
         return
     if fresh.get("eligible") is not True:
-        raise _error("auto_not_eligible", "MR is not eligible for automated mutation", mutation_attempted=False)
+        raise _error("auto_not_eligible", "MR is not eligible", mutation_attempted=False)
     if fresh.get("approved") is not True:
-        raise _error(
-            "auto_not_ready",
-            "MR is not approved for automated mutation",
-            mutation_attempted=False,
-            failed=["approved"],
-        )
+        raise _error("auto_not_ready", "MR is not approved", mutation_attempted=False, failed=["approved"])
     if action == "rebase" and not (snapshot.get("need_rebase") is True and fresh.get("need_rebase") is True):
         raise _error("auto_rebase_not_needed", "MR no longer needs an automated rebase", mutation_attempted=False)
 
@@ -283,7 +278,7 @@ def _verify_resolve(
     guarded = _GuardedClient(client, guard=guard)
     try:
         before = read_thread_snapshot(client, host, project, iid)
-        if before["open"] != fresh["threads"] or before["open"].get(discussion_id) != expected_digest:
+        if before["open"] != fresh["threads"] or before["all"] != fresh.get("all_threads", {}) or before["open"].get(discussion_id) != expected_digest:
             raise _error(
                 "auto_threads_changed",
                 "Resolvable threads changed before resolution",
@@ -356,15 +351,10 @@ def _verify_merge(
     )
     try:
         now = read_thread_snapshot(client, host, project, iid)
-        if now["open"] != fresh["threads"]:
+        if now["open"] != fresh["threads"] or now["all"] != fresh.get("all_threads", {}):
             raise _error("auto_threads_changed", "Resolvable discussion threads changed before merge", mutation_attempted=False)
         if now["open"]:
-            raise _error(
-                "auto_threads_unresolved",
-                "Unresolved resolvable discussions remain before merge",
-                mutation_attempted=False,
-                discussions=sorted(now["open"]),
-            )
+            raise _error("auto_threads_unresolved", "Unresolved discussions remain before merge", mutation_attempted=False, discussions=sorted(now["open"]))
         _check_guard(guard)
         result, code = merge_mr(
             guarded,

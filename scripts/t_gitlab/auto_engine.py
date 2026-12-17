@@ -165,7 +165,9 @@ class _Tick:
         if snap.get("merged") is True:
             self.merged(url, snap)
             return self.rec(url, "pending_applied", action="rebase")
-        self._u(url, pending=None, status=ACTIVE, paused_reason=None, sha=snap.get("sha"), threads=_raw(current))
+        u = {"pending": None, "status": ACTIVE, "paused_reason": None, "sha": snap.get("sha"), "threads": _raw(current)}
+        if isinstance(snap.get("all_threads"), dict): u["all_threads"] = _raw(_threads(snap["all_threads"]) or {})
+        self._u(url, **u)
         self.audit(url, "pending_applied")
         self.rec(url, "pending_applied", action="rebase")
         self.flow(url, self._g(url) or row, snap, cfg, can_resolve=True)
@@ -189,7 +191,9 @@ class _Tick:
         exp = (_threads(pending.get("threads")) or {}).get(did)
         if not isinstance(exp, str) or all_t.get(did) != exp:
             return self.pause(url, "unexpected_change")
-        self._u(url, pending=None, status=ACTIVE, paused_reason=None, sha=snap.get("sha"), threads=_raw(current))
+        u = {"pending": None, "status": ACTIVE, "paused_reason": None, "sha": snap.get("sha"), "threads": _raw(current)}
+        if isinstance(snap.get("all_threads"), dict): u["all_threads"] = _raw(_threads(snap["all_threads"]) or {})
+        self._u(url, **u)
         self.audit(url, "pending_applied")
         self.rec(url, "pending_applied", action="resolve", discussion_id=did)
         self.flow(url, self._g(url) or row, snap, cfg, can_resolve=True)
@@ -202,14 +206,18 @@ class _Tick:
         if snap.get("target_branch") != cfg.get("target_branch"): return self.pause(url, "target_drift")
         if snap.get("merged") is True: return self.merged(url, snap)
         stored = _stored_threads(row)
-        if stored is _BAD: return self.pause(url, "unexpected_state")
-        if stored is not None and stored != current: return self.pause(url, "threads_changed")
+        stored_all = _stored_threads({"threads": row.get("all_threads")})
+        all_cur = _threads(snap.get("all_threads"))
+        if stored is _BAD or stored_all is _BAD: return self.pause(url, "unexpected_state")
+        if (stored is not None and stored != current) or (stored_all is not None and all_cur is not None and stored_all != all_cur):
+            return self.pause(url, "threads_changed")
         old_sha = row.get("sha")
         if isinstance(old_sha, str) and old_sha and old_sha != snap.get("sha"):
             return self.pause(url, "sha_changed")
         updates = {}
         if row.get("sha") != snap.get("sha"): updates["sha"] = snap.get("sha")
         if stored is None or stored != current: updates["threads"] = _raw(current)
+        if all_cur is not None and (stored_all is None or stored_all != all_cur): updates["all_threads"] = _raw(all_cur)
         if row.get("status") != ACTIVE: updates["status"] = ACTIVE
         if updates:
             self._u(url, **updates)
@@ -274,7 +282,8 @@ class _Tick:
                     unatt = isinstance(det, dict) and det.get("mutation_attempted") is False
                     if code in ("auto_threads_changed", "auto_thread_changed", "auto_head_drift", "auto_target_drift"):
                         if unatt: self._clr(url)
-                        self.pause(url, "target_drift" if code == "auto_target_drift" else "unexpected_change")
+                        reason = "target_drift" if code == "auto_target_drift" else ("threads_changed" if unatt and code in ("auto_threads_changed", "auto_thread_changed") else "unexpected_change")
+                        self.pause(url, reason)
                         return ("paused", None)
                     if code == "auto_cancelled" or unatt:
                         self._clr(url)
@@ -348,7 +357,9 @@ class _Tick:
             if fresh.get("target_branch") != cfg.get("target_branch"): raise _Pause("target_drift")
             if fresh.get("sha") != snap.get("sha") or _threads(fresh.get("threads")) != exp:
                 raise _Pause("unexpected_change")
-            self._u(url, pending=None, status=ACTIVE, paused_reason=None, sha=fresh.get("sha"), threads=_raw(exp))
+            u = {"pending": None, "status": ACTIVE, "paused_reason": None, "sha": fresh.get("sha"), "threads": _raw(exp)}
+            if isinstance(fresh.get("all_threads"), dict): u["all_threads"] = _raw(_threads(fresh["all_threads"]) or {})
+            self._u(url, **u)
             self.audit(url, "resolved")
             return fresh
 
