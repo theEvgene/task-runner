@@ -54,7 +54,13 @@ class _GuardedClient:
 
 
 def _check_guard(guard: Any) -> None:
-    if guard is not None and guard() is False:
+    if guard is None:
+        return
+    try:
+        allowed = guard()
+    except Exception as exc:
+        raise _error("auto_guard_failed", "Auto-merge guard failed before write", mutation_attempted=False, cause=type(exc).__name__) from exc
+    if allowed is False:
         raise _error("auto_cancelled", "Auto-merge mutation was cancelled before write", mutation_attempted=False)
 
 
