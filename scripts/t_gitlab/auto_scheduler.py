@@ -43,17 +43,23 @@ _NOT_FOUND_MARKERS = (
 
 
 _MISSING_TASK_NAME_RE = re.compile(
-    r'(?:the specified task name\s+"[^"]*"\s+does not exist|указанное имя задачи\s+"[^"]*"\s+не существует)'
+    r'^(?:(?:error|ошибка):\s*)?(?:'
+    r'the specified task name\s+"[^"]*"\s+does not exist(?:\s+in the system)?'
+    r'|указанное имя задачи\s+"[^"]*"\s+не существует(?:\s+в системе)?'
+    r')\.?$'
 )
 
 
 def _is_missing_task_output(output: str) -> bool:
     if not output:
         return False
-    for line in output.splitlines():
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
         if any(marker in line for marker in _NOT_FOUND_MARKERS):
             return True
-        if _MISSING_TASK_NAME_RE.search(line):
+        if _MISSING_TASK_NAME_RE.fullmatch(line):
             return True
     return False
 
