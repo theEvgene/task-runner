@@ -29,6 +29,7 @@ import { SHA_RE, assertNoSecrets, parseHostLabel } from "./lib.mjs";
 
 import {
   applyWorkerHandoff,
+  assertReceiptPathSafe,
   handoffToken,
   pinLenovoRevisionMarker,
 } from "./worker-handoff.mjs";
@@ -124,6 +125,7 @@ try {
 }
 
 const restartToken = handoffToken(opts, hostLabel, isLatest, usage);
+assertReceiptPathSafe(receiptPath, checkout, usage);
 
 const receipt = {
   schema: DUAL_HOST_SCHEMA,

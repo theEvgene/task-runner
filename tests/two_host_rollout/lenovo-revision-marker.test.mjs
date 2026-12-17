@@ -337,5 +337,104 @@ test("dual rollout preserves previous marker when PAT fails", () => {
     { encoding: "utf8" }
   );
   assert.equal(rd.status, 1);
+  const rdReceipt = JSON.parse(rd.stdout);
+  assert.equal(rdReceipt.reason, "pat-install-failed");
+  assert.equal(rdReceipt.taskRunner?.verdict, "updated");
+  assert.equal(
+    execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: checkout,
+      encoding: "utf8",
+    }).trim(),
+    sha2
+  );
   assert.equal(readFileSync(marker, "utf8"), prevBytes);
+
+  // Dual rollout with --receipt pointing at the marker must refuse (exit 2) before mutation.
+  const rCollide = spawnSync(
+    process.execPath,
+    [
+      applyDual,
+      "--checkout",
+      checkout,
+      "--target-sha",
+      sha2,
+      "--is-latest",
+      "true",
+      "--skills-dir",
+      skills,
+      "--pat-checkout",
+      patCheckout,
+      "--pat-sha",
+      sha2,
+      "--pat-skills-dir",
+      patSkills,
+      "--pat-rollout-script",
+      failStub,
+      "--receipt",
+      marker,
+      "--host-label",
+      "lenovo",
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(rCollide.status, 2);
+  assert.equal(readFileSync(marker, "utf8"), prevBytes);
+
+  // Successful dual rollout automatically pins the revision marker to sha2.
+  const okStub = join(root, "pat-ok.mjs");
+  writeFileSync(
+    okStub,
+    `import { writeFileSync } from "node:fs";
+const idx = process.argv.indexOf("--receipt");
+const sha = process.argv[process.argv.indexOf("--pat-sha") + 1];
+const dir = process.argv[process.argv.indexOf("--pat-checkout") + 1];
+writeFileSync(process.argv[idx + 1], JSON.stringify({
+  schema: "personal-agent-toolkit/skill-rollout@1",
+  ok: true,
+  mutation: "updated",
+  installedCheckout: dir,
+  pinnedRevision: sha,
+  installedRevision: sha,
+  targetRevision: sha,
+  resolvedRevision: sha,
+  headAfter: sha,
+  cleanAfter: true,
+  verification: {
+    verified: true,
+    verificationPasses: 1,
+    checkoutClean: true,
+    installedCheckoutHead: sha
+  }
+}));
+`
+  );
+  const rOk = spawnSync(
+    process.execPath,
+    [
+      applyDual,
+      "--checkout",
+      checkout,
+      "--target-sha",
+      sha2,
+      "--is-latest",
+      "true",
+      "--skills-dir",
+      skills,
+      "--pat-checkout",
+      patCheckout,
+      "--pat-sha",
+      sha2,
+      "--pat-skills-dir",
+      patSkills,
+      "--pat-rollout-script",
+      okStub,
+      "--receipt",
+      join(root, "dual-ok.json"),
+      "--host-label",
+      "lenovo",
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(rOk.status, 0, rOk.stderr || rOk.stdout);
+  assert.equal(JSON.parse(readFileSync(marker, "utf8")).head, sha2);
 });

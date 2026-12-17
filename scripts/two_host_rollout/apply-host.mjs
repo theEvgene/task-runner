@@ -38,10 +38,9 @@ import {
 
 import {
   applyWorkerHandoff,
+  assertReceiptPathSafe,
   handoffToken,
   pinLenovoRevisionMarker,
-  sameLocalPath,
-  workerRevisionMarkerPath,
 } from "./worker-handoff.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -128,16 +127,7 @@ try {
 }
 
 const restartToken = handoffToken(opts, hostLabel, isLatest, usage);
-try {
-  if (lstatSync(receiptPath).isSymbolicLink()) {
-    usage("--receipt must not be a symbolic link");
-  }
-} catch (err) {
-  if (err?.code !== "ENOENT") throw err;
-}
-if (sameLocalPath(receiptPath, workerRevisionMarkerPath(checkout))) {
-  usage("--receipt must not match the worker revision marker path");
-}
+assertReceiptPathSafe(receiptPath, checkout, usage);
 
 const receipt = {
   schema: HOST_SCHEMA,

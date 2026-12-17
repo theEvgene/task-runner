@@ -116,18 +116,37 @@ export function sameLocalPath(a, b) {
   }
 }
 
+export function assertReceiptPathSafe(receiptPath, checkout, usage) {
+  try {
+    if (lstatSync(receiptPath).isSymbolicLink()) {
+      usage("--receipt must not be a symbolic link");
+    }
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  if (sameLocalPath(receiptPath, workerRevisionMarkerPath(checkout))) {
+    usage("--receipt must not match the worker revision marker path");
+  }
+}
+
 export function pinLenovoRevisionMarker(
   checkout,
   target,
   { beforeCreate } = {}
 ) {
   const physCheckout = physicalPath(checkout);
-  const originMain = execFileSync(
-    "git",
-    ["rev-parse", "--verify", "refs/remotes/origin/main"],
-    { cwd: physCheckout, encoding: "utf8" }
-  ).trim();
-  if (originMain !== target) {
+  const git = (args) =>
+    execFileSync("git", args, { cwd: physCheckout, encoding: "utf8" }).trim();
+  const originMain = git(["rev-parse", "--verify", "refs/remotes/origin/main"]);
+  const head = git(["rev-parse", "--verify", "HEAD"]);
+  let branch = "";
+  try {
+    branch = git(["symbolic-ref", "--short", "HEAD"]);
+  } catch {
+    branch = "";
+  }
+  const clean = git(["status", "--porcelain"]) === "";
+  if (originMain !== target || head !== target || branch !== "main" || !clean) {
     throw new Error("revision-marker-stale");
   }
   const markerPath = workerRevisionMarkerPath(physCheckout);
