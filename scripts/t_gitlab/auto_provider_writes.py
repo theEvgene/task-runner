@@ -236,11 +236,17 @@ def _verify_rebase(
             or after.get("rebase_in_progress") is True
         ):
             raise _error("auto_rebase_unverified", "Rebase readback did not verify MR state", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=guarded.mutated)
+    except _WriteCancelled:
+        raise
     except TGitlabError as exc:
         if not guarded.mutated and (not isinstance(exc.details, dict) or "mutation_attempted" not in exc.details):
             raise _error(exc.code, str(exc), exit_code=exc.exit_code, mutation_attempted=False) from exc
         if guarded.mutated and (not isinstance(exc.details, dict) or exc.details.get("mutation_attempted") is not True):
             raise _error("auto_rebase_unverified", "Rebase readback failed after mutation", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True, cause=exc.code) from exc
+        raise
+    except Exception as exc:
+        if not guarded.mutated:
+            raise _error("auto_rebase_rejected", "Rebase preflight failed before mutation", mutation_attempted=False, cause=type(exc).__name__) from exc
         raise
     return True
 
