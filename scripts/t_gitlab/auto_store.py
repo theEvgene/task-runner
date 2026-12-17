@@ -84,6 +84,7 @@ def _is_busy(exc: sqlite3.OperationalError) -> bool:
 
 class Store:
     """Per-user SQLite storage for tracked merge requests and automation state."""
+    _pguard = True
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
         raw = os.fspath(path)
@@ -213,10 +214,15 @@ class Store:
     def _scope_key(self, conn: sqlite3.Connection) -> str:
         return scope_for_config(self._config_row(conn))
 
-    def _scoped(self, conn: sqlite3.Connection, expected: str | None) -> str:
-        current = self._scope_key(conn)
+    def _scoped(self, conn: sqlite3.Connection, expected: str | None, expected_profile: str | None = None) -> str:
+        current_cfg = self._config_row(conn)
+        current = scope_for_config(current_cfg)
         if expected is not None and current != expected:
             raise ScopeChanged("Auto-merge configuration scope changed during tick")
+        if expected_profile is not None:
+            from .auto_feedback import profile_fingerprint
+            if profile_fingerprint(current_cfg) != expected_profile:
+                raise ScopeChanged("Auto-merge configuration profile changed during tick")
         return current
 
     def scope(self) -> str:
@@ -235,12 +241,8 @@ class Store:
         **updates: Any,
     ) -> dict[str, Any]:
         def apply(conn: sqlite3.Connection) -> dict[str, Any]:
-            self._scoped(conn, expected_scope)
+            self._scoped(conn, expected_scope, expected_profile)
             current = self._config_row(conn)
-            if expected_profile is not None:
-                from .auto_feedback import profile_fingerprint
-                if profile_fingerprint(current) != expected_profile:
-                    raise ScopeChanged("auto-merge profile changed")
             for key, value in updates.items():
                 if key in ("enabled", "observe_only", "resolve_discussions"):
                     current[key] = bool(value)
@@ -296,11 +298,11 @@ class Store:
             return {}
         return self._decode_row(url, row[0])
 
-    def update(self, url: str, *, scope: str | None = None, **fields: Any) -> dict[str, Any]:
+    def update(self, url: str, *, scope: str | None = None, expected_profile: str | None = None, **fields: Any) -> dict[str, Any]:
         clean_fields = {k: v for k, v in fields.items() if k != "url"}
 
         def apply(conn: sqlite3.Connection) -> dict[str, Any]:
-            current_scope = self._scoped(conn, scope)
+            current_scope = self._scoped(conn, scope, expected_profile)
             row = conn.execute(
                 "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (current_scope, url)
             ).fetchone()
@@ -324,7 +326,7 @@ class Store:
             ).fetchall()
         return [self._decode_row(url, data) for url, data in found]
 
-    def reconcile(self, urls: Any, now: float, *, scope: str | None = None) -> None:
+    def reconcile(self, urls: Any, now: float, *, scope: str | None = None, expected_profile: str | None = None) -> None:
         """Reconcile tracked rows against the complete list of own open MR URLs."""
         if urls is None or isinstance(urls, (str, bytes, bytearray, dict)):
             raise TypeError("reconcile URLs must be an iterable of strings")
@@ -342,7 +344,7 @@ class Store:
                 incoming.append(url)
 
         def apply(conn: sqlite3.Connection) -> None:
-            current_scope = self._scoped(conn, scope)
+            current_scope = self._scoped(conn, scope, expected_profile)
             existing = {
                 url: self._decode_row(url, data)
                 for url, data in conn.execute(
@@ -402,9 +404,9 @@ class Store:
         return self._run_write(apply)
 
     # -- history -------------------------------------------------------
-    def event(self, url: str, kind: str, now: float, *, scope: str | None = None) -> dict[str, Any]:
+    def event(self, url: str, kind: str, now: float, *, scope: str | None = None, expected_profile: str | None = None) -> dict[str, Any]:
         def apply(conn: sqlite3.Connection) -> None:
-            current_scope = self._scoped(conn, scope)
+            current_scope = self._scoped(conn, scope, expected_profile)
             conn.execute(
                 "INSERT INTO auto_history(scope, url, kind, at) VALUES (?, ?, ?, ?)",
                 (current_scope, url, str(kind), now),

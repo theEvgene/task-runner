@@ -61,7 +61,8 @@ class _Tick:
     def rec(self, url, event, **fields): self.events.append({"url": url, "event": event, **fields})
 
     def _g(self, url): return self.store.get(url, scope=self.scope)
-    def _u(self, url, **fields): return self.store.update(url, scope=self.scope, **fields)
+    def _kw(self): return {"scope": self.scope, "expected_profile": self.prof} if hasattr(self.store, "_pguard") else {"scope": self.scope}
+    def _u(self, url, **f): return self.store.update(url, **self._kw(), **f)
     def _e(self, url, kind, now): return self.store.event(url, kind, now, scope=self.scope)
 
     def _fail(self, blocked, exc=None):
@@ -124,8 +125,7 @@ class _Tick:
             return self._fail("incomplete_discovery")
         urls = list(dict.fromkeys(found))
         self.summary["discovered"] = len(urls)
-        if _pf(self.store.config() or {}) != self.prof: return self._fail("scope_changed")
-        try: self.store.reconcile(urls, self.now, scope=self.scope)
+        try: self.store.reconcile(urls, self.now, **self._kw())
         except ScopeChanged: return self._fail("scope_changed")
         except Exception as exc: return self._fail("reconcile_failed", exc)
         self.summary["reconciled"] = True
@@ -179,7 +179,7 @@ class _Tick:
             if self._skip_absent(fresh, pending): return self.rec(url, "skipped", reason="absent")
             try: cfg = self.store.config() or {}
             except Exception: return self.rec(url, "stopped", reason="config_unavailable")
-            if _pf(cfg) != self.prof: raise ScopeChanged("profile_changed")
+            if _pf(cfg) != self.prof: raise ScopeChanged()
             if not cfg.get("enabled") or cfg.get("observe_only"):
                 return self.rec(url, "stopped", reason="disabled_or_observe_only")
             snap = self.inspect(url, cfg)
