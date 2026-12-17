@@ -189,19 +189,27 @@ def built_task_xml() -> str:
 
 
 class SchedulerFailureNotMissingTests(unittest.TestCase):
-    STUB_FAILURE = "Не удалось подключиться к службе планировщика заданий."
+    STUB_FAILURES = (
+        "Не удалось подключиться к службе планировщика заданий.",
+        "ERROR: The network path was not found.",
+        "ERROR: The specified service does not exist as an installed service.",
+    )
 
     def test_query_task_does_not_treat_service_failure_as_absent(self):
-        proc = FakeProc(1, stdout=self.STUB_FAILURE, stderr=self.STUB_FAILURE)
-        with self.assertRaises(TGitlabError) as caught:
-            auto_scheduler.query_task(lambda args: proc)
-        self.assertEqual(caught.exception.code, "scheduler_query_failed")
+        for failure in self.STUB_FAILURES:
+            with self.subTest(failure=failure):
+                proc = FakeProc(1, stdout=failure, stderr=failure)
+                with self.assertRaises(TGitlabError) as caught:
+                    auto_scheduler.query_task(lambda args: proc)
+                self.assertEqual(caught.exception.code, "scheduler_query_failed")
 
     def test_remove_task_does_not_tolerate_service_failure(self):
-        proc = FakeProc(1, stdout=self.STUB_FAILURE, stderr=self.STUB_FAILURE)
-        with self.assertRaises(TGitlabError) as caught:
-            auto_scheduler.remove_task(lambda args: proc)
-        self.assertEqual(caught.exception.code, "scheduler_delete_failed")
+        for failure in self.STUB_FAILURES:
+            with self.subTest(failure=failure):
+                proc = FakeProc(1, stdout=failure, stderr=failure)
+                with self.assertRaises(TGitlabError) as caught:
+                    auto_scheduler.remove_task(lambda args: proc)
+                self.assertEqual(caught.exception.code, "scheduler_delete_failed")
 
 
 class FiniteRepetitionDurationTests(unittest.TestCase):
