@@ -150,6 +150,13 @@ def revision(checkout, marker=None):
     # Detached or dirty checkouts are never silently presented as deployed.
     branch = git("symbolic-ref", "--short", "HEAD", refusal="checkout-detached-or-unverified")
     need(SHA.fullmatch(head) and branch and not git("status", "--porcelain"), "checkout-dirty-or-unverified")
+    updating = Path(str(marker or current_marker_path(checkout)) + ".updating")
+    try:
+        updating.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise Refused("rollout-stale")
     if marker is None:
         candidate = current_marker_path(checkout)
         try:

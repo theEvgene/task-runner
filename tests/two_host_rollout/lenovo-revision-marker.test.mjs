@@ -313,6 +313,20 @@ test("foreign file swapped in after ownership check is preserved and refused", (
     /revision-marker-conflict/
   );
   assert.equal(readFileSync(marker, "utf8"), foreignBytes);
+
+  // Concurrent foreign file arriving right before publish is also preserved without overwrite.
+  rmSync(marker, { force: true });
+  pinLenovoRevisionMarker(checkout, sha1);
+  const concurrentBytes =
+    '{"schema":"foreign/1","keep":"concurrent-publish"}\n';
+  assert.throws(
+    () =>
+      pinLenovoRevisionMarker(checkout, sha1, {
+        beforeCreate: (p) => writeFileSync(p, concurrentBytes, "utf8"),
+      }),
+    (err) => err?.code === "EEXIST"
+  );
+  assert.equal(readFileSync(marker, "utf8"), concurrentBytes);
 });
 
 test("concurrent origin/main drift during publication is refused", () => {
