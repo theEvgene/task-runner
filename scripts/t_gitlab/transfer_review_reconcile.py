@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from . import SCHEMA_VERSION
@@ -99,16 +100,23 @@ def reconcile_transfer_review(
         notes = _scan_notes(client, ident)
     except TGitlabError as exc:
         return fail("transfer_review_reconcile_incomplete", f"Discussion readback failed: {exc.message}", details={"cause": exc.code})
-    missing, author_bad, rev_bad = [], [], []
-    for row in rows:
-        if _matching_notes(notes, row, **identity):
+    matches_by_row = [(row, _matching_notes(notes, row, **identity)) for row in rows]
+    note_claims = Counter((note.get("id"), note.get("discussion_id"))
+                          for _, matches in matches_by_row for note in matches)
+    missing, ambiguous, author_bad, rev_bad = [], [], [], []
+    for row, matches in matches_by_row:
+        if len(matches) == 1 and note_claims[(matches[0].get("id"), matches[0].get("discussion_id"))] == 1:
             continue
         missing.append(row["id"])
+        if matches:
+            ambiguous.append(row["id"])
+            continue
         reason = _mismatch_reason(notes, row, **identity)
         (author_bad if reason == "author" else rev_bad if reason == "revision" else []).append(row["id"])
     if not missing:
         return _verified(op_id, "transfer-review", canonical, confirmed=len(rows), pending_retry=0), EXIT_OK
-    details = {"missing_comment_ids": missing, "confirmed": len(rows) - len(missing), "author_mismatch_comment_ids": author_bad, "revision_mismatch_comment_ids": rev_bad}
+    details = {"missing_comment_ids": missing, "confirmed": len(rows) - len(missing), "author_mismatch_comment_ids": author_bad,
+               "revision_mismatch_comment_ids": rev_bad, "ambiguous_comment_ids": ambiguous}
     if author_bad:
         return fail("transfer_review_reconcile_author_mismatch", "Final readback author identity differs from frozen actor", details=details)
     if rev_bad:

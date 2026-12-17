@@ -1,5 +1,3 @@
-"""Regression tests for duplicate IDs, frozen pre-write, and identity/revision verification."""
-
 from __future__ import annotations
 
 import copy
@@ -23,38 +21,11 @@ from t_gitlab.models import EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MU
 from t_gitlab.state import StateStore
 
 
-def note_discussion(
-    did: str,
-    nid: int,
-    body: str,
-    *,
-    path: str = "src/app.py",
-    line: int = 1,
-    author: str = "reviewer-dev",
-    author_id: int | None = 9,
-    head_sha: str = SHA_A,
-) -> dict:
-    author_obj: dict = {"username": author}
-    if author_id is not None:
-        author_obj["id"] = author_id
-    return {
-        "id": did,
-        "notes": [
-            {
-                "id": nid,
-                "system": False,
-                "body": body,
-                "author": author_obj,
-                "position": {
-                    "position_type": "text",
-                    "new_path": path,
-                    "old_path": path,
-                    "new_line": line,
-                    "head_sha": head_sha,
-                },
-            }
-        ],
-    }
+def note_discussion(did: str, nid: int, body: str, *, path: str = "src/app.py", line: int = 1,
+                    author: str = "reviewer-dev", author_id: int | None = 9, head_sha: str = SHA_A) -> dict:
+    author_obj: dict = {"username": author, **({} if author_id is None else {"id": author_id})}
+    return {"id": did, "notes": [{"id": nid, "system": False, "body": body, "author": author_obj,
+            "position": {"position_type": "text", "new_path": path, "old_path": path, "new_line": line, "head_sha": head_sha}}]}
 
 
 class IdentityAPI(TransferReviewAPI):
@@ -63,13 +34,10 @@ class IdentityAPI(TransferReviewAPI):
     def __init__(self, **kwargs: object) -> None:
         super().__init__(**kwargs)
         self.calls: list[tuple[str, str]] = []
-        self.user = {"id": 9, "username": "reviewer-dev"}
-        self.post_author = {"id": 9, "username": "reviewer-dev"}
+        self.user = self.post_author = {"id": 9, "username": "reviewer-dev"}
         self.discussions_once: list[dict] | None = None
-        self.on_post = None
-        self.after_post = None
-        self.individual_author: str | None = None
-        self.individual_head_sha: str | None = None
+        self.on_post = self.after_post = None
+        self.individual_author = self.individual_head_sha = None
 
     def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
         method = argv[argv.index("--method") + 1]
@@ -417,6 +385,29 @@ class TransferReviewIdentityTests(unittest.TestCase):
             self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
             self.assertEqual(out["error"]["code"], "transfer_review_reconcile_incomplete")
             self.assertEqual(out["error"]["details"]["missing_comment_ids"], ["C1"])
+
+    def test_duplicate_keys_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snap = write_snapshot(root, [comment("C1", "x", 1, "rewrite", edited_body="y", path="a"),
+                                          comment("C2", "y", 1, "approve", path="./a")])
+            api = IdentityAPI()
+            code, out = cli(["transfer-review", "--pr", "27", "--apply", "--input-file", str(snap), *common(root)], api)
+            self.assertEqual(code, EXIT_INVALID, out)
+            self.assertEqual(api.post_attempts, 0)
+
+    def test_one_to_one_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = [{"comment": c, "action": "transfer_verbatim", "body": "T", "path": p, "new_line": 1}
+                    for c, p in (("C1", "a"), ("C2", "./a"))]
+            snap = write_snapshot(root, [comment("C1", "T", 1, "approve")])
+            seed_operation(root, snap, rows)
+            api = IdentityAPI(discussions=[note_discussion("d1", 401, "T")])
+            code, out = cli(["resume", "--op-id", "op-resume", *common(root)], api)
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
+            self.assertEqual(out["error"]["details"]["missing_comment_ids"], ["C1", "C2"])
+            self.assertEqual(out["error"]["details"]["confirmed"], 0)
 
 
 if __name__ == "__main__":

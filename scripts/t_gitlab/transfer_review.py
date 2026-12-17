@@ -18,6 +18,15 @@ from .transfer_review_rules import (ACTION_LABELS, _counts_en, _counts_ru, class
 SEND = ("transfer_verbatim", "rewrite_and_transfer")
 
 
+def _dup_ids(comments):
+    seen = {}
+    for c in comments:
+        a = classify_response(c.get("response"))
+        if a in SEND:
+            seen.setdefault((desired_body_for(c, a), _norm_path(c["path"]), c["new_line"]), []).append(c["id"])
+    return sorted({i for ids in seen.values() if len(ids) > 1 for i in ids})
+
+
 def _current_actor(client: GitLabClient, host: str) -> tuple[str, int]:
     user = client.get(host, "/user")
     username, uid = (user.get("username"), user.get("id")) if isinstance(user, dict) else (None, None)
@@ -177,6 +186,10 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
     expected_sha = snapshot.get("expected_sha")
     if not plan_only and not expected_sha:
         raise TGitlabError("transfer_expected_sha_missing", "--expected-sha or input snapshot expected_sha is required for --apply", exit_code=EXIT_INVALID)
+    dup = _dup_ids(snapshot["comments"])
+    if dup:
+        raise TGitlabError("transfer_input_invalid", f"Duplicate approved keys: {dup}", exit_code=EXIT_INVALID,
+                           details={"duplicate_comment_ids": dup})
     actor, actor_id = _current_actor(client, ident["host"])
     identity: dict[str, Any] = {"actor": actor, "actor_id": actor_id, "expected_sha": expected_sha}
     notes = _scan_notes(client, ident)
