@@ -21,6 +21,7 @@ if str(ROOT / "scripts") not in sys.path:
 
 from t_git.mirror_pr_config import build_adapter, load_config, sha256_file  # noqa: E402
 from t_git.readers import parse_gitlab_url  # noqa: E402
+from t_gitlab.core_mr import create_mr as core_create_mr  # noqa: E402
 
 GITHUB_HOST = "github.example"
 GITHUB_REPO = "owner/app"
@@ -127,6 +128,49 @@ def _json(payload: Any, code: int = 0) -> tuple[int, str, str]:
     return code, json.dumps(payload, ensure_ascii=False), ""
 
 
+class _FakeCreateGitLabClient:
+    """GitLab client double feeding the real core create_mr readback path."""
+
+    def __init__(self, *, runner: "FakeProviderRunner", url: str,
+                 sha: str, draft: bool, iid: int) -> None:
+        self.runner = runner
+        self.url = url
+        self.sha = sha
+        self.draft = draft
+        self.iid = iid
+        self.mr: dict[str, Any] | None = None
+
+    def get(self, host: str, path: str) -> Any:
+        if "/repository/branches/" in path:
+            return {"commit": {"id": self.sha}}
+        if "/merge_requests?" in path:
+            return []
+        if path.endswith(f"/merge_requests/{self.iid}"):
+            if self.mr is None:
+                raise AssertionError("MR readback requested before POST")
+            return self.mr
+        raise AssertionError(f"unexpected GET {path}")
+
+    def post(self, host: str, path: str, body: dict[str, Any]) -> Any:
+        if not path.endswith("/merge_requests"):
+            raise AssertionError(f"unexpected POST {path}")
+        self.mr = {
+            "iid": self.iid,
+            "web_url": self.url,
+            "state": self.runner.state,
+            "draft": self.draft,
+            "title": body.get("title"),
+            "description": body.get("description", ""),
+            "source_branch": body.get("source_branch"),
+            "target_branch": body.get("target_branch"),
+            "sha": self.sha,
+            "squash": bool(body.get("squash")),
+            "force_remove_source_branch": bool(
+                body.get("remove_source_branch")),
+        }
+        return self.mr
+
+
 class FakeProviderRunner:
     """Deterministic provider double that records every call."""
 
@@ -200,30 +244,27 @@ class FakeProviderRunner:
         }
 
     def create_payload(self, argv: list[str]) -> tuple[int, dict[str, Any]]:
+        if self.created_url_error is not None:
+            return self.created_url_error
         url = self.created_url
-        ident = parse_gitlab_url(url)
         expected = argv[argv.index("--expected-sha") + 1]
         source = argv[argv.index("--source-branch") + 1]
         target = argv[argv.index("--target-branch") + 1]
         draft = "--draft" in argv
-        if self.created_url_error is not None:
-            return self.created_url_error
-        return 0, {
-            "schema": "t-gitlab/1",
-            "ok": True,
-            "verified": True,
-            "command": "create-mr",
-            "mr_url": url,
-            "mr": {
-                "url": url,
-                "iid": ident["iid"],
-                "state": "opened",
-                "draft": draft,
-                "sha": expected,
-                "source_branch": source,
-                "target_branch": target,
-            },
-        }
+        title = Path(argv[argv.index("--title-file") + 1]).read_text(
+            encoding="utf-8")
+        description = Path(argv[argv.index("--description-file") + 1]).read_text(
+            encoding="utf-8")
+        host = argv[argv.index("--host") + 1]
+        project = argv[argv.index("--project") + 1]
+        client = _FakeCreateGitLabClient(
+            runner=self, url=url, sha=expected, draft=draft,
+            iid=parse_gitlab_url(url)["iid"])
+        result, code = core_create_mr(
+            client, host=host, project=project, source_branch=source,
+            expected_sha=expected, title=title, description=description,
+            target_branch=target, draft=draft)
+        return code, result
 
     def set_draft_payload(self, argv: list[str]) -> tuple[int, dict[str, Any]]:
         url = argv[argv.index("--url") + 1]
