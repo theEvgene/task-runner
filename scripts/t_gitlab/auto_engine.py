@@ -63,7 +63,7 @@ class _Tick:
     def _g(self, url): return self.store.get(url, scope=self.scope)
     def _kw(self): return {"scope": self.scope, "expected_profile": self.prof} if hasattr(self.store, "_pguard") else {"scope": self.scope}
     def _u(self, url, **f): return self.store.update(url, **self._kw(), **f)
-    def _e(self, url, kind, now): return self.store.event(url, kind, now, scope=self.scope)
+    def _e(self, url, kind): return self.store.event(url, kind, self.now, **self._kw())
 
     def _fail(self, blocked, exc=None):
         self.summary["ok"] = False
@@ -72,7 +72,7 @@ class _Tick:
         return self.summary
 
     def audit(self, url, kind):
-        try: self._e(url, kind, self.now)
+        try: self._e(url, kind)
         except ScopeChanged: raise
         except Exception: pass
 
@@ -82,15 +82,15 @@ class _Tick:
         self.rec(url, "paused", reason=reason)
 
     def merged(self, url, snap):
-        threads = _threads(snap.get("threads")) or {}
-        self._u(url, pending=None, status=MERGED, paused_reason=None, sha=snap.get("sha"), threads=_raw(threads), absent_since=None)
+        t = _threads(snap.get("threads")) or {}
+        self._u(url, pending=None, status=MERGED, paused_reason=None, sha=snap.get("sha"), threads=_raw(t), absent_since=None)
         self.audit(url, "merged")
         self.rec(url, "merged")
 
     def may_write(self, url):
         try:
             cfg = self.store.config() or {}
-            if not isinstance(cfg, dict) or not cfg.get("enabled") or cfg.get("observe_only"):
+            if not isinstance(cfg, dict) or not cfg.get("enabled") or cfg.get("observe_only") or _pf(cfg) != self.prof:
                 return None
             row = self._g(url) or {}
         except ScopeChanged: raise
