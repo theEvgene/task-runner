@@ -294,7 +294,8 @@ def inspect(client: GitLabClient, url: str, config: dict[str, Any]) -> dict[str,
         after_target = after.get("target_branch") if isinstance(after, dict) and isinstance(after.get("target_branch"), str) else ""
     except TGitlabError:
         after_sha, after_state, after_target = "", None, ""
-    if not SHA_RE.fullmatch(after_sha) or after_sha != sha or after_state != state or after_target != target:
+    if (not SHA_RE.fullmatch(after_sha) or not isinstance(after_state, str) or not after_state
+            or after_sha != sha or after_state != state or after_target != target):
         valid_after = bool(SHA_RE.fullmatch(after_sha)) and bool(after_target) and isinstance(after_state, str) and bool(after_state)
         return {
             "sha": after_sha if valid_after else "",

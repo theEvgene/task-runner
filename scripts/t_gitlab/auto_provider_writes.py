@@ -72,8 +72,10 @@ def _merge_mr_validator(cfg: dict[str, Any], expected_sha: str):
                 expected_target=cfg["target_branch"],
                 observed_target=mr.get("target_branch"),
             )
+        draft, wip = mr.get("draft"), mr.get("work_in_progress")
+        has_ready_flag = (draft is False) or (draft is None and wip is False)
         title = str(mr.get("title") or "").lstrip().lower()
-        ready = not (mr.get("draft") is True or mr.get("work_in_progress") is True or title.startswith(("draft:", "wip:")))
+        ready = has_ready_flag and not (draft is True or wip is True or title.startswith(("draft:", "wip:")))
         if mr.get("state") != "opened" or not ready:
             raise _error("auto_not_eligible", "MR is not ready for automated merge", mutation_attempted=False)
         if str(mr.get("sha") or "").lower() != expected_sha:
@@ -99,8 +101,10 @@ def _rebase_mr_validator(cfg: dict[str, Any], expected_sha: str):
                 expected_target=cfg["target_branch"],
                 observed_target=mr.get("target_branch"),
             )
+        draft, wip = mr.get("draft"), mr.get("work_in_progress")
+        has_ready_flag = (draft is False) or (draft is None and wip is False)
         title = str(mr.get("title") or "").lstrip().lower()
-        ready = not (mr.get("draft") is True or mr.get("work_in_progress") is True or title.startswith(("draft:", "wip:")))
+        ready = has_ready_flag and not (draft is True or wip is True or title.startswith(("draft:", "wip:")))
         if mr.get("state") != "opened" or not ready:
             raise _error("auto_not_eligible", "MR is not ready for an automated rebase", mutation_attempted=False)
         if _native_status(mr) != "need_rebase":
