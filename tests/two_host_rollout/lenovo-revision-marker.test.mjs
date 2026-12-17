@@ -327,6 +327,14 @@ test("foreign file swapped in after ownership check is preserved and refused", (
     (err) => err?.code === "EEXIST"
   );
   assert.equal(readFileSync(marker, "utf8"), concurrentBytes);
+
+  // Removing the foreign file and retrying recovers cleanly and clears .updating.
+  rmSync(marker, { force: true });
+  pinLenovoRevisionMarker(checkout, sha1);
+  assert.equal(JSON.parse(readFileSync(marker, "utf8")).head, sha1);
+  assert.throws(() => readFileSync(`${marker}.updating`, "utf8"), {
+    code: "ENOENT",
+  });
 });
 
 test("concurrent origin/main drift during publication is refused", () => {

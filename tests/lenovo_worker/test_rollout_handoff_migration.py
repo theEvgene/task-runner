@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "lenovo_worker"))
 
 import rollout_handoff
+import operator_config
 
 
 class RolloutHandoffMigrationTests(unittest.TestCase):
@@ -118,6 +119,48 @@ class RolloutHandoffMigrationTests(unittest.TestCase):
                 res_alias = rollout_handoff.pin_revision(checkout, sha2, marker)
             self.assertEqual(res_alias["state"], "verified")
             self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["head"], sha2)
+
+    def test_operator_revision_refuses_when_updating_appears_during_read(self) -> None:
+        sha1 = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            checkout = root / "task-runner"
+            checkout.mkdir()
+            marker = root / "task-runner.worker-revision.json"
+            updating = Path(str(marker) + ".updating")
+            marker.write_text(json.dumps({"schema": "lenovo-worker-revision/1", "head": sha1}), encoding="utf-8")
+
+            real_lstat = Path.lstat
+            state = {"moved": False}
+
+            def racing_lstat(path_self: Path):
+                # After the first .updating check sees ENOENT, simulate writer creating
+                # .updating and moving marker to .bak right before marker.lstat().
+                if path_self == marker and not state["moved"]:
+                    state["moved"] = True
+                    updating.write_text("123\n", encoding="utf-8")
+                    marker.rename(root / "task-runner.worker-revision.json.bak")
+                return real_lstat(path_self)
+
+            def fake_git(cmd, **_kwargs):
+                args = cmd[3:]
+                if args == ["rev-parse", "--show-toplevel"]:
+                    return subprocess.CompletedProcess(cmd, 0, str(checkout) + "\n", "")
+                if args == ["rev-parse", "--verify", "HEAD"]:
+                    return subprocess.CompletedProcess(cmd, 0, sha1 + "\n", "")
+                if args == ["symbolic-ref", "--short", "HEAD"]:
+                    return subprocess.CompletedProcess(cmd, 0, "main\n", "")
+                if args == ["status", "--porcelain"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, sha1 + "\n", "")
+
+            with (
+                mock.patch.object(operator_config.subprocess, "run", side_effect=fake_git),
+                mock.patch.object(Path, "lstat", racing_lstat),
+                self.assertRaises(operator_config.Refused) as ctx,
+            ):
+                operator_config.revision(checkout)
+            self.assertEqual(str(ctx.exception), "rollout-stale")
 
 
 if __name__ == "__main__":

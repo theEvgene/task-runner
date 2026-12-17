@@ -151,18 +151,29 @@ def revision(checkout, marker=None):
     branch = git("symbolic-ref", "--short", "HEAD", refusal="checkout-detached-or-unverified")
     need(SHA.fullmatch(head) and branch and not git("status", "--porcelain"), "checkout-dirty-or-unverified")
     updating = Path(str(marker or current_marker_path(checkout)) + ".updating")
-    try:
-        updating.lstat()
-    except FileNotFoundError:
-        pass
-    else:
+
+    def check_updating():
+        try:
+            updating.lstat()
+        except FileNotFoundError:
+            return
         raise Refused("rollout-stale")
+
+    check_updating()
     if marker is None:
         candidate = current_marker_path(checkout)
         try:
             candidate.lstat()
         except FileNotFoundError:
-            pass
+            # Re-check after absent: writer creates .updating before moving marker
+            # and removes .updating only after publishing the replacement.
+            check_updating()
+            try:
+                candidate.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                marker = candidate
         else:
             marker = candidate
     if marker is None:

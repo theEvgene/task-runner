@@ -125,7 +125,11 @@ export function assertReceiptPathSafe(receiptPath, checkout, usage) {
   } catch (err) {
     if (err?.code !== "ENOENT") throw err;
   }
-  if (sameLocalPath(receiptPath, workerRevisionMarkerPath(checkout))) {
+  const markerPath = workerRevisionMarkerPath(checkout);
+  if (
+    sameLocalPath(receiptPath, markerPath) ||
+    sameLocalPath(receiptPath, `${markerPath}.updating`)
+  ) {
     usage("--receipt must not match the worker revision marker path");
   }
 }
@@ -212,11 +216,22 @@ export function pinLenovoRevisionMarker(
     if (readFileSync(tmpPath, "utf8") !== serialized) {
       throw new Error("revision-marker-unverified");
     }
+    const updatingPath = `${markerPath}.updating`;
     if (!exists) {
+      let staleUpdating = false;
+      try {
+        const ust = lstatSync(updatingPath);
+        if (ust.isSymbolicLink() || !ust.isFile()) {
+          throw new Error("revision-marker-conflict");
+        }
+        staleUpdating = true;
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw err;
+      }
       if (beforeCreate) beforeCreate(markerPath);
       linkSync(tmpPath, markerPath);
+      if (staleUpdating) rmSync(updatingPath, { force: true });
     } else {
-      const updatingPath = `${markerPath}.updating`;
       writeFileSync(updatingPath, `${process.pid}\n`, {
         encoding: "utf8",
         flag: "wx",
