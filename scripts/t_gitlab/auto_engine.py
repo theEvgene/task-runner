@@ -289,9 +289,12 @@ class _Tick:
                           "threads": _threads(snap.get("threads")) or {}}
                 if did is not None: marker["discussion_id"] = did
                 self._u(url, pending=_raw(marker))
-                cfg = self.may_write(url)
+                try: cfg = self.may_write(url)
+                except ScopeChanged:
+                    self._clr(url)
+                    raise
                 if cfg is None:
-                    self._u(url, pending=None)
+                    self._clr(url)
                     return skip("guard")
 
                 def guard():
