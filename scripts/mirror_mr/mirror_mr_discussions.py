@@ -219,6 +219,19 @@ def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,
 
     if mode not in MODES:
         raise Stop("usage", code=2, detail=f"--mode must be one of {MODES}")
+    target_pr = int(pr_number)
+    for raw_entity in map_data.get("entities", []):
+        if not isinstance(raw_entity, dict):
+            continue
+        raw_pr = raw_entity.get("github_pr_number")
+        try:
+            entity_pr = int(raw_pr)
+        except (TypeError, ValueError):
+            entity_pr = None
+        if entity_pr != target_pr:
+            raise Stop("discussion-map-pr-mismatch", detail=(
+                f"discussion mapping targets GitHub PR #{raw_pr}, "
+                f"refusing to apply to PR #{target_pr}"))
     normalised = discussions if _looks_normalised(discussions) \
         else normalise_gitlab_discussions(discussions)
     work: dict[tuple, dict] = {}
@@ -239,7 +252,9 @@ def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,
         notes = discussion.get("notes") or []
         if not disc_closed:
             open_discussions += 1
-            open_notes += len(notes)
+            open_notes += sum(1 for note in notes
+                              if isinstance(note, dict)
+                              and not note.get("closed"))
         root_key = None
         for index, note in enumerate(notes):
             key = (int(mr_iid), disc_id, int(note["note_id"]))

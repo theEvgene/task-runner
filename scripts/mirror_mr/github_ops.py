@@ -83,11 +83,17 @@ def create_pr(repo: str, title: str, body: str, base: str, head: str,
               draft: bool = False) -> dict:
     """Open one PR; the caller reconciles first so this never duplicates."""
 
-    args = ["pr", "create", "--repo", repo, "--title", title,
-            "--body", body, "--base", base, "--head", head]
-    if draft:
-        args.append("--draft")
-    out = _gh(*args)
+    handle, path = tempfile.mkstemp(prefix="mirror-mr-body-", suffix=".md")
+    os.close(handle)
+    try:
+        Path(path).write_bytes(body.encode("utf-8"))
+        args = ["pr", "create", "--repo", repo, "--title", title,
+                "--body-file", path, "--base", base, "--head", head]
+        if draft:
+            args.append("--draft")
+        out = _gh(*args)
+    finally:
+        Path(path).unlink(missing_ok=True)
     url = out.strip().splitlines()[-1] if out.strip() else ""
     if not url.startswith("https://"):
         raise GithubError(f"pr create returned no URL: {out[:DETAIL_MAX]}")

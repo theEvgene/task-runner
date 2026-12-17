@@ -27,14 +27,19 @@ def normalise_gitlab_discussions(raw: list) -> list:
         discussion_id = str(discussion.get("id")
                             or discussion.get("discussion_id")
                             or f"discussion-{index + 1}")
-        closed = bool(discussion.get("resolved") or discussion.get("closed")
-                      or discussion.get("is_resolved")
-                      or str(discussion.get("state") or "").lower()
-                      in ("resolved", "closed"))
         notes = []
         raw_notes = discussion.get("notes")
         if not isinstance(raw_notes, list):
             raw_notes = [discussion] if discussion.get("body") is not None else []
+        resolvable = [note for note in raw_notes
+                      if isinstance(note, dict) and bool(note.get("resolvable"))]
+        closed = bool(
+            discussion.get("resolved") or discussion.get("closed")
+            or discussion.get("is_resolved")
+            or str(discussion.get("state") or "").lower()
+            in ("resolved", "closed")
+            or (bool(resolvable)
+                and all(note.get("resolved") is True for note in resolvable)))
         for note in raw_notes:
             if not isinstance(note, dict) or note.get("system") is True:
                 continue
