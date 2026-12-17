@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
 SCRIPTS = TESTS_DIR.parents[1] / "scripts" / "mirror_mr"
@@ -240,6 +242,120 @@ class OutdatedAnchorTests(unittest.TestCase):
         action = plan["actions"][0]
         self.assertTrue(action["outdated"])
         self.assertEqual(action["anchor"]["line"], 2)
+
+
+class DeletedLineSideTests(unittest.TestCase):
+    def _raw_deleted(self, *, old_path: str | None = "src/a.py",
+                     new_path: str | None = "src/a.py"):
+        position = {"old_line": 3, "new_line": None}
+        if old_path is not None:
+            position["old_path"] = old_path
+        if new_path is not None:
+            position["new_path"] = new_path
+        return [raw_disc("d1", [{"id": 10, "body": "deleted line note",
+                                 "position": position}])]
+
+    def test_deleted_line_preserves_old_path_left_anchor(self) -> None:
+        normalised = discussions.normalise_gitlab_discussions(
+            self._raw_deleted(old_path="old/a.py", new_path="new/a.py"))
+        note = normalised[0]["notes"][0]
+        self.assertTrue(note["outdated"])
+        self.assertEqual(note["anchor"],
+                         {"path": "old/a.py", "line": 3, "side": "LEFT",
+                          "post_path": "old/a.py"})
+        self.assertEqual(note["anchor"]["side"], "LEFT")
+
+    def test_deleted_replacement_line_posts_left_not_right(self) -> None:
+        files = {"src/a.py": ["one", "two", "replacement"]}
+        plan = discussions.plan_discussion_sync(
+            {"version": discussions.MAP_SCHEMA, "entities": []},
+            mr_iid=7, pr_number=1, source_revision=SHA,
+            discussions=self._raw_deleted(), file_lines=files)
+        action = plan["actions"][0]
+        self.assertEqual(action["op"], "create")
+        self.assertTrue(action["outdated"])
+        self.assertEqual(action["anchor"]["side"], "LEFT")
+        self.assertEqual(action["anchor"]["post_path"], "src/a.py")
+        record = {}
+
+        class RecordingGitHub:
+            def create_discussion_comment(self, repo, pr_number, body, *,
+                                          path=None, line=None,
+                                          commit_id=None, outdated=False,
+                                          side="RIGHT"):
+                record.update(path=path, line=line, commit_id=commit_id,
+                              outdated=outdated, side=side, body=body)
+                return {"id": 55, "comment_id": 55,
+                        "thread_id": "gh-thread-55", "path": path,
+                        "line": line, "side": side}
+
+            def list_pr_comments(self, repo, pr_number):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sync.sync_discussions(
+                RecordingGitHub(), "o/r", 1, {}, Path(tmp) / "map.json",
+                plan, source_revision=SHA)
+        self.assertEqual((record["path"], record["line"], record["side"]),
+                         ("src/a.py", 3, "LEFT"))
+        self.assertTrue(record["outdated"])
+        self.assertIn("Outdated mirror copy", record["body"])
+        self.assertIn("src/a.py:3", record["body"])
+
+    def test_unrepresentable_deleted_line_is_unanchored_outdated(self) -> None:
+        plan = discussions.plan_discussion_sync(
+            {"version": discussions.MAP_SCHEMA, "entities": []},
+            mr_iid=7, pr_number=1, source_revision=SHA,
+            discussions=self._raw_deleted(old_path=None,
+                                          new_path="src/a.py"),
+            file_lines={"src/a.py": ["one", "two", "replacement"]})
+        anchor = plan["actions"][0]["anchor"]
+        self.assertEqual(anchor["side"], "LEFT")
+        self.assertIsNone(anchor["post_path"])
+        record = {}
+
+        class RecordingGitHub:
+            def create_discussion_comment(self, repo, pr_number, body, *,
+                                          path=None, line=None,
+                                          commit_id=None, outdated=False,
+                                          **kwargs):
+                record.update(path=path, line=line, outdated=outdated,
+                              body=body, kwargs=kwargs)
+                return {"id": 77, "comment_id": 77,
+                        "thread_id": "issue-thread-77"}
+
+            def list_pr_comments(self, repo, pr_number):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sync.sync_discussions(
+                RecordingGitHub(), "o/r", 1, {}, Path(tmp) / "map.json",
+                plan, source_revision=SHA)
+        self.assertIsNone(record["path"])
+        self.assertIsNone(record["line"])
+        self.assertNotIn("side", record["kwargs"])
+        self.assertTrue(record["outdated"])
+        self.assertIn("Outdated mirror copy", record["body"])
+        self.assertIn("src/a.py:3", record["body"])
+
+    def test_production_github_ops_posts_left_side(self) -> None:
+        import github_ops
+        seen = {}
+
+        def fake_gh(*args, **kwargs):
+            seen["args"] = args
+            return json.dumps({"id": 9, "body": "x", "path": "src/a.py",
+                               "line": 3, "side": "LEFT"})
+
+        with patch.object(github_ops, "_gh", fake_gh):
+            github_ops.create_discussion_comment(
+                "o/r", 1, "body", path="src/a.py", line=3,
+                commit_id=SHA, outdated=True, side="LEFT")
+        args = seen["args"]
+        self.assertIn("side=LEFT", args)
+        self.assertNotIn("side=RIGHT", args)
+        self.assertIn("line=3", args)
+        self.assertIn("path=src/a.py", args)
 
 
 class SummaryAndUtf8Tests(unittest.TestCase):

@@ -286,6 +286,27 @@ class RefreshDiffAndModesTests(unittest.TestCase):
                     if e["gitlab_note_id"] in (201, 202, 203)]
         self.assertTrue(all(e["state"] == "active" for e in restored))
 
+    def test_deleted_line_with_replacement_mirrors_left_at_old_location(self) -> None:
+        set_mr(self.ws, file_lines={"work.txt": ["base", "feature", "replacement"]},
+               discussions=[{"id": "d1", "notes": [{
+                   "id": 701, "body": "deleted line note",
+                   "position": {"old_path": "work.txt", "new_path": "work.txt",
+                                "old_line": 3, "new_line": None}}]}])
+        proc, receipt, _, _, _, _ = refresh_round(self.ws)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        comments = github_comments(self.ws)
+        self.assertEqual(len(comments), 1)
+        comment = next(iter(comments.values()))
+        self.assertEqual((comment["path"], comment["line"], comment["side"]),
+                         ("work.txt", 3, "LEFT"))
+        self.assertTrue(comment["outdated"])
+        self.assertIn("Outdated mirror copy", comment["body"])
+        self.assertIn("work.txt:3", comment["body"])
+        entity = read_json(map_file(self.ws))["entities"][0]
+        self.assertEqual((entity["anchor"]["path"], entity["anchor"]["line"],
+                          entity["anchor"]["side"]),
+                         ("work.txt", 3, "LEFT"))
+
     def test_review_hides_while_open_only_deletes_and_local_stays(self) -> None:
         set_mr(self.ws, discussions=[{"id": "d1", "notes": [
             {"id": 501, "body": "будет решено"}]}])

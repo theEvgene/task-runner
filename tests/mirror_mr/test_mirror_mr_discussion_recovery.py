@@ -29,15 +29,18 @@ class LostResponseGitHub:
 
     def _comment(self, body, *, path=None, line=None, commit_id=None,
                  outdated=False, thread_id=None, in_reply_to_id=None,
-                 is_review=None):
+                 is_review=None, side=None):
         self.next_id += 1
         review = bool(path and line) if is_review is None else is_review
+        if side is None:
+            side = "RIGHT" if review else None
         row = {
             "id": self.next_id, "comment_id": self.next_id,
             "thread_id": thread_id or (
                 f"gh-thread-{self.next_id}" if review
                 else f"issue-thread-{self.next_id}"),
-            "body": body, "path": path, "line": line, "commit_id": commit_id,
+            "body": body, "path": path, "line": line, "side": side,
+            "commit_id": commit_id,
             "outdated": bool(outdated), "is_review": review,
             "in_reply_to_id": in_reply_to_id,
         }
@@ -45,11 +48,12 @@ class LostResponseGitHub:
         return row
 
     def create_discussion_comment(self, repo, pr_number, body, *, path=None,
-                                  line=None, commit_id=None, outdated=False):
+                                  line=None, commit_id=None, outdated=False,
+                                  side="RIGHT"):
         self.create_calls += 1
         self._observe()
         row = self._comment(body, path=path, line=line, commit_id=commit_id,
-                            outdated=outdated)
+                            outdated=outdated, side=side)
         if self.lose["root"]:
             self.lose["root"] = False
             raise RuntimeError("simulated lost root response")
@@ -64,6 +68,7 @@ class LostResponseGitHub:
         if str(thread_id).startswith("gh-thread-"):
             row = self._comment(
                 body, path=parent["path"], line=parent["line"],
+                side=parent.get("side"),
                 commit_id=parent["commit_id"],
                 outdated=parent["outdated"], thread_id=str(thread_id),
                 in_reply_to_id=int(parent_comment_id), is_review=True)

@@ -163,6 +163,8 @@ def _comment_record(row: dict) -> dict:
         "thread_id": f"gh-thread-{root}",
         "body": str(row.get("body") or ""),
         "path": row.get("path"), "line": row.get("line") or row.get("original_line"),
+        "side": row.get("side") or (
+            pos.get("side") if isinstance(pos, dict) else None),
         "commit_id": row.get("commit_id"),
         "outdated": bool(row.get("outdated") or (isinstance(pos, dict) and pos.get("outdated"))),
         "hidden": False, "node_id": row.get("node_id"),
@@ -211,15 +213,19 @@ def list_pr_comments(repo: str, pr_number: int) -> list[dict]:
 def create_discussion_comment(repo: str, pr_number: int, body: str, *,
                               path: str | None = None, line: int | None = None,
                               commit_id: str | None = None,
-                              outdated: bool = False) -> dict:
+                              outdated: bool = False,
+                              side: str = "RIGHT") -> dict:
     """Create a mirrored discussion root; returns ``thread_id``/``comment_id``."""
 
     if path and line:
+        side_value = str(side or "RIGHT").upper()
+        if side_value not in ("LEFT", "RIGHT"):
+            raise GithubError(f"unsupported review comment side: {side}")
         data = _loads(_gh(
             "api", "--method", "POST",
             f"repos/{repo}/pulls/{int(pr_number)}/comments",
             "-f", f"body={body}", "-f", f"path={path}",
-            "-F", f"line={int(line)}", "-f", "side=RIGHT",
+            "-F", f"line={int(line)}", "-f", f"side={side_value}",
             "-f", f"commit_id={commit_id or ''}"), "create review comment")
         record = _comment_record(data)
         record["thread_id"] = f"gh-thread-{record['id']}"

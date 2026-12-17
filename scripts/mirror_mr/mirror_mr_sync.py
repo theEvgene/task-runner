@@ -43,7 +43,7 @@ def render_body(body: str, outdated: bool, anchor: dict | None) -> str:
 
 def _anchor_fields(entity: dict, fallback_anchor: dict | None,
                    source_revision: str) -> tuple[str | None, int | None,
-                                                   str | None]:
+                                                   str | None, str | None]:
     anchor = entity.get("anchor") if isinstance(entity.get("anchor"), dict) \
         else (fallback_anchor if isinstance(fallback_anchor, dict) else {})
     path = anchor.get("path") or None
@@ -52,8 +52,22 @@ def _anchor_fields(entity: dict, fallback_anchor: dict | None,
         line = int(line) if line is not None else None
     except (TypeError, ValueError):
         line = None
+    if not line or line <= 0:
+        line = None
     commit = str(anchor.get("commit_sha") or source_revision or "") or None
-    return (str(path) if path else None, line if line else None, commit)
+    side = str(anchor.get("side") or "RIGHT").upper()
+    if side == "LEFT":
+        raw_post = anchor.get("post_path", path)
+        post_path = str(raw_post) if raw_post else None
+        if not post_path or line is None:
+            # The old-side line cannot be represented as a LEFT review
+            # anchor: never fall back to RIGHT at the same numeric line.
+            return None, None, commit, None
+        return post_path, line, commit, "LEFT"
+    post_path = str(path) if path else None
+    if not post_path or line is None:
+        return None, None, commit, None
+    return post_path, line, commit, "RIGHT"
 
 
 def _require_current_fields(entity: dict, key: tuple, pr_number: int) -> None:
@@ -86,8 +100,13 @@ def _active_count(work: dict, order: list, attribute: str) -> int:
 
 def _call_create(github, repo: str, pr_number: int, rendered: str,
                  path: str | None, line: int | None, commit_id: str | None,
-                 outdated: bool, is_root: bool, parent: dict | None) -> dict:
+                 outdated: bool, is_root: bool, parent: dict | None,
+                 side: str | None = None) -> dict:
     if is_root:
+        if side == "LEFT":
+            return github.create_discussion_comment(
+                repo, pr_number, rendered, path=path, line=line,
+                commit_id=commit_id, outdated=bool(outdated), side="LEFT")
         return github.create_discussion_comment(
             repo, pr_number, rendered, path=path, line=line,
             commit_id=commit_id, outdated=bool(outdated))
@@ -201,7 +220,8 @@ def _persist_create_with_recovery(github, repo: str, pr_number: int,
                                   key: tuple, op: str, entity: dict,
                                   action: dict, rendered: str, path, line,
                                   commit, outdated: bool, is_root: bool,
-                                  parent: dict | None, anchor: dict | None):
+                                  parent: dict | None, anchor: dict | None,
+                                  side: str | None = None):
     existing = entity.get(POST_INTENT_FIELD)
     if isinstance(existing, dict):
         status, found = _match_post_comment(
@@ -227,11 +247,11 @@ def _persist_create_with_recovery(github, repo: str, pr_number: int,
             "reply has no mirrored thread root to attach to"))
     intent = _build_post_intent(op, rendered, path, line, commit, outdated,
                                 is_root, action.get("parent_key"), parent,
-                                anchor)
+                                anchor, side)
     entity[POST_INTENT_FIELD] = intent
     _save_progress(map_path, work, order)
     return _call_create(github, repo, pr_number, rendered, path, line,
-                        commit, outdated, is_root, parent)
+                        commit, outdated, is_root, parent, side)
 
 
 def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
@@ -261,14 +281,18 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                 action.get("anchor"), dict) else entity.get("anchor")
             outdated = bool(action.get("outdated",
                                        entity.get("outdated", False)))
+            path, line, commit, side = _anchor_fields(
+                entity, anchor, source_revision)
+            anchor_side = str((anchor or {}).get("side") or "").upper() \
+                if isinstance(anchor, dict) else ""
+            if anchor_side == "LEFT" and side != "LEFT":
+                outdated = True
             rendered = render_body(body, outdated, anchor)
             if op in ("create", "add_reply") or (op == "restore" and not entity.get("github_comment_id")):
                 entity.setdefault("mirror_id", uuid.uuid4().hex)
             if entity.get("mirror_id"):
                 rendered += f"\n\n<!-- mirror-mr:{entity['mirror_id']} -->"
             if op in ("create", "add_reply"):
-                path, line, commit = _anchor_fields(
-                    entity, anchor, source_revision)
                 parent = work.get(action.get("parent_key")) \
                     if action.get("parent_key") else None
                 is_root = bool(entity.get("is_root", action.get("parent_key")
@@ -279,15 +303,13 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                 record = _persist_create_with_recovery(
                     github, repo, pr_number, map_path, work, order, key, op,
                     entity, action, rendered, path, line, commit, outdated,
-                    is_root, parent, anchor)
+                    is_root, parent, anchor, side)
                 _mark_active(entity, record, rendered,
                              str(action.get("content_hash") or ""),
                              source_revision)
                 entity.pop(POST_INTENT_FIELD, None)
             elif op == "update":
                 comment_id = int(entity["github_comment_id"])
-                path, line, commit = _anchor_fields(
-                    entity, anchor, source_revision)
                 record = github.update_discussion_comment(
                     repo, pr_number, comment_id, rendered, path=path,
                     line=line, commit_id=commit, outdated=outdated)
@@ -317,8 +339,6 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                 parent = work.get(action.get("parent_key")) \
                     if action.get("parent_key") else None
                 is_root = bool(entity.get("is_root", parent is None))
-                path, line, commit = _anchor_fields(
-                    entity, anchor, source_revision)
                 if action.get("recreate") or not entity.get("github_comment_id"):
                     entity["anchor"] = copy.deepcopy(anchor) if anchor \
                         else None
@@ -327,7 +347,7 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                     record = _persist_create_with_recovery(
                         github, repo, pr_number, map_path, work, order, key,
                         op, entity, action, rendered, path, line, commit,
-                        outdated, is_root, parent, anchor)
+                        outdated, is_root, parent, anchor, side)
                 else:
                     comment_id = int(entity["github_comment_id"])
                     github.hide_discussion_comment(

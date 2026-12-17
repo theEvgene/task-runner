@@ -10,11 +10,12 @@ GitLab; applying a plan only calls the GitHub side through ``github_ops``.
 from __future__ import annotations
 
 import copy
-import hashlib
 import os
 import tempfile
 from pathlib import Path
 
+from mirror_mr_anchor import (_is_outdated, _make_anchor, content_hash,
+                              normalise_gitlab_discussions)
 from mirror_mr_common import Stop
 
 MAP_SCHEMA = "mirror-mr-discussion-map/1"
@@ -26,13 +27,6 @@ REQUIRED_ENTITY_FIELDS = (
     "github_pr_number", "github_thread_id", "github_comment_id",
     "content_hash", "source_revision", "last_synced_at",
 )
-_MISSING = object()
-
-
-def content_hash(text: str) -> str:
-    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
-
-
 def key_of(entity: dict) -> tuple:
     return (int(entity["gitlab_mr_iid"]), str(entity["gitlab_discussion_id"]),
             int(entity["gitlab_note_id"]))
@@ -82,6 +76,10 @@ def _anchor_matches(row: dict, intent: dict) -> bool:
     if not path:
         return not row.get("path") and row.get("line") in (None, 0)
     if str(row.get("path") or "") != str(path):
+        return False
+    expected_side = str(intent.get("side") or "").upper()
+    row_side = str(row.get("side") or "").upper()
+    if expected_side and row_side and expected_side != row_side:
         return False
     expected, raw_line = intent.get("line"), row.get("line")
     try:
@@ -137,7 +135,8 @@ def _row_matches_intent(row: dict, intent: dict, mapped_ids: set) -> bool:
 def _build_post_intent(op: str, rendered: str, path: str | None,
                        line: int | None, commit: str | None,
                        outdated: bool, is_root: bool, parent_key,
-                       parent: dict | None, anchor: dict | None) -> dict:
+                       parent: dict | None, anchor: dict | None,
+                       side: str | None = None) -> dict:
     parent_comment_id = parent_thread_id = None
     if not is_root and isinstance(parent, dict):
         raw_id = parent.get("github_comment_id")
@@ -150,7 +149,7 @@ def _build_post_intent(op: str, rendered: str, path: str | None,
     return {
         "op": op, "rendered_hash": content_hash(rendered),
         "anchor": copy.deepcopy(anchor) if anchor else None,
-        "path": path, "line": line, "commit_id": commit,
+        "path": path, "line": line, "side": side, "commit_id": commit,
         "outdated": bool(outdated), "is_root": bool(is_root),
         "parent_key": list(parent_key) if parent_key else None,
         "parent_comment_id": parent_comment_id,
@@ -196,105 +195,6 @@ def save_map(path: Path, data: dict) -> None:
             Path(temp_name).unlink()
 
 
-def normalise_gitlab_discussions(raw: list) -> list:
-    """Normalise GitLab discussion records into a stable read-only shape.
-
-    System notes are skipped.  Each kept note carries its original body and
-    optional diff anchor; closed/resolved state is captured per discussion.
-    """
-
-    result = []
-    if not isinstance(raw, list):
-        return result
-    for index, discussion in enumerate(raw):
-        if not isinstance(discussion, dict):
-            continue
-        discussion_id = str(discussion.get("id")
-                            or discussion.get("discussion_id")
-                            or f"discussion-{index + 1}")
-        closed = bool(discussion.get("resolved") or discussion.get("closed")
-                      or discussion.get("is_resolved")
-                      or str(discussion.get("state") or "").lower()
-                      in ("resolved", "closed"))
-        notes = []
-        raw_notes = discussion.get("notes")
-        if not isinstance(raw_notes, list):
-            raw_notes = [discussion] if discussion.get("body") is not None else []
-        for note in raw_notes:
-            if not isinstance(note, dict) or note.get("system") is True:
-                continue
-            try:
-                note_id = int(note.get("id") or note.get("note_id"))
-            except (TypeError, ValueError):
-                continue
-            body = str(note.get("body") if note.get("body") is not None else "")
-            position = note.get("position") if isinstance(note.get("position"), dict) else {}
-            path = str(position.get("new_path") or position.get("old_path")
-                       or note.get("path") or "")
-            line_raw = (position.get("new_line") if position.get("new_line") is not None
-                        else position.get("old_line"))
-            if line_raw is None:
-                line_raw = note.get("line")
-            anchor = None
-            try:
-                line = int(line_raw)
-            except (TypeError, ValueError):
-                line = 0
-            if path and line > 0:
-                anchor = {"path": path, "line": line}
-            note_outdated = bool(note.get("outdated")
-                                 or position.get("outdated")
-                                 or (position.get("old_line") is not None
-                                     and position.get("new_line") is None))
-            note_closed = closed or bool(note.get("resolved")
-                                         or note.get("closed"))
-            notes.append({
-                "note_id": note_id, "body": body, "anchor": anchor,
-                "outdated": note_outdated, "closed": note_closed,
-                "is_root": len(notes) == 0,
-            })
-        if notes:
-            result.append({"discussion_id": discussion_id,
-                           "resolved": closed, "notes": notes})
-    return result
-
-
-def _line_text(file_lines, path: str, line: int):
-    if not isinstance(file_lines, dict):
-        return _MISSING
-    if path not in file_lines:
-        return _MISSING
-    lines = file_lines[path]
-    if isinstance(lines, dict):
-        for key in (str(line), line):
-            if key in lines:
-                return str(lines[key])
-        return _MISSING
-    if isinstance(lines, list):
-        if 1 <= line <= len(lines):
-            return str(lines[line - 1])
-        return _MISSING
-    return _MISSING
-
-
-def _make_anchor(source_anchor: dict | None, file_lines,
-                 source_revision: str = "") -> tuple[dict | None, bool]:
-    if not source_anchor:
-        return None, False
-    anchor = {"path": str(source_anchor["path"]),
-              "line": int(source_anchor["line"]),
-              "original_path": str(source_anchor["path"]),
-              "original_line": int(source_anchor["line"]),
-              "line_hash": None,
-              "commit_sha": str(source_revision)}
-    if isinstance(file_lines, dict):
-        text = _line_text(file_lines, anchor["path"], anchor["line"])
-        if text is _MISSING:
-            return anchor, True
-        anchor["line_hash"] = content_hash(text)
-    return anchor, False
-
-
 def _looks_normalised(discussions: list) -> bool:
     """True when input is already the output of ``normalise_gitlab_discussions``.
 
@@ -310,23 +210,6 @@ def _looks_normalised(discussions: list) -> bool:
         return False
     return all(isinstance(note, dict) and "note_id" in note and "anchor" in note
                and "closed" in note for note in notes)
-
-
-def _is_outdated(anchor: dict | None, file_lines, source_outdated: bool,
-                 previous_outdated: bool) -> bool:
-    if not anchor:
-        return bool(source_outdated or previous_outdated)
-    if isinstance(file_lines, dict):
-        line_hash = anchor.get("line_hash")
-        if line_hash:
-            text = _line_text(file_lines, anchor["path"], anchor["line"])
-            if text is _MISSING or content_hash(text) != line_hash:
-                return True
-            return bool(source_outdated)
-        # No content proof was recorded at creation; an explicit GitLab
-        # outdated signal is the only safe evidence we have.
-        return bool(source_outdated or previous_outdated)
-    return bool(source_outdated or previous_outdated)
 
 
 def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,

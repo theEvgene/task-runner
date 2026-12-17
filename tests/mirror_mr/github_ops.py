@@ -193,6 +193,8 @@ def _normalise_comment(comment_id: int, record: dict) -> dict:
     data.setdefault("body", "")
     data.setdefault("path", None)
     data.setdefault("line", None)
+    data.setdefault("side", "RIGHT" if data.get("path") and data.get("line")
+                    else None)
     data.setdefault("commit_id", None)
     data.setdefault("outdated", False)
     data.setdefault("hidden", False)
@@ -217,7 +219,8 @@ def list_pr_comments(repo: str, pr_number: int) -> list[dict]:
 def _new_comment(record: dict, body: str, *, thread_id: str | None = None,
                  path: str | None = None, line: int | None = None,
                  commit_id: str | None = None, outdated: bool = False,
-                 in_reply_to_id: int | None = None) -> dict:
+                 in_reply_to_id: int | None = None,
+                 side: str | None = None) -> dict:
     _maybe_fail_discussion(body)
     comments = _comments(record)
     next_id = int(record.get("nextCommentId")
@@ -226,12 +229,15 @@ def _new_comment(record: dict, body: str, *, thread_id: str | None = None,
         next_id = 1001
     record["nextCommentId"] = next_id
     is_review = bool(path and line)
+    if side is None:
+        side = "RIGHT" if is_review else None
     if thread_id is None:
         thread_id = (f"gh-thread-{next_id}" if is_review
                      else f"issue-thread-{next_id}")
     comment = {
         "id": next_id, "comment_id": next_id, "thread_id": thread_id,
-        "body": body, "path": path, "line": line, "commit_id": commit_id,
+        "body": body, "path": path, "line": line, "side": side,
+        "commit_id": commit_id,
         "outdated": bool(outdated), "hidden": False, "is_review": is_review,
         "in_reply_to_id": in_reply_to_id, "author": "mirror-fixture",
     }
@@ -242,14 +248,19 @@ def _new_comment(record: dict, body: str, *, thread_id: str | None = None,
 def create_discussion_comment(repo: str, pr_number: int, body: str, *,
                               path: str | None = None, line: int | None = None,
                               commit_id: str | None = None,
-                              outdated: bool = False) -> dict:
+                              outdated: bool = False,
+                              side: str = "RIGHT") -> dict:
     state = _load()
     _require_repo(state, repo)
     record = state.get("prs", {}).get(str(int(pr_number)))
     if not isinstance(record, dict):
         raise GithubError(f"unknown fixture PR #{pr_number}")
+    side_value = str(side or "RIGHT").upper()
+    if path and line and side_value not in ("LEFT", "RIGHT"):
+        raise GithubError(f"unsupported fixture side: {side}")
     comment = _new_comment(record, body, path=path, line=line,
-                           commit_id=commit_id, outdated=outdated)
+                           commit_id=commit_id, outdated=outdated,
+                           side=side_value if path and line else None)
     _save(state)
     return comment
 
@@ -267,6 +278,7 @@ def reply_to_discussion_comment(repo: str, pr_number: int, thread_id: str,
     comment = _new_comment(
         record, body, thread_id=str(thread_id),
         path=parent.get("path"), line=parent.get("line"),
+        side=parent.get("side"),
         commit_id=parent.get("commit_id"),
         outdated=bool(parent.get("outdated")),
         in_reply_to_id=int(parent_comment_id))
