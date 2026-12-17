@@ -18,6 +18,10 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from affected_tests_dispatch import (  # noqa: E402
+    GITLAB_COMMAND_DISPATCH,
+    make_command_filter,
+)
 from affected_tests_graph import (  # noqa: E402
     _index_repo_files,
     _normalize_rel,
@@ -304,14 +308,21 @@ def select_affected(
                 "reasons": ["all_flag"],
             }
     else:
+        commands_for_test = make_command_filter(root, forward)
         for start in normalized_changed:
-            queue: deque[tuple[str, list[str]]] = deque([(start, [start])])
-            visited: set[str] = {start}
+            queue: deque[tuple[str, list[str], tuple[str, ...]]] = deque([(start, [start], ())])
+            visited: set[tuple[str, tuple[str, ...]]] = {(start, ())}
             while queue:
-                cur, chain = queue.popleft()
+                cur, chain, required_commands = queue.popleft()
                 suite = _suite_for_test_file(cur)
                 reason_path = _consumed_path(cur, chain, forward, disk_files) if suite else []
-                if reason_path and suite and cur in disk_files and suite["id"] in suites_catalog:
+                if (
+                    reason_path and suite and cur in disk_files and suite["id"] in suites_catalog
+                    and (
+                        not required_commands
+                        or set(required_commands) <= commands_for_test(cur)
+                    )
+                ):
                     base = suites_catalog[suite["id"]]
                     entry = selected_suites.setdefault(
                         suite["id"],
@@ -330,9 +341,14 @@ def select_affected(
                     if reason not in entry["reasons"]:
                         entry["reasons"].append(reason)
                 for nxt in sorted(reverse.get(cur, set())):
-                    if nxt not in visited:
-                        visited.add(nxt)
-                        queue.append((nxt, [*chain, nxt]))
+                    edge_command = GITLAB_COMMAND_DISPATCH.get((nxt, cur))
+                    next_required = required_commands
+                    if edge_command and edge_command not in next_required:
+                        next_required = tuple(sorted((*required_commands, edge_command)))
+                    state = (nxt, next_required)
+                    if state not in visited:
+                        visited.add(state)
+                        queue.append((nxt, [*chain, nxt], next_required))
         for entry in selected_suites.values():
             entry["test_files"].sort()
 
