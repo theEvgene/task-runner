@@ -260,9 +260,9 @@ class _Tick:
             return self.pause(url, "unexpected_change")
         expected = {k: v for k, v in pthreads.items() if k != did}
         if current != expected: return self.pause(url, "unexpected_change")
-        all_threads = _threads(snap.get("all_threads")) or {}
-        expected_digest = pthreads.get(did)
-        if not isinstance(expected_digest, str) or all_threads.get(did) != expected_digest:
+        all_t = _threads(snap.get("all_threads")) or {}
+        exp = (_threads(pending.get("threads")) or {}).get(did)
+        if not isinstance(exp, str) or all_t.get(did) != exp:
             return self.pause(url, "unexpected_change")
         self._u(url, pending=None, status=ACTIVE, paused_reason=None, sha=snap.get("sha"), threads=_raw(current))
         self.audit(url, "pending_applied")

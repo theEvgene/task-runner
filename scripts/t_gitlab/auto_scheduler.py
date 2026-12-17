@@ -44,12 +44,13 @@ _NOT_FOUND_MARKERS = (
 def _is_missing_task_output(output: str) -> bool:
     if not output:
         return False
-    if any(marker in output for marker in _NOT_FOUND_MARKERS):
-        return True
-    if "the specified task name" in output and "does not exist" in output:
-        return True
-    if "указанное имя задачи" in output and "не существует" in output:
-        return True
+    for line in output.splitlines():
+        if any(marker in line for marker in _NOT_FOUND_MARKERS):
+            return True
+        if "the specified task name" in line and "does not exist" in line:
+            return True
+        if "указанное имя задачи" in line and "не существует" in line:
+            return True
     return False
 
 
