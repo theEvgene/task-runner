@@ -144,6 +144,8 @@ class _Tick:
                 return self.rec(url, "waiting", reason="transient_snapshot")
             if not self.valid(snap): return self.pause(url, "unexpected_snapshot")
             if snap.get("target_branch") != cfg.get("target_branch"):
+                if pending is None and not fresh.get("sha"):
+                    return self.rec(url, "skipped", reason="target_mismatch")
                 return self.pause(url, "target_drift")
             if pending is not None: return self.readback(url, fresh, snap, pending, cfg)
             self.flow(url, fresh, snap, cfg, can_resolve=True)

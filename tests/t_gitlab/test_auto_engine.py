@@ -356,15 +356,12 @@ class RebaseTests(BaseEngineTest):
 
 class DriftAndPersistenceTests(BaseEngineTest):
     def test_target_drift_pauses_persistently(self):
-        self.provider.states[URL1]["target_branch"] = "release"
-        self.tick(1000)
-        self.assertEqual(self.provider.perform_calls, [])
-        self.assertEqual(self.store.data[URL1]["status"], "paused")
-        self.assertEqual(self.store.data[URL1]["paused_reason"], "target_drift")
-        self.provider.states[URL1]["target_branch"] = "main"
-        self.tick(1300)
-        self.assertEqual(self.provider.perform_calls, [])
-        self.assertEqual(self.store.data[URL1]["status"], "paused")
+        st = self.provider.states[URL1]
+        st["approved"] = False; self.tick(700)
+        st["approved"], st["target_branch"] = True, "release"; self.tick(1000)
+        self.assertEqual((self.provider.perform_calls, self.store.data[URL1]["status"], self.store.data[URL1]["paused_reason"]), ([], "paused", "target_drift"))
+        st["target_branch"] = "main"; self.tick(1300)
+        self.assertEqual((self.provider.perform_calls, self.store.data[URL1]["status"]), ([], "paused"))
 
     def test_sha_drift_across_cycles_pauses_persistently(self):
         self.provider.states[URL1]["approved"] = False

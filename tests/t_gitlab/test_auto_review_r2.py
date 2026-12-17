@@ -295,6 +295,25 @@ class ReviewR2Tests(unittest.TestCase):
             self.assertEqual(row["status"], "paused")
             self.assertIsNotNone(row["pending"])
 
+    def test_unseen_off_target_mr_is_skipped_and_processed_after_profile_switch(self) -> None:
+        from t_gitlab import auto_engine
+        from t_gitlab.auto_store import Store
+
+        self.fake.discussions = {}
+        self.fake.mr["target_branch"] = "release"
+        self.fake.list_items = [{"iid": 12, "web_url": URL, "state": "opened", "target_branch": "release", "author": {"id": 42, "username": "alice"}}]
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "auto.sqlite3")
+            store.configure(**self.config(target_branch="main"))
+            s1 = auto_engine.tick(store, self.provider, 1000)
+            self.assertTrue(s1["ok"])
+            self.assertEqual(self.fake.merge_calls, [])
+            self.assertNotEqual(store.get(URL)["status"], "paused")
+            store.configure(target_branch="release")
+            s2 = auto_engine.tick(store, self.provider, 1300)
+            self.assertTrue(s2["ok"])
+            self.assertEqual(store.get(URL)["status"], "merged")
+
 
 if __name__ == "__main__":
     unittest.main()
