@@ -42,6 +42,27 @@ class ExecSyncPyDependencyTests(unittest.TestCase):
         self.assertIn(tool, forward["scripts/feature/runner.mjs"])
         self.assertEqual(self.selected(tool), {caller})
 
+    def test_js_execsync_exe_launchers_select_script_dependencies(self):
+        py_tool = "scripts/py_tool.py"
+        node_tool = "scripts/feature/node_tool.mjs"
+        runner = "scripts/feature/runner.mjs"
+        caller = "tests/feature/runner.test.mjs"
+        self.write(py_tool, "VALUE = 1\n")
+        self.write(node_tool, "export {};\n")
+        self.write(
+            runner,
+            'import { execSync } from "node:child_process";\n'
+            'execSync("python.exe scripts/py_tool.py --help");\n'
+            'execSync("node.exe scripts/feature/node_tool.mjs");\n',
+        )
+        self.write(caller, 'import "../../scripts/feature/runner.mjs";\n')
+        self.write("tests/feature/unrelated.test.mjs", "// unrelated\n")
+        forward, _, _, _ = build_dependency_graph(self.root)
+        for tool in (py_tool, node_tool):
+            with self.subTest(tool=tool):
+                self.assertIn(tool, forward[runner])
+                self.assertEqual(self.selected(tool), {caller})
+
     def test_python_subprocess_py_launcher_selects_tool_caller(self):
         tool = "scripts/tool.py"
         caller = "tests/feature/test_python_runner.py"
