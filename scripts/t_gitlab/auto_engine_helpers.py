@@ -58,3 +58,12 @@ def _stored_pending(row):
 
 def _merge_pending(pending):
     return isinstance(pending, dict) and pending.get("action") == "merge"
+
+
+def _valid_snap(snap):
+    s, t = snap.get("sha"), snap.get("target_branch")
+    return bool(isinstance(s, str) and s and isinstance(t, str) and t and _threads(snap.get("threads")) is not None)
+
+
+def _skip_absent(row, pending):
+    return row.get("absent_since") is not None and not _merge_pending(pending)

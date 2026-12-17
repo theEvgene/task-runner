@@ -302,6 +302,21 @@ class Store:
             return {}
         return self._decode_row(url, row[0])
 
+    def config_and_row(
+        self, url: str, *, scope: str | None = None, expected_profile: str | None = None
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        with self._connection() as conn:
+            conn.execute("BEGIN")
+            try:
+                cfg = self._config_row(conn)
+                current_scope = self._scoped(conn, scope, expected_profile)
+                row = conn.execute(
+                    "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (current_scope, url)
+                ).fetchone()
+            finally:
+                conn.execute("COMMIT")
+        return cfg, ({} if row is None else self._decode_row(url, row[0]))
+
     def update(self, url: str, *, scope: str | None = None, expected_profile: str | None = None, **fields: Any) -> dict[str, Any]:
         clean_fields = {k: v for k, v in fields.items() if k != "url"}
 

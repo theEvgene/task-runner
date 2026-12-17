@@ -1,4 +1,4 @@
-from .auto_engine_helpers import _BAD, _Pause, _merge_pending, _mr_lock, _raw, _stored_pending, _stored_threads, _threads
+from .auto_engine_helpers import _BAD, _Pause, _merge_pending, _mr_lock, _raw, _skip_absent, _stored_pending, _stored_threads, _threads, _valid_snap
 from .auto_feedback import profile_fingerprint as _pf
 from .auto_store import ScopeChanged, scope_for_config as _sc
 
@@ -56,13 +56,14 @@ class _Tick:
 
     def may_write(self, url):
         try:
-            cfg = self.store.config() or {}
-            if not isinstance(cfg, dict): return None
-            if _pf(cfg) != self.prof: raise ScopeChanged()
-            if not cfg.get("enabled") or cfg.get("observe_only"): return None
-            row = self._g(url) or {}
+            if hasattr(self.store, "config_and_row"): cfg, row = self.store.config_and_row(url, **self._kw())
+            else:
+                cfg = self.store.config() or {}
+                if isinstance(cfg, dict) and _pf(cfg) != self.prof: raise ScopeChanged()
+                row = self._g(url) or {}
         except ScopeChanged: raise
         except Exception: return None
+        if not isinstance(cfg, dict) or not cfg.get("enabled") or cfg.get("observe_only"): return None
         if not isinstance(row, dict) or not row or row.get("excluded") or row.get("absent_since") is not None or row.get("status") in (PAUSED, MERGED):
             return None
         return cfg
@@ -129,14 +130,8 @@ class _Tick:
         except ScopeChanged: return self._fail("scope_changed")
         return self.summary
 
-    @staticmethod
-    def valid(snap):
-        s, t = snap.get("sha"), snap.get("target_branch")
-        return bool(isinstance(s, str) and s and isinstance(t, str) and t and _threads(snap.get("threads")) is not None)
-
-    @staticmethod
-    def _skip_absent(row, pending):
-        return row.get("absent_since") is not None and not _merge_pending(pending)
+    valid = staticmethod(_valid_snap)
+    _skip_absent = staticmethod(_skip_absent)
 
     def row(self, row):
         url = row.get("url")
