@@ -1,12 +1,10 @@
-import json
-
+from .auto_engine_helpers import _BAD, _merge_pending, _raw, _stored_pending, _stored_threads, _threads
 from .auto_feedback import profile_fingerprint as _pf
 from .auto_store import ScopeChanged, scope_for_config as _sc
 
 TICK_SECONDS = 300
 ENGINE_SCHEMA = "t-gitlab-auto-engine/1"
 ACTIVE, PAUSED, MERGED = "active", "paused", "merged"
-_BAD = object()
 
 
 class _Pause(Exception):
@@ -16,39 +14,6 @@ class _Pause(Exception):
 def _mr_lock(url, manual=False):
     from . import auto_lock
     return auto_lock.mr_lock(url, manual=manual)
-
-
-def _threads(value):
-    if not isinstance(value, dict): return None
-    try: return {str(k): str(v) for k, v in value.items()}
-    except Exception: return None
-
-
-def _raw(value): return json.dumps(value, sort_keys=True, separators=(",", ":"))
-
-
-def _stored_threads(row):
-    value = row.get("threads")
-    if value is None: return None
-    if isinstance(value, str):
-        try: value = json.loads(value)
-        except Exception: return _BAD
-    out = _threads(value)
-    return out if out is not None else _BAD
-
-
-def _stored_pending(row):
-    value = row.get("pending")
-    if value is None or value is False or value == "": return None
-    if isinstance(value, str):
-        try: value = json.loads(value)
-        except Exception: return {"action": value}
-    if isinstance(value, dict): return dict(value)
-    return {"action": str(value)}
-
-
-def _merge_pending(pending):
-    return isinstance(pending, dict) and pending.get("action") == "merge"
 
 
 class _Tick:
@@ -63,6 +28,9 @@ class _Tick:
     def _g(self, url): return self.store.get(url, scope=self.scope)
     def _kw(self): return {"scope": self.scope, "expected_profile": self.prof} if hasattr(self.store, "_pguard") else {"scope": self.scope}
     def _u(self, url, **f): return self.store.update(url, **self._kw(), **f)
+    def _cp(self):
+        if _pf(self.store.config() or {}) != self.prof: raise ScopeChanged()
+    def _clr(self, url): self.store.update(url, scope=self.scope, pending=None)
     def _e(self, url, kind): return self.store.event(url, kind, self.now, **self._kw())
 
     def _fail(self, blocked, exc=None):
@@ -148,7 +116,11 @@ class _Tick:
         urls = sorted(dict.fromkeys(found))
         self.summary["discovered"] = len(urls)
         for url in urls:
-            snap = self.inspect(url, cfg)
+            try:
+                self._cp()
+                snap = self.inspect(url, cfg)
+                self._cp()
+            except ScopeChanged: return self._fail("scope_changed")
             if snap is not None:
                 flags = {k: snap.get(k) is True for k in "eligible approved need_rebase ci_passed mergeable merged".split()}
                 self.rec(url, "observed", sha=snap.get("sha"), target_branch=snap.get("target_branch"), target_drift=snap.get("target_branch") != cfg.get("target_branch"), threads=sorted((_threads(snap.get("threads")) or {}).keys()), **flags)
@@ -185,7 +157,7 @@ class _Tick:
                 return self.rec(url, "stopped", reason="disabled_or_observe_only")
             snap = self.inspect(url, cfg)
             if snap is None: return
-            if _pf(self.store.config() or {}) != self.prof: raise ScopeChanged()
+            self._cp()
             if not self.valid(snap): return self.pause(url, "unexpected_snapshot")
             if snap.get("target_branch") != cfg.get("target_branch"):
                 return self.pause(url, "target_drift")
@@ -333,11 +305,11 @@ class _Tick:
                     code, det = getattr(exc, "code", None), getattr(exc, "details", None)
                     unatt = isinstance(det, dict) and det.get("mutation_attempted") is False
                     if code in ("auto_threads_changed", "auto_thread_changed", "auto_head_drift", "auto_target_drift"):
-                        if unatt: self._u(url, pending=None)
+                        if unatt: self._clr(url)
                         self.pause(url, "target_drift" if code == "auto_target_drift" else "unexpected_change")
                         return ("paused", None)
                     if code == "auto_cancelled" or unatt:
-                        self._u(url, pending=None)
+                        self._clr(url)
                         return skip("cancelled" if code == "auto_cancelled" else str(code or "rejected"))
                     self.rec(url, "uncertain", action=action, discussion_id=did, error=type(exc).__name__)
                     return ("uncertain", None)

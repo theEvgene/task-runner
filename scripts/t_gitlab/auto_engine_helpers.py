@@ -1,0 +1,50 @@
+"""Pure snapshot/row helpers for the Lenovo auto-merge engine."""
+from __future__ import annotations
+
+import json
+
+_BAD = object()
+
+
+def _threads(value):
+    if not isinstance(value, dict):
+        return None
+    try:
+        return {str(k): str(v) for k, v in value.items()}
+    except Exception:
+        return None
+
+
+def _raw(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _stored_threads(row):
+    value = row.get("threads")
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except Exception:
+            return _BAD
+    out = _threads(value)
+    return out if out is not None else _BAD
+
+
+def _stored_pending(row):
+    value = row.get("pending")
+    if value is None or value is False or value == "":
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except Exception:
+            return {"action": value}
+    if isinstance(value, dict):
+        return dict(value)
+    return {"action": str(value)}
+
+
+def _merge_pending(pending):
+    return isinstance(pending, dict) and pending.get("action") == "merge"
