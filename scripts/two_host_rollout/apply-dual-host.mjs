@@ -27,7 +27,12 @@ import { fileURLToPath } from "node:url";
 import { DUAL_HOST_SCHEMA, verifyDualReceipt } from "./dual-lib.mjs";
 import { SHA_RE, assertNoSecrets, parseHostLabel } from "./lib.mjs";
 
-import { applyWorkerHandoff, handoffToken } from "./worker-handoff.mjs";
+import {
+  applyWorkerHandoff,
+  assertReceiptPathSafe,
+  handoffToken,
+  pinLenovoRevisionMarker,
+} from "./worker-handoff.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
@@ -120,6 +125,7 @@ try {
 }
 
 const restartToken = handoffToken(opts, hostLabel, isLatest, usage);
+assertReceiptPathSafe(receiptPath, checkout, usage);
 
 const receipt = {
   schema: DUAL_HOST_SCHEMA,
@@ -216,6 +222,7 @@ const trReceiptPath = join(tmp, "tr.receipt.json");
       originRef,
       "--host-label",
       hostLabel,
+      "--defer-revision-marker",
     ],
     { encoding: "utf8" }
   );
@@ -376,6 +383,17 @@ const patReceiptPath = join(tmp, "pat.receipt.json");
         "worker-handoff-failed",
         receipt.workerHandoff.reason
       );
+  } else if (hostLabel === "lenovo" && isLatest) {
+    try {
+      pinLenovoRevisionMarker(checkout, trt);
+    } catch (err) {
+      finish(
+        1,
+        "refused",
+        "revision-marker-failed",
+        err instanceof Error ? err.message : String(err)
+      );
+    }
   }
   finish(0, verdict, verdict);
 }

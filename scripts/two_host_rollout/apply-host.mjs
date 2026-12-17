@@ -35,7 +35,12 @@ import {
   retireOwnedLegacyEntries,
 } from "../legacy-cli-jira-migration.mjs";
 
-import { applyWorkerHandoff, handoffToken } from "./worker-handoff.mjs";
+import {
+  applyWorkerHandoff,
+  assertReceiptPathSafe,
+  handoffToken,
+  pinLenovoRevisionMarker,
+} from "./worker-handoff.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
@@ -53,6 +58,10 @@ function parse(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
+    if (key === "--defer-revision-marker") {
+      out[key] = true;
+      continue;
+    }
     const value = argv[i + 1];
     if (
       ![
@@ -117,6 +126,7 @@ try {
 }
 
 const restartToken = handoffToken(opts, hostLabel, isLatest, usage);
+assertReceiptPathSafe(receiptPath, checkout, usage);
 
 const receipt = {
   schema: HOST_SCHEMA,
@@ -703,6 +713,23 @@ if (restartToken) {
       "worker-handoff-failed",
       receipt.workerHandoff.reason
     );
+} else if (
+  hostLabel === "lenovo" &&
+  isLatest &&
+  !opts["--defer-revision-marker"]
+) {
+  // Skills are already verified; a marker refusal must not undo their migration.
+  legacyResult = null;
+  try {
+    pinLenovoRevisionMarker(checkout, target);
+  } catch (err) {
+    finishWithFreshReadback(
+      1,
+      "refused",
+      "revision-marker-failed",
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 }
 finish(
   0,

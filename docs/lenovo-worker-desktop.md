@@ -48,8 +48,24 @@ Post-reboot startup on live Lenovo stays strictly operator-driven (no
 autostart): after reboot, manually verify the canonical Lenovo checkout is on
 `main` at the target SHA (for example via `git branch --show-current` and
 `git rev-parse HEAD`), click `1 - Start Worker` (starts configured queues and
-validates any present revision marker), verify live status with
-`3 - Queue Status`, and use `2 - Stop Worker` for immediate shutdown.
+validates `<checkout-parent>/task-runner.worker-revision.json` when present),
+verify live status with `3 - Queue Status`, and use `2 - Stop Worker` for
+immediate shutdown. Latest Lenovo rollouts via `apply-host.mjs` (even without `--worker-handoff`)
+update `<checkout-parent>/task-runner.worker-revision.json` with the
+`lenovo-worker-revision/1` marker automatically after ownership and readback
+verification, while `--receipt` writes a separate `two-host-rollout-host/1`
+host receipt. If `1 - Start Worker` ever refuses with `rollout-stale`, rerun
+`apply-host.mjs` for the verified `origin/main` SHA (`--is-latest true --host-label lenovo`
+with a separate `--receipt` file) rather than overwriting the marker file
+manually. Do not pass a `lenovo-worker-revision/1` marker path as `--receipt`
+(the default sibling path is refused, and `--receipt` must remain a separate
+host receipt file). If an older rollout previously wrote an owned
+`two-host-rollout-host/1` Lenovo receipt for the same checkout at the marker
+path, both `apply-host.mjs` and `rollout_handoff.py` migrate it cleanly to
+`lenovo-worker-revision/1` on the next verified latest rollout. For a custom
+`rolloutMarker`, keep `--receipt` separate and update it via a configured
+handoff, or unset `rolloutMarker` to use the default
+`task-runner.worker-revision.json`.
 
 ## Latest Lenovo rollout handoff
 
