@@ -418,6 +418,17 @@ class StoreFindingTests(unittest.TestCase):
         self.assertEqual(row["paused_reason"], "unexpected_snapshot")
         self.assertIsNotNone(row["pending"])
 
+    def test_unattempted_head_drift_pauses_and_clears_pending(self):
+        self.store.reconcile([URL1], 0)
+        provider = FakeProvider({URL1: make_state(sha=SHA_A, need_rebase=True, mergeable=False)})
+        provider.perform = lambda *a, **kw: (_ for _ in ()).throw(
+            TGitlabError("auto_head_drift", "drift", details={"mutation_attempted": False})
+        )
+        summary, _ = lock_tick(self.store, provider, now=10)
+        self.assertTrue(summary["ok"])
+        row = self.store.get(URL1)
+        self.assertEqual((row["status"], row["paused_reason"], row["pending"]), ("paused", "unexpected_change", None))
+
     def test_store_scope_guards_every_scoped_operation(self):
         scope1 = self.store.scope()
         self.store.update(URL1, status="active")

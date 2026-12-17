@@ -335,10 +335,12 @@ class _Tick:
                 except ScopeChanged: raise
                 except Exception as exc:
                     code, det = getattr(exc, "code", None), getattr(exc, "details", None)
+                    unatt = isinstance(det, dict) and det.get("mutation_attempted") is False
                     if code in ("auto_threads_changed", "auto_thread_changed", "auto_head_drift", "auto_target_drift"):
+                        if unatt: self._u(url, pending=None)
                         self.pause(url, "target_drift" if code == "auto_target_drift" else "unexpected_change")
                         return ("paused", None)
-                    if code == "auto_cancelled" or (isinstance(det, dict) and det.get("mutation_attempted") is False):
+                    if code == "auto_cancelled" or unatt:
                         self._u(url, pending=None)
                         return skip("cancelled" if code == "auto_cancelled" else str(code or "rejected"))
                     self.rec(url, "uncertain", action=action, discussion_id=did, error=type(exc).__name__)
@@ -418,14 +420,12 @@ class _Tick:
 
     def merge(self, url, snap):
         def after(_cfg):
-            threads = _threads(snap.get("threads")) or {}
-            self._u(url, pending=None, status=MERGED, paused_reason=None,
-                    sha=snap.get("sha"), threads=_raw(threads), absent_since=None)
+            t = _threads(snap.get("threads")) or {}
+            self._u(url, pending=None, status=MERGED, paused_reason=None, sha=snap.get("sha"), threads=_raw(t), absent_since=None)
             self.audit(url, "merged")
             return True
 
-        state, _ = self.mutate(url, "merge", snap, None, after)
-        return state
+        return self.mutate(url, "merge", snap, None, after)[0]
 
 
 def tick(store, provider, now):
