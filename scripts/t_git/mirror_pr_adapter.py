@@ -22,6 +22,7 @@ from .mirror_pr_git import read_change_set
 from .pair_contract import digest
 from .proc import Runner, last_json_object
 from .readers import read_github_pr, verify_github_repo
+from .readers_gitlab import gitlab_ci_from_overview
 from .mirror_pr_identity import MirrorPrIdentityMixin, _SHA, _fail
 from .stack_git import Git
 
@@ -338,10 +339,11 @@ class MirrorPrAdapter(MirrorPrTransportMixin, MirrorPrIdentityMixin):
                   "base_tree_sha": gh_git["base_tree_sha"],
                   "change_set": gh_git["change_set"], "ci": gh_raw.get("ci"),
                   "has_conflicts": merge_state in ("DIRTY", "CONFLICT")}
+        latest_ci = gitlab_ci_from_overview(overview, gl_head, exit_code=code)
         gl_row = {"head_sha": gl_head, "base_sha": gl_base,
                   "tree_sha": gl_git["tree_sha"],
                   "base_tree_sha": gl_git["base_tree_sha"],
-                  "change_set": gl_git["change_set"], "ci": gl_raw.get("ci"),
+                  "change_set": gl_git["change_set"], "ci": latest_ci,
                   "conflicts": gl_mr.get("conflicts") or [],
                   "has_conflicts": gl_mr.get("has_conflicts"),
                   "merge_status": gl_mr.get("merge_status")

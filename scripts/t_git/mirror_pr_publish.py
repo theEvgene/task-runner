@@ -122,8 +122,12 @@ def _observe_and_check(ctx: model.MirrorContext, adapter: Any, *,
         conflicts.append("github-has-conflicts")
     if str(gl_row.get("merge_status") or "").lower() in ("conflict", "cannot_be_merged"):
         conflicts.append("gitlab-merge-status-conflict")
-    pipeline = gl_row.get("ci") if isinstance(gl_row.get("ci"), dict) else {"state": "none"}
-    github_ci = gh_row.get("ci") if isinstance(gh_row.get("ci"), dict) else {"state": "none"}
+    pipeline = gl_row.get("ci")
+    if not isinstance(pipeline, dict):
+        pipeline = {"state": "unknown" if "ci" in gl_row else "none"}
+    github_ci = gh_row.get("ci")
+    if not isinstance(github_ci, dict):
+        github_ci = {"state": "unknown" if "ci" in gh_row else "none"}
     gate = checks.assess_ready(
         equivalence=equivalence, composition_ok=True, conflicts=conflicts,
         pipeline=pipeline, github_ci=github_ci)
@@ -317,6 +321,24 @@ def _set_draft(ctx: model.MirrorContext, adapter: Any, *, mr: dict[str, Any],
     return fresh
 
 
+def _draft_only_result(ctx: model.MirrorContext, *, pr: dict[str, Any],
+                       mr: dict[str, Any], plan: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    result = {
+        "schema": model.SCHEMA, "command": "mirror-pr", "op_id": ctx.op_id,
+        "ok": False, "exit_code": EXIT_BLOCKED, "outcome": "draft_only",
+        "mode": ctx.mode, "ready_blocked": True, "pr": pr, "mr": mr,
+        "links": {"github_pr": pr["url"], "gitlab_mr": mr["url"]},
+        "plan": plan, "checks": ctx.checks, "steps": ctx.steps,
+        "resumed": ctx.state["resumed"], "cached": False,
+        "next_actions": [next_action(
+            "resume", "t-git mirror-pr",
+            "MR remains Draft; resolve ready-if-clean blockers and resume the same op-id",
+            op_id=ctx.op_id)],
+    }
+    ctx.persist(status="blocked", result=result, steps=ctx.steps)
+    return result, EXIT_BLOCKED
+
+
 def publish_mr(ctx: model.MirrorContext, adapter: Any, *, plan: dict[str, Any],
                pr: dict[str, Any], github_master: str, old_head: str,
                new_head: str, source_branch: str) -> tuple[dict[str, Any], int]:
@@ -348,20 +370,19 @@ def publish_mr(ctx: model.MirrorContext, adapter: Any, *, plan: dict[str, Any],
                     "The existing MR is not Draft and ready-if-clean preconditions are not met",
                     exit_code=EXIT_BLOCKED, details={"gate": gate},
                 )
-            result = {
-                "schema": model.SCHEMA, "command": "mirror-pr", "op_id": ctx.op_id,
-                "ok": False, "exit_code": EXIT_BLOCKED, "outcome": "draft_only",
-                "mode": ctx.mode, "ready_blocked": True, "pr": pr, "mr": mr,
-                "links": {"github_pr": pr["url"], "gitlab_mr": mr["url"]},
-                "plan": plan, "checks": ctx.checks, "steps": ctx.steps,
-                "resumed": ctx.state["resumed"], "cached": False,
-                "next_actions": [next_action(
-                    "resume", "t-git mirror-pr",
-                    "MR remains Draft; resolve ready-if-clean blockers and resume the same op-id",
-                    op_id=ctx.op_id)],
-            }
-            ctx.persist(status="blocked", result=result, steps=ctx.steps)
-            return result, EXIT_BLOCKED
+            return _draft_only_result(ctx, pr=pr, mr=mr, plan=plan)
+        checks.require_ready_transition(gate)
+        pipeline, conflicts, gate = _observe_and_check(
+            ctx, adapter, pr=pr, mr=mr, plan=plan, github_master=github_master,
+            new_head=new_head)
+        if not gate["allowed"]:
+            if mr.get("draft") is not True:
+                raise TGitError(
+                    "mirror-pr-draft-removal-forbidden",
+                    "The existing MR is not Draft and ready-if-clean preconditions are not met",
+                    exit_code=EXIT_BLOCKED, details={"gate": gate},
+                )
+            return _draft_only_result(ctx, pr=pr, mr=mr, plan=plan)
         checks.require_ready_transition(gate)
         if mr.get("draft") is True:
             mr = _set_draft(

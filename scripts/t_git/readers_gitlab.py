@@ -98,6 +98,57 @@ def _git_commits(runner: Runner, repo: Path, base: str, head: str) -> dict[str, 
     return {"evidence": "local-git", "reason": None, "count": len(order), "order": order}
 
 
+def gitlab_ci_from_overview(overview: dict[str, Any], head: str, *,
+                            exit_code: int = 0) -> dict[str, Any]:
+    """Normalize pinned CI evidence from one GitLab overview payload.
+
+    Incomplete or unpinned overview evidence never proves a clean pipeline
+    (including its absence); the caller receives an explicit blocking state.
+    """
+
+    pipeline = overview.get("pipeline") if isinstance(overview.get("pipeline"), dict) else None
+    completeness = (overview.get("completeness")
+                    if isinstance(overview.get("completeness"), dict) else None)
+    if completeness is not None:
+        comprehensive = completeness.get("comprehensive") is True
+        pinned = completeness.get("pinned") is True
+        reasons = completeness.get("reasons") if isinstance(
+            completeness.get("reasons"), list) else []
+    else:
+        comprehensive = overview.get("ok") is not False
+        pinned = True
+        reasons = []
+    base: dict[str, Any] = {
+        "pipelineId": pipeline.get("id") if pipeline is not None else None,
+        "sha": pipeline.get("sha") if pipeline is not None else None,
+        "complete": comprehensive,
+        "pinned": pinned,
+    }
+    if exit_code != 0 or overview.get("ok") is False \
+            or not comprehensive or not pinned:
+        reason = "overview-unpinned" if comprehensive and not pinned \
+            else "overview-incomplete"
+        return {**base, "state": "incomplete", "reason": reason,
+                "reasons": [str(item) for item in reasons[:10]],
+                "failedJobIds": []}
+    if pipeline is None:
+        return {**base, "state": "none", "failedJobIds": []}
+    pipeline_sha = pipeline.get("sha")
+    if not isinstance(pipeline_sha, str) or not pipeline_sha.lower() \
+            or pipeline_sha.lower() != str(head or "").lower():
+        state = "stale" if isinstance(pipeline_sha, str) and pipeline_sha else "unpinned"
+        reason = "pipeline-sha-mismatch" if pipeline_sha else "pipeline-sha-missing"
+        return {**base, "state": state, "reason": reason, "failedJobIds": []}
+    return {
+        "state": str(pipeline.get("status") or "unknown"),
+        "pipelineId": pipeline.get("id"),
+        "sha": pipeline.get("sha"),
+        "complete": True,
+        "pinned": True,
+        "failedJobIds": pipeline.get("failed_job_ids") or [],
+    }
+
+
 def read_gitlab_mr(mr_url: str, runner: Runner, *, scripts_dir: Path,
                    common: Sequence[str] = (), repo: Path | None = None) -> dict[str, Any]:
     ident = parse_gitlab_url(mr_url)
@@ -155,16 +206,7 @@ def read_gitlab_mr(mr_url: str, runner: Runner, *, scripts_dir: Path,
     commits = (_git_commits(runner, repo, base, head) if repo is not None
                else {"evidence": "unavailable", "reason": "no-local-repository",
                      "count": None, "order": []})
-    pipeline = overview.get("pipeline") if isinstance(overview.get("pipeline"), dict) else None
-    if pipeline is None:
-        ci = {"state": "none", "pipelineId": None, "sha": None}
-    elif pipeline.get("sha") and str(pipeline["sha"]).lower() != head:
-        ci = {"state": "stale", "pipelineId": pipeline.get("id"),
-              "sha": pipeline.get("sha"), "reason": "pipeline-sha-mismatch"}
-    else:
-        ci = {"state": str(pipeline.get("status") or "unknown"),
-              "pipelineId": pipeline.get("id"), "sha": pipeline.get("sha"),
-              "failedJobIds": pipeline.get("failed_job_ids") or []}
+    ci = gitlab_ci_from_overview(overview, head, exit_code=code)
     state = str(mr.get("state") or "")
     return {
         "identity": ident,

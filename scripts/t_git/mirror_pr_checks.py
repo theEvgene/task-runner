@@ -368,12 +368,19 @@ def assess_ready(
     gitlab_state = "none"
     if isinstance(pipeline, dict):
         gitlab_state = str(pipeline.get("state") or "unknown")
+        if gitlab_state in _CLEAN_PIPELINE_STATES \
+                and (pipeline.get("complete") is False
+                     or pipeline.get("pinned") is False):
+            gitlab_state = "incomplete"
     elif isinstance(pipeline, str):
         gitlab_state = pipeline
     if gitlab_state not in _CLEAN_PIPELINE_STATES:
         blockers.append(f"gitlab-pipeline-{gitlab_state}")
     if isinstance(github_ci, dict):
         gh_state = str(github_ci.get("state") or "unknown")
+        if gh_state in _CLEAN_PIPELINE_STATES \
+                and github_ci.get("complete") is False:
+            gh_state = "incomplete"
         if gh_state not in _CLEAN_PIPELINE_STATES:
             blockers.append(f"github-checks-{gh_state}")
     return {
