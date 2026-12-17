@@ -37,7 +37,17 @@ _AGENT_PATTERNS = tuple(
     )
 )
 _EXCLUDE_TERMS = ("убери", "удали", "исключи", "не перенос", "не нужен", "не надо", "пропусти", "skip", "exclude", "remove", "drop", "delete")
-_REWRITE_TERMS = ("перепиш", "исправь", "переформулир", "добавь пример", "с примером", "сократи", "измени", "rewrite", "reword", "rephrase", "edit", "fix")
+_REWRITE_IMPERATIVE_RE = re.compile(
+    r"^(?:(?:please|pls|kindly|пожалуйста)\s+)?(?:"
+    r"rewrite|reword|rephrase|edit|fix|revise|shorten|add\s+(?:an?\s+|some\s+|more\s+)?examples?|"
+    r"перепиш(?:и|ите)|исправь(?:те)?|переформулируй(?:те)?|отредактируй(?:те)?|поправь(?:те)?|"
+    r"сократи(?:те)?|измени(?:те)?|добавь(?:те)?\s+пример(?:ы|ов)?)\b"
+)
+_QUESTION_START_RE = re.compile(
+    r"^(?:is|are|was|were|am|do|does|did|can|could|would|should|will|shall|have|has|had|may|might|"
+    r"what|when|where|why|how|who|which|что|кто|где|когда|почему|зачем|как|какой|какая|какое|какие|"
+    r"разве|неужели|можно)\b"
+)
 _APPROVE_CLAUSE_RE = re.compile(
     r"^(?:(?:i|я)\s+)?(?:согласовано|согласен|согласна|принято|верно|переноси|перенеси|ок|ok|okay|approve|approved|agree|agreed|lgtm|yes|да)$",
     re.I,
@@ -73,11 +83,22 @@ _NEGATION_RE = re.compile(
 )
 
 
+def _clauses(text: str) -> list[str]:
+    return [part for part in (chunk.strip(" .!") for chunk in re.split(r"[,;.!]+", text)) if part]
+
+
+def _is_question(text: str) -> bool:
+    return "?" in text or bool(re.search(r"\bли\b", text)) or any(_QUESTION_START_RE.match(part) for part in _clauses(text))
+
+
+def _is_explicit_rewrite_instruction(text: str) -> bool:
+    return any(_REWRITE_IMPERATIVE_RE.match(part) for part in _clauses(text))
+
+
 def _is_explicit_affirmative(text: str) -> bool:
     if "?" in text:
         return False
-    clauses = [part.strip(" .!") for part in re.split(r"[,;]+", text)]
-    clauses = [part for part in clauses if part]
+    clauses = _clauses(text)
     return bool(clauses) and all(_APPROVE_CLAUSE_RE.fullmatch(part) for part in clauses)
 
 
@@ -85,11 +106,13 @@ def classify_response(response: str | None) -> str:
     text = " ".join((response or "").lower().replace("ё", "е").split())
     if not text or text in ("нет ответа", "нет", "—", "-", "n/a"):
         return "leave_pending"
+    if _is_question(text):
+        return "leave_pending"
     if any(term in text for term in _EXCLUDE_TERMS):
         return "exclude"
     if _NEGATION_RE.search(text):
         return "leave_pending"
-    if any(term in text for term in _REWRITE_TERMS):
+    if _is_explicit_rewrite_instruction(text):
         return "rewrite_and_transfer"
     if _is_explicit_affirmative(text):
         return "transfer_verbatim"
