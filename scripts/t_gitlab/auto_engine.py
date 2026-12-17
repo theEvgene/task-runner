@@ -90,8 +90,9 @@ class _Tick:
     def may_write(self, url):
         try:
             cfg = self.store.config() or {}
-            if not isinstance(cfg, dict) or not cfg.get("enabled") or cfg.get("observe_only") or _pf(cfg) != self.prof:
+            if not isinstance(cfg, dict) or not cfg.get("enabled") or cfg.get("observe_only"):
                 return None
+            if _pf(cfg) != self.prof: raise ScopeChanged()
             row = self._g(url) or {}
         except ScopeChanged: raise
         except Exception: return None
@@ -321,9 +322,8 @@ class _Tick:
                     return skip("guard")
 
                 def guard():
-                    live = self.may_write(url)
-                    return (live is not None and snap.get("target_branch") == live.get("target_branch")
-                            and (action != "resolve" or bool(live.get("resolve_discussions"))))
+                    try: return self.may_write(url) is not None
+                    except ScopeChanged: return False
 
                 try:
                     ok = self.provider.perform(action, url, cfg, snap, discussion_id=did, guard=guard)
