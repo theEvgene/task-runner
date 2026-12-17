@@ -284,17 +284,17 @@ def _verify_resolve(
             discussion_id=discussion_id,
         )
     expected_digest = fresh["threads"][discussion_id]
-    before = read_thread_snapshot(client, host, project, iid)
-    if before["open"] != fresh["threads"] or before["open"].get(discussion_id) != expected_digest:
-        raise _error(
-            "auto_threads_changed",
-            "Resolvable threads changed before resolution",
-            mutation_attempted=False,
-            discussion_id=discussion_id,
-        )
     disc_path = f"/projects/{project}/merge_requests/{iid}/discussions/{discussion_id}"
     guarded = _GuardedClient(client, guard=guard)
     try:
+        before = read_thread_snapshot(client, host, project, iid)
+        if before["open"] != fresh["threads"] or before["open"].get(discussion_id) != expected_digest:
+            raise _error(
+                "auto_threads_changed",
+                "Resolvable threads changed before resolution",
+                mutation_attempted=False,
+                discussion_id=discussion_id,
+            )
         pre_disc = client.get(host, disc_path)
         _, unresolved = discussion_notes(pre_disc, discussion_id, expected_digest)
         if not unresolved:
