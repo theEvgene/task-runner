@@ -246,11 +246,7 @@ class _Tick:
             return self.pause(url, "unexpected_change")
         did = pending.get("discussion_id")
         if not isinstance(did, str) or not did: return self.pause(url, "unknown_pending")
-        if pthreads is None:
-            if did in current:
-                self._u(url, pending=None)
-                self.audit(url, "pending_not_applied")
-                return self.rec(url, "pending_not_applied", action="resolve", discussion_id=did)
+        if pthreads is None or not isinstance((_threads(pending.get("threads")) or {}).get(did), str):
             return self.pause(url, "unexpected_change")
         if did in current:
             if current == pthreads:

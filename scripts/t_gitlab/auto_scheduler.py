@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import codecs
 import os
+import re
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -41,15 +42,18 @@ _NOT_FOUND_MARKERS = (
 )
 
 
+_MISSING_TASK_NAME_RE = re.compile(
+    r'(?:the specified task name\s+"[^"]*"\s+does not exist|указанное имя задачи\s+"[^"]*"\s+не существует)'
+)
+
+
 def _is_missing_task_output(output: str) -> bool:
     if not output:
         return False
     for line in output.splitlines():
         if any(marker in line for marker in _NOT_FOUND_MARKERS):
             return True
-        if "the specified task name" in line and "does not exist" in line:
-            return True
-        if "указанное имя задачи" in line and "не существует" in line:
+        if _MISSING_TASK_NAME_RE.search(line):
             return True
     return False
 
