@@ -79,13 +79,29 @@ class ProcNativeWin32Tests(unittest.TestCase):
             self.assertEqual(run_mock.call_args.args[0][0], "powershell")
 
     @unittest.skipUnless(os.name == "nt", "WinDLL is Windows-only")
-    def test_nt_is_alive_closes_handle_on_get_exit_code_failure(self) -> None:
+    def test_nt_is_alive_closes_handle_on_wait_failure(self) -> None:
         fake_k32 = mock.MagicMock()
         fake_k32.OpenProcess.return_value = 12345
-        fake_k32.GetExitCodeProcess.return_value = 0
+        fake_k32.WaitForSingleObject.return_value = 0xFFFFFFFF
         with mock.patch.object(ctypes, "WinDLL", return_value=fake_k32):
             self.assertIsNone(proc._nt_is_alive(4242))
         fake_k32.CloseHandle.assert_called_once_with(12345)
+
+    @unittest.skipUnless(os.name == "nt", "native Win32 process read runs on Windows")
+    def test_native_is_alive_false_for_process_exiting_with_259(self) -> None:
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.exit(259)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        child.wait(timeout=10)
+        with mock.patch.object(
+            proc.subprocess,
+            "run",
+            side_effect=AssertionError("subprocess fallback must not be called"),
+        ):
+            self.assertFalse(proc.is_alive(child.pid))
 
     @unittest.skipUnless(
         os.name == "nt" and ctypes.sizeof(ctypes.c_void_p) == 8,

@@ -155,18 +155,30 @@ export function pinLenovoRevisionMarker(
   const physCheckout = physicalPath(checkout);
   const git = (args) =>
     execFileSync("git", args, { cwd: physCheckout, encoding: "utf8" }).trim();
-  const originMain = git(["rev-parse", "--verify", "refs/remotes/origin/main"]);
-  const head = git(["rev-parse", "--verify", "HEAD"]);
-  let branch = "";
-  try {
-    branch = git(["symbolic-ref", "--short", "HEAD"]);
-  } catch {
-    branch = "";
-  }
-  const clean = git(["status", "--porcelain"]) === "";
-  if (originMain !== target || head !== target || branch !== "main" || !clean) {
-    throw new Error("revision-marker-stale");
-  }
+  const assertCheckoutMatches = () => {
+    const originMain = git([
+      "rev-parse",
+      "--verify",
+      "refs/remotes/origin/main",
+    ]);
+    const head = git(["rev-parse", "--verify", "HEAD"]);
+    let branch = "";
+    try {
+      branch = git(["symbolic-ref", "--short", "HEAD"]);
+    } catch {
+      branch = "";
+    }
+    const clean = git(["status", "--porcelain"]) === "";
+    if (
+      originMain !== target ||
+      head !== target ||
+      branch !== "main" ||
+      !clean
+    ) {
+      throw new Error("revision-marker-stale");
+    }
+  };
+  assertCheckoutMatches();
   const markerPath = workerRevisionMarkerPath(physCheckout);
   const markerData = {
     schema: "lenovo-worker-revision/1",
@@ -206,50 +218,15 @@ export function pinLenovoRevisionMarker(
     } else {
       if (beforeReplace) beforeReplace(markerPath);
       const curSt = lstatSync(markerPath);
-      if (curSt.isSymbolicLink() || !curSt.isFile()) {
+      if (
+        curSt.isSymbolicLink() ||
+        !curSt.isFile() ||
+        !isOwnedMarkerFile(markerPath, physCheckout)
+      ) {
         throw new Error("revision-marker-conflict");
       }
-      const backupPath = `${markerPath}.${process.pid}.${randomBytes(6).toString("hex")}.bak`;
-      renameSync(markerPath, backupPath);
-      let movedToBackup = true;
-      const restoreBackup = () => {
-        try {
-          const bst = lstatSync(backupPath);
-          if (bst.isFile() && !bst.isSymbolicLink()) {
-            linkSync(backupPath, markerPath);
-            rmSync(backupPath, { force: true });
-          } else {
-            let occupied = true;
-            try {
-              lstatSync(markerPath);
-            } catch (e) {
-              if (e?.code === "ENOENT") occupied = false;
-            }
-            if (!occupied) renameSync(backupPath, markerPath);
-          }
-        } catch {
-          /* never overwrite a concurrently created entry at markerPath */
-        }
-      };
-      try {
-        const bst = lstatSync(backupPath);
-        if (
-          bst.isSymbolicLink() ||
-          !bst.isFile() ||
-          !isOwnedMarkerFile(backupPath, physCheckout)
-        ) {
-          restoreBackup();
-          movedToBackup = false;
-          throw new Error("revision-marker-conflict");
-        }
-        if (beforeCreate) beforeCreate(markerPath);
-        linkSync(tmpPath, markerPath);
-        rmSync(backupPath, { force: true });
-        movedToBackup = false;
-      } catch (err) {
-        if (movedToBackup) restoreBackup();
-        throw err;
-      }
+      renameSync(tmpPath, markerPath);
+      createdTmp = false;
     }
   } finally {
     if (createdTmp) rmSync(tmpPath, { force: true });
@@ -257,10 +234,15 @@ export function pinLenovoRevisionMarker(
   const readback = JSON.parse(readFileSync(markerPath, "utf8"));
   if (
     readback?.schema !== markerData.schema ||
+    readback?.verdict !== markerData.verdict ||
     readback?.head !== target ||
     readback?.targetSha !== target ||
+    readback?.originMain !== target ||
+    readback?.branch !== "main" ||
+    readback?.clean !== true ||
     readback?.checkout !== physCheckout
   ) {
     throw new Error("revision-marker-unverified");
   }
+  assertCheckoutMatches();
 }

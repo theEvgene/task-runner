@@ -16,13 +16,14 @@ from pathlib import Path
 
 
 def _nt_is_alive(pid: int) -> bool | None:
-    """Fast native Windows liveness check via OpenProcess + GetExitCodeProcess."""
+    """Fast native Windows liveness check via OpenProcess(SYNCHRONIZE) + WaitForSingleObject(0)."""
     import ctypes
 
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    STILL_ACTIVE = 259
-    handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    SYNCHRONIZE = 0x00100000
+    WAIT_OBJECT_0 = 0x00000000
+    WAIT_TIMEOUT = 0x00000102
+    handle = k32.OpenProcess(SYNCHRONIZE, False, pid)
     if not handle:
         err = ctypes.get_last_error()
         # ERROR_ACCESS_DENIED (5) means the process exists but is protected.
@@ -32,9 +33,11 @@ def _nt_is_alive(pid: int) -> bool | None:
             return False
         return None
     try:
-        code = ctypes.c_ulong(0)
-        if k32.GetExitCodeProcess(handle, ctypes.byref(code)):
-            return code.value == STILL_ACTIVE
+        res = k32.WaitForSingleObject(handle, 0)
+        if res == WAIT_TIMEOUT:
+            return True
+        if res == WAIT_OBJECT_0:
+            return False
         return None
     finally:
         k32.CloseHandle(handle)

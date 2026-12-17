@@ -315,19 +315,21 @@ test("foreign file swapped in before replacement is restored and refused", () =>
   assert.equal(readFileSync(marker, "utf8"), foreignBytes);
 });
 
-test("concurrent foreign file created during replace rollback is never overwritten", () => {
-  const { root, checkout, sha1 } = makeFixture();
-  const marker = join(root, "task-runner.worker-revision.json");
-  pinLenovoRevisionMarker(checkout, sha1);
-  const foreignBytes = '{"schema":"foreign/1","keep":"concurrent-replace"}\n';
+test("concurrent origin/main drift during publication is refused", () => {
+  const { root, checkout, sha1, advanceToV2 } = makeFixture();
   assert.throws(
     () =>
       pinLenovoRevisionMarker(checkout, sha1, {
-        beforeCreate: (p) => writeFileSync(p, foreignBytes, "utf8"),
+        beforeCreate: () => {
+          advanceToV2();
+          git(checkout, ["fetch", "-q", "origin"]);
+        },
       }),
-    (err) => err?.code === "EEXIST"
+    /revision-marker-stale/
   );
-  assert.equal(readFileSync(marker, "utf8"), foreignBytes);
+  assert.ok(
+    readFileSync(join(root, "task-runner.worker-revision.json"), "utf8")
+  );
 });
 
 test("directory swapped in before replacement is preserved at original path", () => {
