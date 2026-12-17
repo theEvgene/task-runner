@@ -369,6 +369,51 @@ class StoreFindingTests(unittest.TestCase):
         self.assertEqual(row["paused_reason"], "unexpected_change")
         self.assertIsNotNone(row["pending"])
 
+    def test_incomplete_merged_readback_pauses_and_retains_pending(self):
+        from t_gitlab import auto_provider_reads
+
+        class _Client:
+            def __init__(self):
+                self.mr_gets = 0
+
+            def paginate(self, host, path, params=None):
+                return {"items": [], "completeness": {"comprehensive": True}}
+
+            def get(self, host, path, params=None):
+                if path == "/user":
+                    return {"id": 7}
+                if path == "/projects/group%2Fapp/merge_requests/1":
+                    self.mr_gets += 1
+                    if self.mr_gets == 1:
+                        return {"iid": 1, "sha": SHA_A, "state": "opened", "target_branch": "main",
+                                "author": {"id": 7}, "draft": False, "detailed_merge_status": "mergeable"}
+                    return {"state": "merged"}
+                if path.endswith("/discussions"):
+                    return []
+                if path.endswith("/approvals"):
+                    return {"approved_by": [{"user": {"id": 99}}]}
+                if path.endswith("/pipelines"):
+                    return [{"id": 1, "sha": SHA_A, "status": "success"}]
+                return {}
+
+        snap = auto_provider_reads.inspect(
+            _Client(), URL1, {"host": "gitlab.example", "project": "group/app", "target_branch": "main", "user_id": 7}
+        )
+        self.assertEqual(snap["sha"], "")
+        self.assertEqual(snap["target_branch"], "")
+        self.assertFalse(snap["merged"])
+        self.store.reconcile([URL1], 0)
+        self.store.update(URL1, status="active", sha=SHA_A,
+                          pending=json.dumps({"action": "merge", "sha": SHA_A, "target_branch": "main"}))
+        provider = FakeProvider({URL1: snap})
+        provider.discover = lambda cfg: []
+        summary, _ = lock_tick(self.store, provider, now=10)
+        self.assertTrue(summary["ok"])
+        row = self.store.get(URL1)
+        self.assertEqual(row["status"], "paused")
+        self.assertEqual(row["paused_reason"], "unexpected_snapshot")
+        self.assertIsNotNone(row["pending"])
+
     def test_store_scope_guards_every_scoped_operation(self):
         scope1 = self.store.scope()
         self.store.update(URL1, status="active")

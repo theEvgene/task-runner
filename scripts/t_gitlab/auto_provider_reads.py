@@ -291,13 +291,27 @@ def inspect(client: GitLabClient, url: str, config: dict[str, Any]) -> dict[str,
         after = client.get(host, f"/projects/{project}/merge_requests/{iid}")
         after_sha = str(after.get("sha") or "").lower() if isinstance(after, dict) else ""
         after_state = after.get("state") if isinstance(after, dict) else None
-        after_target = after.get("target_branch") if isinstance(after, dict) and isinstance(after.get("target_branch"), str) else target
+        after_target = after.get("target_branch") if isinstance(after, dict) and isinstance(after.get("target_branch"), str) else ""
     except TGitlabError:
-        after_sha, after_state, after_target = "", None, target
+        after_sha, after_state, after_target = "", None, ""
     if not SHA_RE.fullmatch(after_sha) or after_sha != sha or after_state != state or after_target != target:
+        valid_after_sha = bool(SHA_RE.fullmatch(after_sha))
+        if after_state == "merged":
+            return {
+                "sha": after_sha if valid_after_sha else "",
+                "target_branch": after_target,
+                "eligible": False,
+                "approved": False,
+                "threads": {},
+                "all_threads": {},
+                "need_rebase": False,
+                "ci_passed": False,
+                "mergeable": False,
+                "merged": valid_after_sha and bool(after_target),
+            }
         return {
-            "sha": after_sha if SHA_RE.fullmatch(after_sha) else sha,
-            "target_branch": after_target,
+            "sha": after_sha if valid_after_sha else sha,
+            "target_branch": after_target or target,
             "eligible": False,
             "approved": False,
             "threads": {},
@@ -305,7 +319,7 @@ def inspect(client: GitLabClient, url: str, config: dict[str, Any]) -> dict[str,
             "need_rebase": False,
             "ci_passed": False,
             "mergeable": False,
-            "merged": after_state == "merged",
+            "merged": False,
         }
     return {
         "sha": sha,
