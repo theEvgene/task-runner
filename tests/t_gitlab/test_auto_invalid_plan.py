@@ -57,6 +57,7 @@ INVALID_CASES = [
     ("exclude_credentials", ["exclude", "--url", "https://user:pass@gitlab.example/group/proj/-/merge_requests/7"],
      "url_credentials_forbidden"),
     ("disallowed_option", ["status", "--host", "gitlab.example"], "unexpected_auto_merge_option"),
+    ("disable_limit_zero", ["disable", "--limit", "0"], "unexpected_auto_merge_option"),
     ("parse_error_extra_positional", ["status", "extra"], "invalid_cli_args"),
     ("parse_error_unknown_option", ["status", "--not-a-real-option"], "invalid_cli_args"),
 ]

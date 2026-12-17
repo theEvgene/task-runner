@@ -69,7 +69,7 @@ def auto_merge_params(args: argparse.Namespace) -> dict[str, Any]:
         "sync": set(),
     }[action]
     for key, value in values.items():
-        if key not in allowed and value not in (None, False):
+        if key not in allowed and not (value is None or value is False):
             raise TGitlabError(
                 "unexpected_auto_merge_option",
                 f"--{key.replace('_', '-')} is not valid for auto-merge {action}",
