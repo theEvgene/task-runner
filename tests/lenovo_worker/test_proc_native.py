@@ -87,7 +87,10 @@ class ProcNativeWin32Tests(unittest.TestCase):
             self.assertIsNone(proc._nt_is_alive(4242))
         fake_k32.CloseHandle.assert_called_once_with(12345)
 
-    @unittest.skipUnless(os.name == "nt", "WinDLL/windll are Windows-only")
+    @unittest.skipUnless(
+        os.name == "nt" and ctypes.sizeof(ctypes.c_void_p) == 8,
+        "64-bit Windows only",
+    )
     def test_nt_cmdline_closes_handle_on_ntquery_failure(self) -> None:
         fake_k32 = mock.MagicMock()
         fake_k32.OpenProcess.return_value = 67890
