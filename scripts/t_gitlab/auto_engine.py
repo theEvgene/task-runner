@@ -184,6 +184,8 @@ class _Tick:
             if snap.get("merged") is True:
                 self.merged(url, snap)
                 return self.rec(url, "pending_applied", action="merge")
+            if snap.get("eligible") is not True:
+                return self.pause(url, "unexpected_change")
             self._u(url, pending=None)
             self.audit(url, "pending_not_applied")
             return self.rec(url, "pending_not_applied", action="merge")
