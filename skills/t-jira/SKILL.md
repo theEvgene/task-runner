@@ -40,8 +40,11 @@ When asking the operator to run `auth-login` locally on Lenovo (for example afte
 ```powershell
 $matches = @(Get-ChildItem "$env:LOCALAPPDATA\task-runner\jira-auth\*.json" -ErrorAction SilentlyContinue | Where-Object {
   try {
-    $schema = (Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json).schema
-    ($schema -is [string]) -and ($schema -ceq 't-jira-auth-config/1')
+    $raw = Get-Content -LiteralPath $_.FullName -Raw
+    if (-not $raw -or -not $raw.TrimStart().StartsWith('{')) { return $false }
+    $doc = $raw | ConvertFrom-Json
+    $prop = if ($doc -is [pscustomobject]) { $doc.PSObject.Properties | Where-Object { $_.Name -ceq 'schema' } | Select-Object -First 1 }
+    ($null -ne $prop) -and ($prop.Value -is [string]) -and ($prop.Value -ceq 't-jira-auth-config/1')
   } catch { $false }
 })
 if ($matches.Count -ne 1) {
@@ -58,8 +61,12 @@ If multiple profiles exist (or to target a specific profile explicitly without s
 ```powershell
 $profilePath = "$env:LOCALAPPDATA\task-runner\jira-auth\<profile>.json"
 $valid = (Test-Path -LiteralPath $profilePath -PathType Leaf) -and $(try {
-  $schema = (Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json).schema
-  ($schema -is [string]) -and ($schema -ceq 't-jira-auth-config/1')
+  $raw = Get-Content -LiteralPath $profilePath -Raw
+  if (-not $raw -or -not $raw.TrimStart().StartsWith('{')) { $false } else {
+    $doc = $raw | ConvertFrom-Json
+    $prop = if ($doc -is [pscustomobject]) { $doc.PSObject.Properties | Where-Object { $_.Name -ceq 'schema' } | Select-Object -First 1 }
+    ($null -ne $prop) -and ($prop.Value -is [string]) -and ($prop.Value -ceq 't-jira-auth-config/1')
+  }
 } catch { $false })
 if (-not $valid) {
   Write-Error "Profile '$profilePath' is missing or does not have schema 't-jira-auth-config/1'. Aborting without launching auth-login."
