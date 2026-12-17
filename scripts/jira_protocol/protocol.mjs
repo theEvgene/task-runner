@@ -239,8 +239,8 @@ export class JiraTransport {
           failProtocol("Jira response came from another origin");
       }
       if (!REDIRECT_STATUSES.has(response.status)) break;
-      const location = response.headers.get("location");
-      if (!location) break;
+      const location = response.headers.get("location")?.trim();
+      if (!location) failProtocol("Jira redirect location is missing");
       if (redirects >= MAX_REDIRECTS)
         failProtocol("Jira redirect limit exceeded");
       let nextUrl;

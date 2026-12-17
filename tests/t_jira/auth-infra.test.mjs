@@ -110,6 +110,16 @@ function harness(t) {
             "fixture provider startup",
             { stage: "provider-startup", reason: "config" }
           );
+        if (providerMode && typeof providerMode === "object")
+          throw new ManagedAuthError(
+            "JIRA_AUTH_LOGIN_FAILED",
+            "fixture provider refusal",
+            {
+              stage: "idhub-password",
+              reason: providerMode.reason,
+              status: providerMode.status,
+            }
+          );
         if (providerMode === "credential")
           throw Error("fixture credential detail");
         if (providerMode === "network")
@@ -320,6 +330,18 @@ for (const [name, fetchImpl] of [
     async () =>
       new Response(null, { status: 302, headers: { location: "http://[" } }),
   ],
+  [
+    "HTTP 302 without Location and unreadable body",
+    async () => {
+      const response = new Response(null, { status: 302 });
+      Object.defineProperty(response, "text", {
+        value: async () => {
+          throw new TypeError("fixture body read failure");
+        },
+      });
+      return response;
+    },
+  ],
   ["HTTP 401", async () => new Response(null, { status: 401 })],
   ["HTTP 403", async () => new Response(null, { status: 403 })],
 ])
@@ -341,6 +363,27 @@ for (const [name, fetchImpl] of [
     );
     assert.equal(h.providers(), calls);
   });
+
+for (const status of [401, 403])
+  for (const reason of ["request", "timeout"])
+    test(`provider HTTP ${status} with reason ${reason} keeps the durable pause`, async (t) => {
+      const h = await activate(t);
+      h.mode({ status, reason });
+      await assert.rejects(
+        managedTransport(h.manager(), true),
+        (error) =>
+          code("JIRA_AUTH_LOGIN_FAILED")(error) &&
+          error.status === status &&
+          error.reason === reason
+      );
+      assert.equal(h.state().paused, true);
+      const calls = h.providers();
+      await assert.rejects(
+        managedTransport(h.manager(), true),
+        code("JIRA_AUTH_PAUSED")
+      );
+      assert.equal(h.providers(), calls);
+    });
 
 test("missing lock directory is a storage error, not contention", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "jira-lock-"));

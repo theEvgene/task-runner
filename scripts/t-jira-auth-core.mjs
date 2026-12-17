@@ -124,6 +124,7 @@ const fail = (code, message, diagnostic) => {
 // A confirmed local infrastructure, network or timeout failure must not
 // permanently pause renewal. Credential, binding and close failures keep it.
 export function isTransientLoginFailure(cause) {
+  if (cause?.status === 401 || cause?.status === 403) return false;
   return (
     cause?.code === "JIRA_AUTH_LOCAL_UNAVAILABLE" ||
     cause?.stage === "provider-startup" ||
