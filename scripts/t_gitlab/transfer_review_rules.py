@@ -38,7 +38,10 @@ _AGENT_PATTERNS = tuple(
 )
 _EXCLUDE_TERMS = ("убери", "удали", "исключи", "не перенос", "не нужен", "не надо", "пропусти", "skip", "exclude", "remove", "drop", "delete")
 _REWRITE_TERMS = ("перепиш", "исправь", "переформулир", "добавь пример", "с примером", "сократи", "измени", "rewrite", "reword", "rephrase", "edit", "fix")
-_APPROVE_RE = re.compile(r"\b(?:согласовано|согласен|согласна|принято|верно|переноси|перенеси|ок|ok|okay|approve|approved|agree|lgtm|yes|да)\b", re.I)
+_APPROVE_CLAUSE_RE = re.compile(
+    r"^(?:(?:i|я)\s+)?(?:согласовано|согласен|согласна|принято|верно|переноси|перенеси|ок|ok|okay|approve|approved|agree|agreed|lgtm|yes|да)$",
+    re.I,
+)
 
 
 def find_github_links(text: str) -> list[str]:
@@ -66,8 +69,16 @@ def validate_transfer_content(comment: dict[str, Any], body: str, *, action: str
 
 
 _NEGATION_RE = re.compile(
-    r"\b(?:не|нет|нельзя|против|no|not|never|don['’]?t|disagree|reject(?:ed)?|decline(?:d)?)\b"
+    r"\b(?:не|нет|нельзя|против|no|not|never|cannot|can['’]?t|couldn['’]?t|won['’]?t|wouldn['’]?t|shouldn['’]?t|unable|don['’]?t|disagree|reject(?:ed)?|decline(?:d)?)\b"
 )
+
+
+def _is_explicit_affirmative(text: str) -> bool:
+    if "?" in text:
+        return False
+    clauses = [part.strip(" .!") for part in re.split(r"[,;]+", text)]
+    clauses = [part for part in clauses if part]
+    return bool(clauses) and all(_APPROVE_CLAUSE_RE.fullmatch(part) for part in clauses)
 
 
 def classify_response(response: str | None) -> str:
@@ -80,7 +91,7 @@ def classify_response(response: str | None) -> str:
         return "leave_pending"
     if any(term in text for term in _REWRITE_TERMS):
         return "rewrite_and_transfer"
-    if _APPROVE_RE.search(text):
+    if _is_explicit_affirmative(text):
         return "transfer_verbatim"
     return "leave_pending"
 

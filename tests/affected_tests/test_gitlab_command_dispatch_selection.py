@@ -279,6 +279,7 @@ class RealRepoGitlabDispatchTests(unittest.TestCase):
         self.assertEqual(
             selected,
             {
+                "tests/t_gitlab/test_transfer_review_affirmative_regression.py",
                 "tests/t_gitlab/test_transfer_review_apply.py",
                 "tests/t_gitlab/test_transfer_review_identity.py",
                 "tests/t_gitlab/test_transfer_review_live.py",
