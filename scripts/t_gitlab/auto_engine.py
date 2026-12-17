@@ -176,7 +176,8 @@ class _Tick:
         if self._skip_absent(row, _stored_pending(row)): return self.rec(url, "skipped", reason="absent")
         with _mr_lock(url, manual=False) as locked:
             if not locked: return self.rec(url, "skipped", reason="manual_lock")
-            fresh = self._g(url) or row
+            fresh = self._g(url)
+            if not fresh: return self.rec(url, "skipped", reason="absent")
             if fresh.get("excluded"): return self.rec(url, "skipped", reason="excluded")
             if fresh.get("status") in (PAUSED, MERGED):
                 return self.rec(url, "skipped", reason=fresh.get("status"))

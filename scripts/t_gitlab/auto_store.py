@@ -372,7 +372,7 @@ class Store:
                             pending = json.loads(pending)
                         except ValueError:
                             pending = None
-                if isinstance(pending, dict) and pending.get("action") == "merge":
+                if pending == "merge" or (isinstance(pending, dict) and pending.get("action") == "merge"):
                     # Pending merge must be recovered by readback before
                     # absence retention can delete the row and its history.
                     continue
