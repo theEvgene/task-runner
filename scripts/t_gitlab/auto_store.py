@@ -355,6 +355,14 @@ class Store:
             for url, row in existing.items():
                 if url in seen:
                     continue
+                absent_since = row.get("absent_since")
+                if absent_since is None:
+                    row["absent_since"] = now
+                    conn.execute(
+                        "UPDATE auto_rows SET data = ? WHERE scope = ? AND url = ?",
+                        (self._encode_row(row), current_scope, url),
+                    )
+                    continue
                 pending = row.get("pending")
                 if isinstance(pending, str):
                     if pending.strip() == "merge":
@@ -367,14 +375,6 @@ class Store:
                 if isinstance(pending, dict) and pending.get("action") == "merge":
                     # Pending merge must be recovered by readback before
                     # absence retention can delete the row and its history.
-                    continue
-                absent_since = row.get("absent_since")
-                if absent_since is None:
-                    row["absent_since"] = now
-                    conn.execute(
-                        "UPDATE auto_rows SET data = ? WHERE scope = ? AND url = ?",
-                        (self._encode_row(row), current_scope, url),
-                    )
                     continue
                 try:
                     absent_for = float(now) - float(absent_since)
