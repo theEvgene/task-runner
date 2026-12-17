@@ -388,6 +388,7 @@ def prepare_bridge_transfer_input(params: dict[str, Any], *, cfg: dict[str, Any]
         "input_file": lenovo_path,
         "input_file_prestaged": True,
         "input_file_dell": str(dell_path),
+        "input_sha256": digest,
     }
 
 

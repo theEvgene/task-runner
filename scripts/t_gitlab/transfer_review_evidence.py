@@ -157,26 +157,28 @@ def stage_transfer_input_argv(
     staged_out: list[Path] | None,
 ) -> list[str]:
     """Stage a transfer-review snapshot and return argv entries with a bound digest."""
-    local_staged: Path | None = None
+    expected_raw = params.get("input_sha256")
+    expected = normalize_input_sha256(expected_raw) if expected_raw is not None else None
     if params.get("input_file_prestaged"):
         lenovo_in = str(params["input_file"])
         dell_ref = params.get("input_file_dell")
-        if dell_ref:
-            local_staged = Path(str(dell_ref))
-        if staged_out is not None and dell_ref:
-            staged_out.append(Path(str(dell_ref)))
-    else:
-        dell_in, lenovo_in = stage_binary_file(
-            local_file=Path(str(params["input_file"])), cfg=cfg, op_id=op_id
-        )
-        local_staged = dell_in
-        if staged_out is not None:
-            staged_out.append(dell_in)
-    expected_raw = params.get("input_sha256")
-    expected = normalize_input_sha256(expected_raw) if expected_raw is not None else None
-    actual = input_bytes_sha256(local_staged) if local_staged is not None else None
-    if expected is not None:
-        if actual is not None and actual != expected:
+        local_staged = Path(str(dell_ref)) if dell_ref else None
+        if staged_out is not None and local_staged is not None:
+            staged_out.append(local_staged)
+        if expected is None:
+            raise TGitlabError(
+                "transfer_input_digest_missing",
+                "Staged transfer-review input digest is missing",
+                exit_code=EXIT_INVALID,
+            )
+        if local_staged is None:
+            raise TGitlabError(
+                "transfer_input_digest_missing",
+                "Staged transfer-review input bytes are unavailable for digest binding",
+                exit_code=EXIT_INVALID,
+            )
+        actual = input_bytes_sha256(local_staged)
+        if actual != expected:
             cleanup_staged_files([local_staged])
             raise TGitlabError(
                 "transfer_input_digest_mismatch",
@@ -186,11 +188,26 @@ def stage_transfer_input_argv(
             )
         digest = expected
     else:
-        if actual is None:
+        original = Path(str(params["input_file"]))
+        original_digest = input_bytes_sha256(original)
+        if expected is not None and original_digest != expected:
             raise TGitlabError(
-                "transfer_input_digest_missing",
-                "Staged transfer-review input bytes are unavailable for digest binding",
+                "transfer_input_digest_mismatch",
+                f"Transfer-review input bytes changed before staging: expected SHA-256 {expected}, observed {original_digest}",
                 exit_code=EXIT_INVALID,
+                details={"expected_sha256": expected, "observed_sha256": original_digest},
             )
-        digest = actual
+        dell_in, lenovo_in = stage_binary_file(local_file=original, cfg=cfg, op_id=op_id)
+        if staged_out is not None:
+            staged_out.append(dell_in)
+        digest = expected if expected is not None else original_digest
+        actual = input_bytes_sha256(dell_in)
+        if actual != digest:
+            cleanup_staged_files([dell_in])
+            raise TGitlabError(
+                "transfer_input_digest_mismatch",
+                f"Staged transfer-review input bytes changed: expected SHA-256 {digest}, observed {actual}",
+                exit_code=EXIT_INVALID,
+                details={"expected_sha256": digest, "observed_sha256": actual},
+            )
     return ["--input-file", lenovo_in, "--input-sha256", digest]
