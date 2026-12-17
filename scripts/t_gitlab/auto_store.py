@@ -318,6 +318,23 @@ class Store:
 
         return self._run_write(apply)
 
+    def clear_pending(self, url: str, *, scope: str) -> None:
+        """Clear an unattempted pending marker in its original scope without touching other scopes."""
+        def apply(conn: sqlite3.Connection) -> None:
+            row = conn.execute(
+                "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (scope, url)
+            ).fetchone()
+            if row is None:
+                return
+            current = self._decode_row(url, row[0])
+            current["pending"] = None
+            conn.execute(
+                "UPDATE auto_rows SET data = ? WHERE scope = ? AND url = ?",
+                (self._encode_row(current), scope, url),
+            )
+
+        self._run_write(apply)
+
     def rows(self, *, scope: str | None = None) -> list[dict[str, Any]]:
         with self._connection() as conn:
             current_scope = self._scoped(conn, scope)

@@ -30,7 +30,11 @@ class _Tick:
     def _u(self, url, **f): return self.store.update(url, **self._kw(), **f)
     def _cp(self):
         if _pf(self.store.config() or {}) != self.prof: raise ScopeChanged()
-    def _clr(self, url): self.store.update(url, scope=self.scope, pending=None)
+    def _clr(self, url):
+        if hasattr(self.store, "clear_pending") and self.scope is not None:
+            self.store.clear_pending(url, scope=self.scope)
+        else:
+            self.store.update(url, scope=self.scope, pending=None)
     def _e(self, url, kind): return self.store.event(url, kind, self.now, **self._kw())
 
     def _fail(self, blocked, exc=None):
@@ -297,9 +301,13 @@ class _Tick:
                     self._clr(url)
                     return skip("guard")
 
+                drifted = [False]
+
                 def guard():
                     try: return self.may_write(url) is not None
-                    except ScopeChanged: return False
+                    except ScopeChanged:
+                        drifted[0] = True
+                        return False
 
                 try:
                     ok = self.provider.perform(action, url, cfg, snap, discussion_id=did, guard=guard)
@@ -313,6 +321,7 @@ class _Tick:
                         return ("paused", None)
                     if code == "auto_cancelled" or unatt:
                         self._clr(url)
+                        if drifted[0]: raise ScopeChanged()
                         return skip("cancelled" if code == "auto_cancelled" else str(code or "rejected"))
                     self.rec(url, "uncertain", action=action, discussion_id=did, error=type(exc).__name__)
                     return ("uncertain", None)

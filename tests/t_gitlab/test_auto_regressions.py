@@ -317,12 +317,12 @@ class EngineFindingTests(unittest.TestCase):
                                        details={"mutation_attempted": False})
 
                 provider.perform = perform
-                summary, _ = lock_tick(store, provider)
-                self.assertTrue(summary["ok"])
-                self.assertEqual(len(provider.perform_calls), 1)
-                self.assertIsNone(store.data[URL1]["pending"])
-                self.assertNotEqual(store.data[URL1]["status"], "merged")
-                self.assertTrue(any(e.get("reason") == "cancelled" for e in summary["events"]))
+                s, _ = lock_tick(store, provider)
+                if "target_branch" in change:
+                    self.assertEqual((s["ok"], s["blocked"]), (False, "scope_changed"))
+                else:
+                    self.assertTrue(s["ok"] and any(e.get("reason") == "cancelled" for e in s["events"]))
+                self.assertEqual((len(provider.perform_calls), store.data[URL1]["pending"], store.data[URL1]["status"] == "merged"), (1, None, False))
 
 
 class StoreFindingTests(unittest.TestCase):
