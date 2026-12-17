@@ -151,22 +151,12 @@ def preflight(fresh: dict[str, Any], snapshot: Any, cfg: dict[str, Any], action:
     expected_sha = snapshot.get("sha")
     if not isinstance(expected_sha, str) or not SHA_RE.fullmatch(expected_sha.lower()):
         raise _error("auto_snapshot_invalid", "Snapshot SHA is invalid", mutation_attempted=False)
+    if fresh.get("transient") is True:
+        raise _error("auto_transient_snapshot", "Transient MR snapshot before mutation", mutation_attempted=False)
     if str(fresh.get("sha") or "").lower() != expected_sha.lower():
-        raise _error(
-            "auto_head_drift",
-            "MR head SHA changed before mutation",
-            mutation_attempted=False,
-            expected_sha=expected_sha,
-            observed_sha=fresh.get("sha"),
-        )
+        raise _error("auto_head_drift", "MR head SHA changed before mutation", mutation_attempted=False, expected_sha=expected_sha, observed_sha=fresh.get("sha"))
     if fresh.get("target_branch") != cfg["target_branch"]:
-        raise _error(
-            "auto_target_drift",
-            "MR target branch does not match the configured target",
-            mutation_attempted=False,
-            expected_target=cfg["target_branch"],
-            observed_target=fresh.get("target_branch"),
-        )
+        raise _error("auto_target_drift", "MR target branch mismatch", mutation_attempted=False, expected_target=cfg["target_branch"], observed_target=fresh.get("target_branch"))
     if snapshot.get("target_branch") is not None and snapshot.get("target_branch") != fresh.get("target_branch"):
         raise _error("auto_target_drift", "MR target branch changed since snapshot", mutation_attempted=False)
     snap_threads = snapshot.get("threads")

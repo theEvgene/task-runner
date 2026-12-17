@@ -241,11 +241,14 @@ def _approved(
                 return False
             approver_id = user.get("id")
             approver_name = user.get("username")
-            if type(approver_id) is int and approver_id in excluded_ids:
+            has_id = type(approver_id) is int
+            has_name = isinstance(approver_name, str) and bool(approver_name)
+            if has_id and approver_id in excluded_ids:
                 continue
-            if isinstance(approver_name, str) and approver_name in excluded_names:
+            if has_name and approver_name in excluded_names:
                 continue
-            return True
+            if (has_id and excluded_ids) or (has_name and excluded_names):
+                return True
         return False
     except Exception:
         return False
