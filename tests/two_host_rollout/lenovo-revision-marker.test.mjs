@@ -287,3 +287,55 @@ test("concurrent foreign marker created before exclusive create is preserved", (
   );
   assert.equal(readFileSync(marker, "utf8"), foreignBytes);
 });
+
+test("dual rollout preserves previous marker when PAT fails", () => {
+  const { root, checkout, skills, sha1, advanceToV2 } = makeFixture();
+  const r1 = runApply(checkout, sha1, skills, join(root, "r1.json"));
+  assert.equal(r1.status, 0, r1.stderr);
+  const marker = join(root, "task-runner.worker-revision.json");
+  const prevBytes = readFileSync(marker, "utf8");
+  assert.equal(JSON.parse(prevBytes).head, sha1);
+
+  const sha2 = advanceToV2();
+  const patCheckout = join(root, "pat");
+  const patSkills = join(root, "pat-skills");
+  mkdirSync(patCheckout, { recursive: true });
+  mkdirSync(patSkills, { recursive: true });
+  const failStub = join(root, "pat-fail.mjs");
+  writeFileSync(failStub, "process.exit(1);\n");
+  const applyDual = join(
+    repoRoot,
+    "scripts",
+    "two_host_rollout",
+    "apply-dual-host.mjs"
+  );
+  const rd = spawnSync(
+    process.execPath,
+    [
+      applyDual,
+      "--checkout",
+      checkout,
+      "--target-sha",
+      sha2,
+      "--is-latest",
+      "true",
+      "--skills-dir",
+      skills,
+      "--pat-checkout",
+      patCheckout,
+      "--pat-sha",
+      sha2,
+      "--pat-skills-dir",
+      patSkills,
+      "--pat-rollout-script",
+      failStub,
+      "--receipt",
+      join(root, "dual-fail.json"),
+      "--host-label",
+      "lenovo",
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(rd.status, 1);
+  assert.equal(readFileSync(marker, "utf8"), prevBytes);
+});

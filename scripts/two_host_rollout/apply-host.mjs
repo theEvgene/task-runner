@@ -60,6 +60,10 @@ function parse(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
+    if (key === "--defer-revision-marker") {
+      out[key] = true;
+      continue;
+    }
     const value = argv[i + 1];
     if (
       ![
@@ -720,7 +724,11 @@ if (restartToken) {
       "worker-handoff-failed",
       receipt.workerHandoff.reason
     );
-} else if (hostLabel === "lenovo" && isLatest) {
+} else if (
+  hostLabel === "lenovo" &&
+  isLatest &&
+  !opts["--defer-revision-marker"]
+) {
   // Skills are already verified; a marker refusal must not undo their migration.
   legacyResult = null;
   try {
