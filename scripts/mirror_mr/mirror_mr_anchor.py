@@ -53,6 +53,7 @@ def normalise_gitlab_discussions(raw: list) -> list:
             old_line_raw = position.get("old_line")
             old_only = old_line_raw is not None and new_line_raw is None
             old_path = str(position.get("old_path") or "")
+            head_sha = str(position.get("head_sha") or "").strip().lower()
             if old_only:
                 # A deleted line exists only on the LEFT side. Never let its
                 # numeric old_line fall through to a RIGHT-side replacement
@@ -82,6 +83,8 @@ def normalise_gitlab_discussions(raw: list) -> list:
             if path and line > 0:
                 anchor = {"path": path, "line": line, "side": side,
                           "post_path": post_path}
+                if head_sha:
+                    anchor["head_sha"] = head_sha
             note_outdated = bool(note.get("outdated")
                                  or position.get("outdated")
                                  or (position.get("old_line") is not None
@@ -130,6 +133,8 @@ def _make_anchor(source_anchor: dict | None, file_lines,
         post_path = str(raw_post) if raw_post else None
     else:
         post_path = path or None
+    raw_head = str(source_anchor.get("head_sha") or "").strip().lower()
+    head_sha = raw_head or str(source_revision or "")
     anchor = {"path": path,
               "line": int(source_anchor["line"]),
               "side": side,
@@ -137,10 +142,19 @@ def _make_anchor(source_anchor: dict | None, file_lines,
               "original_path": path,
               "original_line": int(source_anchor["line"]),
               "line_hash": None,
-              "commit_sha": str(source_revision)}
+              "commit_sha": head_sha}
+    if raw_head:
+        anchor["head_sha"] = raw_head
     if side == "LEFT":
         # The old-side line belongs to the base revision, not source_revision.
         return anchor, False
+    current = str(source_revision or "").strip().lower()
+    if raw_head and current and raw_head != current:
+        # The line belongs to the older position head.  The snapshot only
+        # proves the newer revision's line, so do not attach it inline to a
+        # possible replacement line; keep the old position explicitly stale.
+        anchor["post_path"] = None
+        return anchor, True
     if isinstance(file_lines, dict):
         text = _line_text(file_lines, anchor["path"], anchor["line"])
         if text is _MISSING:

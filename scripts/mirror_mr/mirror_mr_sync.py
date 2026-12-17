@@ -56,17 +56,15 @@ def _anchor_fields(entity: dict, fallback_anchor: dict | None,
         line = None
     commit = str(anchor.get("commit_sha") or source_revision or "") or None
     side = str(anchor.get("side") or "RIGHT").upper()
-    if side == "LEFT":
-        raw_post = anchor.get("post_path", path)
-        post_path = str(raw_post) if raw_post else None
-        if not post_path or line is None:
-            # The old-side line cannot be represented as a LEFT review
-            # anchor: never fall back to RIGHT at the same numeric line.
-            return None, None, commit, None
-        return post_path, line, commit, "LEFT"
-    post_path = str(path) if path else None
+    raw_post = anchor.get("post_path", path)
+    post_path = str(raw_post) if raw_post else None
     if not post_path or line is None:
+        # The old-side line cannot be represented as a LEFT review
+        # anchor, and an unproven replacement line must stay unanchored:
+        # never fall back to an inline comment at the same numeric line.
         return None, None, commit, None
+    if side == "LEFT":
+        return post_path, line, commit, "LEFT"
     return post_path, line, commit, "RIGHT"
 
 

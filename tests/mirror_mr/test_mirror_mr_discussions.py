@@ -243,6 +243,62 @@ class OutdatedAnchorTests(unittest.TestCase):
         self.assertTrue(action["outdated"])
         self.assertEqual(action["anchor"]["line"], 2)
 
+    def test_first_import_old_position_head_sha_stays_outdated_without_inline(self) -> None:
+        old_sha, new_sha = "a" * 40, "b" * 40
+        raw = [raw_disc("d1", [{
+            "id": 10, "body": "old position comment",
+            "position": {"head_sha": old_sha, "new_path": "x",
+                         "new_line": 1},
+        }])]
+        normalised = discussions.normalise_gitlab_discussions(raw)
+        self.assertEqual(normalised[0]["notes"][0]["anchor"]["head_sha"],
+                         old_sha)
+        plan = discussions.plan_discussion_sync(
+            {"version": discussions.MAP_SCHEMA, "entities": []},
+            mr_iid=7, pr_number=1, source_revision=new_sha,
+            discussions=raw, file_lines={"x": ["replacement"]})
+        action = plan["actions"][0]
+        self.assertEqual(action["op"], "create")
+        self.assertTrue(action["outdated"])
+        anchor = action["anchor"]
+        self.assertEqual((anchor["path"], anchor["line"]), ("x", 1))
+        self.assertEqual(anchor["head_sha"], old_sha)
+        self.assertEqual(anchor["commit_sha"], old_sha)
+        self.assertIsNone(anchor["line_hash"])
+        self.assertIsNone(anchor["post_path"])
+        published = {}
+
+        class RecordingGitHub:
+            def create_discussion_comment(self, repo, pr_number, body, *,
+                                          path=None, line=None,
+                                          commit_id=None, outdated=False,
+                                          **kwargs):
+                published.update(path=path, line=line, commit_id=commit_id,
+                                 outdated=outdated, body=body,
+                                 kwargs=kwargs)
+                return {"id": 91, "comment_id": 91,
+                        "thread_id": "issue-thread-91"}
+
+            def list_pr_comments(self, repo, pr_number):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            map_path = Path(tmp) / "map.json"
+            sync.sync_discussions(
+                RecordingGitHub(), "o/r", 1, {}, map_path, plan,
+                source_revision=new_sha)
+            saved = discussions.load_map(map_path)["entities"][0]
+        self.assertIsNone(published["path"])
+        self.assertIsNone(published["line"])
+        self.assertNotIn("side", published["kwargs"])
+        self.assertEqual(published["commit_id"], old_sha)
+        self.assertTrue(published["outdated"])
+        self.assertIn("Outdated mirror copy", published["body"])
+        self.assertIn("x:1", published["body"])
+        self.assertEqual(saved["anchor"]["commit_sha"], old_sha)
+        self.assertEqual(saved["anchor"]["head_sha"], old_sha)
+        self.assertTrue(saved["outdated"])
+
 
 class DeletedLineSideTests(unittest.TestCase):
     def _raw_deleted(self, *, old_path: str | None = "src/a.py",
