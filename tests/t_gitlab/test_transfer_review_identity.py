@@ -245,6 +245,57 @@ class TransferReviewIdentityTests(unittest.TestCase):
             self.assertFalse(row["confirmed"])
             self.assertEqual(row["error_code"], "readback_sha_mismatch")
 
+    def test_plan_and_apply_duplicate_check_requires_same_actor_and_sha(self) -> None:
+        cases = {
+            "other_actor_current_sha": {"author": "other-user", "author_id": 10, "head_sha": SHA_A},
+            "same_actor_prior_sha": {"author": "reviewer-dev", "author_id": 9, "head_sha": SHA_B},
+            "other_actor_prior_sha": {"author": "other-user", "author_id": 10, "head_sha": SHA_B},
+        }
+        for name, note_kwargs in cases.items():
+            for mode in ("--plan", "--apply"):
+                with self.subTest(case=name, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    api = IdentityAPI(discussions=[note_discussion("d-old", 510, "Текст", **note_kwargs)])
+                    snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+                    code, out = cli(
+                        ["transfer-review", "--pr", "27", mode, "--input-file", str(snapshot), *common(root)],
+                        api,
+                    )
+                    self.assertEqual(code, EXIT_OK, out)
+                    row = out["rows"][0]
+                    self.assertNotEqual(row["action"], "already_published")
+                    if mode == "--plan":
+                        self.assertEqual(row["action"], "transfer_verbatim")
+                        self.assertEqual(row["existing_note_ids"], [])
+                        self.assertEqual(api.post_attempts, 0)
+                    else:
+                        self.assertEqual(row["status"], "confirmed")
+                        self.assertTrue(row["confirmed"])
+                        self.assertEqual(api.post_attempts, 1)
+                        self.assertEqual(out["duplicates"], 0)
+
+    def test_duplicate_check_without_identity_evidence_is_unverified(self) -> None:
+        cases = ("missing_note_sha", "missing_note_author_id", "missing_expected_sha")
+        for name in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                note = note_discussion("d-old", 520, "Текст")
+                if name == "missing_note_sha":
+                    note["notes"][0]["position"].pop("head_sha")
+                elif name == "missing_note_author_id":
+                    note["notes"][0]["author"].pop("id")
+                api = IdentityAPI(discussions=[note])
+                expected_sha = None if name == "missing_expected_sha" else SHA_A
+                snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")], expected_sha=expected_sha)
+                code, out = cli(
+                    ["transfer-review", "--pr", "27", "--plan", "--input-file", str(snapshot), *common(root)],
+                    api,
+                )
+                self.assertEqual(code, EXIT_OK, out)
+                self.assertEqual(out["rows"][0]["action"], "transfer_verbatim", out)
+                self.assertEqual(out["rows"][0]["existing_note_ids"], [])
+                self.assertEqual(api.post_attempts, 0)
+
     def test_final_mr_revision_drift_makes_result_not_ok(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

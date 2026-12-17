@@ -175,13 +175,10 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
     comments_by_id = {comment["id"]: comment for comment in snapshot["comments"]}
     ident = parse_mr_url(snapshot["mr_url"])
     expected_sha = snapshot.get("expected_sha")
-    actor = actor_id = None
-    identity: dict[str, Any] = {}
-    if not plan_only:
-        if not expected_sha:
-            raise TGitlabError("transfer_expected_sha_missing", "--expected-sha or input snapshot expected_sha is required for --apply", exit_code=EXIT_INVALID)
-        actor, actor_id = _current_actor(client, ident["host"])
-        identity = {"actor": actor, "actor_id": actor_id, "expected_sha": expected_sha}
+    if not plan_only and not expected_sha:
+        raise TGitlabError("transfer_expected_sha_missing", "--expected-sha or input snapshot expected_sha is required for --apply", exit_code=EXIT_INVALID)
+    actor, actor_id = _current_actor(client, ident["host"])
+    identity: dict[str, Any] = {"actor": actor, "actor_id": actor_id, "expected_sha": expected_sha}
     notes = _scan_notes(client, ident)
     rows = _build_rows(snapshot["comments"], notes, **identity)
     table = render_table(rows)

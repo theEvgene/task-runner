@@ -17,10 +17,14 @@ def _note_identity_mismatch(note: dict[str, Any], *, actor: str | None = None,
     author_id = note.get("author_id")
     if not isinstance(author, str) or not author.strip() or not valid_note_id(author_id):
         return "author"
-    if (actor is not None and author != actor) or (actor_id is not None and author_id != actor_id):
+    if (not isinstance(actor, str) or not actor.strip() or type(actor_id) is not int or actor_id < 1):
+        return "author"
+    if author != actor or author_id != actor_id:
         return "author"
     pos = note.get("position")
-    if expected_sha is not None and (not isinstance(pos, dict) or str(pos.get("head_sha") or "").lower() != expected_sha.lower()):
+    if not isinstance(expected_sha, str) or not expected_sha.strip():
+        return "revision"
+    if not isinstance(pos, dict) or str(pos.get("head_sha") or "").strip().lower() != expected_sha.strip().lower():
         return "revision"
     return None
 

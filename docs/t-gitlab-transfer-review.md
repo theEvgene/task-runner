@@ -42,7 +42,7 @@ For offline testing, pass `--input-file <PATH>` with a `t-gitlab/transfer-review
 }
 ```
 
-Optional overrides: `--url <MR_URL>` and `--expected-sha <SHA>` (apply requires an expected SHA from flags or snapshot; missing returns `transfer_expected_sha_missing`, exit `2`). Comments may use `new_path`/`line`, `user_response`/`reply`, and `service_message` aliases. Snapshot comments with `side`/`diff_side` must be `RIGHT`; `commit_id`/`expected_sha` are validated as 40-hex and must match the target MR head during apply. Duplicate comment `id` values (details include `duplicate_ids`) and duplicate `github_id` values are rejected with `transfer_input_invalid` before any GitLab API call, for both `--plan` and `--apply`.
+Optional overrides: `--url <MR_URL>` and `--expected-sha <SHA>` (apply requires an expected SHA from flags or snapshot; missing returns `transfer_expected_sha_missing`, exit `2`). Both `--plan` and `--apply` duplicate detection requires the active GitLab user's username + numeric ID and the expected MR head SHA; notes by another actor, on a prior revision, or missing identity/revision evidence are never treated as `already_published`. Comments may use `new_path`/`line`, `user_response`/`reply`, and `service_message` aliases. Snapshot comments with `side`/`diff_side` must be `RIGHT`; `commit_id`/`expected_sha` are validated as 40-hex and must match the target MR head during apply. Duplicate comment `id` values (details include `duplicate_ids`) and duplicate `github_id` values are rejected with `transfer_input_invalid` before any GitLab API call, for both `--plan` and `--apply`.
 
 Mandatory `--apply` gates (fail closed before any write):
 

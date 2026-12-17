@@ -37,6 +37,7 @@ def discussion(
     author: str = "reviewer-dev",
     author_id: int = 9,
     system: bool = False,
+    head_sha: str = SHA_A,
 ) -> dict[str, Any]:
     return {
         "id": did,
@@ -46,7 +47,13 @@ def discussion(
                 "body": body,
                 "system": system,
                 "author": {"username": author, "id": author_id},
-                "position": {"position_type": "text", "new_path": path, "old_path": path, "new_line": new_line},
+                "position": {
+                    "position_type": "text",
+                    "new_path": path,
+                    "old_path": path,
+                    "new_line": new_line,
+                    "head_sha": head_sha,
+                },
             }
         ],
     }
