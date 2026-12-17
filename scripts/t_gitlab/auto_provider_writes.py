@@ -320,6 +320,8 @@ def _verify_resolve(
                 discussion_id=discussion_id,
             )
         verify_mr_readback(client, host, project, iid, fresh["sha"], cfg)
+    except _WriteCancelled:
+        raise
     except TGitlabError as exc:
         if exc.code in ("auto_thread_changed", "auto_threads_changed"):
             raise _error(
@@ -339,6 +341,17 @@ def _verify_resolve(
                 cause=exc.code,
             ) from exc
         raise
+    except Exception as exc:
+        if guarded.mutated:
+            raise _error(
+                "auto_resolve_unverified",
+                "Could not verify discussion resolution after mutation",
+                exit_code=EXIT_UNKNOWN_MUTATION,
+                mutation_attempted=True,
+                discussion_id=discussion_id,
+                cause=type(exc).__name__,
+            ) from exc
+        raise _error("auto_resolve_rejected", "Discussion preflight failed before mutation", mutation_attempted=False, cause=type(exc).__name__) from exc
     return True
 
 
@@ -423,7 +436,14 @@ def perform(
     ident = parse_mr_url(url)
     if ident["host"] != cfg["host"] or ident["project"] != cfg["project"]:
         raise _error("auto_scope_violation", "MR URL is outside the configured host/project", mutation_attempted=False)
-    fresh = inspect(client, url, cfg)
+    try:
+        fresh = inspect(client, url, cfg)
+    except TGitlabError as exc:
+        if not isinstance(exc.details, dict) or "mutation_attempted" not in exc.details:
+            raise _error(exc.code, str(exc), exit_code=exc.exit_code, mutation_attempted=False) from exc
+        raise
+    except Exception as exc:
+        raise _error("auto_preflight_failed", "Preflight inspect failed before mutation", mutation_attempted=False, cause=type(exc).__name__) from exc
     preflight(fresh, snapshot, cfg, action)
     try:
         if action == "rebase":
