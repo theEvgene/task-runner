@@ -151,6 +151,55 @@ function isOwnedMarkerFile(filePath, physCheckout) {
   );
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function acquireUpdatingLock(updatingPath, physCheckout) {
+  const payload = `${JSON.stringify({
+    schema: "lenovo-worker-revision-updating/1",
+    pid: process.pid,
+    checkout: physCheckout,
+  })}\n`;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      writeFileSync(updatingPath, payload, { encoding: "utf8", flag: "wx" });
+      return;
+    } catch (err) {
+      if (err?.code !== "EEXIST" || attempt === 1) throw err;
+    }
+    const ust = lstatSync(updatingPath);
+    if (ust.isSymbolicLink() || !ust.isFile()) {
+      throw new Error("revision-marker-conflict");
+    }
+    let prev;
+    try {
+      prev = JSON.parse(readFileSync(updatingPath, "utf8"));
+    } catch {
+      throw new Error("revision-marker-conflict");
+    }
+    if (
+      prev?.schema !== "lenovo-worker-revision-updating/1" ||
+      !Number.isInteger(prev?.pid) ||
+      prev.pid <= 0 ||
+      !isQualifiedAbsolute(prev?.checkout) ||
+      !sameLocalPath(prev.checkout, physCheckout)
+    ) {
+      throw new Error("revision-marker-conflict");
+    }
+    if (isPidAlive(prev.pid)) {
+      throw new Error("revision-marker-busy");
+    }
+    rmSync(updatingPath, { force: true });
+  }
+}
+
 export function pinLenovoRevisionMarker(
   checkout,
   target,
@@ -217,27 +266,13 @@ export function pinLenovoRevisionMarker(
       throw new Error("revision-marker-unverified");
     }
     const updatingPath = `${markerPath}.updating`;
-    if (!exists) {
-      let staleUpdating = false;
-      try {
-        const ust = lstatSync(updatingPath);
-        if (ust.isSymbolicLink() || !ust.isFile()) {
-          throw new Error("revision-marker-conflict");
-        }
-        staleUpdating = true;
-      } catch (err) {
-        if (err?.code !== "ENOENT") throw err;
-      }
-      if (beforeCreate) beforeCreate(markerPath);
-      linkSync(tmpPath, markerPath);
-      if (staleUpdating) rmSync(updatingPath, { force: true });
-    } else {
-      writeFileSync(updatingPath, `${process.pid}\n`, {
-        encoding: "utf8",
-        flag: "wx",
-      });
-      let keepUpdating = false;
-      try {
+    acquireUpdatingLock(updatingPath, physCheckout);
+    let keepUpdating = false;
+    try {
+      if (!exists) {
+        if (beforeCreate) beforeCreate(markerPath);
+        linkSync(tmpPath, markerPath);
+      } else {
         if (beforeReplace) beforeReplace(markerPath);
         const curSt = lstatSync(markerPath);
         if (curSt.isSymbolicLink() || !curSt.isFile()) {
@@ -262,7 +297,11 @@ export function pinLenovoRevisionMarker(
               if (!occupied) renameSync(backupPath, markerPath);
             }
           } catch {
-            keepUpdating = true;
+            try {
+              lstatSync(markerPath);
+            } catch (e) {
+              if (e?.code === "ENOENT") keepUpdating = true;
+            }
           }
         };
         try {
@@ -284,9 +323,9 @@ export function pinLenovoRevisionMarker(
           if (movedToBackup) restoreBackup();
           throw err;
         }
-      } finally {
-        if (!keepUpdating) rmSync(updatingPath, { force: true });
       }
+    } finally {
+      if (!keepUpdating) rmSync(updatingPath, { force: true });
     }
   } finally {
     if (createdTmp) rmSync(tmpPath, { force: true });

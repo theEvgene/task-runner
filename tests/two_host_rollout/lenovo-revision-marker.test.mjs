@@ -337,6 +337,62 @@ test("foreign file swapped in after ownership check is preserved and refused", (
   });
 });
 
+test("interrupted .updating lock recovers with or without marker; foreign and live locks preserved", () => {
+  const { root, checkout, sha1 } = makeFixture();
+  const marker = join(root, "task-runner.worker-revision.json");
+  const updating = `${marker}.updating`;
+  pinLenovoRevisionMarker(checkout, sha1);
+
+  // Foreign .updating file is refused and preserved.
+  const foreignLock = '{"schema":"foreign/1"}\n';
+  writeFileSync(updating, foreignLock, "utf8");
+  assert.throws(
+    () => pinLenovoRevisionMarker(checkout, sha1),
+    /revision-marker-conflict/
+  );
+  assert.equal(readFileSync(updating, "utf8"), foreignLock);
+
+  // Live .updating lock (current PID) is refused and preserved.
+  const liveLock = `${JSON.stringify({
+    schema: "lenovo-worker-revision-updating/1",
+    pid: process.pid,
+    checkout,
+  })}\n`;
+  writeFileSync(updating, liveLock, "utf8");
+  assert.throws(
+    () => pinLenovoRevisionMarker(checkout, sha1),
+    /revision-marker-busy/
+  );
+  assert.equal(readFileSync(updating, "utf8"), liveLock);
+
+  // Dead-PID .updating lock WITH existing marker recovers cleanly and operator_config.revision() succeeds.
+  const deadLock = `${JSON.stringify({
+    schema: "lenovo-worker-revision-updating/1",
+    pid: 99999999,
+    checkout,
+  })}\n`;
+  writeFileSync(updating, deadLock, "utf8");
+  pinLenovoRevisionMarker(checkout, sha1);
+  assert.throws(() => readFileSync(updating, "utf8"), { code: "ENOENT" });
+  const pyCheck = spawnSync(
+    "python",
+    [
+      "-c",
+      `import sys, pathlib; sys.path.insert(0, ${JSON.stringify(join(repoRoot, "scripts", "lenovo_worker"))}); import operator_config; print(operator_config.revision(pathlib.Path(${JSON.stringify(checkout)}))["head"])`,
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(pyCheck.status, 0, pyCheck.stderr);
+  assert.equal(pyCheck.stdout.trim(), sha1);
+
+  // Dead-PID .updating lock WITHOUT marker also recovers cleanly.
+  rmSync(marker, { force: true });
+  writeFileSync(updating, deadLock, "utf8");
+  pinLenovoRevisionMarker(checkout, sha1);
+  assert.equal(JSON.parse(readFileSync(marker, "utf8")).head, sha1);
+  assert.throws(() => readFileSync(updating, "utf8"), { code: "ENOENT" });
+});
+
 test("concurrent origin/main drift during publication is refused", () => {
   const { root, checkout, sha1, advanceToV2 } = makeFixture();
   assert.throws(
