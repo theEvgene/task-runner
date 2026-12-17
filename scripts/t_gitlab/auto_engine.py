@@ -2,7 +2,7 @@
 
 import json
 
-from .auto_store import ScopeChanged
+from .auto_store import ScopeChanged, scope_for_config
 
 TICK_SECONDS = 300
 ENGINE_SCHEMA = "t-gitlab-auto-engine/1"
@@ -111,12 +111,11 @@ class _Tick:
         return snap
 
     def run(self):
-        try:
-            self.scope = self.store.scope()
-            cfg = self.store.config() or {}
+        try: cfg = self.store.config() or {}
         except ScopeChanged: return self._fail("scope_changed")
         except Exception as exc: return self._fail("config_unavailable", exc)
         if not isinstance(cfg, dict): cfg = {}
+        self.scope = scope_for_config(cfg)
         self.summary["enabled"] = bool(cfg.get("enabled"))
         self.summary["observe_only"] = bool(cfg.get("observe_only"))
         if not cfg.get("enabled"):

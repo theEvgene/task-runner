@@ -265,7 +265,11 @@ _BENIGN_READBACK_TAGS = frozenset({"author"})
 
 
 def _expected_subset(actual: ET.Element, expected: ET.Element) -> bool:
-    if _local(actual.tag) != _local(expected.tag):
+    actual_tag, expected_tag = _local(actual.tag), _local(expected.tag)
+    if actual_tag != expected_tag and not (
+        actual_tag.lower() == expected_tag.lower()
+        and expected_tag.lower() in _BENIGN_READBACK_TAGS
+    ):
         return False
     actual_attrs = {_local(key): value for key, value in actual.attrib.items()}
     for key, value in expected.attrib.items():

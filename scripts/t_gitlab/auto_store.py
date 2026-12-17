@@ -65,6 +65,18 @@ class _Event(dict):
         return super().get(key, default)
 
 
+def scope_for_config(config: dict[str, Any]) -> str:
+    host = config.get("host")
+    project = config.get("project")
+    host = host if isinstance(host, str) else ("" if host is None else str(host))
+    project = project if isinstance(project, str) else ("" if project is None else str(project))
+    try:
+        user_id = int(config.get("user_id") or 0)
+    except (TypeError, ValueError):
+        user_id = 0
+    return json.dumps([host, project, user_id], ensure_ascii=False, separators=(",", ":"))
+
+
 def _is_busy(exc: sqlite3.OperationalError) -> bool:
     text = str(exc).lower()
     return "locked" in text or "busy" in text
@@ -199,16 +211,7 @@ class Store:
         return result
 
     def _scope_key(self, conn: sqlite3.Connection) -> str:
-        config = self._config_row(conn)
-        host = config.get("host")
-        project = config.get("project")
-        host = host if isinstance(host, str) else ("" if host is None else str(host))
-        project = project if isinstance(project, str) else ("" if project is None else str(project))
-        try:
-            user_id = int(config.get("user_id") or 0)
-        except (TypeError, ValueError):
-            user_id = 0
-        return json.dumps([host, project, user_id], ensure_ascii=False, separators=(",", ":"))
+        return scope_for_config(self._config_row(conn))
 
     def _scoped(self, conn: sqlite3.Connection, expected: str | None) -> str:
         current = self._scope_key(conn)

@@ -173,6 +173,10 @@ def lock_tick(store, provider, now=1000, tracker=None):
 
 
 class ScopedStore(FakeStore):
+    def scope(self):
+        from t_gitlab.auto_store import scope_for_config
+        return scope_for_config(self.config())
+
     def _check(self, scope):
         if scope is not None and scope != self.scope(): raise ScopeChanged("scope changed")
 
