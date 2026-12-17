@@ -162,6 +162,9 @@ class _Tick:
             return self.pause(url, "unexpected_change")
         if pthreads is not None and current != pthreads:
             return self.pause(url, "unexpected_change")
+        stored_all, all_t = _stored_threads({"threads": row.get("all_threads")}), _threads(snap.get("all_threads"))
+        if stored_all is _BAD or (stored_all is not None and all_t is not None and all_t != stored_all):
+            return self.pause(url, "unexpected_change")
         if snap.get("merged") is True:
             self.merged(url, snap)
             return self.rec(url, "pending_applied", action="rebase")
@@ -187,9 +190,11 @@ class _Tick:
             return self.pause(url, "unexpected_change")
         expected = {k: v for k, v in pthreads.items() if k != did}
         if current != expected: return self.pause(url, "unexpected_change")
+        stored_all = _stored_threads({"threads": row.get("all_threads")})
         all_t = _threads(snap.get("all_threads")) or {}
         exp = (_threads(pending.get("threads")) or {}).get(did)
-        if not isinstance(exp, str) or all_t.get(did) != exp:
+        other_mismatch = stored_all is not None and {k: v for k, v in all_t.items() if k != did} != {k: v for k, v in stored_all.items() if k != did}
+        if stored_all is _BAD or not isinstance(exp, str) or all_t.get(did) != exp or other_mismatch:
             return self.pause(url, "unexpected_change")
         u = {"pending": None, "status": ACTIVE, "paused_reason": None, "sha": snap.get("sha"), "threads": _raw(current)}
         if isinstance(snap.get("all_threads"), dict): u["all_threads"] = _raw(_threads(snap["all_threads"]) or {})
@@ -355,7 +360,12 @@ class _Tick:
             except Exception as exc: raise RuntimeError("post_resolve_inspect") from exc
             if not isinstance(fresh, dict) or not self.valid(fresh): raise _Pause("unexpected_snapshot")
             if fresh.get("target_branch") != cfg.get("target_branch"): raise _Pause("target_drift")
-            if fresh.get("sha") != snap.get("sha") or _threads(fresh.get("threads")) != exp:
+            pre_all, fresh_all = _threads(snap.get("all_threads")), _threads(fresh.get("all_threads"))
+            all_bad = pre_all is not None and fresh_all is not None and (
+                {k: v for k, v in fresh_all.items() if k != did} != {k: v for k, v in pre_all.items() if k != did}
+                or (did in fresh_all and fresh_all[did] != pre_all.get(did, pre.get(did)))
+            )
+            if fresh.get("sha") != snap.get("sha") or _threads(fresh.get("threads")) != exp or all_bad:
                 raise _Pause("unexpected_change")
             u = {"pending": None, "status": ACTIVE, "paused_reason": None, "sha": fresh.get("sha"), "threads": _raw(exp)}
             if isinstance(fresh.get("all_threads"), dict): u["all_threads"] = _raw(_threads(fresh["all_threads"]) or {})

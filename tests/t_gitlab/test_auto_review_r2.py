@@ -210,6 +210,91 @@ class ReviewR2Tests(unittest.TestCase):
             row = store.get(URL)
             self.assertEqual((row["status"], row["paused_reason"], row["pending"]), ("paused", "threads_changed", None))
 
+    def test_closed_discussion_edit_after_resolve_pauses_without_merge(self) -> None:
+        from test_auto_provider import thread
+        from t_gitlab import auto_engine
+        from t_gitlab.auto_store import Store
+
+        self.fake.discussions = {"d1": thread("d1", resolved=False, body="open-a"), "d2": thread("d2", resolved=True, body="closed-b")}
+        self.fake.list_items = [{"iid": 12, "web_url": URL, "state": "opened", "target_branch": "main", "author": {"id": 42, "username": "alice"}}]
+        orig_inspect = self.provider.inspect
+        n = [0]
+
+        def mutate_b_on_post_resolve(url, cfg):
+            n[0] += 1
+            if n[0] == 3:
+                self.fake.discussions["d2"]["notes"][0]["body"] = "edited-b"
+            return orig_inspect(url, cfg)
+
+        self.provider.inspect = mutate_b_on_post_resolve
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "auto.sqlite3")
+            store.configure(**self.config())
+            s = auto_engine.tick(store, self.provider, 1000)
+            self.assertTrue(s["ok"])
+            self.assertEqual(self.fake.merge_calls, [])
+            self.assertEqual(store.get(URL)["status"], "paused")
+
+    def test_closed_discussion_edit_during_resolve_recovery_pauses_without_merge(self) -> None:
+        import json
+        from test_auto_provider import SHA1, thread
+        from t_gitlab import auto_engine
+        from t_gitlab.auto_store import Store
+
+        self.fake.discussions = {"d1": thread("d1", resolved=False, body="open-a"), "d2": thread("d2", resolved=True, body="closed-b")}
+        self.fake.list_items = [{"iid": 12, "web_url": URL, "state": "opened", "target_branch": "main", "author": {"id": 42, "username": "alice"}}]
+        snap0 = self.provider.inspect(URL, self.config())
+        self.fake.discussions["d1"]["notes"][0]["resolved"] = True
+        self.fake.discussions["d2"]["notes"][0]["body"] = "edited-b"
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "auto.sqlite3")
+            store.configure(**self.config())
+            store.reconcile([URL], 900)
+            store.update(
+                URL,
+                status="active",
+                sha=SHA1,
+                threads=json.dumps(snap0["threads"], sort_keys=True),
+                all_threads=json.dumps(snap0["all_threads"], sort_keys=True),
+                pending=json.dumps({"action": "resolve", "discussion_id": "d1", "sha": SHA1, "target_branch": "main", "threads": snap0["threads"]}),
+            )
+            s = auto_engine.tick(store, self.provider, 1000)
+            self.assertTrue(s["ok"])
+            self.assertEqual(self.fake.merge_calls, [])
+            row = store.get(URL)
+            self.assertEqual(row["status"], "paused")
+            self.assertIsNotNone(row["pending"])
+
+    def test_closed_discussion_edit_during_rebase_recovery_pauses_without_merge(self) -> None:
+        import json
+        from test_auto_provider import SHA1, SHA2, thread
+        from t_gitlab import auto_engine
+        from t_gitlab.auto_store import Store
+
+        self.fake.discussions = {"d2": thread("d2", resolved=True, body="closed-b")}
+        self.fake.list_items = [{"iid": 12, "web_url": URL, "state": "opened", "target_branch": "main", "author": {"id": 42, "username": "alice"}}]
+        snap0 = self.provider.inspect(URL, self.config())
+        self.fake.mr["sha"] = SHA2
+        self.fake.discussions["d2"]["notes"][0]["body"] = "edited-b"
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "auto.sqlite3")
+            store.configure(**self.config())
+            store.reconcile([URL], 900)
+            store.update(
+                URL,
+                status="active",
+                sha=SHA1,
+                threads="{}",
+                all_threads=json.dumps(snap0["all_threads"], sort_keys=True),
+                pending=json.dumps({"action": "rebase", "sha": SHA1, "target_branch": "main", "threads": {}}),
+            )
+            s = auto_engine.tick(store, self.provider, 1000)
+            self.assertTrue(s["ok"])
+            self.assertEqual(self.fake.merge_calls, [])
+            row = store.get(URL)
+            self.assertEqual(row["status"], "paused")
+            self.assertIsNotNone(row["pending"])
+
 
 if __name__ == "__main__":
     unittest.main()
