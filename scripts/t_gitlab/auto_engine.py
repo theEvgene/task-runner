@@ -1,5 +1,3 @@
-"""Auto-merge engine."""
-
 import json
 
 from .auto_feedback import profile_fingerprint as _pf
@@ -111,7 +109,7 @@ class _Tick:
         except Exception as exc: return self._fail("config_unavailable", exc)
         if not isinstance(cfg, dict): cfg = {}
         self.scope = self.summary["scope"] = _sc(cfg)
-        self.summary["profile"] = _pf(cfg)
+        self.prof = self.summary["profile"] = _pf(cfg)
         self.summary["enabled"], self.summary["observe_only"] = bool(cfg.get("enabled")), bool(cfg.get("observe_only"))
         if not cfg.get("enabled"):
             self.rec("", "disabled")
@@ -126,6 +124,7 @@ class _Tick:
             return self._fail("incomplete_discovery")
         urls = list(dict.fromkeys(found))
         self.summary["discovered"] = len(urls)
+        if _pf(self.store.config() or {}) != self.prof: return self._fail("scope_changed")
         try: self.store.reconcile(urls, self.now, scope=self.scope)
         except ScopeChanged: return self._fail("scope_changed")
         except Exception as exc: return self._fail("reconcile_failed", exc)
@@ -150,14 +149,14 @@ class _Tick:
         for url in urls:
             snap = self.inspect(url, cfg)
             if snap is not None:
-                self.rec(url, "observed", sha=snap.get("sha"), target_branch=snap.get("target_branch"), target_drift=snap.get("target_branch") != cfg.get("target_branch"), eligible=snap.get("eligible") is True, approved=snap.get("approved") is True, threads=sorted((_threads(snap.get("threads")) or {}).keys()), need_rebase=snap.get("need_rebase") is True, ci_passed=snap.get("ci_passed") is True, mergeable=snap.get("mergeable") is True, merged=snap.get("merged") is True)
+                flags = {k: snap.get(k) is True for k in "eligible approved need_rebase ci_passed mergeable merged".split()}
+                self.rec(url, "observed", sha=snap.get("sha"), target_branch=snap.get("target_branch"), target_drift=snap.get("target_branch") != cfg.get("target_branch"), threads=sorted((_threads(snap.get("threads")) or {}).keys()), **flags)
         return self.summary
 
     @staticmethod
     def valid(snap):
-        sha, target = snap.get("sha"), snap.get("target_branch")
-        return (isinstance(sha, str) and bool(sha) and isinstance(target, str) and bool(target)
-                and _threads(snap.get("threads")) is not None)
+        s, t = snap.get("sha"), snap.get("target_branch")
+        return bool(isinstance(s, str) and s and isinstance(t, str) and t and _threads(snap.get("threads")) is not None)
 
     @staticmethod
     def _skip_absent(row, pending):
@@ -180,6 +179,7 @@ class _Tick:
             if self._skip_absent(fresh, pending): return self.rec(url, "skipped", reason="absent")
             try: cfg = self.store.config() or {}
             except Exception: return self.rec(url, "stopped", reason="config_unavailable")
+            if _pf(cfg) != self.prof: raise ScopeChanged("profile_changed")
             if not cfg.get("enabled") or cfg.get("observe_only"):
                 return self.rec(url, "stopped", reason="disabled_or_observe_only")
             snap = self.inspect(url, cfg)
