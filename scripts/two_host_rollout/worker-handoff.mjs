@@ -4,7 +4,6 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   linkSync,
   lstatSync,
-  mkdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -129,7 +128,8 @@ export function assertReceiptPathSafe(receiptPath, checkout, usage) {
   const markerPath = workerRevisionMarkerPath(checkout);
   if (
     sameLocalPath(receiptPath, markerPath) ||
-    sameLocalPath(receiptPath, `${markerPath}.updating`)
+    sameLocalPath(receiptPath, `${markerPath}.updating`) ||
+    sameLocalPath(receiptPath, `${markerPath}.updating.recover`)
   ) {
     usage("--receipt must not match the worker revision marker path");
   }
@@ -180,34 +180,63 @@ function acquireUpdatingLock(
   } catch (err) {
     if (err?.code !== "EEXIST") throw err;
   }
-  const recoverDir = `${updatingPath}.recover`;
-  const recoverOwnerPath = join(recoverDir, "owner.json");
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      mkdirSync(recoverDir);
-      writeFileSync(
-        recoverOwnerPath,
-        `${JSON.stringify({ pid: process.pid, checkout: physCheckout })}\n`,
-        "utf8"
-      );
-      break;
-    } catch (err) {
-      if (err?.code !== "EEXIST" || attempt === 1) {
-        if (err?.code === "EEXIST") throw new Error("revision-marker-busy");
-        throw err;
-      }
-      let ownerAlive = false;
+  const recoverPath = `${updatingPath}.recover`;
+  const recoverToken = randomBytes(12).toString("hex");
+  const recoverPayload = `${JSON.stringify({
+    schema: "lenovo-worker-revision-recover/1",
+    pid: process.pid,
+    token: recoverToken,
+    checkout: physCheckout,
+  })}\n`;
+  const recoverTmp = `${recoverPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  let createdRecoverTmp = false;
+  try {
+    writeFileSync(recoverTmp, recoverPayload, { encoding: "utf8", flag: "wx" });
+    createdRecoverTmp = true;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const owner = JSON.parse(readFileSync(recoverOwnerPath, "utf8"));
-        if (owner && Number.isInteger(owner.pid) && isPidAlive(owner.pid)) {
-          ownerAlive = true;
+        linkSync(recoverTmp, recoverPath);
+        break;
+      } catch (err) {
+        if (err?.code !== "EEXIST" || attempt === 1) {
+          if (err?.code === "EEXIST") throw new Error("revision-marker-busy");
+          throw err;
         }
-      } catch {
-        /* empty or partial recover dir from a crash before owner.json write */
+        const rst = lstatSync(recoverPath);
+        if (rst.isSymbolicLink() || !rst.isFile()) {
+          throw new Error("revision-marker-conflict");
+        }
+        let prevRecover;
+        try {
+          prevRecover = JSON.parse(readFileSync(recoverPath, "utf8"));
+        } catch {
+          throw new Error("revision-marker-conflict");
+        }
+        if (
+          prevRecover?.schema !== "lenovo-worker-revision-recover/1" ||
+          !Number.isInteger(prevRecover?.pid) ||
+          prevRecover.pid <= 0 ||
+          typeof prevRecover?.token !== "string" ||
+          !isQualifiedAbsolute(prevRecover?.checkout) ||
+          !sameLocalPath(prevRecover.checkout, physCheckout)
+        ) {
+          throw new Error("revision-marker-conflict");
+        }
+        if (isPidAlive(prevRecover.pid)) {
+          throw new Error("revision-marker-busy");
+        }
+        const stalePath = `${recoverPath}.${process.pid}.${randomBytes(6).toString("hex")}.stale`;
+        try {
+          renameSync(recoverPath, stalePath);
+        } catch (renErr) {
+          if (renErr?.code === "ENOENT") continue;
+          throw new Error("revision-marker-busy");
+        }
+        rmSync(stalePath, { force: true });
       }
-      if (ownerAlive) throw new Error("revision-marker-busy");
-      rmSync(recoverDir, { recursive: true, force: true });
     }
+  } finally {
+    if (createdRecoverTmp) rmSync(recoverTmp, { force: true });
   }
   try {
     if (beforeRecover) beforeRecover(updatingPath);
@@ -254,7 +283,7 @@ function acquireUpdatingLock(
     }
     return token;
   } finally {
-    rmSync(recoverDir, { recursive: true, force: true });
+    releaseUpdatingLock(recoverPath, recoverToken);
   }
 }
 

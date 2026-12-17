@@ -337,6 +337,17 @@ test("foreign file swapped in after ownership check is preserved and refused", (
   });
 });
 
+function runPyRevision(checkout) {
+  return spawnSync(
+    "python",
+    [
+      "-c",
+      `import sys, pathlib; sys.path.insert(0, ${JSON.stringify(join(repoRoot, "scripts", "lenovo_worker"))}); import operator_config; print(operator_config.revision(pathlib.Path(${JSON.stringify(checkout)}))["head"])`,
+    ],
+    { encoding: "utf8" }
+  );
+}
+
 test("interrupted .updating lock recovers with or without marker; foreign and live locks preserved", () => {
   const { root, checkout, sha1 } = makeFixture();
   const marker = join(root, "task-runner.worker-revision.json");
@@ -374,14 +385,7 @@ test("interrupted .updating lock recovers with or without marker; foreign and li
   writeFileSync(updating, deadLock, "utf8");
   pinLenovoRevisionMarker(checkout, sha1);
   assert.throws(() => readFileSync(updating, "utf8"), { code: "ENOENT" });
-  const pyCheck = spawnSync(
-    "python",
-    [
-      "-c",
-      `import sys, pathlib; sys.path.insert(0, ${JSON.stringify(join(repoRoot, "scripts", "lenovo_worker"))}); import operator_config; print(operator_config.revision(pathlib.Path(${JSON.stringify(checkout)}))["head"])`,
-    ],
-    { encoding: "utf8" }
-  );
+  const pyCheck = runPyRevision(checkout);
   assert.equal(pyCheck.status, 0, pyCheck.stderr);
   assert.equal(pyCheck.stdout.trim(), sha1);
 
@@ -408,46 +412,40 @@ test("interrupted .updating lock recovers with or without marker; foreign and li
     /revision-marker-busy/
   );
   assert.equal(readFileSync(updating, "utf8"), ownerBLock);
-  const pyBusy = spawnSync(
-    "python",
-    [
-      "-c",
-      `import sys, pathlib; sys.path.insert(0, ${JSON.stringify(join(repoRoot, "scripts", "lenovo_worker"))}); import operator_config; operator_config.revision(pathlib.Path(${JSON.stringify(checkout)}))`,
-    ],
-    { encoding: "utf8" }
-  );
-  assert.notEqual(pyBusy.status, 0);
+  assert.notEqual(runPyRevision(checkout).status, 0);
   rmSync(updating, { force: true });
 
-  // Crashed recovery leaving stale .updating.recover (with dead PID) blocks operator_config.revision()
+  // Foreign directory at .updating.recover is refused and preserved (never recursively deleted).
+  const recoverPath = `${updating}.recover`;
+  mkdirSync(recoverPath, { recursive: true });
+  const foreignNested = join(recoverPath, "keep.txt");
+  writeFileSync(foreignNested, "foreign-dir-content\n", "utf8");
+  writeFileSync(updating, deadLock, "utf8");
+  assert.throws(
+    () => pinLenovoRevisionMarker(checkout, sha1),
+    /revision-marker-conflict/
+  );
+  assert.equal(readFileSync(foreignNested, "utf8"), "foreign-dir-content\n");
+  rmSync(recoverPath, { recursive: true, force: true });
+
+  // Crashed recovery leaving stale .updating.recover file (with dead PID) blocks operator_config.revision()
   // and recovers automatically on retry without manual cleanup.
-  const recoverDir = `${updating}.recover`;
-  mkdirSync(recoverDir, { recursive: true });
   writeFileSync(
-    join(recoverDir, "owner.json"),
-    `${JSON.stringify({ pid: 99999999, checkout })}\n`,
+    recoverPath,
+    `${JSON.stringify({
+      schema: "lenovo-worker-revision-recover/1",
+      pid: 99999999,
+      token: "dead-recover-token",
+      checkout,
+    })}\n`,
     "utf8"
   );
   writeFileSync(updating, deadLock, "utf8");
-  const pyRecoverGuard = spawnSync(
-    "python",
-    [
-      "-c",
-      `import sys, pathlib; sys.path.insert(0, ${JSON.stringify(join(repoRoot, "scripts", "lenovo_worker"))}); import operator_config; operator_config.revision(pathlib.Path(${JSON.stringify(checkout)}))`,
-    ],
-    { encoding: "utf8" }
-  );
-  assert.notEqual(pyRecoverGuard.status, 0);
+  assert.notEqual(runPyRevision(checkout).status, 0);
   pinLenovoRevisionMarker(checkout, sha1);
   assert.throws(() => readFileSync(updating, "utf8"), { code: "ENOENT" });
-  const pyAfterRecover = spawnSync(
-    "python",
-    [
-      "-c",
-      `import sys, pathlib; sys.path.insert(0, ${JSON.stringify(join(repoRoot, "scripts", "lenovo_worker"))}); import operator_config; print(operator_config.revision(pathlib.Path(${JSON.stringify(checkout)}))["head"])`,
-    ],
-    { encoding: "utf8" }
-  );
+  assert.throws(() => readFileSync(recoverPath, "utf8"), { code: "ENOENT" });
+  const pyAfterRecover = runPyRevision(checkout);
   assert.equal(pyAfterRecover.status, 0, pyAfterRecover.stderr);
   assert.equal(pyAfterRecover.stdout.trim(), sha1);
 });
