@@ -285,6 +285,7 @@ class RealRepoGitlabDispatchTests(unittest.TestCase):
                 "tests/t_gitlab/test_transfer_review_input_digest_regression.py",
                 "tests/t_gitlab/test_transfer_review_live.py",
                 "tests/t_gitlab/test_transfer_review_plan.py",
+                "tests/t_gitlab/test_transfer_review_post_id_preservation.py",
                 "tests/t_gitlab/test_transfer_review_post_readback_regressions.py",
                 "tests/t_gitlab/test_transfer_review_retry_evidence.py",
             },

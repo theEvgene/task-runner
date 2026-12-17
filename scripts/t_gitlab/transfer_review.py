@@ -223,6 +223,9 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
                                         expected_sha=expected_sha, body=str(row["body"]), plan_only=False, verbatim=True)
         except TGitlabError as exc:
             row.update(status="pending_retry", error_code=exc.code, error=exc.message)
+            details = exc.details if isinstance(exc.details, dict) else {}
+            if valid_note_id(details.get("note_id")) and _known_discussion_id(details.get("discussion_id")):
+                row.update(note_id=details["note_id"], discussion_id=details["discussion_id"])
             errors.append({"comment": row["comment"], "error_code": exc.code, "message": exc.message})
             for later in send_rows[index + 1:]:
                 later.update(status="pending_retry", error_code="not_attempted_after_error",
@@ -264,18 +267,26 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
             continue
         matches = _matching_notes(final_notes, row, **identity)
         duplicate_count += max(0, len(matches) - 1)
-        if row.get("posted_this_run"):
+        known_post_ids = row["action"] in SEND and valid_note_id(row.get("note_id")) and _known_discussion_id(row.get("discussion_id"))
+        if row.get("posted_this_run") or known_post_ids:
             matches = [note for note in matches
                        if note.get("id") == row.get("note_id") and note.get("discussion_id") == row.get("discussion_id")]
         if row.get("error_code") in terminal:
             row.update(confirmed=False, published=False, status="pending_retry")
         elif matches:
+            recovered_post = known_post_ids and not row.get("posted_this_run")
             row.update(confirmed=True, published=True, note_id=row.get("note_id") or matches[0].get("id"),
                        discussion_id=row.get("discussion_id") or matches[0].get("discussion_id"))
             if row["action"] == "already_published":
                 row.update(status="already_published", existing_note_ids=[n.get("id") for n in matches])
             else:
                 row["status"] = "confirmed"
+            if recovered_post:
+                row["posted_this_run"] = True
+                posted_this_run += 1
+                row.pop("error_code", None)
+                row.pop("error", None)
+                errors[:] = [e for e in errors if e.get("comment") != row["comment"]]
         else:
             row.update(confirmed=False, published=False, status="pending_retry")
             if not row.get("error_code"):
