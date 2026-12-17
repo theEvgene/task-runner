@@ -356,6 +356,13 @@ class CIAndEvalTests(unittest.TestCase):
             self.assertEqual(out["metrics"]["pass_rate"], 1.0)
             self.assertFalse(out["baseline_comparison"]["regressed"])
             self.assertTrue(metrics.is_file())
+            scenario = next(s for s in out["scenarios"] if s["name"] == "auto_merge_help_invalid_then_observe_only_plan")
+            self.assertEqual(
+                (scenario["passed"], scenario["cli_calls"], scenario["cli_errors"], scenario["expected_calls"], scenario["extra_actions"], scenario["error_recovery"]),
+                (True, 3, 1, 3, 0, True),
+            )
+            saved = json.loads(metrics.read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(saved["metrics"]["scenarios_passed"], len(saved["scenarios"]))
 
     def test_plan_mode_runs_offline_without_bridge_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

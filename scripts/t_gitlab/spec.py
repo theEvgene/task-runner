@@ -8,8 +8,9 @@ from . import SCHEMA_VERSION
 from .common_spec import BRIDGE_TARGET_CONTRACT, COMMON_OPTIONS  # noqa: F401
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 29
+MAX_COMMANDS_THRESHOLD = 31
 
+from .auto_merge_spec import AUTO_MERGE_ACTIONS, AUTO_MERGE_SPEC  # noqa: F401
 from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
 
 COMMAND_SPECS: list[dict[str, Any]] = [
@@ -293,6 +294,18 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--pair-state-sha256", "type": "string", "help": "Explicit paired merge: SHA256 of exact source-identity --pair-state snapshot; requires profile"},
             {"name": "--profile-file", "type": "string", "help": "Explicit opt-in CI gate (pipeline-observer-checks/1); omit for a normal merge"},
             {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
+        ],
+    },
+    AUTO_MERGE_SPEC,
+    {
+        "name": "search",
+        "kind": "local",
+        "supports_plan": False,
+        "summary": "Search CLI commands offline by natural-language intent (English or Russian)",
+        "constraints": ["runs offline without authentication, bridge config, or queue access; --limit is 1-50 (default 5)"],
+        "options": [
+            {"name": "--query", "type": "string", "required": True, "help": "Natural-language command intent or command name"},
+            {"name": "--limit", "type": "integer", "help": "Maximum matches to return (1-50; default 5)"},
         ],
     },
     {

@@ -25,6 +25,10 @@ def build_validate_result(
         out_vp["op_id"] = validate_op_id(args.op_id)
     compact_args: dict[str, Any] = {}
     parts = ["t-gitlab", target]
+    if target == "auto-merge" and out_vp.get("action"):
+        action = str(out_vp["action"])
+        parts.append(action)
+        compact_args["action"] = action
     if isinstance(out_vp.get("url"), list):
         for url in out_vp["url"]:
             parts.extend(["--url", ps_quote(str(url))])
@@ -59,7 +63,7 @@ def build_validate_result(
             parts.extend([flag, ps_quote(sval)])
             compact_args[key] = sval
 
-    for key, flag in (("job_id", "--job-id"), ("new_line", "--new-line"), ("chunk", "--chunk"), ("max_mrs", "--max-mrs"), ("max_polls", "--max-polls"), ("interval_seconds", "--interval-seconds")):
+    for key, flag in (("job_id", "--job-id"), ("new_line", "--new-line"), ("chunk", "--chunk"), ("max_mrs", "--max-mrs"), ("max_polls", "--max-polls"), ("interval_seconds", "--interval-seconds"), ("limit", "--limit")):
         if out_vp.get(key) is not None:
             parts.extend([flag, str(out_vp[key])])
             compact_args[key] = out_vp[key]
@@ -118,6 +122,8 @@ def build_validate_result(
         ("include_non_resolvable", "--include-non-resolvable"),
         ("allow_resolved", "--allow-resolved"),
         ("attempt_summary", "--attempt-summary"),
+        ("observe_only", "--observe-only"),
+        ("resolve_discussions", "--resolve-discussions"),
     ):
         if out_vp.get(bkey):
             parts.append(bflag)
