@@ -58,11 +58,14 @@ host receipt. If `1 - Start Worker` ever refuses with `rollout-stale`, rerun
 `apply-host.mjs` for the verified `origin/main` SHA (`--is-latest true --host-label lenovo`
 with a separate `--receipt` file) rather than overwriting the marker file
 manually. Do not pass a `lenovo-worker-revision/1` marker path as `--receipt`
-(the default sibling path is refused, and writing a host receipt to a custom
-`rolloutMarker` path breaks a subsequent handoff that expects
-`lenovo-worker-revision/1`); for a custom `rolloutMarker`, keep `--receipt`
-separate and update it via a configured handoff, or unset `rolloutMarker` to
-use the default `task-runner.worker-revision.json`.
+(the default sibling path is refused, and `--receipt` must remain a separate
+host receipt file). If an older rollout previously wrote an owned
+`two-host-rollout-host/1` Lenovo receipt for the same checkout at the marker
+path, both `apply-host.mjs` and `rollout_handoff.py` migrate it cleanly to
+`lenovo-worker-revision/1` on the next verified latest rollout. For a custom
+`rolloutMarker`, keep `--receipt` separate and update it via a configured
+handoff, or unset `rolloutMarker` to use the default
+`task-runner.worker-revision.json`.
 
 ## Latest Lenovo rollout handoff
 
