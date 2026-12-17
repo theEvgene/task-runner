@@ -300,7 +300,13 @@ def inspect(client: GitLabClient, url: str, config: dict[str, Any]) -> dict[str,
         after_sha, after_state, after_target, after_ready = "", None, "", False
     if (not SHA_RE.fullmatch(after_sha) or not isinstance(after_state, str) or not after_state
             or after_sha != sha or after_state != state or after_target != target or after_ready != ready):
-        valid_after = bool(SHA_RE.fullmatch(after_sha)) and bool(after_target) and isinstance(after_state, str) and bool(after_state)
+        valid_after = (
+            bool(SHA_RE.fullmatch(after_sha))
+            and bool(after_target)
+            and isinstance(after_state, str)
+            and bool(after_state)
+            and (after_state == "merged" or after_ready == ready)
+        )
         return {
             "sha": after_sha if valid_after else "",
             "target_branch": after_target if valid_after else "",
