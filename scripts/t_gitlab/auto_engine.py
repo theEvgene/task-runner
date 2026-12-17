@@ -90,9 +90,9 @@ class _Tick:
     def may_write(self, url):
         try:
             cfg = self.store.config() or {}
-            if not isinstance(cfg, dict) or not cfg.get("enabled") or cfg.get("observe_only"):
-                return None
+            if not isinstance(cfg, dict): return None
             if _pf(cfg) != self.prof: raise ScopeChanged()
+            if not cfg.get("enabled") or cfg.get("observe_only"): return None
             row = self._g(url) or {}
         except ScopeChanged: raise
         except Exception: return None
@@ -185,6 +185,7 @@ class _Tick:
                 return self.rec(url, "stopped", reason="disabled_or_observe_only")
             snap = self.inspect(url, cfg)
             if snap is None: return
+            if _pf(self.store.config() or {}) != self.prof: raise ScopeChanged()
             if not self.valid(snap): return self.pause(url, "unexpected_snapshot")
             if snap.get("target_branch") != cfg.get("target_branch"):
                 return self.pause(url, "target_drift")
