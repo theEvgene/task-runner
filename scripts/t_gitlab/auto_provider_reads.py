@@ -305,16 +305,16 @@ def inspect(client: GitLabClient, url: str, config: dict[str, Any]) -> dict[str,
             and not (after_hc is True or after_native in CONFLICT_STATES)
         )
     except TGitlabError:
-        after_sha, after_state, after_target, after_ready, after_no_conflict = "", None, "", False, False
+        after_sha, after_state, after_target, after_ready, after_native, after_no_conflict = "", None, "", False, "", False
     if (not SHA_RE.fullmatch(after_sha) or not isinstance(after_state, str) or not after_state
             or after_sha != sha or after_state != state or after_target != target
-            or after_ready != ready or after_no_conflict != no_conflict):
+            or after_ready != ready or after_no_conflict != no_conflict or after_native != native):
         valid_after = (
             bool(SHA_RE.fullmatch(after_sha))
             and bool(after_target)
             and isinstance(after_state, str)
             and bool(after_state)
-            and (after_state == "merged" or (after_ready == ready and after_no_conflict == no_conflict))
+            and (after_state == "merged" or (after_ready == ready and after_no_conflict == no_conflict and after_native == native))
         )
         return {
             "sha": after_sha if valid_after else "",

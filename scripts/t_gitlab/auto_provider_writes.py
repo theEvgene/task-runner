@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 from .auto_provider_reads import (
+    CONFLICT_STATES,
+    MERGEABLE_STATES,
     _error,
     config_values,
     inspect,
     read_thread_snapshot,
 )
-from .core_merge import merge_mr
+from .core_merge import _native_status, merge_mr
 from .core_rebase import rebase_mr
 from .core_write import resolve_discussion
 from .gitlab_client import GitLabClient
@@ -106,6 +108,9 @@ def _merge_mr_validator(cfg: dict[str, Any], expected_sha: str):
                 expected_sha=expected_sha,
                 observed_sha=mr.get("sha"),
             )
+        hc, native = mr.get("has_conflicts"), _native_status(mr)
+        if hc is True or (hc is not None and type(hc) is not bool) or native in CONFLICT_STATES or native not in MERGEABLE_STATES:
+            raise _error("auto_not_ready", "MR is not mergeable before merge", mutation_attempted=False, status=native)
     return validate
 
 
