@@ -38,9 +38,16 @@ Managed HTTP (opt-in): use `auth-login` locally on Lenovo for first proof (inter
 When asking the operator to run `auth-login` locally on Lenovo (for example after `JIRA_AUTH_REQUIRED`), do **not** give bare `t-jira auth-login --mode lenovo-local` (it is not on `PATH` and requires `T_JIRA_HTTP_AUTH` + `T_JIRA_AUTH_CONFIG` from `$env:LOCALAPPDATA\task-runner\jira-auth`, not `Documents`). Always give this exact ready-to-run PowerShell command:
 
 ```powershell
-$env:T_JIRA_HTTP_AUTH = "managed"
-$env:T_JIRA_AUTH_CONFIG = (Get-ChildItem "$env:LOCALAPPDATA\task-runner\jira-auth\*.json" | Where-Object { (Get-Content $_.FullName -Raw) -match 't-jira-auth-config/1' } | Select-Object -First 1 -ExpandProperty FullName)
-& "$env:USERPROFILE\.agents\skills\t-jira\scripts\resolve.ps1" auth-login --mode lenovo-local
+$matches = @(Get-ChildItem "$env:LOCALAPPDATA\task-runner\jira-auth\*.json" -ErrorAction SilentlyContinue | Where-Object {
+  try { (Get-Content $_.FullName -Raw | ConvertFrom-Json).schema -eq 't-jira-auth-config/1' } catch { $false }
+})
+if ($matches.Count -ne 1) {
+  Write-Error "Expected exactly 1 t-jira-auth-config/1 profile in $env:LOCALAPPDATA\task-runner\jira-auth, found $($matches.Count). Set `$env:T_JIRA_AUTH_CONFIG = '<path>' explicitly."
+} else {
+  $env:T_JIRA_HTTP_AUTH = "managed"
+  $env:T_JIRA_AUTH_CONFIG = $matches[0].FullName
+  & "$env:USERPROFILE\.agents\skills\t-jira\scripts\resolve.ps1" auth-login --mode lenovo-local
+}
 ```
 
 ## Standby broker after a worker epoch
