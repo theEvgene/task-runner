@@ -297,6 +297,16 @@ def _verify_resolve(
         if still_unresolved:
             raise _error("auto_resolve_unverified", "Discussion remains unresolved after readback", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
         after = read_thread_snapshot(client, host, project, iid)
+        expected_open = {k: v for k, v in before["open"].items() if k != discussion_id}
+        if after["all"] != before["all"] or after["open"] != expected_open:
+            raise _error(
+                "auto_threads_changed",
+                "Concurrent thread change during resolution",
+                exit_code=EXIT_UNKNOWN_MUTATION,
+                mutation_attempted=True,
+                discussion_id=discussion_id,
+            )
+        verify_mr_readback(client, host, project, iid, fresh["sha"], cfg)
     except TGitlabError as exc:
         if exc.code in ("auto_thread_changed", "auto_threads_changed"):
             raise _error(
@@ -316,16 +326,6 @@ def _verify_resolve(
                 cause=exc.code,
             ) from exc
         raise
-    expected_open = {k: v for k, v in before["open"].items() if k != discussion_id}
-    if after["all"] != before["all"] or after["open"] != expected_open:
-        raise _error(
-            "auto_threads_changed",
-            "Concurrent thread change during resolution",
-            exit_code=EXIT_UNKNOWN_MUTATION,
-            mutation_attempted=True,
-            discussion_id=discussion_id,
-        )
-    verify_mr_readback(client, host, project, iid, fresh["sha"], cfg)
     return True
 
 
