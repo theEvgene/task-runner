@@ -15,6 +15,7 @@ from .bridge_runner import (
 from .bridge_route import named_config, public_result
 from .bridge_stage import _cleanup_staged_files, bridge_cfg_from_args, resolve_shared_dell_dir
 from .apply_commit import resume_commit
+from .auto_reconcile import reconcile_auto_merge
 from .core_ci import prewrite_snapshot_job_retry, read_job_log, read_overview, retry_job
 from .core_gate import pipeline_verify
 from .core_source_identity import source_identity
@@ -126,6 +127,12 @@ def _execute_resume(
                 return result_payload, exit_code, rec.get("job_id")
     if rec.get("command") == "apply-commit":
         return resume_commit(rec, (named_cfg or bridge_cfg_from_args(args)), store, op_id, mode)
+    if rec.get("command") == "auto-merge" and rec.get("mode") != "bridge":
+        # Lenovo-local control outcomes have no readback: reconcile without
+        # reissuing any control call. Bridge-mode records keep the generic
+        # queue resume flow below untouched.
+        result_payload, exit_code = reconcile_auto_merge(rec, op_id=op_id)
+        return result_payload, exit_code, rec.get("job_id")
     if rec.get("mode") == "bridge" and client_override is None:
         cfg = (named_cfg or bridge_cfg_from_args(args))
         queue_dir = Path(str(cfg["queue_dir"]))

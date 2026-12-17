@@ -15,6 +15,96 @@ import sys
 from pathlib import Path
 
 
+def _nt_is_alive(pid: int) -> bool | None:
+    """Fast native Windows liveness check via OpenProcess(SYNCHRONIZE) + WaitForSingleObject(0)."""
+    import ctypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    SYNCHRONIZE = 0x00100000
+    WAIT_OBJECT_0 = 0x00000000
+    WAIT_TIMEOUT = 0x00000102
+    handle = k32.OpenProcess(SYNCHRONIZE, False, pid)
+    if not handle:
+        err = ctypes.get_last_error()
+        # ERROR_ACCESS_DENIED (5) means the process exists but is protected.
+        if err == 5:
+            return True
+        if err == 87:  # ERROR_INVALID_PARAMETER: no such process
+            return False
+        return None
+    try:
+        res = k32.WaitForSingleObject(handle, 0)
+        if res == WAIT_TIMEOUT:
+            return True
+        if res == WAIT_OBJECT_0:
+            return False
+        return None
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _nt_cmdline(pid: int) -> str | None:
+    """Fast native Windows command line read via NtQueryInformationProcess (no WMI/PowerShell)."""
+    import ctypes
+    from ctypes import wintypes
+
+    if ctypes.sizeof(ctypes.c_void_p) != 8:
+        return None
+    PROCESS_QUERY_INFORMATION = 0x0400
+    PROCESS_VM_READ = 0x0010
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.windll.ntdll
+    handle = k32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid)
+    if not handle:
+        return None
+    try:
+        class _PBI(ctypes.Structure):
+            _fields_ = [
+                ("Reserved1", ctypes.c_void_p),
+                ("PebBaseAddress", ctypes.c_void_p),
+                ("Reserved2", ctypes.c_void_p * 2),
+                ("UniqueProcessId", ctypes.c_void_p),
+                ("Reserved3", ctypes.c_void_p),
+            ]
+
+        pbi = _PBI()
+        ret_len = wintypes.ULONG(0)
+        if ntdll.NtQueryInformationProcess(handle, 0, ctypes.byref(pbi), ctypes.sizeof(pbi), ctypes.byref(ret_len)) != 0:
+            return None
+        if not pbi.PebBaseAddress:
+            return None
+
+        def _read(addr: int, size: int) -> bytes | None:
+            buf = ctypes.create_string_buffer(size)
+            read = ctypes.c_size_t(0)
+            if not k32.ReadProcessMemory(handle, ctypes.c_void_p(addr), buf, size, ctypes.byref(read)):
+                return None
+            return buf.raw[: read.value] if read.value == size else None
+
+        # On 64-bit Windows: PEB+0x20 = ProcessParameters, ProcessParameters+0x70 = UNICODE_STRING CommandLine
+        pp_raw = _read(pbi.PebBaseAddress + 0x20, 8)
+        if not pp_raw:
+            return None
+        pp_addr = int.from_bytes(pp_raw, "little")
+        if not pp_addr:
+            return None
+        ustr_raw = _read(pp_addr + 0x70, 16)
+        if not ustr_raw:
+            return None
+        byte_len = int.from_bytes(ustr_raw[0:2], "little")
+        buf_addr = int.from_bytes(ustr_raw[8:16], "little")
+        if not byte_len or not buf_addr or byte_len > 65536:
+            return None
+        cmd_raw = _read(buf_addr, byte_len)
+        if not cmd_raw:
+            return None
+        return cmd_raw.decode("utf-16-le", "replace").strip() or None
+    except Exception:
+        return None
+    finally:
+        k32.CloseHandle(handle)
+
+
 def is_alive(pid: int) -> bool:
     """True when a process with this pid exists (no signal is sent)."""
 
@@ -22,6 +112,9 @@ def is_alive(pid: int) -> bool:
         return False
     try:
         if os.name == "nt":
+            fast = _nt_is_alive(pid)
+            if fast is not None:
+                return fast
             # tasklist exits 0 and lists the row when the pid exists.
             proc = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
@@ -41,6 +134,9 @@ def cmdline(pid: int) -> str | None:
         return None
     try:
         if os.name == "nt":
+            fast = _nt_cmdline(pid)
+            if fast is not None:
+                return fast
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command",
                  f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}' | "

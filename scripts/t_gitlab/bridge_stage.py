@@ -238,7 +238,12 @@ def build_lenovo_argv(
     checkout = str(cfg["lenovo_checkout"]).rstrip("/\\")
     sep = "\\" if "\\" in checkout else "/"
     script_path = f"{checkout}{sep}scripts{sep}t-gitlab.py"
-    argv: list[str] = [str(cfg["lenovo_python"]), "-X", "utf8", script_path, command, "--mode", "lenovo-local"]
+    argv: list[str] = [str(cfg["lenovo_python"]), "-X", "utf8", script_path, command]
+    if command == "auto-merge":
+        action = str(params.get("action") or "").strip()
+        if action:
+            argv.append(action)
+    argv += ["--mode", "lenovo-local"]
 
     if cfg.get("shared_lenovo_dir"):
         lroot = str(cfg["shared_lenovo_dir"]).rstrip("/\\")
@@ -276,6 +281,7 @@ def build_lenovo_argv(
         ("--new-line", "new_line"),
         ("--job-id", "job_id"),
         ("--max-mrs", "max_mrs"),
+        ("--limit", "limit"),
         ("--handle", "handle"),
         ("--chunk", "chunk"),
         ("--op-id", "op_id"),
@@ -301,6 +307,8 @@ def build_lenovo_argv(
         ("--plan", "plan"),
         ("--apply", "apply"),
         ("--attempt-summary", "attempt_summary"),
+        ("--observe-only", "observe_only"),
+        ("--resolve-discussions", "resolve_discussions"),
     ):
         _add_flag(flag, key)
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import base64
 import json
 import sys
@@ -12,6 +11,7 @@ from typing import Any
 
 from . import SCHEMA_VERSION
 from .bridge_runner import execute_via_bridge
+from .cli_parser import _CliParser, _build_parser
 from .apply_commit import local_input, prepare_once, publish_prepared, signed_source
 from .apply_source_import import acquire_source
 from .core_source_identity import source_identity
@@ -31,7 +31,8 @@ from .models import (
     build_next_actions,
     validate_op_id,
 )
-from .spec import COMMAND_SPECS, COMMON_OPTIONS, get_command_spec, render_human_help, render_json_help, render_workflows
+from .search_cli import execute_search
+from .spec import get_command_spec, render_human_help, render_json_help, render_workflows
 from .bridge_route import ROUTE_ERRORS, prepare_cli_route, public_cli_result, replay_route
 from .state import StateStore, completed_result, discussion_request_intact, generate_op_id
 from .validate import extract_and_validate_params
@@ -62,62 +63,6 @@ _STATUS_FIELDS = (
 
 def _dump_json(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
-
-
-def _add_spec_options(parser: argparse.ArgumentParser, opt_list: list[dict[str, Any]], seen: set[str]) -> None:
-    for opt in opt_list:
-        name = str(opt["name"])
-        if name in seen:
-            continue
-        seen.add(name)
-        otype = opt.get("type", "string")
-        kwargs: dict[str, Any] = {}
-        if otype == "boolean":
-            kwargs["action"] = "store_true"
-        elif otype == "integer":
-            kwargs["type"] = int
-        elif otype == "float":
-            kwargs["type"] = float
-        else:
-            if opt.get("repeatable"):
-                kwargs["action"] = "append"
-            if opt.get("choices"):
-                kwargs["choices"] = tuple(opt["choices"])
-            if "default" in opt:
-                kwargs["default"] = opt["default"]
-        parser.add_argument(name, **kwargs)
-
-
-class _CliParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
-        # The dispatcher returns a structured error. argparse's default echoes user input.
-        self.exit(EXIT_INVALID)
-
-
-def _build_parser(command: str | None = None, target_command: str | None = None) -> argparse.ArgumentParser:
-    """Derive CLI parser options directly from spec.py (union or strict per-command)."""
-    parser = _CliParser(prog="t-gitlab", add_help=False, allow_abbrev=False)
-    parser.add_argument("-h", "--help", action="store_true")
-    parser.add_argument("--json", action="store_true")
-
-    seen: set[str] = {"-h", "--help", "--json", "--dry-run", "--plan"}
-    parser.add_argument("--plan", "--dry-run", dest="plan", action="store_true")
-
-    _add_spec_options(parser, COMMON_OPTIONS, seen)
-    if command is None:
-        for cmd_spec in COMMAND_SPECS:
-            _add_spec_options(parser, cmd_spec.get("options") or [], seen)
-    else:
-        cmd_spec = get_command_spec(command)
-        if cmd_spec is not None:
-            _add_spec_options(parser, cmd_spec.get("options") or [], seen)
-            if command == "validate" and target_command:
-                t_spec = get_command_spec(target_command)
-                if t_spec is not None:
-                    _add_spec_options(parser, t_spec.get("options") or [], seen)
-
-    parser.add_argument("command", nargs="?")
-    return parser
 
 
 def _emit_cli_parse_error(argv: list[str] | None, started: float, exit_val: int, message: str) -> int:
@@ -224,7 +169,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
         print(_dump_json({"schema": SCHEMA_VERSION, "op_id": op_id, "command": command, **op_err.to_dict()}))
         return op_err.exit_code
 
-    active_client = client or GitLabClient()
+    active_client = client or (None if command == "search" else GitLabClient())
     result_payload: dict[str, Any] = {}
     exit_code = EXIT_OK
     error_code: str | None = None
@@ -242,7 +187,12 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                 f"--plan/--dry-run is not supported for '{command}'; use it only on GitLab read/write commands",
                 exit_code=EXIT_INVALID,
             )
-        if command == "workflows":
+        if command == "search":
+            params = extract_and_validate_params(command, args)
+            logged_args = dict(params)
+            result_payload = execute_search(params)
+            exit_code = EXIT_OK
+        elif command == "workflows":
             result_payload = render_workflows()
             exit_code = EXIT_OK
         else:
@@ -363,6 +313,13 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                         )
                     else:
                         raise
+            elif command == "auto-merge" and args.plan:
+                result_payload = {
+                    "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,
+                    "action": params["action"], "op_id": op_id, "mode": mode,
+                    "validated_params": params, "next_actions": [],
+                }
+                exit_code = EXIT_OK
             elif args.plan and not (command == "transfer-review" and mode == "bridge" and client is None):
                 if command in ("overview", "diff", "discussions", "job-log", "job-artifacts", "source-identity", "mr-summary", "ci-wait", "remediation-overview"):
                     result_payload = {
@@ -425,7 +382,15 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                         }
                     return None
 
-                store.transition(op_id, _on_error)
+                # store.transition acquires the state lock, which creates the
+                # state directory and lock file as a side effect. Only enter it
+                # when a record could actually be written, so plain validation
+                # failures leave no persistent state behind.
+                may_write = exit_code in (EXIT_UNKNOWN_MUTATION, EXIT_UNKNOWN) or (
+                    store.get_operation(op_id) or {}
+                ).get("status") == "in_progress"
+                if may_write:
+                    store.transition(op_id, _on_error)
             except TGitlabError:
                 pass
 

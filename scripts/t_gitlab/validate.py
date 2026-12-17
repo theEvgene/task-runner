@@ -28,6 +28,8 @@ from .models import (
     validate_project_path,
     validate_sha,
 )
+from .auto_merge_cli import auto_merge_params
+from .search_cli import search_params
 from .spec import get_command_spec
 
 _PS_BARE_RE = re.compile(r"[A-Za-z0-9._:/@=-]+")
@@ -120,6 +122,12 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
     if command in ("remediate-mr", "remediation-overview"):
         from .remediation_schema import remediation_params
         return remediation_params(command, args)
+
+    if command == "auto-merge":
+        return auto_merge_params(args)
+
+    if command == "search":
+        return search_params(args)
 
     if command == "apply-commit":
         url = parse_mr_url(args.url or "")["url"]

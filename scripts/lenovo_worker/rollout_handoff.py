@@ -104,8 +104,18 @@ def pin_revision(checkout, target, marker):
     else:
         need(launch_lock.plain_path(marker, stat.S_ISREG), "revision-marker-conflict")
         previous = read_json(marker)
-        need(previous.get("schema") == REVISION_SCHEMA and Path(previous.get("checkout", "")) == checkout,
-             "revision-marker-conflict")
+        owned_schema = previous.get("schema") == REVISION_SCHEMA or (
+            previous.get("schema") == "two-host-rollout-host/1"
+            and previous.get("host") == "lenovo"
+        )
+        prev_checkout = previous.get("checkout")
+        same_checkout = False
+        if isinstance(prev_checkout, str) and Path(prev_checkout).is_absolute():
+            try:
+                same_checkout = Path(prev_checkout).resolve(strict=True) == checkout.resolve(strict=True)
+            except OSError:
+                same_checkout = False
+        need(owned_schema and same_checkout, "revision-marker-conflict")
         if previous != data:
             write_json(marker, data, replace=True)
     need(read_json(marker) == data and revision(checkout, marker)["head"] == target, "revision-marker-unverified")

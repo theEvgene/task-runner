@@ -6,6 +6,7 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 from typing import Any
+from .auto_merge_cli import execute_auto_merge
 from .bridge_runner import (
     MUTATING_COMMANDS,
     fetch_and_reconcile_job,
@@ -35,7 +36,9 @@ from .core_write import (
     resolve_discussion,
 )
 from .gitlab_client import GitLabClient
+from . import auto_lock as _auto_lock
 from .models import (
+    EXIT_BLOCKED,
     EXIT_INVALID,
     EXIT_OK,
     EXIT_UNKNOWN,
@@ -167,71 +170,10 @@ def execute_local(
     if not params.get("plan") and has_named_route(store.get_operation(op_id)):
         raise TGitlabError("target_requires_bridge", "Named operation cannot use local GitLab execution", exit_code=EXIT_INVALID)
     if command == "transfer-review":
-        from .transfer_review import run_transfer_review
-        from .transfer_review_evidence import verify_transfer_input
-        plan_only = bool(params.get("plan"))
-        verify_transfer_input(params)
-        if plan_only:
-            return run_transfer_review(client, params, plan_only=True)
-        digest = compute_op_request_digest(command, params)
-        with store.operation_lock(op_id):
-            existing = store.get_operation(op_id)
-            existing_pre: dict[str, Any] = {}
-            preserved_destination: str | None = None
-            if existing:
-                if not operation_matches_request(existing, command, params):
-                    raise TGitlabError(
-                        "op_id_request_mismatch",
-                        f"--op-id {op_id} is already bound to a different request payload",
-                        exit_code=EXIT_INVALID,
-                        hint="Use a fresh --op-id or run `t-gitlab resume --op-id <id>`",
-                    )
-                if existing.get("status") == "completed" and isinstance(existing.get("result"), dict):
-                    return existing["result"], EXIT_OK
-                raw_pre = existing.get("pre_write")
-                if isinstance(raw_pre, dict):
-                    existing_pre = raw_pre
-                frozen_dest = existing_pre.get("destination")
-                if isinstance(frozen_dest, dict):
-                    frozen_dest = frozen_dest.get("mr_url")
-                for candidate in (frozen_dest, existing_pre.get("mr_url"), existing.get("mr_url"), params.get("url")):
-                    if isinstance(candidate, str) and candidate.strip():
-                        preserved_destination = candidate
-                        break
-            else:
-                preserved_destination = params.get("url")
-            initial_update: dict[str, Any] = {
-                "command": command, "mode": mode, "params": params, "request_digest": digest,
-                "status": "in_progress",
-            }
-            if not existing:
-                initial_update["mr_url"] = preserved_destination
-                initial_update["pre_write"] = {}
-            elif not existing.get("mr_url") and preserved_destination:
-                initial_update["mr_url"] = preserved_destination
-            store.upsert_operation(op_id, initial_update)
-
-            def _prepared(snapshot: dict[str, Any]) -> None:
-                # Preserve any frozen pre-write rows/destination across interrupted retries.
-                if existing_pre:
-                    destination = preserved_destination or snapshot.get("destination") or params.get("url")
-                    if destination:
-                        store.upsert_operation(op_id, {"mr_url": destination})
-                    return
-                destination = snapshot.get("destination") or snapshot.get("mr_url") or preserved_destination or params.get("url")
-                store.upsert_operation(op_id, {"pre_write": snapshot, "mr_url": destination})
-
-            result, code = run_transfer_review(client, params, plan_only=False, on_prepared=_prepared)
-            store.upsert_operation(op_id, {
-                "command": command,
-                "mode": mode,
-                "params": params,
-                "request_digest": digest,
-                "mr_url": preserved_destination or result.get("mr_url") or params.get("url"),
-                "status": "completed" if code == EXIT_OK else "unknown",
-                "result": result,
-            })
-            return result, code
+        from .transfer_review_exec import execute_transfer_review
+        return execute_transfer_review(command, params, client, store, op_id, mode)
+    if command == "auto-merge":
+        return execute_auto_merge(command, params, store, op_id, mode)
     chunk_dir = args.chunk_dir
     digest = compute_op_request_digest(command, params)
     explicit_op = bool(getattr(args, "op_id", None))
@@ -372,7 +314,69 @@ def execute_local(
         )
         store.upsert_operation(op_id, {"status": next_status, "result": res})
         return res, code
+_MR_WRITE_COMMANDS = frozenset(
+    {
+        "reply",
+        "resolve",
+        "comment-line",
+        "set-draft",
+        "close-mr",
+        "append-image",
+        "approve",
+        "rebase",
+        "merge-mr",
+    }
+)
+
+
+def mr_lock(url: str, manual: bool = False):
+    """Indirection over auto_lock.mr_lock so callers/tests can observe locking."""
+    return _auto_lock.mr_lock(url, manual=manual)
+
+
 def _mutate(
+    command: str,
+    params: dict[str, Any],
+    client: GitLabClient,
+    op_id: str,
+    pre: dict[str, Any],
+    *,
+    plan_only: bool,
+    on_uploaded: Any | None = None,
+    on_sent: Any | None = None,
+    on_before: Any | None = None,
+) -> tuple[dict[str, Any], int]:
+    url = params.get("url")
+    if (
+        not plan_only
+        and command in _MR_WRITE_COMMANDS
+        and isinstance(url, str)
+        and url.strip()
+    ):
+        with mr_lock(url, manual=True) as locked:
+            if not locked:
+                raise TGitlabError(
+                    "mr_lock_unavailable",
+                    f"Could not acquire the manual MR lock for {url}",
+                    exit_code=EXIT_BLOCKED,
+                )
+            return _mutate_unlocked(
+                command, params, client, op_id, pre,
+                plan_only=plan_only,
+                on_uploaded=on_uploaded,
+                on_sent=on_sent,
+                on_before=on_before,
+            )
+    return _mutate_unlocked(
+        command, params, client, op_id, pre,
+        plan_only=plan_only,
+        on_uploaded=on_uploaded,
+        on_sent=on_sent,
+        on_before=on_before,
+    )
+
+
+def _mutate_unlocked(
     command: str,
     params: dict[str, Any],
     client: GitLabClient,

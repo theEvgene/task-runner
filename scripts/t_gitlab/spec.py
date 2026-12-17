@@ -8,9 +8,11 @@ from . import SCHEMA_VERSION
 from .common_spec import BRIDGE_TARGET_CONTRACT, COMMON_OPTIONS  # noqa: F401
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 30
+MAX_COMMANDS_THRESHOLD = 32
 
+from .auto_merge_spec import AUTO_MERGE_ACTIONS, AUTO_MERGE_SPEC  # noqa: F401
 from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
+from .transfer_review_spec import TRANSFER_REVIEW_SPEC  # noqa: F401
 
 COMMAND_SPECS: list[dict[str, Any]] = [
     *REMEDIATION_SPECS,
@@ -109,26 +111,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--body-file", "type": "string", "help": "UTF-8 file with comment markdown text"},
         ],
     },
-    {
-        "name": "transfer-review",
-        "kind": "write",
-        "supports_plan": True,
-        "summary": "Plan and safely transfer approved GitHub PR review comments to a GitLab MR with freshness, duplicate, content and readback checks",
-        "constraints": [
-            "exactly_one_of: --plan | --apply",
-            "--input-file supplies an offline t-gitlab/transfer-review-input/1 snapshot; otherwise PR metadata is read read-only via gh using explicit --repo",
-            "apply re-reads GitLab SHA, diff lines and existing discussions before writes and retries only missing comments",
-        ],
-        "options": [
-            {"name": "--pr", "type": "integer", "required": True, "help": "GitHub pull request number"},
-            {"name": "--repo", "type": "string", "help": "Explicit GitHub repository owner/name for live PR reads (required without --input-file)"},
-            {"name": "--apply", "type": "boolean", "help": "Execute approved comment transfers after mandatory safety checks"},
-            {"name": "--url", "type": "string", "help": "Target GitLab MR URL override (default: Mirror of <MR_URL> in PR body or snapshot)"},
-            {"name": "--input-file", "type": "string", "help": "UTF-8 JSON snapshot of GitHub PR comments, user responses and target MR metadata"},
-            {"name": "--input-sha256", "type": "string", "help": "Verify exact input snapshot bytes; set automatically by the Dell bridge"},
-            {"name": "--expected-sha", "type": "string", "help": "Expected 40-hex GitLab MR head SHA for apply freshness checks"},
-        ],
-    },
+    TRANSFER_REVIEW_SPEC,
     {
         "name": "create-mr",
         "kind": "write",
@@ -313,6 +296,18 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--pair-state-sha256", "type": "string", "help": "Explicit paired merge: SHA256 of exact source-identity --pair-state snapshot; requires profile"},
             {"name": "--profile-file", "type": "string", "help": "Explicit opt-in CI gate (pipeline-observer-checks/1); omit for a normal merge"},
             {"name": "--profile-sha256", "type": "string", "help": "Verify exact profile bytes; set automatically by the Dell bridge"},
+        ],
+    },
+    AUTO_MERGE_SPEC,
+    {
+        "name": "search",
+        "kind": "local",
+        "supports_plan": False,
+        "summary": "Search CLI commands offline by natural-language intent (English or Russian)",
+        "constraints": ["runs offline without authentication, bridge config, or queue access; --limit is 1-50 (default 5)"],
+        "options": [
+            {"name": "--query", "type": "string", "required": True, "help": "Natural-language command intent or command name"},
+            {"name": "--limit", "type": "integer", "help": "Maximum matches to return (1-50; default 5)"},
         ],
     },
     {

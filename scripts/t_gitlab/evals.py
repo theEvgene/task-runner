@@ -15,6 +15,7 @@ from typing import Any
 
 from . import EVAL_SCHEMA_VERSION
 from .eval_reply import check_reply_recovery
+from .eval_auto_merge import check_auto_merge_eval
 from .gitlab_client import GitLabClient
 from .models import EXIT_INVALID, TGitlabError
 from .spec import COMMAND_SPECS, MAX_COMMANDS_THRESHOLD
@@ -381,6 +382,8 @@ def run_evals(
             expected_calls=2,
             error_recovery=True,
         )
+
+        check_auto_merge_eval(harness, call, record)
 
     passed_count = sum(1 for s in scenarios if s["passed"])
     total = len(scenarios)

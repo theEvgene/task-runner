@@ -22,6 +22,11 @@ Invoke `resolve.ps1 <command> ...`. Use `--help --json`, command help, and `work
 
 ## Working safely
 
+When reporting a corporate Jira issue or subtask, give the user a direct
+clickable Jira URL. T3 Code's `link_issue` does not support `jira3.tcsbank.ru`.
+Skip chat attachment for both URLs and bare issue keys, and omit attachment
+status from the reply. Keep requested parent and issue links within Jira.
+
 Read operations run directly. For writes, create a plan with `--op-id`, inspect it, and confirm once using the returned digest. Keep the original `--op-id` for every follow-up call; it travels unchanged through Dell, Lenovo, and recovery. If a write is interrupted or its outcome is unknown, use `status --op-id <id>` and `resume --op-id <id>` with the original operation rather than submitting a new write. A bridge wait expiry carries the original `job_id`; `--job-id <32hex>` re-reads only a job this Dell state published for the same request, and a changed bridge route refuses a repeated write instead of publishing it again. `resume` reuses the original signed job or asks Lenovo to reconcile. A planning 401 reports `phase: planning`, `mutation: not_attempted`, and writes nothing.
 
 Description and checklist edits are targeted and evidence-gated: `edit-meta` reads editmeta and the current hash; `edit --expected-hash <hash>` plans only `--description`/`--description-file` replacement and `--clear-checklist customfield_<digits>` clearing, and only when editmeta reports each field `set`-writable. The plan is stale if the hash, status, or parent changed; confirm rechecks them and verifies exact description and empty checklist readback. Never assign through `edit`.
@@ -29,6 +34,48 @@ Description and checklist edits are targeted and evidence-gated: `edit-meta` rea
 Bridge receipts keep the Lenovo result and add `mode`, `job_id`, the original `op_id`, and canonical `links.issue`/`links.parent` URLs. File inputs are staged to the shared LAN folder; if the shared folders are not configured the call refuses with `input_staging_required`. Never put a cookie, token, or secret in arguments, staged files, or logs.
 
 Managed HTTP (opt-in): use `auth-login` locally on Lenovo for first proof (interactive without the optional approved OTP binding). With that binding, ordinary commands renew on demand; `auth-check` only checks and `auth-close` pauses renewal. A pause recorded before this revision, with no active session, is recoverable once: `auth-login --mode bridge --confirm-legacy-pause` from Dell (same flag locally) forwards only the flag over the existing signed transport and runs the unchanged Lenovo login; the single use is recorded before the provider, so a replay after a failure or a later close is refused, and unconfirmed bridge login and bridge `auth-close` stay refused. See `docs/t-jira-auth.md` and `docs/t-jira-auth-otp.md`; never forward the login inputs through the queue. The shipped direct-HTTP provider performs the observed single-field legacy cookie handoff, a bounded login re-entry that only re-prompts for Totp, and the post-reentry second handoff only as a strict repeat of the authorize context already validated; it never repeats the password. For uncertain writes, status/resume the original operation after restoring access.
+
+When asking the operator to run `auth-login` locally on Lenovo (for example after `JIRA_AUTH_REQUIRED`), do **not** give bare `t-jira auth-login --mode lenovo-local` (it is not on `PATH` and requires `T_JIRA_HTTP_AUTH` + `T_JIRA_AUTH_CONFIG` from `$env:LOCALAPPDATA\task-runner\jira-auth`, not `Documents`). Always give this exact ready-to-run PowerShell command:
+
+```powershell
+$matches = @(Get-ChildItem "$env:LOCALAPPDATA\task-runner\jira-auth\*.json" -ErrorAction SilentlyContinue | Where-Object {
+  try {
+    $raw = Get-Content -LiteralPath $_.FullName -Raw
+    if (-not $raw -or -not $raw.TrimStart().StartsWith('{')) { return $false }
+    $doc = $raw | ConvertFrom-Json
+    $prop = if ($doc -is [pscustomobject]) { $doc.PSObject.Properties | Where-Object { $_.Name -ceq 'schema' } | Select-Object -First 1 }
+    ($null -ne $prop) -and ($prop.Value -is [string]) -and ($prop.Value -ceq 't-jira-auth-config/1')
+  } catch { $false }
+})
+if ($matches.Count -ne 1) {
+  Write-Error "Expected exactly 1 t-jira-auth-config/1 profile in $env:LOCALAPPDATA\task-runner\jira-auth, found $($matches.Count). Run the explicit-path command below with your chosen profile."
+} else {
+  $env:T_JIRA_HTTP_AUTH = "managed"
+  $env:T_JIRA_AUTH_CONFIG = $matches[0].FullName
+  & "$env:USERPROFILE\.agents\skills\t-jira\scripts\resolve.ps1" auth-login --mode lenovo-local
+}
+```
+
+If multiple profiles exist (or to target a specific profile explicitly without scanning), validate the chosen file and its schema first, then run `auth-login`:
+
+```powershell
+$profilePath = "$env:LOCALAPPDATA\task-runner\jira-auth\<profile>.json"
+$valid = (Test-Path -LiteralPath $profilePath -PathType Leaf) -and $(try {
+  $raw = Get-Content -LiteralPath $profilePath -Raw
+  if (-not $raw -or -not $raw.TrimStart().StartsWith('{')) { $false } else {
+    $doc = $raw | ConvertFrom-Json
+    $prop = if ($doc -is [pscustomobject]) { $doc.PSObject.Properties | Where-Object { $_.Name -ceq 'schema' } | Select-Object -First 1 }
+    ($null -ne $prop) -and ($prop.Value -is [string]) -and ($prop.Value -ceq 't-jira-auth-config/1')
+  }
+} catch { $false })
+if (-not $valid) {
+  Write-Error "Profile '$profilePath' is missing or does not have schema 't-jira-auth-config/1'. Aborting without launching auth-login."
+} else {
+  $env:T_JIRA_HTTP_AUTH = "managed"
+  $env:T_JIRA_AUTH_CONFIG = (Resolve-Path -LiteralPath $profilePath).Path
+  & "$env:USERPROFILE\.agents\skills\t-jira\scripts\resolve.ps1" auth-login --mode lenovo-local
+}
+```
 
 ## Standby broker after a worker epoch
 
