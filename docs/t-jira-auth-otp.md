@@ -98,7 +98,11 @@ revision may be resumed once by the explicitly confirmed recovery
 `auth-login --confirm-legacy-pause` (see
 [single-use recovery](t-jira-auth-otp.md#single-use-recovery-of-a-pre-upgrade-pause)).
 After a confirmed local startup
-or storage failure, previously enabled renewal remains available. After three
+or storage failure, previously enabled renewal remains available. Network and
+timeout failures, including provider timeouts and proof transport errors,
+also restore renewal instead of setting the durable pause, so a later request
+can retry once the network returns. Real credential, OTP, form, proof, binding
+and explicit close failures still pause renewal. After three
 consecutive infrastructure failures the next request can retry after five
 minutes. Further failures renew the delay. Success resets the counter.
 No timer sends credentials in the background.

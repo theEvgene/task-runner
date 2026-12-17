@@ -16,6 +16,7 @@ import {
   otpState,
 } from "../../scripts/t-jira-auth-otp.mjs";
 import { managedTransport } from "../../scripts/t-jira-auth-auto.mjs";
+import { JiraTransport } from "../../scripts/jira_protocol/protocol.mjs";
 import {
   ManagedAuthError,
   createSessionManager,
@@ -39,6 +40,7 @@ function harness(t) {
     verifyOk = true,
     failSave = false,
     gate = null,
+    proofFetch = null,
     providers = 0,
     verifies = 0,
     saves = 0;
@@ -108,8 +110,30 @@ function harness(t) {
             "fixture provider startup",
             { stage: "provider-startup", reason: "config" }
           );
+        if (providerMode && typeof providerMode === "object")
+          throw new ManagedAuthError(
+            "JIRA_AUTH_LOGIN_FAILED",
+            "fixture provider refusal",
+            {
+              stage: "idhub-password",
+              reason: providerMode.reason,
+              status: providerMode.status,
+            }
+          );
         if (providerMode === "credential")
           throw Error("fixture credential detail");
+        if (providerMode === "network")
+          throw new ManagedAuthError(
+            "JIRA_AUTH_LOGIN_FAILED",
+            "fixture provider network",
+            { stage: "jira-callback", reason: "request" }
+          );
+        if (providerMode === "timeout")
+          throw new ManagedAuthError(
+            "JIRA_AUTH_LOGIN_FAILED",
+            "fixture provider timeout",
+            { stage: "jira-callback", reason: "timeout" }
+          );
         if (providerMode === "epoch") epoch = "worker-2";
         return { cookie: "fixture=synthetic" };
       },
@@ -117,6 +141,14 @@ function harness(t) {
         if (providerMode === "close-check") await manager().close();
         if (providerMode === "deny-revoke")
           await options.fetchImpl(options.origin, {});
+        if (proofFetch) {
+          const { payload } = await new JiraTransport({
+            ...options,
+            fetchImpl: proofFetch,
+          }).request({ path: "/rest/api/2/myself" });
+          verifies++;
+          return payload?.active === true;
+        }
         verifies++;
         if (providerMode === "rotate-proof") providerMode = "rotated";
         if (providerMode === "fail-after-proof") providerMode = "helper-down";
@@ -139,6 +171,9 @@ function harness(t) {
     saves: () => saves,
     mode: (value) => {
       providerMode = value;
+    },
+    proofFetch: (value) => {
+      proofFetch = value;
     },
     denyVerify: () => {
       verifyOk = false;
@@ -214,6 +249,165 @@ test("check cannot confirm a session closed during proof", async (t) => {
   h.mode("close-check");
   await assert.rejects(h.manager().check(), code("JIRA_AUTH_REQUIRED"));
 });
+
+for (const [mode, reason] of [
+  ["network", "request"],
+  ["timeout", "timeout"],
+])
+  test(`provider ${reason} failure restores renewal and allows a later login`, async (t) => {
+    const h = await activate(t);
+    h.mode(mode);
+    await assert.rejects(
+      managedTransport(h.manager(), true),
+      (error) =>
+        code("JIRA_AUTH_LOGIN_FAILED")(error) && error.reason === reason
+    );
+    assert.equal(h.state().paused, false);
+    h.mode("ok");
+    const transport = await managedTransport(h.manager(), true);
+    assert.equal((await transport.request(read)).payload.active, true);
+    assert.equal(h.state().paused, false);
+    assert.equal(h.state().infraFailures, undefined);
+  });
+
+for (const [fetchImpl, reason] of [
+  [
+    async () => {
+      throw Object.assign(new Error("fixture proof timeout"), {
+        name: "TimeoutError",
+      });
+    },
+    "timeout",
+  ],
+  [
+    async () => {
+      throw new TypeError("fetch failed");
+    },
+    "request",
+  ],
+])
+  test(`proof ${reason} failure restores renewal and allows a later login`, async (t) => {
+    const h = await activate(t);
+    h.proofFetch(fetchImpl);
+    await assert.rejects(
+      managedTransport(h.manager(), true),
+      (error) =>
+        code("JIRA_AUTH_REQUIRED")(error) &&
+        error.stage === "proof" &&
+        error.reason === reason
+    );
+    assert.equal(h.state().paused, false);
+    h.proofFetch(null);
+    const transport = await managedTransport(h.manager(), true);
+    assert.equal((await transport.request(read)).payload.active, true);
+    assert.equal(h.state().paused, false);
+    assert.equal(h.state().infraFailures, undefined);
+  });
+
+for (const [name, fetchImpl] of [
+  [
+    "HTTP 403 with unreadable body",
+    async () => {
+      const response = new Response(null, { status: 403 });
+      Object.defineProperty(response, "text", {
+        value: async () => {
+          throw new TypeError("fixture body read failure");
+        },
+      });
+      return response;
+    },
+  ],
+  [
+    "HTTP 200 HTML login page",
+    async () =>
+      new Response("<!doctype html><html><body>login</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      }),
+  ],
+  [
+    "HTTP 302 with malformed Location",
+    async () =>
+      new Response(null, { status: 302, headers: { location: "http://[" } }),
+  ],
+  [
+    "HTTP 302 with credentials in Location",
+    async (url) => {
+      const target = new URL("/path", url);
+      target.username = "fixture";
+      return new Response(null, {
+        status: 302,
+        headers: { location: target.href },
+      });
+    },
+  ],
+  [
+    "HTTP 302 with blob: Location",
+    async (url) =>
+      new Response(null, {
+        status: 302,
+        headers: { location: `blob:${new URL(url).origin}/fixture` },
+      }),
+  ],
+  [
+    "HTTP 302 without Location and unreadable body",
+    async () => {
+      const response = new Response(null, { status: 302 });
+      Object.defineProperty(response, "text", {
+        value: async () => {
+          throw new TypeError("fixture body read failure");
+        },
+      });
+      return response;
+    },
+  ],
+  ["HTTP 401", async () => new Response(null, { status: 401 })],
+  ["HTTP 403", async () => new Response(null, { status: 403 })],
+])
+  test(`proof ${name} keeps the durable pause`, async (t) => {
+    const h = await activate(t);
+    let fetchCalls = 0;
+    h.proofFetch(async (...args) => {
+      fetchCalls++;
+      return fetchImpl(...args);
+    });
+    await assert.rejects(
+      managedTransport(h.manager(), true),
+      (error) =>
+        code("JIRA_AUTH_REQUIRED")(error) &&
+        error.stage === "proof" &&
+        error.reason === "verify"
+    );
+    assert.equal(fetchCalls, 1);
+    assert.equal(h.state().paused, true);
+    const calls = h.providers();
+    await assert.rejects(
+      managedTransport(h.manager(), true),
+      code("JIRA_AUTH_PAUSED")
+    );
+    assert.equal(h.providers(), calls);
+  });
+
+for (const status of [401, 403])
+  for (const reason of ["request", "timeout"])
+    test(`provider HTTP ${status} with reason ${reason} keeps the durable pause`, async (t) => {
+      const h = await activate(t);
+      h.mode({ status, reason });
+      await assert.rejects(
+        managedTransport(h.manager(), true),
+        (error) =>
+          code("JIRA_AUTH_LOGIN_FAILED")(error) &&
+          error.status === status &&
+          error.reason === reason
+      );
+      assert.equal(h.state().paused, true);
+      const calls = h.providers();
+      await assert.rejects(
+        managedTransport(h.manager(), true),
+        code("JIRA_AUTH_PAUSED")
+      );
+      assert.equal(h.providers(), calls);
+    });
 
 test("missing lock directory is a storage error, not contention", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "jira-lock-"));

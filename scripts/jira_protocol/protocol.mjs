@@ -1,20 +1,44 @@
 import { createHash } from "node:crypto";
 import { ManagedAuthError } from "../t-jira-auth-core.mjs";
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 5;
 export class JiraProtocolError extends Error {
-  constructor(message, { status, details } = {}) {
+  constructor(message, { status, details, transportError } = {}) {
     super(message);
     this.name = "JiraProtocolError";
     this.status = status;
     this.details = details;
+    if (transportError === "timeout" || transportError === "network")
+      this.transportError = transportError;
   }
+}
+
+function isTimeoutError(error) {
+  for (let current = error, depth = 0; current && depth < 5; depth++) {
+    if (
+      current.name === "TimeoutError" ||
+      current.name === "AbortError" ||
+      current.code === "ABORT_ERR" ||
+      current.code === "ETIMEDOUT" ||
+      current.code === "UND_ERR_CONNECT_TIMEOUT" ||
+      current.code === "UND_ERR_HEADERS_TIMEOUT" ||
+      current.code === "UND_ERR_BODY_TIMEOUT"
+    )
+      return true;
+    current = current.cause;
+  }
+  return false;
 }
 
 export class JiraAmbiguousOutcome extends Error {
   constructor(message, options = {}) {
     super(message, options);
     this.name = "JiraAmbiguousOutcome";
-    if (typeof options.issueKey === "string" && /^LEL-\d+$/.test(options.issueKey))
+    if (
+      typeof options.issueKey === "string" &&
+      /^LEL-\d+$/.test(options.issueKey)
+    )
       this.issueKey = options.issueKey;
     if (options.verification) this.verification = options.verification;
   }
@@ -37,8 +61,6 @@ export function confirmationDigest(operation) {
 
 const SECRET_KEY =
   /(?:atl_?token|auth[_-]?token|formtoken|authorization|set-?cookie|cookie|session|secret|passwd|password|credential)/i;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const MAX_REDIRECTS = 5;
 
 function redactTokenInputs(value) {
   return value.replace(/<input\b[^>]*>/gi, (tag) => {
@@ -159,43 +181,7 @@ export class JiraTransport {
     let requestMethod = method;
     let requestBody = body;
     let followedRedirect = false;
-    try {
-      for (let redirects = 0; ; redirects += 1) {
-        if (requestUrl.origin !== this.origin)
-          throw new JiraProtocolError(
-            "Jira redirect left the configured origin"
-          );
-        response = await this.fetchImpl(requestUrl, {
-          method: requestMethod,
-          headers,
-          body: requestBody,
-          redirect: "manual",
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-        if (response.url && new URL(response.url).origin !== this.origin)
-          throw new JiraProtocolError("Jira response came from another origin");
-        if (!REDIRECT_STATUSES.has(response.status)) break;
-        const location = response.headers.get("location");
-        if (!location) break;
-        if (redirects >= MAX_REDIRECTS)
-          throw new JiraProtocolError("Jira redirect limit exceeded");
-        const nextUrl = new URL(location, requestUrl);
-        if (nextUrl.origin !== this.origin)
-          throw new JiraProtocolError(
-            "Jira redirect left the configured origin"
-          );
-        if (
-          response.status === 303 ||
-          ((response.status === 301 || response.status === 302) &&
-            requestMethod === "POST")
-        ) {
-          requestMethod = "GET";
-          requestBody = undefined;
-        }
-        requestUrl = nextUrl;
-        followedRedirect = true;
-      }
-    } catch (error) {
+    const failTransport = (error) => {
       if (error instanceof ManagedAuthError) {
         this.authRequired = error.code === "JIRA_AUTH_REQUIRED";
         if (!mutation) throw error;
@@ -212,17 +198,95 @@ export class JiraTransport {
         mutation
           ? "transport failed after a Jira write may have started"
           : "Jira request failed before a readable response",
+        mutation
+          ? { cause: error }
+          : {
+              cause: error,
+              transportError: isTimeoutError(error) ? "timeout" : "network",
+            }
+      );
+    };
+    const failProtocol = (message, options) => {
+      const error = new JiraProtocolError(message, options);
+      if (!mutation) throw error;
+      throw new JiraAmbiguousOutcome(
+        "transport failed after a Jira write may have started",
         { cause: error }
       );
+    };
+    for (let redirects = 0; ; redirects += 1) {
+      if (requestUrl.origin !== this.origin)
+        failProtocol("Jira redirect left the configured origin");
+      try {
+        response = await this.fetchImpl(requestUrl, {
+          method: requestMethod,
+          headers,
+          body: requestBody,
+          redirect: "manual",
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+      } catch (error) {
+        failTransport(error);
+      }
+      if (response.url) {
+        let responseUrl;
+        try {
+          responseUrl = new URL(response.url);
+        } catch {
+          failProtocol("Jira response URL is invalid");
+        }
+        if (responseUrl.origin !== this.origin)
+          failProtocol("Jira response came from another origin");
+      }
+      if (!REDIRECT_STATUSES.has(response.status)) break;
+      const location = response.headers.get("location")?.trim();
+      if (!location) failProtocol("Jira redirect location is missing");
+      if (redirects >= MAX_REDIRECTS)
+        failProtocol("Jira redirect limit exceeded");
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, requestUrl);
+      } catch {
+        failProtocol("Jira redirect location is invalid");
+      }
+      if (
+        nextUrl.origin !== this.origin ||
+        nextUrl.protocol !== requestUrl.protocol
+      )
+        failProtocol("Jira redirect left the configured origin");
+      if (nextUrl.username || nextUrl.password)
+        failProtocol("Jira redirect location must not contain credentials");
+      if (
+        response.status === 303 ||
+        ((response.status === 301 || response.status === 302) &&
+          requestMethod === "POST")
+      ) {
+        requestMethod = "GET";
+        requestBody = undefined;
+      }
+      requestUrl = nextUrl;
+      followedRedirect = true;
     }
 
     let text;
     try {
       text = await response.text();
     } catch (error) {
-      const ErrorType = mutation ? JiraAmbiguousOutcome : JiraProtocolError;
-      throw new ErrorType("Jira response body could not be read", {
-        cause: error,
+      if (response.status === 401 || response.status === 403) {
+        if (mutation && followedRedirect)
+          throw new JiraAmbiguousOutcome(
+            `Jira returned HTTP ${response.status} after a write may have started`
+          );
+        throw new JiraProtocolError(`Jira returned HTTP ${response.status}`, {
+          status: response.status,
+        });
+      }
+      if (mutation)
+        throw new JiraAmbiguousOutcome("Jira response body could not be read", {
+          cause: error,
+        });
+      throw new JiraProtocolError("Jira response body could not be read", {
+        transportError: isTimeoutError(error) ? "timeout" : "network",
       });
     }
     let payload;

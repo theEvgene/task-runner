@@ -6,6 +6,33 @@ export const LEGACY_ORIGIN = "https://twork.tinkoff.ru";
 // The approved legacy cookie bridge: one exact HTTPS URL, one form field.
 export const COOKIE_SET_URL = `${LEGACY_ORIGIN}/auth/cookie/set`;
 export const AUTHORIZE_CALLBACK = "/auth/connect/authorize/callback";
+const TIMEOUT_CODES = new Set([
+  "ABORT_ERR",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+export const isTimeoutError = (error) => {
+  const seen = new Set();
+  for (
+    let current = error, depth = 0;
+    current != null && depth < 8;
+    depth += 1
+  ) {
+    if (typeof current !== "object" && typeof current !== "function") break;
+    if (seen.has(current)) break;
+    seen.add(current);
+    if (
+      current.name === "TimeoutError" ||
+      current.name === "AbortError" ||
+      TIMEOUT_CODES.has(current.code)
+    )
+      return true;
+    current = current.cause;
+  }
+  return false;
+};
 // Server-supplied authorize query keys; the value is forwarded, never rebuilt.
 const CALLBACK_PARAMS = new Set([
   "response_type",
