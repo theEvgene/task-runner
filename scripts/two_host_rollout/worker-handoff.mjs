@@ -162,6 +162,46 @@ function isPidAlive(pid) {
   }
 }
 
+function reclaimOrRejectRecover(recoverPath, physCheckout) {
+  let rst;
+  try {
+    rst = lstatSync(recoverPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return;
+    throw err;
+  }
+  if (rst.isSymbolicLink() || !rst.isFile()) {
+    throw new Error("revision-marker-conflict");
+  }
+  let prevRecover;
+  try {
+    prevRecover = JSON.parse(readFileSync(recoverPath, "utf8"));
+  } catch {
+    throw new Error("revision-marker-conflict");
+  }
+  if (
+    prevRecover?.schema !== "lenovo-worker-revision-recover/1" ||
+    !Number.isInteger(prevRecover?.pid) ||
+    prevRecover.pid <= 0 ||
+    typeof prevRecover?.token !== "string" ||
+    !isQualifiedAbsolute(prevRecover?.checkout) ||
+    !sameLocalPath(prevRecover.checkout, physCheckout)
+  ) {
+    throw new Error("revision-marker-conflict");
+  }
+  if (isPidAlive(prevRecover.pid)) {
+    throw new Error("revision-marker-busy");
+  }
+  const stalePath = `${recoverPath}.${process.pid}.${randomBytes(6).toString("hex")}.stale`;
+  try {
+    renameSync(recoverPath, stalePath);
+  } catch (renErr) {
+    if (renErr?.code === "ENOENT") return;
+    throw new Error("revision-marker-busy");
+  }
+  rmSync(stalePath, { force: true });
+}
+
 function acquireUpdatingLock(
   updatingPath,
   physCheckout,
@@ -174,13 +214,23 @@ function acquireUpdatingLock(
     token,
     checkout: physCheckout,
   })}\n`;
+  const recoverPath = `${updatingPath}.recover`;
+  let fastAcquired = false;
   try {
     writeFileSync(updatingPath, payload, { encoding: "utf8", flag: "wx" });
-    return token;
+    fastAcquired = true;
   } catch (err) {
     if (err?.code !== "EEXIST") throw err;
   }
-  const recoverPath = `${updatingPath}.recover`;
+  if (fastAcquired) {
+    try {
+      reclaimOrRejectRecover(recoverPath, physCheckout);
+      return token;
+    } catch (err) {
+      releaseUpdatingLock(updatingPath, token);
+      throw err;
+    }
+  }
   const recoverToken = randomBytes(12).toString("hex");
   const recoverPayload = `${JSON.stringify({
     schema: "lenovo-worker-revision-recover/1",
@@ -202,37 +252,7 @@ function acquireUpdatingLock(
           if (err?.code === "EEXIST") throw new Error("revision-marker-busy");
           throw err;
         }
-        const rst = lstatSync(recoverPath);
-        if (rst.isSymbolicLink() || !rst.isFile()) {
-          throw new Error("revision-marker-conflict");
-        }
-        let prevRecover;
-        try {
-          prevRecover = JSON.parse(readFileSync(recoverPath, "utf8"));
-        } catch {
-          throw new Error("revision-marker-conflict");
-        }
-        if (
-          prevRecover?.schema !== "lenovo-worker-revision-recover/1" ||
-          !Number.isInteger(prevRecover?.pid) ||
-          prevRecover.pid <= 0 ||
-          typeof prevRecover?.token !== "string" ||
-          !isQualifiedAbsolute(prevRecover?.checkout) ||
-          !sameLocalPath(prevRecover.checkout, physCheckout)
-        ) {
-          throw new Error("revision-marker-conflict");
-        }
-        if (isPidAlive(prevRecover.pid)) {
-          throw new Error("revision-marker-busy");
-        }
-        const stalePath = `${recoverPath}.${process.pid}.${randomBytes(6).toString("hex")}.stale`;
-        try {
-          renameSync(recoverPath, stalePath);
-        } catch (renErr) {
-          if (renErr?.code === "ENOENT") continue;
-          throw new Error("revision-marker-busy");
-        }
-        rmSync(stalePath, { force: true });
+        reclaimOrRejectRecover(recoverPath, physCheckout);
       }
     }
   } finally {
@@ -245,7 +265,15 @@ function acquireUpdatingLock(
       ust = lstatSync(updatingPath);
     } catch (err) {
       if (err?.code === "ENOENT") {
-        writeFileSync(updatingPath, payload, { encoding: "utf8", flag: "wx" });
+        try {
+          writeFileSync(updatingPath, payload, {
+            encoding: "utf8",
+            flag: "wx",
+          });
+        } catch (wErr) {
+          if (wErr?.code === "EEXIST") throw new Error("revision-marker-busy");
+          throw wErr;
+        }
         return token;
       }
       throw err;

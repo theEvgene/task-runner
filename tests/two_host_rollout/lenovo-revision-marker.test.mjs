@@ -448,6 +448,22 @@ test("interrupted .updating lock recovers with or without marker; foreign and li
   const pyAfterRecover = runPyRevision(checkout);
   assert.equal(pyAfterRecover.status, 0, pyAfterRecover.stderr);
   assert.equal(pyAfterRecover.stdout.trim(), sha1);
+
+  // Orphan stale .updating.recover (dead PID) WITHOUT .updating is also reclaimed on fast path.
+  writeFileSync(
+    recoverPath,
+    `${JSON.stringify({
+      schema: "lenovo-worker-revision-recover/1",
+      pid: 99999999,
+      token: "orphan-dead-recover",
+      checkout,
+    })}\n`,
+    "utf8"
+  );
+  assert.notEqual(runPyRevision(checkout).status, 0);
+  pinLenovoRevisionMarker(checkout, sha1);
+  assert.throws(() => readFileSync(recoverPath, "utf8"), { code: "ENOENT" });
+  assert.equal(runPyRevision(checkout).stdout.trim(), sha1);
 });
 
 test("concurrent origin/main drift during publication is refused", () => {
