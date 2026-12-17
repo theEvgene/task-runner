@@ -288,9 +288,9 @@ class Store:
         clean = {k: v for k, v in data.items() if k != "url"}
         return json.dumps(clean, ensure_ascii=False, sort_keys=True)
 
-    def get(self, url: str, *, scope: str | None = None) -> dict[str, Any]:
+    def get(self, url: str, *, scope: str | None = None, expected_profile: str | None = None) -> dict[str, Any]:
         with self._connection() as conn:
-            current_scope = self._scoped(conn, scope)
+            current_scope = self._scoped(conn, scope, expected_profile)
             row = conn.execute(
                 "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (current_scope, url)
             ).fetchone()

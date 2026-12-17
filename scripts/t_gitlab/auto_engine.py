@@ -25,7 +25,7 @@ class _Tick:
 
     def rec(self, url, event, **fields): self.events.append({"url": url, "event": event, **fields})
 
-    def _g(self, url): return self.store.get(url, scope=self.scope)
+    def _g(self, url): return self.store.get(url, **self._kw())
     def _kw(self): return {"scope": self.scope, "expected_profile": self.prof} if hasattr(self.store, "_pguard") else {"scope": self.scope}
     def _u(self, url, **f): return self.store.update(url, **self._kw(), **f)
     def _cp(self):
