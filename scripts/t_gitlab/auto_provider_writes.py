@@ -64,6 +64,18 @@ def _check_guard(guard: Any) -> None:
         raise _error("auto_cancelled", "Auto-merge mutation was cancelled before write", mutation_attempted=False)
 
 
+def _classify_write_error(exc: Exception, guarded: _GuardedClient, action: str, **extra: Any) -> Any:
+    if isinstance(exc, TGitlabError):
+        if not guarded.mutated and (not isinstance(exc.details, dict) or "mutation_attempted" not in exc.details):
+            raise _error(exc.code, str(exc), exit_code=exc.exit_code, mutation_attempted=False) from exc
+        if guarded.mutated and (not isinstance(exc.details, dict) or exc.details.get("mutation_attempted") is not True):
+            raise _error(f"auto_{action}_unverified", f"{action.title()} readback failed after mutation", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True, cause=exc.code, **extra) from exc
+        raise exc
+    if guarded.mutated:
+        raise _error(f"auto_{action}_unverified", f"{action.title()} readback failed after mutation", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True, cause=type(exc).__name__, **extra) from exc
+    raise _error(f"auto_{action}_rejected", f"{action.title()} preflight failed before mutation", mutation_attempted=False, cause=type(exc).__name__, **extra) from exc
+
+
 def _mr_target(host: str, project: str, iid: int) -> tuple[str, str]:
     return host, f"/projects/{project}/merge_requests/{iid}"
 
@@ -244,16 +256,8 @@ def _verify_rebase(
             raise _error("auto_rebase_unverified", "Rebase readback did not verify MR state", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=guarded.mutated)
     except _WriteCancelled:
         raise
-    except TGitlabError as exc:
-        if not guarded.mutated and (not isinstance(exc.details, dict) or "mutation_attempted" not in exc.details):
-            raise _error(exc.code, str(exc), exit_code=exc.exit_code, mutation_attempted=False) from exc
-        if guarded.mutated and (not isinstance(exc.details, dict) or exc.details.get("mutation_attempted") is not True):
-            raise _error("auto_rebase_unverified", "Rebase readback failed after mutation", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True, cause=exc.code) from exc
-        raise
     except Exception as exc:
-        if not guarded.mutated:
-            raise _error("auto_rebase_rejected", "Rebase preflight failed before mutation", mutation_attempted=False, cause=type(exc).__name__) from exc
-        raise
+        _classify_write_error(exc, guarded, "rebase")
     return True
 
 
@@ -289,18 +293,18 @@ def _verify_resolve(
             discussion_id=discussion_id,
         )
     disc_path = f"/projects/{project}/merge_requests/{iid}/discussions/{discussion_id}"
-    pre_disc = client.get(host, disc_path)
-    _, unresolved = discussion_notes(pre_disc, discussion_id, expected_digest)
-    if not unresolved:
-        raise _error(
-            "auto_threads_changed",
-            "Discussion was already resolved before mutation",
-            mutation_attempted=False,
-            discussion_id=discussion_id,
-        )
-    _check_guard(guard)
     guarded = _GuardedClient(client, guard=guard)
     try:
+        pre_disc = client.get(host, disc_path)
+        _, unresolved = discussion_notes(pre_disc, discussion_id, expected_digest)
+        if not unresolved:
+            raise _error(
+                "auto_threads_changed",
+                "Discussion was already resolved before mutation",
+                mutation_attempted=False,
+                discussion_id=discussion_id,
+            )
+        _check_guard(guard)
         result, code = resolve_discussion(
             guarded,
             mr_url=url,
@@ -328,36 +332,10 @@ def _verify_resolve(
         verify_mr_readback(client, host, project, iid, fresh["sha"], cfg)
     except _WriteCancelled:
         raise
-    except TGitlabError as exc:
-        if exc.code in ("auto_thread_changed", "auto_threads_changed"):
-            raise _error(
-                "auto_threads_changed",
-                "Discussion changed during resolution",
-                exit_code=EXIT_UNKNOWN_MUTATION,
-                mutation_attempted=guarded.mutated,
-                discussion_id=discussion_id,
-            ) from exc
-        if guarded.mutated and (not isinstance(exc.details, dict) or exc.details.get("mutation_attempted") is not True):
-            raise _error(
-                "auto_resolve_unverified",
-                "Could not verify discussion resolution after mutation",
-                exit_code=EXIT_UNKNOWN_MUTATION,
-                mutation_attempted=True,
-                discussion_id=discussion_id,
-                cause=exc.code,
-            ) from exc
-        raise
     except Exception as exc:
-        if guarded.mutated:
-            raise _error(
-                "auto_resolve_unverified",
-                "Could not verify discussion resolution after mutation",
-                exit_code=EXIT_UNKNOWN_MUTATION,
-                mutation_attempted=True,
-                discussion_id=discussion_id,
-                cause=type(exc).__name__,
-            ) from exc
-        raise _error("auto_resolve_rejected", "Discussion preflight failed before mutation", mutation_attempted=False, cause=type(exc).__name__) from exc
+        if isinstance(exc, TGitlabError) and exc.code in ("auto_thread_changed", "auto_threads_changed"):
+            raise _error("auto_threads_changed", "Discussion changed during resolution", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=guarded.mutated, discussion_id=discussion_id) from exc
+        _classify_write_error(exc, guarded, "resolve", discussion_id=discussion_id)
     return True
 
 
@@ -375,44 +353,49 @@ def _verify_merge(
     missing = [key for key in ("eligible", "approved", "ci_passed", "mergeable") if fresh.get(key) is not True]
     if missing:
         raise _error("auto_not_ready", "MR is not ready for automated merge", mutation_attempted=False, failed=missing)
-    now = read_thread_snapshot(client, host, project, iid)
-    if now["open"] != fresh["threads"]:
-        raise _error("auto_threads_changed", "Resolvable discussion threads changed before merge", mutation_attempted=False)
-    if now["open"]:
-        raise _error(
-            "auto_threads_unresolved",
-            "Unresolved resolvable discussions remain before merge",
-            mutation_attempted=False,
-            discussions=sorted(now["open"]),
-        )
-    _check_guard(guard)
     guarded = _GuardedClient(
         client,
         mr_target=_mr_target(host, project, iid),
         validate_mr=_merge_mr_validator(cfg, fresh["sha"]),
         guard=guard,
     )
-    result, code = merge_mr(
-        guarded,
-        mr_url=url,
-        expected_sha=fresh["sha"],
-        squash=True,
-        remove_source_branch=False,
-    )
-    if code != 0 or not isinstance(result, dict) or result.get("ok") is not True or result.get("verified") is not True:
-        raise _error("auto_merge_unverified", "Merge was not verified", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
-    after = client.get(host, f"/projects/{project}/merge_requests/{iid}")
-    if not isinstance(after, dict) or after.get("state") != "merged" or str(after.get("sha") or "").lower() != fresh["sha"]:
-        raise _error("auto_merge_unverified", "Merge readback did not confirm the merged state", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
-    if str(after.get("target_branch") or "") != cfg["target_branch"]:
-        raise _error(
-            "auto_target_drift",
-            "Merged MR target branch does not match the configured target",
-            exit_code=EXIT_UNKNOWN_MUTATION,
-            mutation_attempted=True,
-            expected_target=cfg["target_branch"],
-            observed_target=after.get("target_branch"),
+    try:
+        now = read_thread_snapshot(client, host, project, iid)
+        if now["open"] != fresh["threads"]:
+            raise _error("auto_threads_changed", "Resolvable discussion threads changed before merge", mutation_attempted=False)
+        if now["open"]:
+            raise _error(
+                "auto_threads_unresolved",
+                "Unresolved resolvable discussions remain before merge",
+                mutation_attempted=False,
+                discussions=sorted(now["open"]),
+            )
+        _check_guard(guard)
+        result, code = merge_mr(
+            guarded,
+            mr_url=url,
+            expected_sha=fresh["sha"],
+            squash=True,
+            remove_source_branch=False,
         )
+        if code != 0 or not isinstance(result, dict) or result.get("ok") is not True or result.get("verified") is not True:
+            raise _error("auto_merge_unverified", "Merge was not verified", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=guarded.mutated)
+        after = client.get(host, f"/projects/{project}/merge_requests/{iid}")
+        if not isinstance(after, dict) or after.get("state") != "merged" or str(after.get("sha") or "").lower() != fresh["sha"]:
+            raise _error("auto_merge_unverified", "Merge readback did not confirm the merged state", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=guarded.mutated)
+        if str(after.get("target_branch") or "") != cfg["target_branch"]:
+            raise _error(
+                "auto_target_drift",
+                "Merged MR target branch does not match the configured target",
+                exit_code=EXIT_UNKNOWN_MUTATION,
+                mutation_attempted=guarded.mutated,
+                expected_target=cfg["target_branch"],
+                observed_target=after.get("target_branch"),
+            )
+    except _WriteCancelled:
+        raise
+    except Exception as exc:
+        _classify_write_error(exc, guarded, "merge")
     return True
 
 
