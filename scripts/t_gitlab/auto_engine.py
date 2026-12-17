@@ -1,19 +1,10 @@
-from .auto_engine_helpers import _BAD, _merge_pending, _raw, _stored_pending, _stored_threads, _threads
+from .auto_engine_helpers import _BAD, _Pause, _merge_pending, _mr_lock, _raw, _stored_pending, _stored_threads, _threads
 from .auto_feedback import profile_fingerprint as _pf
 from .auto_store import ScopeChanged, scope_for_config as _sc
 
 TICK_SECONDS = 300
 ENGINE_SCHEMA = "t-gitlab-auto-engine/1"
 ACTIVE, PAUSED, MERGED = "active", "paused", "merged"
-
-
-class _Pause(Exception):
-    def __init__(self, reason): self.reason = reason
-
-
-def _mr_lock(url, manual=False):
-    from . import auto_lock
-    return auto_lock.mr_lock(url, manual=manual)
 
 
 class _Tick:
@@ -38,6 +29,10 @@ class _Tick:
     def _e(self, url, kind): return self.store.event(url, kind, self.now, **self._kw())
 
     def _fail(self, blocked, exc=None):
+        if blocked != "scope_changed" and getattr(self, "prof", None) is not None:
+            try: self._cp()
+            except ScopeChanged: blocked, exc = "scope_changed", None
+            except Exception: pass
         self.summary["ok"] = False
         self.summary["blocked"] = blocked
         if exc is not None: self.summary["error"] = type(exc).__name__

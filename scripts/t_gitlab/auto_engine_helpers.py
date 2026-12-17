@@ -6,6 +6,16 @@ import json
 _BAD = object()
 
 
+class _Pause(Exception):
+    def __init__(self, reason):
+        self.reason = reason
+
+
+def _mr_lock(url, manual=False):
+    from . import auto_lock
+    return auto_lock.mr_lock(url, manual=manual)
+
+
 def _threads(value):
     if not isinstance(value, dict):
         return None
