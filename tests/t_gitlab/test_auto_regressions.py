@@ -343,6 +343,32 @@ class StoreFindingTests(unittest.TestCase):
         self.assertEqual(self.store.get(URL1), {})
         self.assertEqual(self.store.history(10), [])
 
+    def test_absent_pending_rebase_is_marked_absent_and_never_mutated(self):
+        self.store.reconcile([URL1], 0)
+        self.store.update(URL1, status="active", sha=SHA_A,
+                          pending=json.dumps({"action": "rebase", "sha": SHA_A, "target_branch": "main"}))
+        provider = FakeProvider({URL1: make_state(sha=SHA_A, need_rebase=False)})
+        provider.discover = lambda cfg: []
+        summary, _ = lock_tick(self.store, provider, now=10)
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["discovered"], 0)
+        self.assertEqual(provider.perform_calls, [])
+        self.assertIsNotNone(self.store.get(URL1).get("absent_since"))
+
+    def test_pending_merge_recovery_pauses_when_expected_sha_missing(self):
+        self.store.reconcile([URL1], 0)
+        self.store.update(URL1, status="active", sha=None,
+                          pending=json.dumps({"action": "merge", "target_branch": "main"}))
+        provider = FakeProvider({URL1: make_state(sha=SHA_A, merged=True, threads={})})
+        provider.discover = lambda cfg: []
+        summary, _ = lock_tick(self.store, provider, now=10)
+        self.assertTrue(summary["ok"])
+        self.assertEqual(provider.perform_calls, [])
+        row = self.store.get(URL1)
+        self.assertEqual(row["status"], "paused")
+        self.assertEqual(row["paused_reason"], "unexpected_change")
+        self.assertIsNotNone(row["pending"])
+
     def test_store_scope_guards_every_scoped_operation(self):
         scope1 = self.store.scope()
         self.store.update(URL1, status="active")

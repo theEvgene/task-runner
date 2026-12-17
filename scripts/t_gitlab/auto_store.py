@@ -352,8 +352,14 @@ class Store:
             for url, row in existing.items():
                 if url in seen:
                     continue
-                if row.get("pending") is not None:
-                    # Pending mutations must be recovered by readback before
+                pending = row.get("pending")
+                if isinstance(pending, str):
+                    try:
+                        pending = json.loads(pending)
+                    except ValueError:
+                        pending = None
+                if isinstance(pending, dict) and pending.get("action") == "merge":
+                    # Pending merge must be recovered by readback before
                     # absence retention can delete the row and its history.
                     continue
                 absent_since = row.get("absent_since")

@@ -1,4 +1,4 @@
-"""Durable fail-closed auto-merge engine tick (scheduled every 300 seconds)."""
+"""Fail-closed auto-merge engine tick."""
 
 import json
 
@@ -211,7 +211,8 @@ class _Tick:
         if action == "resolve":
             return self.rb_resolve(url, row, snap, current, pending, psha, pthreads, cfg)
         if action == "merge":
-            if (psha and snap.get("sha") != psha) or (pthreads is not None and current != pthreads):
+            if not (isinstance(psha, str) and psha and snap.get("sha") == psha) or (
+                    pthreads is not None and current != pthreads):
                 return self.pause(url, "unexpected_change")
             if snap.get("merged") is True:
                 self.merged(url, snap)
