@@ -1,4 +1,4 @@
-"""Fail-closed auto-merge engine tick."""
+"""Auto-merge engine."""
 
 import json
 
@@ -115,7 +115,7 @@ class _Tick:
         except ScopeChanged: return self._fail("scope_changed")
         except Exception as exc: return self._fail("config_unavailable", exc)
         if not isinstance(cfg, dict): cfg = {}
-        self.scope = scope_for_config(cfg)
+        self.scope = self.summary["scope"] = scope_for_config(cfg)
         self.summary["enabled"] = bool(cfg.get("enabled"))
         self.summary["observe_only"] = bool(cfg.get("observe_only"))
         if not cfg.get("enabled"):

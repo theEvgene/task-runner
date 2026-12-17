@@ -442,7 +442,7 @@ def _sync(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
         auto_feedback.record_failure(store, exc, now=stamp, expected_scope=scope)
         raise
     if not (isinstance(result, dict) and result.get("blocked") == "scope_changed"):
-        auto_feedback.record_tick(store, result, now=stamp, expected_scope=scope)
+        auto_feedback.record_tick(store, result, now=stamp, expected_scope=result.get("scope", scope) if isinstance(result, dict) else scope)
     return _tick_payload("sync", result)
 
 
@@ -463,7 +463,7 @@ def tick_once(store_path: Path | str | None = None, now: int | None = None, prov
         auto_feedback.record_failure(store, exc, now=stamp, expected_scope=scope)
         raise
     if not (isinstance(result, dict) and result.get("blocked") == "scope_changed"):
-        auto_feedback.record_tick(store, result, now=stamp, expected_scope=scope)
+        auto_feedback.record_tick(store, result, now=stamp, expected_scope=result.get("scope", scope) if isinstance(result, dict) else scope)
     payload, _ = _tick_payload("tick", result)
     return payload
 
