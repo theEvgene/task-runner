@@ -370,13 +370,14 @@ class _Tick:
             state, fresh = self.resolve_one(url, working, did)
             if state != "done" or not isinstance(fresh, dict): return
             working = fresh
-        try: fresh_cfg = self.store.config() or {}
+        try: fc = self.store.config() or {}
         except Exception: return
-        if not fresh_cfg.get("enabled") or fresh_cfg.get("observe_only"):
-            return self.rec(url, "stopped", reason="disabled_or_observe_only")
-        fresh = self.inspect(url, fresh_cfg)
-        if fresh is None: return
-        self.flow(url, self._g(url) or row, fresh, fresh_cfg, can_resolve=False)
+        if _pf(fc) != self.prof: raise ScopeChanged()
+        if not fc.get("enabled") or fc.get("observe_only"): return self.rec(url, "stopped", reason="disabled_or_observe_only")
+        f = self.inspect(url, fc)
+        if f is None: return
+        self._cp()
+        self.flow(url, self._g(url) or row, f, fc, can_resolve=False)
 
     def resolve_one(self, url, snap, did):
         pre = _threads(snap.get("threads")) or {}
