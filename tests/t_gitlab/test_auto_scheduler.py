@@ -195,6 +195,8 @@ class SchedulerFailureNotMissingTests(unittest.TestCase):
         "ERROR: The specified service does not exist as an installed service.",
         "ERROR: The specified task name is invalid.",
         "ОШИБКА: Указанное имя задачи недопустимо.",
+        'ERROR: The specified task name "t-gitlab-auto-merge" does not exist or is invalid.',
+        "ERROR: Task Scheduler service unavailable. Task not found or access denied.",
     )
 
     def test_query_task_does_not_treat_service_failure_as_absent(self):

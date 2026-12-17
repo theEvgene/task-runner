@@ -24,28 +24,15 @@ TASK_VERSION = "1.4"
 TASK_START = "2026-01-01T00:00:00"
 TASK_TIMEOUT = 20
 
-_NOT_FOUND_MARKERS = (
-    "cannot find the file specified",
-    "cannot find the path specified",
-    "task does not exist",
-    "task not found",
-    "не удается найти указанный файл",
-    "не удаётся найти указанный файл",
-    "не удалось найти указанный файл",
-    "не может найти указанный файл",
-    "не удается найти указанный путь",
-    "не удаётся найти указанный путь",
-    "не удалось найти указанный путь",
-    "задача не найдена",
-    "задача не существует",
-    "не найден указанный файл",
-)
-
-
-_MISSING_TASK_NAME_RE = re.compile(
+_MISSING_TASK_LINE_RE = re.compile(
     r'^(?:(?:error|ошибка):\s*)?(?:'
-    r'the specified task name\s+"[^"]*"\s+does not exist(?:\s+in the system)?'
+    r'(?:the system\s+)?cannot find the (?:file|path) specified'
+    r'|the specified task name\s+"[^"]*"\s+does not exist(?:\s+in the system)?'
+    r'|the specified task does not exist(?:\s+in the system)?'
+    r'|task not found'
+    r'|(?:системе\s+)?(?:не (?:удается|удаётся|удалось|может) найти|не найден)\s+указанный\s+(?:файл|путь)'
     r'|указанное имя задачи\s+"[^"]*"\s+не существует(?:\s+в системе)?'
+    r'|(?:указанная\s+)?задача не (?:существует|найдена)(?:\s+в системе)?'
     r')\.?$'
 )
 
@@ -53,15 +40,8 @@ _MISSING_TASK_NAME_RE = re.compile(
 def _is_missing_task_output(output: str) -> bool:
     if not output:
         return False
-    for raw_line in output.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if any(marker in line for marker in _NOT_FOUND_MARKERS):
-            return True
-        if _MISSING_TASK_NAME_RE.fullmatch(line):
-            return True
-    return False
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return bool(lines) and all(_MISSING_TASK_LINE_RE.fullmatch(line) for line in lines)
 
 
 def _error(
