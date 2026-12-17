@@ -484,12 +484,44 @@ test("transport failures classify timeout separately from network errors", async
       timeoutMs: 1000,
       now: () => 0,
     });
+  const nested = (cause) =>
+    Object.assign(new TypeError("fetch failed"), { cause });
   const errors = [
     [
       Object.assign(new Error("timed out"), { name: "TimeoutError" }),
       "timeout",
     ],
     [Object.assign(new Error("aborted"), { name: "AbortError" }), "timeout"],
+    [
+      nested(
+        Object.assign(new Error("nested timeout"), { name: "TimeoutError" })
+      ),
+      "timeout",
+    ],
+    [
+      nested(
+        Object.assign(new Error("connect timeout"), {
+          code: "UND_ERR_CONNECT_TIMEOUT",
+        })
+      ),
+      "timeout",
+    ],
+    [
+      nested(
+        Object.assign(new Error("headers timeout"), {
+          code: "UND_ERR_HEADERS_TIMEOUT",
+        })
+      ),
+      "timeout",
+    ],
+    [
+      nested(
+        Object.assign(new Error("body timeout"), {
+          code: "UND_ERR_BODY_TIMEOUT",
+        })
+      ),
+      "timeout",
+    ],
     [new TypeError("fetch failed"), "request"],
     [Object.assign(new Error("reset"), { code: "ECONNRESET" }), "request"],
   ];
@@ -504,7 +536,7 @@ test("transport failures classify timeout separately from network errors", async
         failure.detail?.reason === reason
     );
   }
-  for (const [error, reason] of [errors[0], errors[2]]) {
+  for (const [error, reason] of errors) {
     await assert.rejects(
       login(async (input, init = {}) => {
         const url = new URL(String(input));
@@ -530,6 +562,16 @@ test("transport failures classify timeout separately from network errors", async
         failure.detail?.reason === reason
     );
   }
+  const cyclic = new TypeError("fetch failed");
+  cyclic.cause = cyclic;
+  await assert.rejects(
+    login(async () => {
+      throw cyclic;
+    }),
+    (failure) =>
+      refused("JIRA_AUTH_LOGIN_FAILED")(failure) &&
+      failure.detail?.reason === "request"
+  );
 });
 
 test("provider child delivers descriptors and refuses oversized settings", async (t) => {

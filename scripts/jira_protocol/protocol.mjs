@@ -181,43 +181,7 @@ export class JiraTransport {
     let requestMethod = method;
     let requestBody = body;
     let followedRedirect = false;
-    try {
-      for (let redirects = 0; ; redirects += 1) {
-        if (requestUrl.origin !== this.origin)
-          throw new JiraProtocolError(
-            "Jira redirect left the configured origin"
-          );
-        response = await this.fetchImpl(requestUrl, {
-          method: requestMethod,
-          headers,
-          body: requestBody,
-          redirect: "manual",
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-        if (response.url && new URL(response.url).origin !== this.origin)
-          throw new JiraProtocolError("Jira response came from another origin");
-        if (!REDIRECT_STATUSES.has(response.status)) break;
-        const location = response.headers.get("location");
-        if (!location) break;
-        if (redirects >= MAX_REDIRECTS)
-          throw new JiraProtocolError("Jira redirect limit exceeded");
-        const nextUrl = new URL(location, requestUrl);
-        if (nextUrl.origin !== this.origin)
-          throw new JiraProtocolError(
-            "Jira redirect left the configured origin"
-          );
-        if (
-          response.status === 303 ||
-          ((response.status === 301 || response.status === 302) &&
-            requestMethod === "POST")
-        ) {
-          requestMethod = "GET";
-          requestBody = undefined;
-        }
-        requestUrl = nextUrl;
-        followedRedirect = true;
-      }
-    } catch (error) {
+    const failTransport = (error) => {
       if (error instanceof ManagedAuthError) {
         this.authRequired = error.code === "JIRA_AUTH_REQUIRED";
         if (!mutation) throw error;
@@ -241,6 +205,62 @@ export class JiraTransport {
               transportError: isTimeoutError(error) ? "timeout" : "network",
             }
       );
+    };
+    const failProtocol = (message, options) => {
+      const error = new JiraProtocolError(message, options);
+      if (!mutation) throw error;
+      throw new JiraAmbiguousOutcome(
+        "transport failed after a Jira write may have started",
+        { cause: error }
+      );
+    };
+    for (let redirects = 0; ; redirects += 1) {
+      if (requestUrl.origin !== this.origin)
+        failProtocol("Jira redirect left the configured origin");
+      try {
+        response = await this.fetchImpl(requestUrl, {
+          method: requestMethod,
+          headers,
+          body: requestBody,
+          redirect: "manual",
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+      } catch (error) {
+        failTransport(error);
+      }
+      if (response.url) {
+        let responseUrl;
+        try {
+          responseUrl = new URL(response.url);
+        } catch {
+          failProtocol("Jira response URL is invalid");
+        }
+        if (responseUrl.origin !== this.origin)
+          failProtocol("Jira response came from another origin");
+      }
+      if (!REDIRECT_STATUSES.has(response.status)) break;
+      const location = response.headers.get("location");
+      if (!location) break;
+      if (redirects >= MAX_REDIRECTS)
+        failProtocol("Jira redirect limit exceeded");
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, requestUrl);
+      } catch {
+        failProtocol("Jira redirect location is invalid");
+      }
+      if (nextUrl.origin !== this.origin)
+        failProtocol("Jira redirect left the configured origin");
+      if (
+        response.status === 303 ||
+        ((response.status === 301 || response.status === 302) &&
+          requestMethod === "POST")
+      ) {
+        requestMethod = "GET";
+        requestBody = undefined;
+      }
+      requestUrl = nextUrl;
+      followedRedirect = true;
     }
 
     let text;

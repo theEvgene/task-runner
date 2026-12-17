@@ -315,6 +315,11 @@ for (const [name, fetchImpl] of [
         headers: { "content-type": "text/html" },
       }),
   ],
+  [
+    "HTTP 302 with malformed Location",
+    async () =>
+      new Response(null, { status: 302, headers: { location: "http://[" } }),
+  ],
   ["HTTP 401", async () => new Response(null, { status: 401 })],
   ["HTTP 403", async () => new Response(null, { status: 403 })],
 ])

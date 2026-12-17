@@ -459,3 +459,51 @@ test("the core keeps a validated provider stage and drops any extra field", asyn
     reason: "verify",
   });
 });
+
+test("provider timeout preserves the current login stage or OTP wait", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-stage-timeout-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const adapter = join(dir, "provider.mjs");
+  const password = join(dir, "password.txt");
+  writeFileSync(password, `${PASSWORD}\n`);
+  const config = () => ({
+    account: "fixture",
+    adapter,
+    password,
+    sha: createHash("sha256").update(readFileSync(adapter)).digest("hex"),
+  });
+  const timedOut = async (body, requestOtp) => {
+    writeFileSync(adapter, body);
+    return refused(runProvider(config(), requestOtp, { timeoutMs: 600 }));
+  };
+  const staged = await timedOut(
+    `export async function login({ reportStage }) {
+      reportStage("idhub-state");
+      return new Promise(() => {});
+    }`,
+    async () => OTP
+  );
+  assert.deepEqual(authErrorFields(staged), {
+    stage: "idhub-state",
+    reason: "timeout",
+  });
+  const fallback = await timedOut(
+    "export async function login() { return new Promise(() => {}); }",
+    async () => OTP
+  );
+  assert.deepEqual(authErrorFields(fallback), {
+    stage: "jira-redirect",
+    reason: "timeout",
+  });
+  const waiting = await timedOut(
+    `export async function login({ requestOtp }) {
+      await requestOtp();
+      return new Promise(() => {});
+    }`,
+    () => new Promise(() => {})
+  );
+  assert.deepEqual(authErrorFields(waiting), {
+    stage: "otp-request",
+    reason: "timeout",
+  });
+});

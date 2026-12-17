@@ -17,6 +17,7 @@ import {
   FormError,
   authorizeReturn,
   handoffTarget,
+  isTimeoutError,
   parsePageForm,
   secondHandoffTarget,
 } from "./t-jira-auth-forms.mjs";
@@ -63,11 +64,14 @@ const formError = (error) => {
   if (!(error instanceof FormError)) throw error;
   loginFail(undefined, error.reason, error.status);
 };
-const timeoutError = (error) =>
-  error?.name === "TimeoutError" ||
-  error?.name === "AbortError" ||
-  error?.code === "ABORT_ERR";
-const phase = (name) => (stage = name);
+const timeoutError = isTimeoutError;
+let stageReporter;
+const phase = (name) => {
+  stage = name;
+  try {
+    stageReporter?.(name);
+  } catch {}
+};
 const must200 = (r) => {
   if (r.status !== 200) loginFail(undefined, "http-status", r.status);
 };
@@ -564,6 +568,7 @@ export async function runLogin({
   password,
   requestOtp,
   settings,
+  reportStage,
   fetchImpl = globalThis.fetch,
   timeoutMs = 180000,
   now = Date.now,
@@ -582,6 +587,7 @@ export async function runLogin({
   )
     configFail();
   const spec = parseIdHubSettings(settings);
+  stageReporter = typeof reportStage === "function" ? reportStage : undefined;
   const ctx = {
     spec,
     fetchImpl,
@@ -668,8 +674,16 @@ export async function runLogin({
   } catch (error) {
     if (error instanceof IdHubError) throw error;
     loginFail();
+  } finally {
+    stageReporter = undefined;
   }
 }
-export async function login({ account, password, requestOtp, settings } = {}) {
-  return runLogin({ account, password, requestOtp, settings });
+export async function login({
+  account,
+  password,
+  requestOtp,
+  settings,
+  reportStage,
+} = {}) {
+  return runLogin({ account, password, requestOtp, settings, reportStage });
 }

@@ -43,6 +43,7 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
       prompting = false,
       received = false,
       submitted = false,
+      stage = "provider-startup",
       candidate,
       failure;
     function finish(ok, value, detail) {
@@ -98,6 +99,19 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
           // adapter. From here on a provider-startup claim cannot be trusted as
           // a pre-credential infrastructure fault.
           submitted = true;
+          if (stage === "provider-startup") stage = "jira-redirect";
+          return;
+        }
+        if (msg?.type === "stage" && !prompting && !received && !failure) {
+          if (
+            typeof msg.stage !== "string" ||
+            !AUTH_STAGES.includes(msg.stage) ||
+            (submitted && msg.stage === "provider-startup")
+          ) {
+            finish(false);
+            return;
+          }
+          stage = msg.stage;
           return;
         }
         if (msg?.type === "failure" && !prompting && !received && !failure) {
@@ -111,6 +125,7 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
           finish(false);
           return;
         }
+        stage = "otp-request";
         prompting = true;
         try {
           const value = await requestOtp(abort.signal);
@@ -123,11 +138,7 @@ export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
         }
       });
       timer = setTimeout(
-        () =>
-          finish(false, undefined, {
-            stage: AUTH_STAGES.find((stage) => stage === "provider-startup"),
-            reason: "timeout",
-          }),
+        () => finish(false, undefined, { stage, reason: "timeout" }),
         timeoutMs
       );
       send({ type: "start", config });
@@ -200,6 +211,12 @@ async function providerChild() {
         password: secret,
         requestOtp,
         settings,
+        reportStage: (value) => {
+          if (typeof value !== "string" || !AUTH_STAGES.includes(value)) return;
+          try {
+            process.send({ type: "stage", stage: value });
+          } catch {}
+        },
       });
       if (
         result?.expiresAt !== undefined &&
