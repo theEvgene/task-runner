@@ -304,7 +304,17 @@ def _verify_resolve(
         raise
     if still_unresolved:
         raise _error("auto_resolve_unverified", "Discussion remains unresolved after readback", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
-    after = read_thread_snapshot(client, host, project, iid)
+    try:
+        after = read_thread_snapshot(client, host, project, iid)
+    except TGitlabError as exc:
+        raise _error(
+            "auto_resolve_unverified",
+            "Could not verify discussions after resolution",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+            mutation_attempted=True,
+            discussion_id=discussion_id,
+            cause=exc.code,
+        ) from exc
     expected_open = {k: v for k, v in before["open"].items() if k != discussion_id}
     if after["all"] != before["all"] or after["open"] != expected_open:
         raise _error(
