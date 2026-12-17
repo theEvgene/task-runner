@@ -86,7 +86,7 @@ class FakeScheduler:
             self.temp_xml_paths.append(xml_path)
             if self.create_error is not None:
                 return self._done(argv, 1, err=self.create_error)
-            xml = self.create_stored_xml or Path(xml_path).read_text(encoding="utf-8")
+            xml = self.create_stored_xml or Path(xml_path).read_text("utf-16")
             self.tasks[self._opt(args, "/TN")] = xml
             return self._done(argv, 0, out="SUCCESS")
         if action == "/Delete":

@@ -160,7 +160,7 @@ def build_task_xml(
     arguments = f'"{script}" --tick --db "{db_path}"'
     principal_user = user if user is not None else task_user()
     return (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
         f'<Task version="{TASK_VERSION}" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
         "<RegistrationInfo>"
         f"<Author>{TASK_OWNER}</Author>"
@@ -376,7 +376,7 @@ def query_task(run: Callable[[list[str]], Any]) -> dict[str, Any]:
 def register_task(xml_value: str, run: Callable[[list[str]], Any]) -> None:
     handle, name = tempfile.mkstemp(prefix=".t-gitlab-auto-task-", suffix=".xml")
     try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+        with os.fdopen(handle, "w", encoding="utf-16", newline="\n") as stream:
             stream.write(xml_value)
         proc = run(["/Create", "/TN", TASK_NAME, "/XML", name, "/F"])
     finally:

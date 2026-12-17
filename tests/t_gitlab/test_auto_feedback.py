@@ -44,7 +44,7 @@ class FakeScheduler:
                 return self._done(argv, 1, err="ERROR: The system cannot find the file specified.")
             return self._done(argv, 0, xml)
         if action == "/Create":
-            xml = Path(self._opt(args, "/XML")).read_text(encoding="utf-8")
+            xml = Path(self._opt(args, "/XML")).read_text(encoding="utf-16")
             self.tasks[self._opt(args, "/TN")] = xml
             return self._done(argv, 0, "SUCCESS")
         if action == "/Delete":
