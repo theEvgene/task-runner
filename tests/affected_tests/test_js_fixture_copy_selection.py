@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from affected_tests import select_affected  # noqa: E402
 
 COPY_TEST = "tests/feature/copy.test.mjs"
+REVISION_MARKER_TEST = "tests/two_host_rollout/lenovo-revision-marker.test.mjs"
 COPY_SOURCE = (
     "for (const rel of [\n"
     '  "scripts/t-jira.mjs",\n'
@@ -74,13 +75,36 @@ class JsFixtureCopySelectionTests(unittest.TestCase):
             {
                 "apply-host.test.mjs",
                 "apply-host-skills.test.mjs",
+                "lenovo-revision-marker.test.mjs",
                 "t-jira-bridge-manifest.test.mjs",
             },
         )
         self.assertIn(
-            "tests/two_host_rollout/lenovo-revision-marker.test.mjs",
+            REVISION_MARKER_TEST,
             selected(ROOT, "scripts/two_host_rollout/apply-host.mjs"),
         )
+
+    def test_deleted_jira_launcher_still_selects_revision_marker_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / REVISION_MARKER_TEST
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(COPY_SOURCE, encoding="utf-8")
+            self.assertEqual(selected(root, "scripts/t-jira.mjs"), {REVISION_MARKER_TEST})
+
+    def test_revision_marker_keeps_launcher_transitive_imports_excluded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, content in (
+                ("scripts/t-jira.mjs", 'import "./t-jira-session.mjs";\n'),
+                ("scripts/t-jira-session.mjs", "export {};\n"),
+                (REVISION_MARKER_TEST, COPY_SOURCE),
+            ):
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            self.assertEqual(selected(root, "scripts/t-jira.mjs"), {REVISION_MARKER_TEST})
+            self.assertEqual(selected(root, "scripts/t-jira-session.mjs"), set())
 
 
 if __name__ == "__main__":

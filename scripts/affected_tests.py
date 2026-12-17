@@ -57,6 +57,8 @@ HEAVY_CHECKS: list[dict[str, str]] = [
     },
 ]
 
+_JIRA_LAUNCHER = "scripts/t-jira.mjs"
+
 # The isolated child imports these files dynamically; static AST traversal cannot
 # see imports inside its program string or the exporter paths passed as argv.
 RUNTIME_INPUTS = {
@@ -76,12 +78,15 @@ RUNTIME_INPUTS = {
         "skills/t-gitlab/scripts/resolve.ps1",
         "skills/t-gitlab/t-gitlab.cmd",
     },
+    # Copies and hashes the launcher bytes in its fixture checkout. Keep the
+    # direct launcher dependency while _T_JIRA_COPY_FIXTURES excludes its
+    # unrelated transitive imports.
+    "tests/two_host_rollout/lenovo-revision-marker.test.mjs": {_JIRA_LAUNCHER},
 }
 
 # These paths occur in fixture checkouts or quoted commands. Their repository
 # contents are not consumed by these particular tests. Other consumers and
 # changes to the test itself still follow the ordinary graph.
-_JIRA_LAUNCHER = "scripts/t-jira.mjs"
 _HOST_APPLIER = "scripts/two_host_rollout/apply-host.mjs"
 _OBSERVER_LIVE_IMPORTS = {"scripts/t_gitlab/gitlab_client.py", "scripts/t_gitlab/models.py"}
 FIXTURE_INPUTS = {
