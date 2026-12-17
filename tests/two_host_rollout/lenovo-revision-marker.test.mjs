@@ -211,3 +211,32 @@ test("checkout passed via renamed Windows junction updates physical marker", () 
   assert.equal(updated.head, sha2);
   assert.equal(updated.checkout.toLowerCase(), checkout.toLowerCase());
 });
+
+test("legacy two-host-rollout-host/1 lenovo receipt at marker path migrates A -> B, foreign rejected", () => {
+  const { root, checkout, skills, sha1, advanceToV2 } = makeFixture();
+  const marker = join(root, "task-runner.worker-revision.json");
+  const foreignReceipt = JSON.stringify({
+    schema: "two-host-rollout-host/1",
+    host: "dell",
+    checkout,
+    head: sha1,
+  });
+  writeFileSync(marker, `${foreignReceipt}\n`);
+  const rForeign = runApply(checkout, sha1, skills, join(root, "rf.json"));
+  assert.equal(rForeign.status, 1);
+  assert.equal(readFileSync(marker, "utf8"), `${foreignReceipt}\n`);
+
+  const legacyLenovo = JSON.stringify({
+    schema: "two-host-rollout-host/1",
+    host: "lenovo",
+    checkout,
+    head: sha1,
+  });
+  writeFileSync(marker, `${legacyLenovo}\n`);
+  const sha2 = advanceToV2();
+  const rMig = runApply(checkout, sha2, skills, join(root, "rmig.json"));
+  assert.equal(rMig.status, 0, rMig.stderr);
+  const migrated = JSON.parse(readFileSync(marker, "utf8"));
+  assert.equal(migrated.schema, "lenovo-worker-revision/1");
+  assert.equal(migrated.head, sha2);
+});

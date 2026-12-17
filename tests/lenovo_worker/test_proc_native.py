@@ -32,9 +32,10 @@ class ProcNativeWin32Tests(unittest.TestCase):
                 side_effect=AssertionError("subprocess fallback must not be called"),
             ):
                 self.assertTrue(proc.is_alive(child.pid))
-                cmd = proc.cmdline(child.pid)
-                self.assertIsNotNone(cmd)
-                self.assertIn(token, cmd)
+                if ctypes.sizeof(ctypes.c_void_p) == 8:
+                    cmd = proc.cmdline(child.pid)
+                    self.assertIsNotNone(cmd)
+                    self.assertIn(token, cmd)
         finally:
             child.terminate()
             child.wait(timeout=10)
@@ -45,6 +46,11 @@ class ProcNativeWin32Tests(unittest.TestCase):
             side_effect=AssertionError("subprocess fallback must not be called"),
         ):
             self.assertFalse(proc.is_alive(child.pid))
+
+    @unittest.skipUnless(os.name == "nt", "Win32 pointer size check runs on Windows")
+    def test_nt_cmdline_returns_none_on_32bit_python(self) -> None:
+        with mock.patch.object(ctypes, "sizeof", return_value=4):
+            self.assertIsNone(proc._nt_cmdline(os.getpid()))
 
     def test_is_alive_falls_back_to_tasklist_when_native_returns_none(self) -> None:
         fake = subprocess.CompletedProcess(

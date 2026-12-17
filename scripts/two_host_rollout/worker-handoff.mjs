@@ -141,9 +141,11 @@ export function pinLenovoRevisionMarker(checkout, target) {
   }
   if (exists) {
     const prev = JSON.parse(readFileSync(markerPath, "utf8"));
+    const ownedSchema =
+      prev?.schema === "lenovo-worker-revision/1" ||
+      (prev?.schema === "two-host-rollout-host/1" && prev?.host === "lenovo");
     if (
-      !prev ||
-      prev.schema !== "lenovo-worker-revision/1" ||
+      !ownedSchema ||
       typeof prev.checkout !== "string" ||
       !isAbsolute(prev.checkout) ||
       !sameLocalPath(prev.checkout, physCheckout)
