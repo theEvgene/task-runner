@@ -63,7 +63,8 @@ class Provider:
         config: dict[str, Any],
         snapshot: dict[str, Any],
         discussion_id: str | None = None,
+        guard: Any = None,
     ) -> bool:
-        result = writes.perform(self.client, action, url, config, snapshot, discussion_id)
+        result = writes.perform(self.client, action, url, config, snapshot, discussion_id, guard=guard)
         self._last_host = reads.config_values(config)["host"]
         return result

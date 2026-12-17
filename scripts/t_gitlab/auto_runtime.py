@@ -49,6 +49,7 @@ from .auto_scheduler import (
     TASK_VERSION as _TASK_VERSION,
 )
 from . import auto_feedback
+from .auto_lock import mr_lock
 from .models import (
     EXIT_BLOCKED,
     EXIT_INCOMPLETE,
@@ -381,7 +382,14 @@ def _set_excluded(params: dict[str, Any], store: Any, excluded: bool) -> tuple[d
         url = parse_mr_url(raw_url)["url"]
     except TGitlabError as exc:
         raise _error("invalid_params", exc.message, exit_code=EXIT_INVALID) from exc
-    store.update(url, excluded=excluded)
+    with mr_lock(url, manual=True) as locked:
+        if not locked:
+            raise _error(
+                "mr_lock_unavailable",
+                "Could not acquire the per-MR lock for exclusion control",
+                exit_code=EXIT_BLOCKED,
+            )
+        store.update(url, excluded=excluded)
     row = _normalize_cfg(store.get(url))
     action = "exclude" if excluded else "include"
     return _payload(action, url=url, excluded=excluded, row=row), EXIT_OK

@@ -200,8 +200,7 @@ class ProviderTests(unittest.TestCase):
         self.fake.discussions = {"d1": thread("d1", resolved=True), "d2": thread("d2", resolved=False),
                                  "d3": thread("d3", resolved=False, resolvable=False)}
         result = self.provider.inspect(URL, self.config())
-        self.assertEqual(set(result), {"sha", "target_branch", "eligible", "approved", "threads", "need_rebase",
-                                       "ci_passed", "mergeable", "merged"})
+        self.assertEqual(set(result), {"sha","target_branch","eligible","approved","threads","all_threads","need_rebase","ci_passed","mergeable","merged"})
         self.assertEqual(result["sha"], SHA1); self.assertEqual(result["target_branch"], "main")
         for key in ("eligible", "approved", "ci_passed", "mergeable"): self.assertTrue(result[key])
         self.assertEqual(result["threads"], {"d2": discussion_digest(self.fake.discussions["d2"])})

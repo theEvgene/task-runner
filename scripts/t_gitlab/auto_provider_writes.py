@@ -10,12 +10,110 @@ from .auto_provider_reads import (
     inspect,
     read_thread_snapshot,
 )
-from .core_merge import merge_mr
+from .core_merge import _native_status, merge_mr
 from .core_rebase import rebase_mr
 from .core_write import resolve_discussion
 from .gitlab_client import GitLabClient
 from .models import EXIT_UNKNOWN_MUTATION, SHA_RE, TGitlabError, parse_mr_url
 from .remediation_guard import discussion_digest
+
+
+class _WriteCancelled(Exception):
+    """Internal signal that a guard cancelled a core write before PUT."""
+
+
+class _GuardedClient:
+    """Client proxy that validates the core pre-write MR read and WRITE guard."""
+
+    def __init__(self, client: GitLabClient, *, mr_target=None, validate_mr=None, guard=None) -> None:
+        self._client = client
+        self._mr_target = mr_target
+        self._validate_mr = validate_mr
+        self._guard = guard
+        self._validated_mr = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def get(self, host: str, path: str) -> Any:
+        result = self._client.get(host, path)
+        if not self._validated_mr and self._mr_target is not None and self._validate_mr is not None:
+            target_host, target_path = self._mr_target
+            if host == target_host and path.split("?", 1)[0] == target_path:
+                self._validated_mr = True
+                self._validate_mr(result)
+        return result
+
+    def put(self, host: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        if self._guard is not None:
+            if self._guard() is False:
+                raise _WriteCancelled()
+        return self._client.put(host, path, body)
+
+
+def _check_guard(guard: Any) -> None:
+    if guard is not None and guard() is False:
+        raise _error("auto_cancelled", "Auto-merge mutation was cancelled before write", mutation_attempted=False)
+
+
+def _mr_target(host: str, project: str, iid: int) -> tuple[str, str]:
+    return host, f"/projects/{project}/merge_requests/{iid}"
+
+
+def _merge_mr_validator(cfg: dict[str, Any], expected_sha: str):
+    def validate(mr: Any) -> None:
+        if not isinstance(mr, dict):
+            raise _error("auto_not_eligible", "MR metadata is unavailable before merge", mutation_attempted=False)
+        if str(mr.get("target_branch") or "") != cfg["target_branch"]:
+            raise _error(
+                "auto_target_drift",
+                "MR target branch changed before merge",
+                mutation_attempted=False,
+                expected_target=cfg["target_branch"],
+                observed_target=mr.get("target_branch"),
+            )
+        title = str(mr.get("title") or "").lstrip().lower()
+        ready = not (mr.get("draft") is True or mr.get("work_in_progress") is True or title.startswith(("draft:", "wip:")))
+        if mr.get("state") != "opened" or not ready:
+            raise _error("auto_not_eligible", "MR is not ready for automated merge", mutation_attempted=False)
+        if str(mr.get("sha") or "").lower() != expected_sha:
+            raise _error(
+                "auto_head_drift",
+                "MR head SHA changed before merge",
+                mutation_attempted=False,
+                expected_sha=expected_sha,
+                observed_sha=mr.get("sha"),
+            )
+    return validate
+
+
+def _rebase_mr_validator(cfg: dict[str, Any], expected_sha: str):
+    def validate(mr: Any) -> None:
+        if not isinstance(mr, dict):
+            raise _error("auto_not_eligible", "MR metadata is unavailable before rebase", mutation_attempted=False)
+        if str(mr.get("target_branch") or "") != cfg["target_branch"]:
+            raise _error(
+                "auto_target_drift",
+                "MR target branch changed before rebase",
+                mutation_attempted=False,
+                expected_target=cfg["target_branch"],
+                observed_target=mr.get("target_branch"),
+            )
+        title = str(mr.get("title") or "").lstrip().lower()
+        ready = not (mr.get("draft") is True or mr.get("work_in_progress") is True or title.startswith(("draft:", "wip:")))
+        if mr.get("state") != "opened" or not ready:
+            raise _error("auto_not_eligible", "MR is not ready for an automated rebase", mutation_attempted=False)
+        if _native_status(mr) != "need_rebase":
+            raise _error("auto_rebase_not_needed", "MR no longer needs an automated rebase", mutation_attempted=False)
+        if str(mr.get("sha") or "").lower() != expected_sha:
+            raise _error(
+                "auto_head_drift",
+                "MR head SHA changed before rebase",
+                mutation_attempted=False,
+                expected_sha=expected_sha,
+                observed_sha=mr.get("sha"),
+            )
+    return validate
 
 
 def preflight(fresh: dict[str, Any], snapshot: Any, cfg: dict[str, Any], action: str) -> None:
@@ -96,10 +194,23 @@ def verify_mr_readback(client: GitLabClient, host: str, project: str, iid: int, 
         )
 
 
-def _verify_rebase(client: GitLabClient, url: str, cfg: dict[str, Any], fresh: dict[str, Any]) -> bool:
+def _verify_rebase(
+    client: GitLabClient,
+    url: str,
+    cfg: dict[str, Any],
+    fresh: dict[str, Any],
+    guard: Any = None,
+) -> bool:
     ident = parse_mr_url(url)
     host, project, iid = ident["host"], ident["project_encoded"], ident["iid"]
-    result, code = rebase_mr(client, mr_url=url, expected_sha=fresh["sha"])
+    _check_guard(guard)
+    guarded = _GuardedClient(
+        client,
+        mr_target=_mr_target(host, project, iid),
+        validate_mr=_rebase_mr_validator(cfg, fresh["sha"]),
+        guard=guard,
+    )
+    result, code = rebase_mr(guarded, mr_url=url, expected_sha=fresh["sha"])
     if code != 0 or not isinstance(result, dict) or result.get("ok") is not True or result.get("verified") is not True:
         raise _error("auto_rebase_unverified", "Rebase was not verified", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
     observed = result.get("observed_source_sha")
@@ -128,6 +239,7 @@ def _verify_resolve(
     fresh: dict[str, Any],
     snapshot: dict[str, Any],
     discussion_id: Any,
+    guard: Any = None,
 ) -> bool:
     ident = parse_mr_url(url)
     host, project, iid = ident["host"], ident["project_encoded"], ident["iid"]
@@ -161,8 +273,10 @@ def _verify_resolve(
             mutation_attempted=False,
             discussion_id=discussion_id,
         )
+    _check_guard(guard)
+    guarded = _GuardedClient(client, guard=guard)
     result, code = resolve_discussion(
-        client,
+        guarded,
         mr_url=url,
         discussion_id=discussion_id,
         resolved=True,
@@ -200,7 +314,13 @@ def _verify_resolve(
     return True
 
 
-def _verify_merge(client: GitLabClient, url: str, cfg: dict[str, Any], fresh: dict[str, Any]) -> bool:
+def _verify_merge(
+    client: GitLabClient,
+    url: str,
+    cfg: dict[str, Any],
+    fresh: dict[str, Any],
+    guard: Any = None,
+) -> bool:
     ident = parse_mr_url(url)
     host, project, iid = ident["host"], ident["project_encoded"], ident["iid"]
     if fresh.get("merged") is True:
@@ -218,8 +338,15 @@ def _verify_merge(client: GitLabClient, url: str, cfg: dict[str, Any], fresh: di
             mutation_attempted=False,
             discussions=sorted(now["open"]),
         )
-    result, code = merge_mr(
+    _check_guard(guard)
+    guarded = _GuardedClient(
         client,
+        mr_target=_mr_target(host, project, iid),
+        validate_mr=_merge_mr_validator(cfg, fresh["sha"]),
+        guard=guard,
+    )
+    result, code = merge_mr(
+        guarded,
         mr_url=url,
         expected_sha=fresh["sha"],
         squash=True,
@@ -230,6 +357,15 @@ def _verify_merge(client: GitLabClient, url: str, cfg: dict[str, Any], fresh: di
     after = client.get(host, f"/projects/{project}/merge_requests/{iid}")
     if not isinstance(after, dict) or after.get("state") != "merged" or str(after.get("sha") or "").lower() != fresh["sha"]:
         raise _error("auto_merge_unverified", "Merge readback did not confirm the merged state", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
+    if str(after.get("target_branch") or "") != cfg["target_branch"]:
+        raise _error(
+            "auto_target_drift",
+            "Merged MR target branch does not match the configured target",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+            mutation_attempted=True,
+            expected_target=cfg["target_branch"],
+            observed_target=after.get("target_branch"),
+        )
     return True
 
 
@@ -240,6 +376,7 @@ def perform(
     config: dict[str, Any],
     snapshot: dict[str, Any],
     discussion_id: str | None = None,
+    guard: Any = None,
 ) -> bool:
     cfg = config_values(config)
     raw = config if isinstance(config, dict) else {}
@@ -260,8 +397,11 @@ def perform(
         raise _error("auto_scope_violation", "MR URL is outside the configured host/project", mutation_attempted=False)
     fresh = inspect(client, url, cfg)
     preflight(fresh, snapshot, cfg, action)
-    if action == "rebase":
-        return _verify_rebase(client, url, cfg, fresh)
-    if action == "resolve":
-        return _verify_resolve(client, url, cfg, fresh, snapshot, discussion_id)
-    return _verify_merge(client, url, cfg, fresh)
+    try:
+        if action == "rebase":
+            return _verify_rebase(client, url, cfg, fresh, guard)
+        if action == "resolve":
+            return _verify_resolve(client, url, cfg, fresh, snapshot, discussion_id, guard)
+        return _verify_merge(client, url, cfg, fresh, guard)
+    except _WriteCancelled:
+        raise _error("auto_cancelled", "Auto-merge mutation was cancelled before write", mutation_attempted=False)

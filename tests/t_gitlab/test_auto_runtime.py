@@ -107,6 +107,8 @@ class RuntimeCase(unittest.TestCase):
         scheduler_patch = mock.patch.object(subprocess, "run", side_effect=self.scheduler.run)
         scheduler_patch.start()
         self.addCleanup(scheduler_patch.stop)
+        lp = mock.patch.dict("os.environ", {"T_GITLAB_AUTO_LOCK_DIR":temp.name})
+        lp.start(); self.addCleanup(lp.stop)
         self.provider_log = []
         self.ProviderDouble = make_provider(self.provider_log)
         provider_patch = mock.patch.object(auto_runtime, "Provider", self.ProviderDouble)

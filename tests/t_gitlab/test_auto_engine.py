@@ -23,8 +23,7 @@ class IncompleteDiscovery(Exception):
 
 
 def new_row(url):
-    return {"url": url, "excluded": False, "status": "", "absent_since": None,
-            "sha": None, "pending": None}
+    return {"url": url, "excluded": False, "status": "", "absent_since": None, "sha": None, "pending": None}
 
 
 class FakeStore:
@@ -39,34 +38,27 @@ class FakeStore:
         self.update_calls = []
         self.events = []
 
-    def config(self):
-        return dict(self.config_data)
+    def scope(self): return (self.config_data["host"], self.config_data["project"])
+    def config(self): return dict(self.config_data)
+    def configure(self, **updates): self.config_data.update(updates)
 
-    def configure(self, **updates):
-        self.config_data.update(updates)
-
-    def reconcile(self, urls, now):
+    def reconcile(self, urls, now, **kw):
         self.reconcile_calls.append((list(urls), now))
         for url in urls:
             self.data.setdefault(url, new_row(url))["absent_since"] = None
 
-    def get(self, url):
-        return copy.deepcopy(self.data.get(url, {}))
+    def get(self, url, **kw): return copy.deepcopy(self.data.get(url, {}))
 
-    def update(self, url, **fields):
+    def update(self, url, **kw):
+        kw.pop("scope", None)
         row = self.data.setdefault(url, new_row(url))
-        row.update(copy.deepcopy(fields))
-        self.update_calls.append((url, copy.deepcopy(fields)))
+        row.update(copy.deepcopy(kw))
+        self.update_calls.append((url, copy.deepcopy(kw)))
         return copy.deepcopy(row)
 
-    def rows(self):
-        return [copy.deepcopy(row) for row in self.data.values()]
-
-    def history(self, limit=50):
-        return []
-
-    def event(self, url, kind, now):
-        self.events.append((url, kind, now))
+    def rows(self, **kw): return [copy.deepcopy(row) for row in self.data.values()]
+    def history(self, limit=50, **kw): return []
+    def event(self, url, kind, now, **kw): self.events.append((url, kind, now))
 
 
 def make_state(**overrides):
@@ -76,6 +68,7 @@ def make_state(**overrides):
         "eligible": True,
         "approved": True,
         "threads": {},
+        "all_threads": {},
         "need_rebase": False,
         "ci_passed": True,
         "mergeable": True,
@@ -100,37 +93,35 @@ class FakeProvider:
 
     def discover(self, config):
         self.discover_calls += 1
-        if self.incomplete:
-            raise IncompleteDiscovery("pagination incomplete")
+        if self.incomplete: raise IncompleteDiscovery("pagination incomplete")
         return list(self.states)
 
     def inspect(self, url, config):
         self.inspect_calls.append(url)
-        if self.inspect_error:
-            raise RuntimeError("read failed")
-        return copy.deepcopy(self.states[url])
+        if self.inspect_error: raise RuntimeError("read failed")
+        state = copy.deepcopy(self.states[url])
+        state.setdefault("all_threads", dict(state.get("threads") or {}))
+        return state
 
     def _apply(self, action, url, discussion_id):
         state = self.states[url]
         if action == "rebase":
             state["need_rebase"] = False
             state["sha"] = SHA_C
-            if self.on_rebase:
-                self.on_rebase(state)
+            if self.on_rebase: self.on_rebase(state)
         elif action == "resolve":
-            state["threads"].pop(discussion_id, None)
+            digest = state["threads"].pop(discussion_id, None)
+            if digest is not None: state.setdefault("all_threads", {})[discussion_id] = digest
         elif action == "merge":
             state["merged"] = True
 
-    def perform(self, action, url, config, snapshot, discussion_id=None):
+    def perform(self, action, url, config, snapshot, discussion_id=None, guard=None):
         self.perform_calls.append((action, url, copy.deepcopy(snapshot), discussion_id))
-        if self.on_perform:
-            self.on_perform(action, url, discussion_id)
-        if action in self.raise_before:
-            raise RuntimeError("transport uncertain")
+        if guard and guard() is False: raise RuntimeError("cancelled")
+        if self.on_perform: self.on_perform(action, url, discussion_id)
+        if action in self.raise_before: raise RuntimeError("transport uncertain")
         if action in self.apply_then_raise:
-            self._apply(action, url, discussion_id)
-            raise RuntimeError("ack lost")
+            self._apply(action, url, discussion_id); raise RuntimeError("ack lost")
         self._apply(action, url, discussion_id)
         return True
 
@@ -145,14 +136,12 @@ class BaseEngineTest(unittest.TestCase):
     def tick(self, now=1000):
         @contextmanager
         def fake_lock(url, manual=False):
-            self.lock_calls.append((url, manual))
-            yield url not in self.blocked
+            self.lock_calls.append((url, manual)); yield url not in self.blocked
 
         with patch.object(auto_engine, "_mr_lock", fake_lock):
             return auto_engine.tick(self.store, self.provider, now)
 
-    def actions(self):
-        return [(call[0], call[1], call[3]) for call in self.provider.perform_calls]
+    def actions(self): return [(call[0], call[1], call[3]) for call in self.provider.perform_calls]
 
 
 class DisabledObserveDiscoveryTests(BaseEngineTest):

@@ -1,8 +1,8 @@
 """Durable fail-closed auto-merge engine tick (scheduled every 300 seconds)."""
 
-from __future__ import annotations
-
 import json
+
+from .auto_store import ScopeChanged
 
 TICK_SECONDS = 300
 ENGINE_SCHEMA = "t-gitlab-auto-engine/1"
@@ -11,13 +11,11 @@ _BAD = object()
 
 
 class _Pause(Exception):
-    def __init__(self, reason):
-        self.reason = reason
+    def __init__(self, reason): self.reason = reason
 
 
 def _mr_lock(url, manual=False):
     from . import auto_lock
-
     return auto_lock.mr_lock(url, manual=manual)
 
 
@@ -50,29 +48,42 @@ def _stored_pending(row):
     return {"action": str(value)}
 
 
+def _merge_pending(pending):
+    return isinstance(pending, dict) and pending.get("action") == "merge"
+
+
 class _Tick:
     def __init__(self, store, provider, now):
-        self.store, self.provider, self.now = store, provider, now
+        self.store, self.provider, self.now, self.scope = store, provider, now, None
         self.events = []
-        self.summary = {"schema": ENGINE_SCHEMA, "ok": True, "now": now, "enabled": False,
-                        "observe_only": False, "discovered": 0, "reconciled": False,
-                        "blocked": None, "events": self.events}
+        self.summary = {"schema": ENGINE_SCHEMA, "ok": True, "now": now, "enabled": False, "observe_only": False,
+                        "discovered": 0, "reconciled": False, "blocked": None, "events": self.events}
 
     def rec(self, url, event, **fields): self.events.append({"url": url, "event": event, **fields})
 
+    def _g(self, url): return self.store.get(url, scope=self.scope)
+    def _u(self, url, **fields): return self.store.update(url, scope=self.scope, **fields)
+    def _e(self, url, kind, now): return self.store.event(url, kind, now, scope=self.scope)
+
+    def _fail(self, blocked, exc=None):
+        self.summary["ok"] = False
+        self.summary["blocked"] = blocked
+        if exc is not None: self.summary["error"] = type(exc).__name__
+        return self.summary
+
     def audit(self, url, kind):
-        try: self.store.event(url, kind, self.now)
+        try: self._e(url, kind, self.now)
+        except ScopeChanged: raise
         except Exception: pass
 
     def pause(self, url, reason):
-        self.store.update(url, status=PAUSED, paused_reason=reason)
+        self._u(url, status=PAUSED, paused_reason=reason)
         self.audit(url, "paused")
         self.rec(url, "paused", reason=reason)
 
     def merged(self, url, snap):
         threads = _threads(snap.get("threads")) or {}
-        self.store.update(url, pending=None, status=MERGED, paused_reason=None,
-                          sha=snap.get("sha"), threads=_raw(threads))
+        self._u(url, pending=None, status=MERGED, paused_reason=None, sha=snap.get("sha"), threads=_raw(threads), absent_since=None)
         self.audit(url, "merged")
         self.rec(url, "merged")
 
@@ -81,11 +92,10 @@ class _Tick:
             cfg = self.store.config() or {}
             if not isinstance(cfg, dict) or not cfg.get("enabled") or cfg.get("observe_only"):
                 return None
-            row = self.store.get(url) or {}
-        except Exception:
-            return None
-        if not isinstance(row, dict) or not row or row.get("excluded"):
-            return None
+            row = self._g(url) or {}
+        except ScopeChanged: raise
+        except Exception: return None
+        if not isinstance(row, dict) or not row or row.get("excluded"): return None
         if row.get("absent_since") is not None or row.get("status") in (PAUSED, MERGED):
             return None
         return cfg
@@ -101,95 +111,89 @@ class _Tick:
         return snap
 
     def run(self):
-        try: cfg = self.store.config() or {}
-        except Exception as exc:
-            self.summary.update(ok=False, blocked="config_unavailable", error=type(exc).__name__)
-            return self.summary
+        try:
+            self.scope = self.store.scope()
+            cfg = self.store.config() or {}
+        except ScopeChanged: return self._fail("scope_changed")
+        except Exception as exc: return self._fail("config_unavailable", exc)
         if not isinstance(cfg, dict): cfg = {}
         self.summary["enabled"] = bool(cfg.get("enabled"))
         self.summary["observe_only"] = bool(cfg.get("observe_only"))
         if not cfg.get("enabled"):
             self.rec("", "disabled")
             return self.summary
-        if cfg.get("observe_only"):
-            return self.observe(cfg)
+        if cfg.get("observe_only"): return self.observe(cfg)
         try: found = self.provider.discover(cfg)
         except Exception as exc:
-            self.summary.update(ok=False, blocked="incomplete_discovery", error=type(exc).__name__)
             self.rec("", "discovery_incomplete", error=type(exc).__name__)
-            return self.summary
+            return self._fail("incomplete_discovery", exc)
         if not isinstance(found, (list, tuple)) or not all(isinstance(u, str) and u for u in found):
-            self.summary.update(ok=False, blocked="incomplete_discovery")
             self.rec("", "discovery_incomplete", error="invalid_discovery")
-            return self.summary
+            return self._fail("incomplete_discovery")
         urls = list(dict.fromkeys(found))
         self.summary["discovered"] = len(urls)
-        try: self.store.reconcile(urls, self.now)
-        except Exception as exc:
-            self.summary.update(ok=False, blocked="reconcile_failed", error=type(exc).__name__)
-            return self.summary
+        try: self.store.reconcile(urls, self.now, scope=self.scope)
+        except ScopeChanged: return self._fail("scope_changed")
+        except Exception as exc: return self._fail("reconcile_failed", exc)
         self.summary["reconciled"] = True
-        try: rows = self.store.rows() or []
-        except Exception as exc:
-            self.summary.update(ok=False, blocked="rows_unavailable", error=type(exc).__name__)
-            return self.summary
+        try: rows = self.store.rows(scope=self.scope) or []
+        except ScopeChanged: return self._fail("scope_changed")
+        except Exception as exc: return self._fail("rows_unavailable", exc)
         for row in sorted((r for r in rows if isinstance(r, dict)), key=lambda r: str(r.get("url") or "")):
             try: self.row(row)
+            except ScopeChanged: return self._fail("scope_changed")
             except Exception as exc:
                 self.rec(str(row.get("url") or ""), "row_error", error=type(exc).__name__)
         return self.summary
 
     def observe(self, cfg):
         try: found = self.provider.discover(cfg)
-        except Exception as exc:
-            self.summary.update(ok=False, blocked="incomplete_discovery", error=type(exc).__name__)
-            return self.summary
+        except Exception as exc: return self._fail("incomplete_discovery", exc)
         if not isinstance(found, (list, tuple)) or not all(isinstance(u, str) and u for u in found):
-            self.summary.update(ok=False, blocked="incomplete_discovery")
-            return self.summary
+            return self._fail("incomplete_discovery")
         urls = sorted(dict.fromkeys(found))
         self.summary["discovered"] = len(urls)
         for url in urls:
             snap = self.inspect(url, cfg)
             if snap is not None:
-                self.rec(url, "observed", sha=snap.get("sha"), target_branch=snap.get("target_branch"),
-                         target_drift=snap.get("target_branch") != cfg.get("target_branch"),
-                         eligible=snap.get("eligible") is True, approved=snap.get("approved") is True,
-                         threads=sorted((_threads(snap.get("threads")) or {}).keys()),
-                         need_rebase=snap.get("need_rebase") is True, ci_passed=snap.get("ci_passed") is True,
-                         mergeable=snap.get("mergeable") is True, merged=snap.get("merged") is True)
+                self.rec(url, "observed", sha=snap.get("sha"), target_branch=snap.get("target_branch"), target_drift=snap.get("target_branch") != cfg.get("target_branch"), eligible=snap.get("eligible") is True, approved=snap.get("approved") is True, threads=sorted((_threads(snap.get("threads")) or {}).keys()), need_rebase=snap.get("need_rebase") is True, ci_passed=snap.get("ci_passed") is True, mergeable=snap.get("mergeable") is True, merged=snap.get("merged") is True)
         return self.summary
 
     @staticmethod
     def valid(snap):
-        sha = snap.get("sha")
-        return isinstance(sha, str) and bool(sha) and isinstance(snap.get("target_branch"), str) and bool(
-            snap.get("target_branch")) and _threads(snap.get("threads")) is not None
+        sha, target = snap.get("sha"), snap.get("target_branch")
+        return (isinstance(sha, str) and bool(sha) and isinstance(target, str) and bool(target)
+                and _threads(snap.get("threads")) is not None)
+
+    @staticmethod
+    def _skip_absent(row, pending):
+        return row.get("absent_since") is not None and not _merge_pending(pending)
 
     def row(self, row):
         url = row.get("url")
         if not isinstance(url, str) or not url: return
         if row.get("excluded"): return self.rec(url, "skipped", reason="excluded")
         if row.get("status") in (PAUSED, MERGED): return self.rec(url, "skipped", reason=row.get("status"))
-        if row.get("absent_since") is not None: return self.rec(url, "skipped", reason="absent")
-        try: cfg = self.store.config() or {}
-        except Exception: return self.rec(url, "stopped", reason="config_unavailable")
-        if not cfg.get("enabled") or cfg.get("observe_only"):
-            return self.rec(url, "stopped", reason="disabled_or_observe_only")
-        snap = self.inspect(url, cfg)
-        if snap is None:
-            return
-        if not self.valid(snap):
-            return self.pause(url, "unexpected_snapshot")
-        if snap.get("target_branch") != cfg.get("target_branch"):
-            return self.pause(url, "target_drift")
-        fresh = self.store.get(url) or row
-        if fresh.get("excluded"): return self.rec(url, "skipped", reason="excluded")
-        if fresh.get("status") in (PAUSED, MERGED): return self.rec(url, "skipped", reason=fresh.get("status"))
-        pending = _stored_pending(fresh)
-        if pending is not None:
-            return self.readback(url, fresh, snap, pending, cfg)
-        self.flow(url, fresh, snap, cfg, can_resolve=True)
+        if self._skip_absent(row, _stored_pending(row)): return self.rec(url, "skipped", reason="absent")
+        with _mr_lock(url, manual=False) as locked:
+            if not locked: return self.rec(url, "skipped", reason="manual_lock")
+            fresh = self._g(url) or row
+            if fresh.get("excluded"): return self.rec(url, "skipped", reason="excluded")
+            if fresh.get("status") in (PAUSED, MERGED):
+                return self.rec(url, "skipped", reason=fresh.get("status"))
+            pending = _stored_pending(fresh)
+            if self._skip_absent(fresh, pending): return self.rec(url, "skipped", reason="absent")
+            try: cfg = self.store.config() or {}
+            except Exception: return self.rec(url, "stopped", reason="config_unavailable")
+            if not cfg.get("enabled") or cfg.get("observe_only"):
+                return self.rec(url, "stopped", reason="disabled_or_observe_only")
+            snap = self.inspect(url, cfg)
+            if snap is None: return
+            if not self.valid(snap): return self.pause(url, "unexpected_snapshot")
+            if snap.get("target_branch") != cfg.get("target_branch"):
+                return self.pause(url, "target_drift")
+            if pending is not None: return self.readback(url, fresh, snap, pending, cfg)
+            self.flow(url, fresh, snap, cfg, can_resolve=True)
 
     def readback(self, url, row, snap, pending, cfg):
         action = pending.get("action")
@@ -207,14 +211,12 @@ class _Tick:
         if action == "resolve":
             return self.rb_resolve(url, row, snap, current, pending, psha, pthreads, cfg)
         if action == "merge":
+            if (psha and snap.get("sha") != psha) or (pthreads is not None and current != pthreads):
+                return self.pause(url, "unexpected_change")
             if snap.get("merged") is True:
                 self.merged(url, snap)
                 return self.rec(url, "pending_applied", action="merge")
-            if (psha and snap.get("sha") != psha) or (
-                pthreads is not None and current != pthreads
-            ):
-                return self.pause(url, "unexpected_change")
-            self.store.update(url, pending=None)
+            self._u(url, pending=None)
             self.audit(url, "pending_not_applied")
             return self.rec(url, "pending_not_applied", action="merge")
         self.rec(url, "pending_unknown", action=str(action))
@@ -225,7 +227,7 @@ class _Tick:
             same_sha = not psha or snap.get("sha") == psha
             same_threads = pthreads is None or current == pthreads
             if same_sha and same_threads:
-                self.store.update(url, pending=None)
+                self._u(url, pending=None)
                 self.audit(url, "pending_not_applied")
                 return self.rec(url, "pending_not_applied", action="rebase")
             return self.pause(url, "unexpected_change")
@@ -234,44 +236,38 @@ class _Tick:
         if snap.get("merged") is True:
             self.merged(url, snap)
             return self.rec(url, "pending_applied", action="rebase")
-        self.store.update(url, pending=None, status=ACTIVE, paused_reason=None,
-                          sha=snap.get("sha"), threads=_raw(current))
+        self._u(url, pending=None, status=ACTIVE, paused_reason=None, sha=snap.get("sha"), threads=_raw(current))
         self.audit(url, "pending_applied")
         self.rec(url, "pending_applied", action="rebase")
-        self.flow(url, self.store.get(url) or row, snap, cfg, can_resolve=True)
+        self.flow(url, self._g(url) or row, snap, cfg, can_resolve=True)
 
     def rb_resolve(self, url, row, snap, current, pending, psha, pthreads, cfg):
         if psha and snap.get("sha") != psha:
             return self.pause(url, "unexpected_change")
         did = pending.get("discussion_id")
-        if not isinstance(did, str) or not did:
-            return self.pause(url, "unknown_pending")
+        if not isinstance(did, str) or not did: return self.pause(url, "unknown_pending")
         if pthreads is None:
-            if did not in current:
-                self.store.update(url, pending=None, status=ACTIVE, paused_reason=None,
-                                  sha=snap.get("sha"), threads=_raw(current))
-                self.audit(url, "pending_applied")
-                self.rec(url, "pending_applied", action="resolve", discussion_id=did)
-                self.flow(url, self.store.get(url) or row, snap, cfg, can_resolve=True)
-            else:
-                self.store.update(url, pending=None)
+            if did in current:
+                self._u(url, pending=None)
                 self.audit(url, "pending_not_applied")
-                self.rec(url, "pending_not_applied", action="resolve", discussion_id=did)
-            return
+                return self.rec(url, "pending_not_applied", action="resolve", discussion_id=did)
+            return self.pause(url, "unexpected_change")
         if did in current:
             if current == pthreads:
-                self.store.update(url, pending=None)
+                self._u(url, pending=None)
                 self.audit(url, "pending_not_applied")
                 return self.rec(url, "pending_not_applied", action="resolve", discussion_id=did)
             return self.pause(url, "unexpected_change")
         expected = {k: v for k, v in pthreads.items() if k != did}
-        if current != expected:
+        if current != expected: return self.pause(url, "unexpected_change")
+        all_threads = _threads(snap.get("all_threads")) or {}
+        expected_digest = pthreads.get(did)
+        if not isinstance(expected_digest, str) or all_threads.get(did) != expected_digest:
             return self.pause(url, "unexpected_change")
-        self.store.update(url, pending=None, status=ACTIVE, paused_reason=None,
-                          sha=snap.get("sha"), threads=_raw(current))
+        self._u(url, pending=None, status=ACTIVE, paused_reason=None, sha=snap.get("sha"), threads=_raw(current))
         self.audit(url, "pending_applied")
         self.rec(url, "pending_applied", action="resolve", discussion_id=did)
-        self.flow(url, self.store.get(url) or row, snap, cfg, can_resolve=True)
+        self.flow(url, self._g(url) or row, snap, cfg, can_resolve=True)
 
     def flow(self, url, row, snap, cfg, *, can_resolve):
         if not self.valid(snap): return self.pause(url, "unexpected_snapshot")
@@ -282,13 +278,14 @@ class _Tick:
         if stored is _BAD: return self.pause(url, "unexpected_state")
         if stored is not None and stored != current: return self.pause(url, "threads_changed")
         old_sha = row.get("sha")
-        if isinstance(old_sha, str) and old_sha and old_sha != snap.get("sha"): return self.pause(url, "sha_changed")
+        if isinstance(old_sha, str) and old_sha and old_sha != snap.get("sha"):
+            return self.pause(url, "sha_changed")
         updates = {}
         if row.get("sha") != snap.get("sha"): updates["sha"] = snap.get("sha")
         if stored is None or stored != current: updates["threads"] = _raw(current)
         if row.get("status") != ACTIVE: updates["status"] = ACTIVE
         if updates:
-            self.store.update(url, **updates)
+            self._u(url, **updates)
             row = {**row, **updates}
         self.rec(url, "observed", eligible=snap.get("eligible") is True,
                  approved=snap.get("approved") is True, threads=len(current),
@@ -301,59 +298,58 @@ class _Tick:
             if not cfg.get("resolve_discussions"): return self.rec(url, "waiting", reason="threads_not_opted_in")
             if not can_resolve: return self.rec(url, "waiting", reason="threads_pending")
             return self.resolve_all(url, row, snap, cfg, current)
-        ready = (snap.get("eligible") is True and snap.get("approved") is True
-                 and snap.get("ci_passed") is True and snap.get("mergeable") is True
-                 and not current and snap.get("need_rebase") is not True
-                 and snap.get("merged") is not True)
-        if ready: return self.merge(url, snap)
-        blockers = [name for name, ok in (("approval", snap.get("approved") is True),
-                    ("ci", snap.get("ci_passed") is True), ("mergeable", snap.get("mergeable") is True)) if not ok]
+        if snap.get("ci_passed") is True and snap.get("mergeable") is True and not current:
+            return self.merge(url, snap)
+        blockers = [name for name, ok in (("ci", snap.get("ci_passed") is True),
+                    ("mergeable", snap.get("mergeable") is True)) if not ok]
         self.rec(url, "waiting", reason=",".join(blockers) or "not_ready")
 
     def mutate(self, url, action, snap, did, on_success):
-        if self.may_write(url) is None:
-            self.rec(url, "skipped", action=action, reason="guard")
+        def skip(reason):
+            self.rec(url, "skipped", action=action, reason=reason)
             return ("skipped", None)
+
+        if self.may_write(url) is None: return skip("guard")
         try:
             with _mr_lock(url, manual=False) as locked:
-                if not locked:
-                    self.rec(url, "skipped", action=action, reason="manual_lock")
-                    return ("skipped", None)
+                if not locked: return skip("manual_lock")
                 cfg = self.may_write(url)
-                if cfg is None:
-                    self.rec(url, "skipped", action=action, reason="guard")
-                    return ("skipped", None)
+                if cfg is None: return skip("guard")
                 if snap.get("target_branch") != cfg.get("target_branch"):
                     self.pause(url, "target_drift")
                     return ("skipped", None)
                 marker = {"action": action, "at": self.now, "sha": snap.get("sha"),
                           "target_branch": snap.get("target_branch"),
                           "threads": _threads(snap.get("threads")) or {}}
-                if did is not None:
-                    marker["discussion_id"] = did
-                self.store.update(url, pending=_raw(marker))
+                if did is not None: marker["discussion_id"] = did
+                self._u(url, pending=_raw(marker))
                 cfg = self.may_write(url)
                 if cfg is None:
-                    self.store.update(url, pending=None)
-                    self.rec(url, "skipped", action=action, reason="guard")
-                    return ("skipped", None)
+                    self._u(url, pending=None)
+                    return skip("guard")
+
+                def guard():
+                    live = self.may_write(url)
+                    return live is not None and snap.get("target_branch") == live.get("target_branch")
+
                 try:
-                    ok = self.provider.perform(action, url, cfg, snap, discussion_id=did)
+                    ok = self.provider.perform(action, url, cfg, snap, discussion_id=did, guard=guard)
+                except ScopeChanged: raise
                 except Exception as exc:
                     code = getattr(exc, "code", None)
-                    if code in ("auto_threads_changed", "auto_thread_changed", "auto_head_drift"):
-                        self.pause(url, "unexpected_change")
-                        return ("paused", None)
-                    if code == "auto_target_drift":
-                        self.pause(url, "target_drift")
+                    if code == "auto_cancelled":
+                        self._u(url, pending=None)
+                        return skip("cancelled")
+                    if code in ("auto_threads_changed", "auto_thread_changed", "auto_head_drift", "auto_target_drift"):
+                        self.pause(url, "target_drift" if code == "auto_target_drift" else "unexpected_change")
                         return ("paused", None)
                     self.rec(url, "uncertain", action=action, discussion_id=did, error=type(exc).__name__)
                     return ("uncertain", None)
                 if ok is not True:
                     self.rec(url, "uncertain", action=action, discussion_id=did, error="not_verified")
                     return ("uncertain", None)
-                try:
-                    payload = on_success(cfg)
+                try: payload = on_success(cfg)
+                except ScopeChanged: raise
                 except _Pause as exc:
                     self.pause(url, exc.reason)
                     return ("paused", None)
@@ -362,29 +358,26 @@ class _Tick:
                     return ("uncertain", None)
                 self.rec(url, "performed", action=action, discussion_id=did)
                 return ("done", payload)
+        except ScopeChanged: raise
         except Exception as exc:
             self.rec(url, "error", action=action, error=type(exc).__name__)
             return ("error", None)
 
     def rebase(self, url, snap):
         def after(cfg):
-            try:
-                fresh = self.provider.inspect(url, cfg)
-            except Exception:
-                return None
-            if not isinstance(fresh, dict) or not self.valid(fresh):
-                return None
+            try: fresh = self.provider.inspect(url, cfg)
+            except Exception: return None
+            if not isinstance(fresh, dict) or not self.valid(fresh): return None
             if fresh.get("target_branch") != cfg.get("target_branch"):
-                self.store.update(url, status=PAUSED, paused_reason="target_drift")
+                self._u(url, status=PAUSED, paused_reason="target_drift")
                 return None
-            if fresh.get("need_rebase") is True:
-                return None
+            if fresh.get("need_rebase") is True: return None
             fresh_threads = _threads(fresh.get("threads")) or {}
             if fresh_threads != (_threads(snap.get("threads")) or {}):
-                self.store.update(url, status=PAUSED, paused_reason="unexpected_change")
+                self._u(url, status=PAUSED, paused_reason="unexpected_change")
                 return None
-            self.store.update(url, pending=None, status=ACTIVE, paused_reason=None,
-                              sha=fresh.get("sha"), threads=_raw(fresh_threads))
+            self._u(url, pending=None, status=ACTIVE, paused_reason=None,
+                    sha=fresh.get("sha"), threads=_raw(fresh_threads))
             self.audit(url, "rebased")
             return {"sha": fresh.get("sha")}
 
@@ -394,32 +387,25 @@ class _Tick:
     def resolve_all(self, url, row, snap, cfg, current):
         working = dict(snap)
         for did in sorted(current.keys()):
-            if working.get("approved") is not True:
-                return self.rec(url, "waiting", reason="approval")
+            if working.get("approved") is not True: return self.rec(url, "waiting", reason="approval")
             state, fresh = self.resolve_one(url, working, did)
-            if state != "done" or not isinstance(fresh, dict):
-                return
+            if state != "done" or not isinstance(fresh, dict): return
             working = fresh
-        try:
-            fresh_cfg = self.store.config() or {}
-        except Exception:
-            return
+        try: fresh_cfg = self.store.config() or {}
+        except Exception: return
         if not fresh_cfg.get("enabled") or fresh_cfg.get("observe_only"):
             return self.rec(url, "stopped", reason="disabled_or_observe_only")
         fresh = self.inspect(url, fresh_cfg)
-        if fresh is None:
-            return
-        self.flow(url, self.store.get(url) or row, fresh, fresh_cfg, can_resolve=False)
+        if fresh is None: return
+        self.flow(url, self._g(url) or row, fresh, fresh_cfg, can_resolve=False)
 
     def resolve_one(self, url, snap, did):
         pre = _threads(snap.get("threads")) or {}
         expected = {k: v for k, v in pre.items() if k != did}
 
         def after(cfg):
-            try:
-                fresh = self.provider.inspect(url, cfg)
-            except Exception as exc:
-                raise RuntimeError("post_resolve_inspect") from exc
+            try: fresh = self.provider.inspect(url, cfg)
+            except Exception as exc: raise RuntimeError("post_resolve_inspect") from exc
             if not isinstance(fresh, dict) or not self.valid(fresh):
                 raise _Pause("unexpected_snapshot")
             if fresh.get("target_branch") != cfg.get("target_branch"):
@@ -427,21 +413,20 @@ class _Tick:
             fresh_threads = _threads(fresh.get("threads"))
             if fresh.get("sha") != snap.get("sha") or fresh_threads != expected:
                 raise _Pause("unexpected_change")
-            self.store.update(url, pending=None, status=ACTIVE, paused_reason=None,
-                              sha=fresh.get("sha"), threads=_raw(expected))
+            self._u(url, pending=None, status=ACTIVE, paused_reason=None,
+                    sha=fresh.get("sha"), threads=_raw(expected))
             self.audit(url, "resolved")
             return fresh
 
         state, payload = self.mutate(url, "resolve", snap, did, after)
-        if state == "done" and isinstance(payload, dict):
-            return state, payload
+        if state == "done" and isinstance(payload, dict): return state, payload
         return state, None
 
     def merge(self, url, snap):
         def after(_cfg):
             threads = _threads(snap.get("threads")) or {}
-            self.store.update(url, pending=None, status=MERGED, paused_reason=None,
-                              sha=snap.get("sha"), threads=_raw(threads))
+            self._u(url, pending=None, status=MERGED, paused_reason=None,
+                    sha=snap.get("sha"), threads=_raw(threads), absent_since=None)
             self.audit(url, "merged")
             return True
 
