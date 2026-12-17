@@ -31,6 +31,7 @@ class _GuardedClient:
         self._validate_mr = validate_mr
         self._guard = guard
         self._validated_mr = False
+        self.mutated = False
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._client, name)
@@ -48,6 +49,7 @@ class _GuardedClient:
         if self._guard is not None:
             if self._guard() is False:
                 raise _WriteCancelled()
+        self.mutated = True
         return self._client.put(host, path, body)
 
 
@@ -279,42 +281,41 @@ def _verify_resolve(
         )
     _check_guard(guard)
     guarded = _GuardedClient(client, guard=guard)
-    result, code = resolve_discussion(
-        guarded,
-        mr_url=url,
-        discussion_id=discussion_id,
-        resolved=True,
-        plan_only=False,
-        require_approval=False,
-    )
-    if code != 0 or not isinstance(result, dict) or result.get("ok") is not True or result.get("verified") is not True:
-        raise _error("auto_resolve_unverified", "Discussion resolution was not verified", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
-    after_disc = client.get(host, disc_path)
     try:
+        result, code = resolve_discussion(
+            guarded,
+            mr_url=url,
+            discussion_id=discussion_id,
+            resolved=True,
+            plan_only=False,
+            require_approval=False,
+        )
+        if code != 0 or not isinstance(result, dict) or result.get("ok") is not True or result.get("verified") is not True:
+            raise _error("auto_resolve_unverified", "Discussion resolution was not verified", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
+        after_disc = client.get(host, disc_path)
         _, still_unresolved = discussion_notes(after_disc, discussion_id, expected_digest)
+        if still_unresolved:
+            raise _error("auto_resolve_unverified", "Discussion remains unresolved after readback", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
+        after = read_thread_snapshot(client, host, project, iid)
     except TGitlabError as exc:
         if exc.code in ("auto_thread_changed", "auto_threads_changed"):
             raise _error(
                 "auto_threads_changed",
                 "Discussion changed during resolution",
                 exit_code=EXIT_UNKNOWN_MUTATION,
-                mutation_attempted=True,
+                mutation_attempted=guarded.mutated,
                 discussion_id=discussion_id,
             ) from exc
+        if guarded.mutated and (not isinstance(exc.details, dict) or exc.details.get("mutation_attempted") is not True):
+            raise _error(
+                "auto_resolve_unverified",
+                "Could not verify discussion resolution after mutation",
+                exit_code=EXIT_UNKNOWN_MUTATION,
+                mutation_attempted=True,
+                discussion_id=discussion_id,
+                cause=exc.code,
+            ) from exc
         raise
-    if still_unresolved:
-        raise _error("auto_resolve_unverified", "Discussion remains unresolved after readback", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
-    try:
-        after = read_thread_snapshot(client, host, project, iid)
-    except TGitlabError as exc:
-        raise _error(
-            "auto_resolve_unverified",
-            "Could not verify discussions after resolution",
-            exit_code=EXIT_UNKNOWN_MUTATION,
-            mutation_attempted=True,
-            discussion_id=discussion_id,
-            cause=exc.code,
-        ) from exc
     expected_open = {k: v for k, v in before["open"].items() if k != discussion_id}
     if after["all"] != before["all"] or after["open"] != expected_open:
         raise _error(
