@@ -129,10 +129,27 @@ export function assertReceiptPathSafe(receiptPath, checkout, usage) {
   }
 }
 
+function isOwnedMarkerFile(filePath, physCheckout) {
+  let prev;
+  try {
+    prev = JSON.parse(readFileSync(filePath, "utf8"));
+  } catch {
+    return false;
+  }
+  const ownedSchema =
+    prev?.schema === "lenovo-worker-revision/1" ||
+    (prev?.schema === "two-host-rollout-host/1" && prev?.host === "lenovo");
+  return (
+    ownedSchema &&
+    isQualifiedAbsolute(prev.checkout) &&
+    sameLocalPath(prev.checkout, physCheckout)
+  );
+}
+
 export function pinLenovoRevisionMarker(
   checkout,
   target,
-  { beforeCreate } = {}
+  { beforeCreate, beforeReplace } = {}
 ) {
   const physCheckout = physicalPath(checkout);
   const git = (args) =>
@@ -170,33 +187,36 @@ export function pinLenovoRevisionMarker(
   } catch (err) {
     if (err?.code !== "ENOENT") throw err;
   }
-  if (exists) {
-    const prev = JSON.parse(readFileSync(markerPath, "utf8"));
-    const ownedSchema =
-      prev?.schema === "lenovo-worker-revision/1" ||
-      (prev?.schema === "two-host-rollout-host/1" && prev?.host === "lenovo");
-    if (
-      !ownedSchema ||
-      !isQualifiedAbsolute(prev.checkout) ||
-      !sameLocalPath(prev.checkout, physCheckout)
-    ) {
-      throw new Error("revision-marker-conflict");
-    }
+  if (exists && !isOwnedMarkerFile(markerPath, physCheckout)) {
+    throw new Error("revision-marker-conflict");
   }
   const serialized = `${JSON.stringify(markerData)}\n`;
   if (!exists) {
     if (beforeCreate) beforeCreate(markerPath);
     writeFileSync(markerPath, serialized, { encoding: "utf8", flag: "wx" });
   } else {
-    const tmpPath = `${markerPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-    let createdTmp = false;
+    if (beforeReplace) beforeReplace(markerPath);
+    const backupPath = `${markerPath}.${process.pid}.${randomBytes(6).toString("hex")}.bak`;
+    renameSync(markerPath, backupPath);
+    let movedToBackup = true;
     try {
-      writeFileSync(tmpPath, serialized, { encoding: "utf8", flag: "wx" });
-      createdTmp = true;
-      renameSync(tmpPath, markerPath);
-      createdTmp = false;
-    } finally {
-      if (createdTmp) rmSync(tmpPath, { force: true });
+      if (!isOwnedMarkerFile(backupPath, physCheckout)) {
+        renameSync(backupPath, markerPath);
+        movedToBackup = false;
+        throw new Error("revision-marker-conflict");
+      }
+      writeFileSync(markerPath, serialized, { encoding: "utf8", flag: "wx" });
+      rmSync(backupPath, { force: true });
+      movedToBackup = false;
+    } catch (err) {
+      if (movedToBackup) {
+        try {
+          renameSync(backupPath, markerPath);
+        } catch {
+          /* best effort restore */
+        }
+      }
+      throw err;
     }
   }
   const readback = JSON.parse(readFileSync(markerPath, "utf8"));

@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import { after, test } from "node:test";
 import { pinLenovoRevisionMarker } from "../../scripts/two_host_rollout/worker-handoff.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -29,8 +29,16 @@ function git(cwd, args) {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
 
+const tempRoots = [];
+after(() => {
+  for (const dir of tempRoots) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function makeFixture() {
   const root = mkdtempSync(join(tmpdir(), "tr-rev-marker-"));
+  tempRoots.push(root);
   const remote = join(root, "remote.git");
   const work = join(root, "work");
   const checkout = join(root, "task-runner");
@@ -237,12 +245,16 @@ test("checkout passed via renamed Windows junction updates physical marker", () 
 
   const aliasCheckout = join(root, "alias-checkout");
   symlinkSync(checkout, aliasCheckout, "junction");
-  const sha2 = advanceToV2();
-  const r2 = runApply(aliasCheckout, sha2, skills, join(root, "r2.json"));
-  assert.equal(r2.status, 0, r2.stderr);
-  const updated = JSON.parse(readFileSync(physMarker, "utf8"));
-  assert.equal(updated.head, sha2);
-  assert.equal(updated.checkout.toLowerCase(), checkout.toLowerCase());
+  try {
+    const sha2 = advanceToV2();
+    const r2 = runApply(aliasCheckout, sha2, skills, join(root, "r2.json"));
+    assert.equal(r2.status, 0, r2.stderr);
+    const updated = JSON.parse(readFileSync(physMarker, "utf8"));
+    assert.equal(updated.head, sha2);
+    assert.equal(updated.checkout.toLowerCase(), checkout.toLowerCase());
+  } finally {
+    rmSync(aliasCheckout, { force: true });
+  }
 });
 
 test("legacy two-host-rollout-host/1 lenovo receipt at marker path migrates A -> B, foreign rejected", () => {
@@ -284,6 +296,21 @@ test("concurrent foreign marker created before exclusive create is preserved", (
         beforeCreate: (p) => writeFileSync(p, foreignBytes, "utf8"),
       }),
     (err) => err?.code === "EEXIST"
+  );
+  assert.equal(readFileSync(marker, "utf8"), foreignBytes);
+});
+
+test("foreign file swapped in before replacement is restored and refused", () => {
+  const { root, checkout, sha1 } = makeFixture();
+  const marker = join(root, "task-runner.worker-revision.json");
+  pinLenovoRevisionMarker(checkout, sha1);
+  const foreignBytes = '{"schema":"foreign/1","keep":"swapped"}\n';
+  assert.throws(
+    () =>
+      pinLenovoRevisionMarker(checkout, sha1, {
+        beforeReplace: (p) => writeFileSync(p, foreignBytes, "utf8"),
+      }),
+    /revision-marker-conflict/
   );
   assert.equal(readFileSync(marker, "utf8"), foreignBytes);
 });
