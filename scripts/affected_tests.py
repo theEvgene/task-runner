@@ -140,6 +140,7 @@ _T_JIRA_COPY_FIXTURES = frozenset({
     "tests/two_host_rollout/diagnose-checkouts.test.mjs",
     "tests/two_host_rollout/diagnose-host-role.test.mjs",
     "tests/two_host_rollout/dual-scenario.test.mjs",
+    "tests/two_host_rollout/lenovo-revision-marker.test.mjs",
 })
 _T_JIRA_TLS_TEXT_TEST = "tests/jira_protocol_skills/system-ca.test.mjs"
 

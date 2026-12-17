@@ -316,6 +316,10 @@ def _js_string_literals(code: str) -> list[tuple[int, str, bool]]:
 _JS_DISPLAY_PREFIX_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_])(?:guide|help|hint|summary|description|message)\s*:\s*$"
 )
+JS_FIXTURE_COPY_RE = re.compile(
+    r"""\bfor\s*\(\s*const\s+(\w+)\s+of\s*\[([^\]]*)\]\s*\)\s*\{[\s\S]{0,400}?\bcpSync\s*\(\s*join\s*\(\s*repoRoot\s*,\s*\1\s*\)""",
+    re.S,
+)
 
 
 def _resolve_py_imports(
@@ -429,6 +433,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     except OSError:
         return deps
     code = _strip_js_comments(src)
+    fixture_lists = [m.span(2) for m in JS_FIXTURE_COPY_RE.finditer(code)]
     parent_posix = Path(rel).parent.as_posix()
 
     # Resolve simple URL helper calls such as script("t-jira.mjs") where
@@ -476,6 +481,8 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
                 _add_candidate(f"{parent_posix}/{joined}")
 
     for start, value, is_template in _js_string_literals(code):
+        if any(lo <= start < hi for lo, hi in fixture_lists):
+            continue
         prefix = code[max(0, start - 96):start]
         if _JS_DISPLAY_PREFIX_RE.search(prefix):
             continue
