@@ -330,6 +330,25 @@ test("concurrent foreign file created during replace rollback is never overwritt
   assert.equal(readFileSync(marker, "utf8"), foreignBytes);
 });
 
+test("directory swapped in before replacement is preserved at original path", () => {
+  const { root, checkout, sha1 } = makeFixture();
+  const marker = join(root, "task-runner.worker-revision.json");
+  pinLenovoRevisionMarker(checkout, sha1);
+  const sentinel = join(marker, "keep.txt");
+  assert.throws(
+    () =>
+      pinLenovoRevisionMarker(checkout, sha1, {
+        beforeReplace: (p) => {
+          rmSync(p, { force: true });
+          mkdirSync(p);
+          writeFileSync(sentinel, "dir-data\n", "utf8");
+        },
+      }),
+    /revision-marker-conflict/
+  );
+  assert.equal(readFileSync(sentinel, "utf8"), "dir-data\n");
+});
+
 test("dual rollout preserves previous marker when PAT fails", () => {
   const { root, checkout, skills, sha1, advanceToV2 } = makeFixture();
   const r1 = runApply(checkout, sha1, skills, join(root, "r1.json"));

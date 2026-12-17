@@ -192,40 +192,67 @@ export function pinLenovoRevisionMarker(
     throw new Error("revision-marker-conflict");
   }
   const serialized = `${JSON.stringify(markerData)}\n`;
-  if (!exists) {
-    if (beforeCreate) beforeCreate(markerPath);
-    writeFileSync(markerPath, serialized, { encoding: "utf8", flag: "wx" });
-  } else {
-    if (beforeReplace) beforeReplace(markerPath);
-    const backupPath = `${markerPath}.${process.pid}.${randomBytes(6).toString("hex")}.bak`;
-    renameSync(markerPath, backupPath);
-    let movedToBackup = true;
-    try {
-      if (!isOwnedMarkerFile(backupPath, physCheckout)) {
-        try {
-          linkSync(backupPath, markerPath);
-          rmSync(backupPath, { force: true });
-        } catch {
-          /* never overwrite a concurrently created file at markerPath */
-        }
-        movedToBackup = false;
+  const tmpPath = `${markerPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  let createdTmp = false;
+  try {
+    writeFileSync(tmpPath, serialized, { encoding: "utf8", flag: "wx" });
+    createdTmp = true;
+    if (readFileSync(tmpPath, "utf8") !== serialized) {
+      throw new Error("revision-marker-unverified");
+    }
+    if (!exists) {
+      if (beforeCreate) beforeCreate(markerPath);
+      linkSync(tmpPath, markerPath);
+    } else {
+      if (beforeReplace) beforeReplace(markerPath);
+      const curSt = lstatSync(markerPath);
+      if (curSt.isSymbolicLink() || !curSt.isFile()) {
         throw new Error("revision-marker-conflict");
       }
-      if (beforeCreate) beforeCreate(markerPath);
-      writeFileSync(markerPath, serialized, { encoding: "utf8", flag: "wx" });
-      rmSync(backupPath, { force: true });
-      movedToBackup = false;
-    } catch (err) {
-      if (movedToBackup) {
+      const backupPath = `${markerPath}.${process.pid}.${randomBytes(6).toString("hex")}.bak`;
+      renameSync(markerPath, backupPath);
+      let movedToBackup = true;
+      const restoreBackup = () => {
         try {
-          linkSync(backupPath, markerPath);
-          rmSync(backupPath, { force: true });
+          const bst = lstatSync(backupPath);
+          if (bst.isFile() && !bst.isSymbolicLink()) {
+            linkSync(backupPath, markerPath);
+            rmSync(backupPath, { force: true });
+          } else {
+            let occupied = true;
+            try {
+              lstatSync(markerPath);
+            } catch (e) {
+              if (e?.code === "ENOENT") occupied = false;
+            }
+            if (!occupied) renameSync(backupPath, markerPath);
+          }
         } catch {
-          /* never overwrite a concurrently created file at markerPath */
+          /* never overwrite a concurrently created entry at markerPath */
         }
+      };
+      try {
+        const bst = lstatSync(backupPath);
+        if (
+          bst.isSymbolicLink() ||
+          !bst.isFile() ||
+          !isOwnedMarkerFile(backupPath, physCheckout)
+        ) {
+          restoreBackup();
+          movedToBackup = false;
+          throw new Error("revision-marker-conflict");
+        }
+        if (beforeCreate) beforeCreate(markerPath);
+        linkSync(tmpPath, markerPath);
+        rmSync(backupPath, { force: true });
+        movedToBackup = false;
+      } catch (err) {
+        if (movedToBackup) restoreBackup();
+        throw err;
       }
-      throw err;
     }
+  } finally {
+    if (createdTmp) rmSync(tmpPath, { force: true });
   }
   const readback = JSON.parse(readFileSync(markerPath, "utf8"));
   if (
