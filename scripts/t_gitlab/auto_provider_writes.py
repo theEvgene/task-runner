@@ -216,25 +216,32 @@ def _verify_rebase(
         validate_mr=_rebase_mr_validator(cfg, fresh["sha"]),
         guard=guard,
     )
-    result, code = rebase_mr(guarded, mr_url=url, expected_sha=fresh["sha"])
-    if code != 0 or not isinstance(result, dict) or result.get("ok") is not True or result.get("verified") is not True:
-        raise _error("auto_rebase_unverified", "Rebase was not verified", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
-    observed = result.get("observed_source_sha")
-    if not isinstance(observed, str) or not SHA_RE.fullmatch(observed.lower()):
-        raise _error("auto_rebase_unverified", "Rebase result lacks a verified source SHA", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
-    if result.get("rebased") is True and observed.lower() == fresh["sha"]:
-        raise _error("auto_rebase_unverified", "Rebase reported no source head change", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
-    after = client.get(host, f"/projects/{project}/merge_requests/{iid}")
-    if (
-        not isinstance(after, dict)
-        or after.get("state") != "opened"
-        or str(after.get("target_branch") or "") != cfg["target_branch"]
-        or str(after.get("sha") or "").lower() != observed.lower()
-        or bool(after.get("has_conflicts"))
-        or after.get("merge_error")
-        or after.get("rebase_in_progress") is True
-    ):
-        raise _error("auto_rebase_unverified", "Rebase readback did not verify MR state", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True)
+    try:
+        result, code = rebase_mr(guarded, mr_url=url, expected_sha=fresh["sha"])
+        if code != 0 or not isinstance(result, dict) or result.get("ok") is not True or result.get("verified") is not True:
+            raise _error("auto_rebase_unverified", "Rebase was not verified", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=guarded.mutated)
+        observed = result.get("observed_source_sha")
+        if not isinstance(observed, str) or not SHA_RE.fullmatch(observed.lower()):
+            raise _error("auto_rebase_unverified", "Rebase result lacks a verified source SHA", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=guarded.mutated)
+        if result.get("rebased") is True and observed.lower() == fresh["sha"]:
+            raise _error("auto_rebase_unverified", "Rebase reported no source head change", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=guarded.mutated)
+        after = client.get(host, f"/projects/{project}/merge_requests/{iid}")
+        if (
+            not isinstance(after, dict)
+            or after.get("state") != "opened"
+            or str(after.get("target_branch") or "") != cfg["target_branch"]
+            or str(after.get("sha") or "").lower() != observed.lower()
+            or bool(after.get("has_conflicts"))
+            or after.get("merge_error")
+            or after.get("rebase_in_progress") is True
+        ):
+            raise _error("auto_rebase_unverified", "Rebase readback did not verify MR state", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=guarded.mutated)
+    except TGitlabError as exc:
+        if not guarded.mutated and (not isinstance(exc.details, dict) or "mutation_attempted" not in exc.details):
+            raise _error(exc.code, str(exc), exit_code=exc.exit_code, mutation_attempted=False) from exc
+        if guarded.mutated and (not isinstance(exc.details, dict) or exc.details.get("mutation_attempted") is not True):
+            raise _error("auto_rebase_unverified", "Rebase readback failed after mutation", exit_code=EXIT_UNKNOWN_MUTATION, mutation_attempted=True, cause=exc.code) from exc
+        raise
     return True
 
 
