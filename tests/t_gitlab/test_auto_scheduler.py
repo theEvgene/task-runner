@@ -242,5 +242,26 @@ class AuthorReadbackExemptionTests(unittest.TestCase):
         self.assertTrue(auto_scheduler.task_matches(modified, desired))
 
 
+class WindowsReadbackNormalizationTests(unittest.TestCase):
+    def test_sid_userid_and_omitted_schema_defaults_match(self):
+        desired = built_task_xml()
+        readback = (
+            desired.replace("<UserId>runner</UserId>", "<UserId>S-1-5-21-100-200-300-1001</UserId>", 1)
+            .replace("<RunLevel>LeastPrivilege</RunLevel>", "")
+            .replace("<StopAtDurationEnd>false</StopAtDurationEnd>", "")
+            .replace("<Enabled>true</Enabled>", "")
+            .replace("<AllowHardTerminate>true</AllowHardTerminate>", "")
+            .replace("<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>", "")
+            .replace("<AllowStartOnDemand>true</AllowStartOnDemand>", "")
+            .replace("<Hidden>false</Hidden>", "")
+            .replace("<RunOnlyIfIdle>false</RunOnlyIfIdle>", "")
+            .replace("<WakeToRun>false</WakeToRun>", "")
+            .replace("<Priority>7</Priority>", "")
+        )
+        self.assertTrue(auto_scheduler.task_matches(readback, desired))
+        disabled = readback.replace("</TimeTrigger>", "<Enabled>false</Enabled></TimeTrigger>", 1)
+        self.assertFalse(auto_scheduler.task_matches(disabled, desired))
+
+
 if __name__ == "__main__":
     unittest.main()
