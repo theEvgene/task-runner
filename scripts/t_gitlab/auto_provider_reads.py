@@ -296,22 +296,9 @@ def inspect(client: GitLabClient, url: str, config: dict[str, Any]) -> dict[str,
         after_sha, after_state, after_target = "", None, ""
     if not SHA_RE.fullmatch(after_sha) or after_sha != sha or after_state != state or after_target != target:
         valid_after_sha = bool(SHA_RE.fullmatch(after_sha))
-        if after_state == "merged":
-            return {
-                "sha": after_sha if valid_after_sha else "",
-                "target_branch": after_target,
-                "eligible": False,
-                "approved": False,
-                "threads": {},
-                "all_threads": {},
-                "need_rebase": False,
-                "ci_passed": False,
-                "mergeable": False,
-                "merged": valid_after_sha and bool(after_target),
-            }
         return {
-            "sha": after_sha if valid_after_sha else sha,
-            "target_branch": after_target or target,
+            "sha": after_sha if valid_after_sha else "",
+            "target_branch": after_target,
             "eligible": False,
             "approved": False,
             "threads": {},
@@ -319,7 +306,7 @@ def inspect(client: GitLabClient, url: str, config: dict[str, Any]) -> dict[str,
             "need_rebase": False,
             "ci_passed": False,
             "mergeable": False,
-            "merged": False,
+            "merged": after_state == "merged" and valid_after_sha and bool(after_target),
         }
     return {
         "sha": sha,
