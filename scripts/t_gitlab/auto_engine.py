@@ -334,13 +334,13 @@ class _Tick:
                     ok = self.provider.perform(action, url, cfg, snap, discussion_id=did, guard=guard)
                 except ScopeChanged: raise
                 except Exception as exc:
-                    code = getattr(exc, "code", None)
-                    if code == "auto_cancelled":
-                        self._u(url, pending=None)
-                        return skip("cancelled")
+                    code, det = getattr(exc, "code", None), getattr(exc, "details", None)
                     if code in ("auto_threads_changed", "auto_thread_changed", "auto_head_drift", "auto_target_drift"):
                         self.pause(url, "target_drift" if code == "auto_target_drift" else "unexpected_change")
                         return ("paused", None)
+                    if code == "auto_cancelled" or (isinstance(det, dict) and det.get("mutation_attempted") is False):
+                        self._u(url, pending=None)
+                        return skip("cancelled" if code == "auto_cancelled" else str(code or "rejected"))
                     self.rec(url, "uncertain", action=action, discussion_id=did, error=type(exc).__name__)
                     return ("uncertain", None)
                 if ok is not True:
@@ -399,20 +399,16 @@ class _Tick:
 
     def resolve_one(self, url, snap, did):
         pre = _threads(snap.get("threads")) or {}
-        expected = {k: v for k, v in pre.items() if k != did}
+        exp = {k: v for k, v in pre.items() if k != did}
 
         def after(cfg):
             try: fresh = self.provider.inspect(url, cfg)
             except Exception as exc: raise RuntimeError("post_resolve_inspect") from exc
-            if not isinstance(fresh, dict) or not self.valid(fresh):
-                raise _Pause("unexpected_snapshot")
-            if fresh.get("target_branch") != cfg.get("target_branch"):
-                raise _Pause("target_drift")
-            fresh_threads = _threads(fresh.get("threads"))
-            if fresh.get("sha") != snap.get("sha") or fresh_threads != expected:
+            if not isinstance(fresh, dict) or not self.valid(fresh): raise _Pause("unexpected_snapshot")
+            if fresh.get("target_branch") != cfg.get("target_branch"): raise _Pause("target_drift")
+            if fresh.get("sha") != snap.get("sha") or _threads(fresh.get("threads")) != exp:
                 raise _Pause("unexpected_change")
-            self._u(url, pending=None, status=ACTIVE, paused_reason=None,
-                    sha=fresh.get("sha"), threads=_raw(expected))
+            self._u(url, pending=None, status=ACTIVE, paused_reason=None, sha=fresh.get("sha"), threads=_raw(exp))
             self.audit(url, "resolved")
             return fresh
 
@@ -433,5 +429,4 @@ class _Tick:
 
 
 def tick(store, provider, now):
-    """Run one durable auto-merge engine tick (called every 300 seconds)."""
     return _Tick(store, provider, now).run()

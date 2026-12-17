@@ -107,8 +107,6 @@ def _rebase_mr_validator(cfg: dict[str, Any], expected_sha: str):
         ready = has_ready_flag and not (draft is True or wip is True or title.startswith(("draft:", "wip:")))
         if mr.get("state") != "opened" or not ready:
             raise _error("auto_not_eligible", "MR is not ready for an automated rebase", mutation_attempted=False)
-        if str(mr.get("detailed_merge_status") or "").strip().lower() != "need_rebase":
-            raise _error("auto_rebase_not_needed", "MR no longer needs an automated rebase", mutation_attempted=False)
         if str(mr.get("sha") or "").lower() != expected_sha:
             raise _error(
                 "auto_head_drift",
@@ -117,6 +115,8 @@ def _rebase_mr_validator(cfg: dict[str, Any], expected_sha: str):
                 expected_sha=expected_sha,
                 observed_sha=mr.get("sha"),
             )
+        if str(mr.get("detailed_merge_status") or "").strip().lower() != "need_rebase":
+            raise _error("auto_rebase_not_needed", "MR no longer needs an automated rebase", mutation_attempted=False)
     return validate
 
 
