@@ -290,10 +290,14 @@ class Store:
 
     def get(self, url: str, *, scope: str | None = None, expected_profile: str | None = None) -> dict[str, Any]:
         with self._connection() as conn:
-            current_scope = self._scoped(conn, scope, expected_profile)
-            row = conn.execute(
-                "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (current_scope, url)
-            ).fetchone()
+            conn.execute("BEGIN")
+            try:
+                current_scope = self._scoped(conn, scope, expected_profile)
+                row = conn.execute(
+                    "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (current_scope, url)
+                ).fetchone()
+            finally:
+                conn.execute("COMMIT")
         if row is None:
             return {}
         return self._decode_row(url, row[0])
