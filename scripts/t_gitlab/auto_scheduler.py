@@ -32,8 +32,8 @@ _NOT_FOUND_MARKERS = (
     "not exist",
     "не может найти",
     "не удается найти",
-    "не удал",
-    "не удаёт",
+    "не удаётся найти",
+    "не удалось найти",
     "не существ",
     "не найден",
     "не найдено",
@@ -261,7 +261,7 @@ def _expected_subset(actual: ET.Element, expected: ET.Element) -> bool:
     expected_text = _text(expected)
     if (
         expected_text
-        and _local(expected.tag) not in _BENIGN_READBACK_TAGS
+        and _local(expected.tag).lower() not in _BENIGN_READBACK_TAGS
         and not _text_equal(_text(actual), expected_text)
     ):
         return False
@@ -281,6 +281,11 @@ def _trigger_matches(actual_trigger: ET.Element, desired_trigger: ET.Element) ->
     desired_tags = sorted(_local(child.tag) for child in list(desired_trigger))
     if actual_tags != desired_tags:
         return False
+    # An omitted Repetition/Duration means "repeat indefinitely".  A finite
+    # Duration (with the fixed start in the past) silently expires the task.
+    for repetition in _children(actual_trigger, "Repetition"):
+        if _child(repetition, "Duration") is not None:
+            return False
     return _expected_subset(actual_trigger, desired_trigger)
 
 

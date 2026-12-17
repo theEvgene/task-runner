@@ -18,6 +18,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from t_gitlab import auto_scheduler  # noqa: E402
+from t_gitlab.models import TGitlabError  # noqa: E402
 
 TASK_OWNER = auto_scheduler.TASK_OWNER
 XMLNS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
@@ -176,6 +177,53 @@ class RegisterReadbackTests(unittest.TestCase):
         self.assertEqual(seen["xml"], CYRILLIC_OWNED_XML)
         self.assertTrue(auto_scheduler.task_owned(seen["xml"]))
         self.assertFalse(seen["path"].exists(), "temp XML file must be removed")
+
+
+def built_task_xml() -> str:
+    return auto_scheduler.build_task_xml(
+        REPO_ROOT / "state" / "auto.sqlite3",
+        script_path=REPO_ROOT / "scripts" / "t_gitlab" / "auto_runtime.py",
+        python_exe=sys.executable,
+        user="runner",
+    )
+
+
+class SchedulerFailureNotMissingTests(unittest.TestCase):
+    STUB_FAILURE = "Не удалось подключиться к службе планировщика заданий."
+
+    def test_query_task_does_not_treat_service_failure_as_absent(self):
+        proc = FakeProc(1, stdout=self.STUB_FAILURE, stderr=self.STUB_FAILURE)
+        with self.assertRaises(TGitlabError) as caught:
+            auto_scheduler.query_task(lambda args: proc)
+        self.assertEqual(caught.exception.code, "scheduler_query_failed")
+
+    def test_remove_task_does_not_tolerate_service_failure(self):
+        proc = FakeProc(1, stdout=self.STUB_FAILURE, stderr=self.STUB_FAILURE)
+        with self.assertRaises(TGitlabError) as caught:
+            auto_scheduler.remove_task(lambda args: proc)
+        self.assertEqual(caught.exception.code, "scheduler_delete_failed")
+
+
+class FiniteRepetitionDurationTests(unittest.TestCase):
+    def test_finite_duration_in_repetition_is_rejected(self):
+        desired = built_task_xml()
+        self.assertTrue(auto_scheduler.task_matches(desired, desired))
+        modified = desired.replace(
+            "</Interval>", "</Interval><Duration>PT1H</Duration>", 1
+        )
+        self.assertIn("<Duration>PT1H</Duration>", modified)
+        self.assertFalse(auto_scheduler.task_matches(modified, desired))
+
+
+class AuthorReadbackExemptionTests(unittest.TestCase):
+    def test_rewritten_author_with_intact_description_still_matches(self):
+        desired = built_task_xml()
+        modified = desired.replace(
+            f"<Author>{TASK_OWNER}</Author>", "<Author>DOMAIN_user</Author>", 1
+        )
+        self.assertNotEqual(modified, desired)
+        self.assertTrue(auto_scheduler.task_owned(modified))
+        self.assertTrue(auto_scheduler.task_matches(modified, desired))
 
 
 if __name__ == "__main__":
