@@ -1,4 +1,4 @@
-from .auto_engine_helpers import _BAD, _Pause, _merge_pending, _mr_lock, _raw, _skip_absent, _stored_pending, _stored_threads, _threads, _valid_snap
+from .auto_engine_helpers import _BAD, _Pause, _manual_waiting, _merge_pending, _mr_lock, _observe, _raw, _readback, _skip_absent, _stored_pending, _stored_threads, _threads, _valid_snap
 from .auto_feedback import profile_fingerprint as _pf
 from .auto_store import ScopeChanged, scope_for_config as _sc
 
@@ -66,6 +66,7 @@ class _Tick:
         if not isinstance(cfg, dict) or not cfg.get("enabled") or cfg.get("observe_only"): return None
         if not isinstance(row, dict) or not row or row.get("excluded") or row.get("absent_since") is not None or row.get("status") in (PAUSED, MERGED):
             return None
+        if _manual_waiting(url): return None
         return cfg
 
     def inspect(self, url, cfg):
@@ -111,24 +112,7 @@ class _Tick:
         return self.summary
 
     def observe(self, cfg):
-        try: found = self.provider.discover(cfg)
-        except Exception as exc: return self._fail("incomplete_discovery", exc)
-        if not isinstance(found, (list, tuple)) or not all(isinstance(u, str) and u for u in found):
-            return self._fail("incomplete_discovery")
-        urls = sorted(dict.fromkeys(found))
-        self.summary["discovered"] = len(urls)
-        for url in urls:
-            try:
-                self._cp()
-                snap = self.inspect(url, cfg)
-                self._cp()
-            except ScopeChanged: return self._fail("scope_changed")
-            if snap is not None:
-                flags = {k: snap.get(k) is True for k in "eligible approved need_rebase ci_passed mergeable merged".split()}
-                self.rec(url, "observed", sha=snap.get("sha"), target_branch=snap.get("target_branch"), target_drift=snap.get("target_branch") != cfg.get("target_branch"), threads=sorted((_threads(snap.get("threads")) or {}).keys()), **flags)
-        try: self._cp()
-        except ScopeChanged: return self._fail("scope_changed")
-        return self.summary
+        return _observe(self, cfg)
 
     valid = staticmethod(_valid_snap)
     _skip_absent = staticmethod(_skip_absent)
@@ -156,6 +140,8 @@ class _Tick:
             snap = self.inspect(url, cfg)
             if snap is None: return
             self._cp()
+            if snap.get("transient") is True and pending is None:
+                return self.rec(url, "waiting", reason="transient_snapshot")
             if not self.valid(snap): return self.pause(url, "unexpected_snapshot")
             if snap.get("target_branch") != cfg.get("target_branch"):
                 return self.pause(url, "target_drift")
@@ -163,34 +149,7 @@ class _Tick:
             self.flow(url, fresh, snap, cfg, can_resolve=True)
 
     def readback(self, url, row, snap, pending, cfg):
-        action = pending.get("action")
-        current = _threads(snap.get("threads")) or {}
-        ptarget = pending.get("target_branch")
-        if ptarget and snap.get("target_branch") != ptarget:
-            return self.pause(url, "target_drift")
-        psha = pending.get("sha") if isinstance(pending.get("sha"), str) else row.get("sha")
-        pthreads = _threads(pending.get("threads"))
-        if pthreads is None:
-            stored = _stored_threads(row)
-            pthreads = stored if isinstance(stored, dict) else None
-        if action == "rebase":
-            return self.rb_rebase(url, row, snap, current, psha, pthreads, cfg)
-        if action == "resolve":
-            return self.rb_resolve(url, row, snap, current, pending, psha, pthreads, cfg)
-        if action == "merge":
-            if not (isinstance(psha, str) and psha and snap.get("sha") == psha) or (
-                    pthreads is not None and current != pthreads):
-                return self.pause(url, "unexpected_change")
-            if snap.get("merged") is True:
-                self.merged(url, snap)
-                return self.rec(url, "pending_applied", action="merge")
-            if snap.get("eligible") is not True:
-                return self.pause(url, "unexpected_change")
-            self._u(url, pending=None)
-            self.audit(url, "pending_not_applied")
-            return self.rec(url, "pending_not_applied", action="merge")
-        self.rec(url, "pending_unknown", action=str(action))
-        self.pause(url, "unknown_pending")
+        return _readback(self, url, row, snap, pending, cfg)
 
     def rb_rebase(self, url, row, snap, current, psha, pthreads, cfg):
         if snap.get("need_rebase") is True:
@@ -236,6 +195,8 @@ class _Tick:
         self.flow(url, self._g(url) or row, snap, cfg, can_resolve=True)
 
     def flow(self, url, row, snap, cfg, *, can_resolve):
+        if snap.get("transient") is True:
+            return self.rec(url, "waiting", reason="transient_snapshot")
         if not self.valid(snap): return self.pause(url, "unexpected_snapshot")
         current = _threads(snap.get("threads")) or {}
         if snap.get("target_branch") != cfg.get("target_branch"): return self.pause(url, "target_drift")

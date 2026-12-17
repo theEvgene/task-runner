@@ -154,6 +154,12 @@ def _manual_free(manual_path: Path) -> bool:
     return True
 
 
+def manual_waiting(url: str) -> bool:
+    """True when a manual operation holds or is waiting for the MR lock."""
+    manual_path, _ = _paths(url)
+    return not _manual_free(manual_path)
+
+
 @contextlib.contextmanager
 def mr_lock(url: str, manual: bool = False) -> Iterator[bool]:
     """Lock one MR across processes; yield True only when the lock is held.
@@ -209,6 +215,9 @@ def mr_lock(url: str, manual: bool = False) -> Iterator[bool]:
         return
     depth = held.get(auto_key, 0)
     if depth > 0:
+        if manual_waiting(url):
+            yield False
+            return
         held[auto_key] = depth + 1
         try:
             yield True
