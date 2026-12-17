@@ -251,6 +251,8 @@ export class JiraTransport {
       }
       if (nextUrl.origin !== this.origin)
         failProtocol("Jira redirect left the configured origin");
+      if (nextUrl.username || nextUrl.password)
+        failProtocol("Jira redirect location must not contain credentials");
       if (
         response.status === 303 ||
         ((response.status === 301 || response.status === 302) &&

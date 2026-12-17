@@ -331,6 +331,17 @@ for (const [name, fetchImpl] of [
       new Response(null, { status: 302, headers: { location: "http://[" } }),
   ],
   [
+    "HTTP 302 with credentials in Location",
+    async (url) => {
+      const target = new URL("/path", url);
+      target.username = "fixture";
+      return new Response(null, {
+        status: 302,
+        headers: { location: target.href },
+      });
+    },
+  ],
+  [
     "HTTP 302 without Location and unreadable body",
     async () => {
       const response = new Response(null, { status: 302 });
@@ -347,7 +358,11 @@ for (const [name, fetchImpl] of [
 ])
   test(`proof ${name} keeps the durable pause`, async (t) => {
     const h = await activate(t);
-    h.proofFetch(fetchImpl);
+    let fetchCalls = 0;
+    h.proofFetch(async (...args) => {
+      fetchCalls++;
+      return fetchImpl(...args);
+    });
     await assert.rejects(
       managedTransport(h.manager(), true),
       (error) =>
@@ -355,6 +370,7 @@ for (const [name, fetchImpl] of [
         error.stage === "proof" &&
         error.reason === "verify"
     );
+    assert.equal(fetchCalls, 1);
     assert.equal(h.state().paused, true);
     const calls = h.providers();
     await assert.rejects(
