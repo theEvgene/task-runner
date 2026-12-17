@@ -253,6 +253,34 @@ def _text_equal(actual: str, expected: str) -> bool:
 # schtasks on readback; tolerate only this benign normalization here.
 # Ownership itself stays exact via task_owned().
 _BENIGN_READBACK_TAGS = frozenset({"author"})
+_SID_RE = re.compile(r"^S-1-\d+(?:-\d+)+$")
+# Windows Task Scheduler omits elements whose values equal the XML schema
+# defaults on `/Query /XML` readback.  When present, they must still match.
+_WINDOWS_SCHEMA_DEFAULTS: dict[str, str] = {
+    "Enabled": "true",
+    "StopAtDurationEnd": "false",
+    "RunLevel": "LeastPrivilege",
+    "AllowHardTerminate": "true",
+    "RunOnlyIfNetworkAvailable": "false",
+    "AllowStartOnDemand": "true",
+    "Hidden": "false",
+    "RunOnlyIfIdle": "false",
+    "WakeToRun": "false",
+    "Priority": "7",
+}
+
+
+def _is_windows_default(node: ET.Element) -> bool:
+    if list(node) or node.attrib:
+        return False
+    default = _WINDOWS_SCHEMA_DEFAULTS.get(_local(node.tag))
+    return default is not None and _text_equal(_text(node), default)
+
+
+def _userid_matches(actual: str, expected: str) -> bool:
+    if _text_equal(actual, expected):
+        return True
+    return bool(_SID_RE.fullmatch(actual.strip()))
 
 
 def _expected_subset(actual: ET.Element, expected: ET.Element) -> bool:
@@ -267,28 +295,38 @@ def _expected_subset(actual: ET.Element, expected: ET.Element) -> bool:
         if actual_attrs.get(_local(key)) != value:
             return False
     expected_text = _text(expected)
-    if (
-        expected_text
-        and _local(expected.tag).lower() not in _BENIGN_READBACK_TAGS
-        and not _text_equal(_text(actual), expected_text)
-    ):
-        return False
+    if expected_text and _local(expected.tag).lower() not in _BENIGN_READBACK_TAGS:
+        if expected_tag == "UserId":
+            if not _userid_matches(_text(actual), expected_text):
+                return False
+        elif not _text_equal(_text(actual), expected_text):
+            return False
     unused = list(actual)
     for wanted in list(expected):
+        wanted_tag = _local(wanted.tag)
         for index, candidate in enumerate(unused):
             if _expected_subset(candidate, wanted):
                 del unused[index]
                 break
         else:
+            if _is_windows_default(wanted) and not any(
+                _local(candidate.tag) == wanted_tag for candidate in unused
+            ):
+                continue
             return False
     return True
 
 
 def _trigger_matches(actual_trigger: ET.Element, desired_trigger: ET.Element) -> bool:
-    actual_tags = sorted(_local(child.tag) for child in list(actual_trigger))
-    desired_tags = sorted(_local(child.tag) for child in list(desired_trigger))
-    if actual_tags != desired_tags:
+    actual_tags = {_local(child.tag) for child in list(actual_trigger)}
+    desired_tags = {_local(child.tag) for child in list(desired_trigger)}
+    if not actual_tags.issubset(desired_tags):
         return False
+    missing = desired_tags - actual_tags
+    for tag in missing:
+        wanted = _child(desired_trigger, tag)
+        if wanted is None or not _is_windows_default(wanted):
+            return False
     # An omitted Repetition/Duration means "repeat indefinitely".  A finite
     # Duration (with the fixed start in the past) silently expires the task.
     for repetition in _children(actual_trigger, "Repetition"):
