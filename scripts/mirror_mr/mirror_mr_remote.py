@@ -54,14 +54,14 @@ def _github_repo(url: str) -> tuple[str, str] | None:
             port = parts.port
         except ValueError:
             return None
-        if parts.username or parts.password:
+        if parts.password is not None:
             return None
         if parts.query or parts.fragment or parts.hostname is None:
             return None
         if parts.hostname.lower() != GITHUB_HOST:
             return None
         if parts.scheme == "https":
-            if port is not None:
+            if parts.username is not None or port is not None:
                 return None
             path = parts.path
         elif parts.scheme == "ssh":

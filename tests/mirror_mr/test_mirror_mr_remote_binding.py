@@ -59,6 +59,25 @@ class MirrorRemoteUnitTests(unittest.TestCase):
             f"https://github.com/{MIRROR_REPO}", cwd=self.repo)
         verify_mirror_remote(self.repo, MIRROR_REPO)
 
+    def test_ssh_git_user_with_default_or_explicit_port(self) -> None:
+        self.origin(CANONICAL)
+        for port in ("", ":22"):
+            for suffix in ("", ".git"):
+                with self.subTest(port=port, suffix=suffix):
+                    url = f"ssh://git@github.com{port}/{MIRROR_REPO}{suffix}"
+                    git("remote", "set-url", "origin", url, cwd=self.repo)
+                    verify_mirror_remote(self.repo, MIRROR_REPO)
+
+    def test_unsafe_ssh_and_https_push_urls_are_rejected(self) -> None:
+        self.origin(CANONICAL)
+        for base in ("ssh://other@github.com", "ssh://git:password@github.com",
+                     "ssh://git@github.com:2222", "ssh://git@other.example",
+                     "https://git@github.com", "https://github.com:22"):
+            with self.subTest(base=base):
+                git("config", "remote.origin.pushurl", f"{base}/{MIRROR_REPO}.git",
+                    cwd=self.repo)
+                self.assert_rejected()
+
     def test_differing_pushurl_rewrite_is_rejected(self) -> None:
         self.origin(CANONICAL, push=("https://github.com/owner/other.git",))
         self.assert_rejected()
