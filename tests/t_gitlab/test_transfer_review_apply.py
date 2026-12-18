@@ -16,6 +16,7 @@ from transfer_review_fakes import (
     cli,
     comment,
     common,
+    discussion,
     write_snapshot,
 )
 from t_gitlab.bridge_stage import build_lenovo_argv
@@ -24,6 +25,20 @@ from t_gitlab.transfer_review_rules import format_summary_report
 
 
 class TransferReviewApplyTests(unittest.TestCase):
+    def test_stale_duplicate_blocks_fresh_send(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            api = TransferReviewAPI(discussions=[discussion("d1", 11, "Existing", "src/app.py", 1)])
+            snapshot = write_snapshot(root, [
+                comment("C1", "Existing", 1, "Согласовано", commit_id=SHA_B),
+                comment("C2", "Fresh", 2, "Согласовано", commit_id=SHA_A),
+            ])
+            code, out = cli(["transfer-review", "--pr", "27", "--apply", "--input-file",
+                             str(snapshot), *common(root)], api)
+            self.assertEqual(api.post_attempts, 0)
+            self.assertEqual(code, EXIT_BLOCKED, out)
+            self.assertEqual(out["error"]["code"], "transfer_review_sha_drift")
+
     def test_apply_transfers_only_approved_comments_and_preserves_edits_verbatim(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

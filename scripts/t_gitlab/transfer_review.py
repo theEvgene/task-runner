@@ -103,10 +103,6 @@ def _freshness_preflight(client: GitLabClient, ident: dict[str, Any], expected_s
         raise TGitlabError("transfer_review_sha_drift", f"MR revision moved while reading diff: expected {observed_sha}, observed {after_sha or observed_sha}",
                            exit_code=EXIT_BLOCKED, details={"expected_sha": expected_sha, "observed_sha": after_sha or observed_sha})
     for comment in comments:
-        comment_sha = comment.get("expected_sha")
-        if comment_sha and comment_sha != expected_sha:
-            raise TGitlabError("transfer_review_sha_drift", f"Comment {comment['id']} was reviewed at {comment_sha}, expected MR head {expected_sha}",
-                               exit_code=EXIT_BLOCKED, details={"comment": comment["id"], "expected_sha": expected_sha, "comment_sha": comment_sha})
         try:
             resolve_new_side_position(diffs=diffs_paged["items"], diff_refs=diff_refs, target_path=str(comment["path"]),
                                       new_line=int(comment["new_line"]), mr_url=canonical)
@@ -177,6 +173,14 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
     if rejected:
         raise TGitlabError("transfer_review_rejected", f"{len(rejected)} approved comment(s) failed mandatory content safety checks",
                            exit_code=EXIT_BLOCKED, details={"rejected": rejected})
+    for row in rows:
+        if row['action'] not in (*SEND, 'already_published'):
+            continue
+        comment = comments_by_id[row['comment']]
+        comment_sha = comment.get("expected_sha")
+        if comment_sha and comment_sha != expected_sha:
+            raise TGitlabError("transfer_review_sha_drift", f"Comment {comment['id']} was reviewed at {comment_sha}, expected MR head {expected_sha}",
+                               exit_code=EXIT_BLOCKED, details={"comment": comment["id"], "expected_sha": expected_sha, "comment_sha": comment_sha})
     to_check = [comments_by_id[row["comment"]] for row in rows if row["action"] in SEND]
     _freshness_preflight(client, ident, expected_sha, to_check)
     notes = _scan_notes(client, ident)
