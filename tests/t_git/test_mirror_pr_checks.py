@@ -179,10 +179,25 @@ class MirrorPrChecksTests(unittest.TestCase):
         proven = {"proven": True, "verdict": "patch-equivalent"}
         clean = checks.assess_ready(
             equivalence=proven, composition_ok=True, conflicts=[],
-            pipeline={"state": "none"}, github_ci={"state": "success"})
+            pipeline={"state": "none", "complete": True, "pinned": True},
+            github_ci={"state": "success"})
         self.assertTrue(clean["allowed"])
         self.assertEqual(clean["blockers"], [])
         checks.require_ready_transition(clean)
+
+        for pipeline in (
+            {"state": "none"},
+            {"state": "none", "complete": True},
+            {"state": "none", "pinned": True},
+            {"state": "success", "complete": False, "pinned": True},
+            {"state": "success", "complete": True, "pinned": False},
+        ):
+            with self.subTest(pipeline=pipeline):
+                missing = checks.assess_ready(
+                    equivalence=proven, composition_ok=True, conflicts=[],
+                    pipeline=pipeline, github_ci={"state": "success"})
+                self.assertFalse(missing["allowed"])
+                self.assertIn("gitlab-pipeline-incomplete", missing["blockers"])
 
         blocked = checks.assess_ready(
             equivalence={"proven": False, "verdict": "unavailable"},

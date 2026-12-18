@@ -286,8 +286,28 @@ class MirrorPrAdapter(MirrorPrTransportMixin, MirrorPrIdentityMixin):
         verify_github_repo(self.config["github_host"], self.config["github_repo"],
                            self.runner)
         gh_raw = read_github_pr(self.config["github_pr_url"], self.runner)
+        if str(gh_raw.get("state") or "").lower() != "open":
+            _fail("mirror-pr-pr-not-open",
+                  "GitHub PR is no longer open during mirror observation",
+                  exit_code=EXIT_CONFLICT, expected="open",
+                  observed=gh_raw.get("state"))
+        if (gh_raw.get("sourceRef") != pr["source_branch"]
+                or gh_raw.get("targetRef") != pr["target_branch"]):
+            _fail("mirror-pr-pr-identity-mismatch",
+                  "GitHub PR branches changed since the initial read",
+                  exit_code=EXIT_CONFLICT,
+                  expected_source=pr["source_branch"],
+                  observed_source=gh_raw.get("sourceRef"),
+                  expected_target=pr["target_branch"],
+                  observed_target=gh_raw.get("targetRef"))
         mr_ident = self._mr_identity(mr.get("url") if isinstance(mr, dict) else None)
         canonical_mr_url = mr_ident["url"]
+        expected_draft = mr.get("draft") if isinstance(mr, dict) else None
+        if not isinstance(expected_draft, bool):
+            _fail("mirror-pr-mr-identity-mismatch",
+                  "Expected GitLab MR draft state is missing or invalid",
+                  exit_code=EXIT_CONFLICT, url=canonical_mr_url,
+                  draft=expected_draft)
         gl_raw = self._validate_observed_mr(
             self._read_gitlab(canonical_mr_url), expected_url=canonical_mr_url,
             source_branch=pr["source_branch"], target_branch=pr["target_branch"])
@@ -326,6 +346,12 @@ class MirrorPrAdapter(MirrorPrTransportMixin, MirrorPrIdentityMixin):
             _fail("mirror-pr-mr-identity-mismatch",
                   "GitLab overview draft state differs from the MR readback",
                   exit_code=EXIT_CONFLICT, url=canonical_mr_url)
+        if gl_raw.get("draft") is not expected_draft:
+            _fail("mirror-pr-mr-identity-mismatch",
+                  "GitLab MR draft state changed since lookup",
+                  exit_code=EXIT_CONFLICT, url=canonical_mr_url,
+                  expected_draft=expected_draft,
+                  observed_draft=gl_raw.get("draft"))
         gh_head, gh_base = gh_raw["headSha"], gh_raw["baseSha"]
         gl_head, gl_base = gl_raw["headSha"], gl_raw["baseSha"]
         if not all(_SHA.fullmatch(value or "") for value in

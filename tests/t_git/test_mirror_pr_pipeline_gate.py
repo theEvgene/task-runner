@@ -70,7 +70,7 @@ class AdapterPipelineObservationTests(unittest.TestCase):
         adapter = adapter_fixture.adapter(
             runner, repo=str(git_fixture.repo), gitlab_mr_url=MR_URL)
         pr = {"source_branch": "feature/topic", "target_branch": "master"}
-        mr = {"url": MR_URL}
+        mr = {"url": MR_URL, "draft": True}
         plan = {"workspace": str(git_fixture.repo)}
         return adapter.observe_mirror(pr, mr, plan=plan), runner
 
@@ -110,19 +110,67 @@ class AdapterPipelineObservationTests(unittest.TestCase):
 
     def test_ci_helper_blocks_incomplete_exit_and_unpinned_pipeline(self):
         head = "a" * 40
+        complete = {
+            "comprehensive": True, "pinned": True,
+            "reasons": [],
+        }
         exit_six = gitlab_ci_from_overview(
             {"ok": True, "mr": {"sha": head},
+             "completeness": complete,
              "pipeline": {"id": 1, "sha": head, "status": "success"}},
             head, exit_code=6)
         self.assertEqual(exit_six["state"], "incomplete")
         stale = gitlab_ci_from_overview(
-            {"ok": True,
+            {"ok": True, "completeness": complete,
              "pipeline": {"id": 1, "sha": "b" * 40, "status": "success"}},
             head)
         self.assertEqual(stale["state"], "stale")
         missing_sha = gitlab_ci_from_overview(
-            {"ok": True, "pipeline": {"id": 1, "status": "success"}}, head)
+            {"ok": True, "completeness": complete,
+             "pipeline": {"id": 1, "status": "success"}}, head)
         self.assertEqual(missing_sha["state"], "unpinned")
+
+    def test_ci_helper_requires_explicit_completeness_and_pipeline_evidence(self):
+        head = "a" * 40
+        pipeline = {"id": 1, "sha": head, "status": "success"}
+        complete = {"comprehensive": True, "pinned": True, "reasons": []}
+        missing_cases = (
+            ("completeness-missing",
+             {"ok": True, "mr": {"sha": head}, "pipeline": pipeline}),
+            ("completeness-empty",
+             {"ok": True, "completeness": {}, "pipeline": pipeline}),
+            ("comprehensive-missing",
+             {"ok": True, "completeness": {"pinned": True},
+              "pipeline": pipeline}),
+            ("pinned-missing",
+             {"ok": True, "completeness": {"comprehensive": True},
+              "pipeline": pipeline}),
+            ("pipeline-key-missing",
+             {"ok": True, "completeness": complete}),
+            ("pipeline-string",
+             {"ok": True, "completeness": complete, "pipeline": "success"}),
+            ("pipeline-list",
+             {"ok": True, "completeness": complete, "pipeline": []}),
+        )
+        for label, overview in missing_cases:
+            with self.subTest(label=label):
+                ci = gitlab_ci_from_overview(overview, head)
+                self.assertEqual(ci["state"], "incomplete")
+        unpinned = gitlab_ci_from_overview(
+            {"ok": True, "completeness": {"comprehensive": True, "pinned": False},
+             "pipeline": pipeline}, head)
+        self.assertEqual(unpinned["state"], "incomplete")
+        self.assertEqual(unpinned["reason"], "overview-unpinned")
+        verified_none = gitlab_ci_from_overview(
+            {"ok": True, "completeness": complete, "pipeline": None}, head)
+        self.assertEqual(verified_none["state"], "none")
+        self.assertTrue(verified_none["complete"])
+        self.assertTrue(verified_none["pinned"])
+        clean = gitlab_ci_from_overview(
+            {"ok": True, "completeness": complete, "pipeline": pipeline}, head)
+        self.assertEqual(clean["state"], "success")
+        self.assertTrue(clean["complete"])
+        self.assertTrue(clean["pinned"])
 
 
 class ReadyRecheckPipelineTests(unittest.TestCase):
@@ -159,20 +207,44 @@ class ReadyRecheckPipelineTests(unittest.TestCase):
     def test_incomplete_ci_evidence_blocks_ready_without_write(self):
         case_root = self.root / "incomplete"
         case_root.mkdir(parents=True)
+        for label, ci in (
+            ("explicit-false", {
+                "state": "success", "pipelineId": 1, "complete": False,
+                "pinned": False,
+            }),
+            ("missing-completeness", {"state": "success"}),
+            ("missing-pinned", {"state": "success", "complete": True}),
+        ):
+            with self.subTest(label=label):
+                label_root = case_root / label
+                label_root.mkdir()
+                fixture = RepoFixture(label_root)
+                adapter = FakeAdapter(fixture)
+                adapter.github_ci = {"state": "none"}
+                adapter.gitlab_ci = ci
+                state_dir = self.root / ("state-" + label)
+                result, code = self.run_pr(adapter, state_dir)
+                self.assertEqual(code, 1, result)
+                self.assertEqual(result["outcome"], "draft_only")
+                self.assertEqual(adapter.counts["set_draft"], 0)
+                self.assertTrue(adapter.mr["draft"])
+                self.assertIn("gitlab-pipeline-incomplete",
+                              result["checks"]["ready_gate"]["blockers"])
+
+    def test_verified_absent_pipeline_allows_ready(self):
+        case_root = self.root / "verified-none"
+        case_root.mkdir(parents=True)
         fixture = RepoFixture(case_root)
         adapter = FakeAdapter(fixture)
         adapter.github_ci = {"state": "none"}
         adapter.gitlab_ci = {
-            "state": "success", "pipelineId": 1, "sha": fixture.old_head,
-            "complete": False, "pinned": False,
+            "state": "none", "pipelineId": None, "sha": None,
+            "complete": True, "pinned": True, "failedJobIds": [],
         }
-        result, code = self.run_pr(adapter, self.root / "state")
-        self.assertEqual(code, 1, result)
-        self.assertEqual(result["outcome"], "draft_only")
-        self.assertEqual(adapter.counts["set_draft"], 0)
-        self.assertTrue(adapter.mr["draft"])
-        self.assertIn("gitlab-pipeline-incomplete",
-                      result["checks"]["ready_gate"]["blockers"])
+        result, code = self.run_pr(adapter, self.root / "state-none")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["ready_applied"])
+        self.assertEqual(adapter.counts["set_draft"], 1)
 
 
 if __name__ == "__main__":

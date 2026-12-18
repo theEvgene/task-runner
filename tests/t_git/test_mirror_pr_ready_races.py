@@ -61,7 +61,7 @@ class MirrorPrReadyRaceTests(unittest.TestCase):
         case_root.mkdir()
         fixture = RepoFixture(case_root)
         adapter = RaceAdapter(fixture)
-        adapter.gitlab_ci = {"state": "success"}
+        adapter.gitlab_ci = {"state": "success", "complete": True, "pinned": True}
         adapter.github_ci = {"state": "none"}
         return fixture, adapter, case_root / "state"
 
@@ -228,9 +228,10 @@ class MirrorPrReadyRaceTests(unittest.TestCase):
         self.assertEqual(first["outcome"], "unknown")
 
         second, code = self.run_pr(adapter, state_dir)
-        self.assertEqual(code, 4, second)
+        self.assertEqual(code, 3, second)
         self.assertFalse(second["ok"])
-        self.assertEqual(second["error"]["code"], "mirror-pr-sha-drift")
+        self.assertEqual(second["outcome"], "unknown")
+        self.assertEqual(second["error"]["code"], "mirror-pr-write-unknown")
         self.assertEqual(adapter.counts["set_draft"], 1)
         self.assertFalse(second.get("ready_applied", False))
 

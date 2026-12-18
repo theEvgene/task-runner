@@ -37,6 +37,8 @@ class MirrorPrTests(unittest.TestCase):
 
     def test_happy_path_draft_squash(self):
         adapter = self.adapter()
+        adapter.gitlab_ci = {
+            "state": "none", "complete": True, "pinned": True}
         result, code = self.run_pr(adapter, mode="draft", squash=True)
         self.assertEqual(code, 0, result)
         self.assertTrue(result["ok"])
@@ -76,7 +78,7 @@ class MirrorPrTests(unittest.TestCase):
 
     def test_happy_path_ready_if_clean_promotes_only_after_proof(self):
         adapter = self.adapter()
-        adapter.gitlab_ci = {"state": "success"}
+        adapter.gitlab_ci = {"state": "success", "complete": True, "pinned": True}
         adapter.github_ci = {"state": "none"}
         result, code = self.run_pr(adapter, mode="ready-if-clean")
         self.assertEqual(code, 0, result)
@@ -107,7 +109,7 @@ class MirrorPrTests(unittest.TestCase):
         self.assertEqual(adapter.counts["set_draft"], 0)
         self.assertFalse(first["checks"]["ready_gate"]["allowed"])
 
-        adapter.gitlab_ci = {"state": "success"}
+        adapter.gitlab_ci = {"state": "success", "complete": True, "pinned": True}
         second, code = self.run_pr(adapter, mode="ready-if-clean")
         self.assertEqual(code, 0, second)
         self.assertTrue(second["ok"])

@@ -369,8 +369,8 @@ def assess_ready(
     if isinstance(pipeline, dict):
         gitlab_state = str(pipeline.get("state") or "unknown")
         if gitlab_state in _CLEAN_PIPELINE_STATES \
-                and (pipeline.get("complete") is False
-                     or pipeline.get("pinned") is False):
+                and (pipeline.get("complete") is not True
+                     or pipeline.get("pinned") is not True):
             gitlab_state = "incomplete"
     elif isinstance(pipeline, str):
         gitlab_state = pipeline

@@ -106,18 +106,16 @@ def gitlab_ci_from_overview(overview: dict[str, Any], head: str, *,
     (including its absence); the caller receives an explicit blocking state.
     """
 
-    pipeline = overview.get("pipeline") if isinstance(overview.get("pipeline"), dict) else None
+    pipeline_present = "pipeline" in overview
+    raw_pipeline = overview.get("pipeline")
+    pipeline = raw_pipeline if isinstance(raw_pipeline, dict) else None
     completeness = (overview.get("completeness")
                     if isinstance(overview.get("completeness"), dict) else None)
-    if completeness is not None:
-        comprehensive = completeness.get("comprehensive") is True
-        pinned = completeness.get("pinned") is True
-        reasons = completeness.get("reasons") if isinstance(
-            completeness.get("reasons"), list) else []
-    else:
-        comprehensive = overview.get("ok") is not False
-        pinned = True
-        reasons = []
+    comprehensive = completeness is not None and completeness.get("comprehensive") is True
+    pinned = completeness is not None and completeness.get("pinned") is True
+    reasons = completeness.get("reasons") if isinstance(
+        completeness, dict) and isinstance(completeness.get("reasons"), list) else []
+    pipeline_valid = pipeline_present and (raw_pipeline is None or pipeline is not None)
     base: dict[str, Any] = {
         "pipelineId": pipeline.get("id") if pipeline is not None else None,
         "sha": pipeline.get("sha") if pipeline is not None else None,
@@ -125,9 +123,17 @@ def gitlab_ci_from_overview(overview: dict[str, Any], head: str, *,
         "pinned": pinned,
     }
     if exit_code != 0 or overview.get("ok") is False \
-            or not comprehensive or not pinned:
-        reason = "overview-unpinned" if comprehensive and not pinned \
-            else "overview-incomplete"
+            or not comprehensive or not pinned or not pipeline_valid:
+        if not comprehensive:
+            reason = "overview-incomplete"
+        elif not pinned:
+            reason = "overview-unpinned"
+        elif not pipeline_present:
+            reason = "pipeline-evidence-missing"
+        elif raw_pipeline is not None and pipeline is None:
+            reason = "pipeline-evidence-invalid"
+        else:
+            reason = "overview-incomplete"
         return {**base, "state": "incomplete", "reason": reason,
                 "reasons": [str(item) for item in reasons[:10]],
                 "failedJobIds": []}

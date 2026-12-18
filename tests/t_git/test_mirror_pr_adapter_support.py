@@ -190,6 +190,9 @@ class FakeProviderRunner:
         self.github_base = BASE
         self.github_branch = "master"
         self.github_ref_name = "master"
+        self.github_pr_state = "open"
+        self.github_source_ref = "feature/topic"
+        self.github_target_ref = "master"
         self.resume_mr: dict[str, Any] | None = None
         self.resume_error = "op_not_found"
         self.created_url = self.mr_url
@@ -225,6 +228,10 @@ class FakeProviderRunner:
                 "remove_source_branch": True,
             },
             "pipeline": {"id": 1, "status": "success", "sha": self.head},
+            "completeness": {
+                "comprehensive": True, "truncated": False,
+                "server_limits_hit": False, "pinned": True, "reasons": [],
+            },
         }
 
     def diff_payload(self, url: str) -> dict[str, Any]:
@@ -304,13 +311,13 @@ class FakeProviderRunner:
             return 0, "HTTP/1.1 200 OK\r\n\r\n" + json.dumps({
                 "html_url": PR_URL,
                 "number": 29,
-                "state": "open",
+                "state": self.github_pr_state,
                 "merged": False,
                 "draft": False,
                 "title": "Fixture PR",
                 "body": "Fixture body",
-                "head": {"ref": "feature/topic", "sha": self.github_head},
-                "base": {"ref": "master", "sha": self.github_base},
+                "head": {"ref": self.github_source_ref, "sha": self.github_head},
+                "base": {"ref": self.github_target_ref, "sha": self.github_base},
             }), ""
         raise AssertionError(f"unexpected gh api endpoint: {endpoint}")
 
@@ -331,12 +338,12 @@ class FakeProviderRunner:
                 return _json({
                     "url": url,
                     "number": 29,
-                    "state": "OPEN",
+                    "state": self.github_pr_state.upper(),
                     "isDraft": False,
                     "title": "Fixture PR",
-                    "headRefName": "feature/topic",
+                    "headRefName": self.github_source_ref,
                     "headRefOid": self.github_head,
-                    "baseRefName": "master",
+                    "baseRefName": self.github_target_ref,
                     "baseRefOid": self.github_base,
                     "commits": [],
                     "statusCheckRollup": [],

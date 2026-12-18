@@ -196,7 +196,8 @@ class FakeAdapter:
         self.mr = {"url": url, "draft": bool(draft), "title": title,
                    "source_branch": source_branch,
                    "target_branch": target_branch,
-                   "head_sha": expected_sha}
+                   "head_sha": expected_sha,
+                   "base_sha": self.github_master}
         if self.fail_mr_create_after:
             self.fail_mr_create_after = False
             raise RuntimeError("simulated MR create unknown after success")

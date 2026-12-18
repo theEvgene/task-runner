@@ -105,7 +105,7 @@ class MirrorPrResumeTests(unittest.TestCase):
         adapter = FakeAdapter(self.fixture)
         adapter.ignore_sync = True
         first, code = self.run_pr(adapter)
-        self.assertEqual(code, 4, first)
+        self.assertEqual(code, 3, first)
         self.assertEqual(first["outcome"], "unknown")
         self.assertEqual(first["error"]["code"], "mirror-pr-stale-base")
         self.assertEqual(first["error"]["details"]["reason"],
