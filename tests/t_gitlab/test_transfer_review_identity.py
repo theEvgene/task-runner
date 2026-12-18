@@ -7,16 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from transfer_review_fakes import (
-    MR_URL,
-    SHA_A,
-    SHA_B,
-    TransferReviewAPI,
-    cli,
-    comment,
-    common,
-    write_snapshot,
-)
+from transfer_review_fakes import MR_URL, SHA_A, SHA_B, TransferReviewAPI, cli, comment, common, write_snapshot
 from t_gitlab.models import EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION
 from t_gitlab.state import StateStore
 
@@ -24,8 +15,8 @@ from t_gitlab.state import StateStore
 def note_discussion(did: str, nid: int, body: str, *, path: str = "src/app.py", line: int = 1,
                     author: str = "reviewer-dev", author_id: int | None = 9, head_sha: str = SHA_A) -> dict:
     author_obj: dict = {"username": author, **({} if author_id is None else {"id": author_id})}
-    return {"id": did, "notes": [{"id": nid, "system": False, "body": body, "author": author_obj,
-            "position": {"position_type": "text", "new_path": path, "old_path": path, "new_line": line, "head_sha": head_sha}}]}
+    return {"id": did, "notes": [{"id": nid, "system": False, "body": body, "author": author_obj, "position": {
+        "position_type": "text", "new_path": path, "old_path": path, "new_line": line, "head_sha": head_sha}}]}
 
 
 class IdentityAPI(TransferReviewAPI):
@@ -73,37 +64,16 @@ class IdentityAPI(TransferReviewAPI):
         return super().__call__(argv, **kwargs)
 
 
-def seed_operation(
-    root: Path,
-    snapshot: Path,
-    rows: list[dict],
-    *,
-    op_id: str = "op-resume",
-    destination: str = MR_URL,
-    actor_id: int = 9,
-    params_url: str = MR_URL,
-) -> None:
+def seed_operation(root: Path, snapshot: Path, rows: list[dict], *, op_id: str = "op-resume",
+                   destination: str = MR_URL, actor_id: int = 9, params_url: str = MR_URL) -> None:
     store = StateStore(root / "state")
     pre_write = {
-        "destination": destination,
-        "mr_url": destination,
-        "approved_rows": rows,
-        "expected_sha": SHA_A,
-        "actor": "reviewer-dev",
-        "actor_id": actor_id,
-        "baseline_complete": True,
+        "destination": destination, "mr_url": destination, "approved_rows": rows, "expected_sha": SHA_A,
+        "actor": "reviewer-dev", "actor_id": actor_id, "baseline_complete": True,
     }
-    store.upsert_operation(
-        op_id,
-        {
-            "command": "transfer-review",
-            "mode": "lenovo-local",
-            "params": {"pr": 27, "plan": False, "apply": True, "url": params_url,
-                       "input_file": str(snapshot), "expected_sha": SHA_A},
-            "pre_write": pre_write,
-            "status": "unknown",
-        },
-    )
+    params = {"pr": 27, "plan": False, "apply": True, "url": params_url,
+              "input_file": str(snapshot), "expected_sha": SHA_A}
+    store.upsert_operation(op_id, {"command": "transfer-review", "mode": "lenovo-local", "params": params, "pre_write": pre_write, "status": "unknown"})
 
 
 class TransferReviewIdentityTests(unittest.TestCase):
@@ -134,10 +104,7 @@ class TransferReviewIdentityTests(unittest.TestCase):
             api.discussions_once = api.discussions
             api.discussions = []
             snapshot = write_snapshot(root, [comment("C1", body, 1, "Согласовано")])
-            code, out = cli(
-                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
-                api,
-            )
+            code, out = cli(["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)], api)
             self.assertEqual(code, EXIT_BLOCKED, out)
             self.assertEqual(out["error"]["code"], "transfer_review_rejected")
             self.assertIn("after rescan", out["error"]["message"])
@@ -292,10 +259,7 @@ class TransferReviewIdentityTests(unittest.TestCase):
                 captured.append({"record_mr_url": record.get("mr_url"), "pre_write": record.get("pre_write")})
 
             api.on_post = inspect_state
-            snapshot = write_snapshot(
-                root,
-                [comment("C1", "Текст", 1, "Согласовано"), comment("C2", "Без ответа", 2, None)],
-            )
+            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано"), comment("C2", "Без ответа", 2, None)])
             code, out = cli(
                 ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), "--op-id", "op-freeze", *common(root)],
                 api,
@@ -309,10 +273,8 @@ class TransferReviewIdentityTests(unittest.TestCase):
             self.assertEqual(pre["actor"], "reviewer-dev")
             self.assertEqual(pre["actor_id"], 9)
             self.assertTrue(pre["baseline_complete"])
-            self.assertEqual(
-                pre["approved_rows"],
-                [{"comment": "C1", "action": "transfer_verbatim", "body": "Текст", "path": "src/app.py", "new_line": 1}],
-            )
+            self.assertEqual(pre["approved_rows"],
+                [{"comment": "C1", "action": "transfer_verbatim", "body": "Текст", "path": "src/app.py", "new_line": 1}])
 
     def test_resume_uses_frozen_rows_for_changed_truncated_and_empty_input(self) -> None:
         rows = [
@@ -324,10 +286,8 @@ class TransferReviewIdentityTests(unittest.TestCase):
                 root = Path(tmp)
                 snapshot = write_snapshot(root, [comment("C1", "Первый", 1, "Согласовано")])
                 seed_operation(root, snapshot, rows)
-                api = IdentityAPI(discussions=[
-                    note_discussion("d1", 101, "Первый", line=1),
-                    note_discussion("d2", 102, "Второй", line=2),
-                ])
+                api = IdentityAPI(discussions=[note_discussion("d1", 101, "Первый", line=1),
+                                                note_discussion("d2", 102, "Второй", line=2)])
                 if mode == "changed":
                     write_snapshot(root, [comment("OTHER", "Другой", 8, "Согласовано")])
                 elif mode == "truncated":
@@ -344,12 +304,14 @@ class TransferReviewIdentityTests(unittest.TestCase):
     def test_resume_rejects_author_id_and_revision_mismatches(self) -> None:
         rows = [{"comment": "C1", "action": "transfer_verbatim", "body": "Текст", "path": "src/app.py", "new_line": 1}]
         cases = [
-            ("author", [note_discussion("d1", 201, "Текст", author_id=10, head_sha=SHA_A)],
+            ("author", [note_discussion("d1", 201, "Текст", author_id=10)],
              {"id": 9, "username": "reviewer-dev"}, "transfer_review_reconcile_author_mismatch"),
-            ("revision", [note_discussion("d1", 202, "Текст", author_id=9, head_sha=SHA_B)],
+            ("revision", [note_discussion("d1", 202, "Текст", head_sha=SHA_B)],
              {"id": 9, "username": "reviewer-dev"}, "transfer_review_reconcile_revision_mismatch"),
-            ("actor", [note_discussion("d1", 203, "Текст", author_id=9, head_sha=SHA_A)],
+            ("actor", [note_discussion("d1", 203, "Текст")],
              {"id": 10, "username": "reviewer-dev"}, "transfer_review_reconcile_actor_mismatch"),
+            ("moved_head", [note_discussion("d1", 204, "Текст")],
+             {"id": 9, "username": "reviewer-dev"}, "transfer_review_reconcile_incomplete"),
         ]
         for name, discussions, user, expected in cases:
             with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
@@ -358,6 +320,7 @@ class TransferReviewIdentityTests(unittest.TestCase):
                 seed_operation(root, snapshot, rows)
                 api = IdentityAPI(discussions=discussions)
                 api.user = user
+                api.head_sha = SHA_B if name == "moved_head" else SHA_A
                 code, out = cli(["resume", "--op-id", "op-resume", *common(root)], api)
                 self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
                 self.assertFalse(out["ok"])
@@ -366,6 +329,8 @@ class TransferReviewIdentityTests(unittest.TestCase):
                     self.assertEqual(out["error"]["details"]["author_mismatch_comment_ids"], ["C1"])
                 if name == "revision":
                     self.assertEqual(out["error"]["details"]["revision_mismatch_comment_ids"], ["C1"])
+                if name == "moved_head":
+                    self.assertEqual(out["error"]["details"]["cause"], "transfer_review_sha_drift")
 
     def test_resume_rejects_frozen_destination_conflict_and_incomplete_rows(self) -> None:
         rows = [{"comment": "C1", "action": "transfer_verbatim", "body": "Текст", "path": "src/app.py", "new_line": 1}]

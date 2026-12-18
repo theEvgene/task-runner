@@ -9,7 +9,7 @@ from typing import Any
 from . import SCHEMA_VERSION
 from .models import EXIT_OK, TGitlabError, parse_mr_url, valid_note_id
 from .reconcile_result import _unknown_reconcile
-from .transfer_review import _current_actor, _matching_notes, _mismatch_reason, _scan_notes
+from .transfer_review import _current_actor, _final_readback_notes, _matching_notes, _mismatch_reason
 from .transfer_review_evidence import verify_transfer_input
 from .transfer_review_input import load_review_input
 from .transfer_review_matching import _known_discussion_id
@@ -98,7 +98,7 @@ def reconcile_transfer_review(
         return fail("transfer_review_reconcile_actor_mismatch", "Active GitLab user differs from pre-write actor")
     identity = {"actor": str(frozen_actor), "actor_id": frozen_actor_id, "expected_sha": sha}
     try:
-        notes = _scan_notes(client, ident)
+        notes = _final_readback_notes(client, ident, sha)
     except TGitlabError as exc:
         return fail("transfer_review_reconcile_incomplete", f"Discussion readback failed: {exc.message}", details={"cause": exc.code})
     result = op_record.get("result")
@@ -111,15 +111,19 @@ def reconcile_transfer_review(
         if nid is None and did is None:
             continue  # Lost POST response: only the frozen content and actor are available.
         cid = item.get("comment")
-        if not isinstance(cid, str) or cid in known or not valid_note_id(nid) or not _known_discussion_id(did):
+        if (not isinstance(cid, str) or cid in known
+                or (nid is not None and not valid_note_id(nid))
+                or (did is not None and not _known_discussion_id(did))):
             return fail("transfer_review_reconcile_incomplete", "Invalid saved note identity")
         known[cid] = (nid, did)
     matches_by_row = []
     for row in rows:
         matches = _matching_notes(notes, row, **identity)
         if row["id"] in known:
+            nid, did = known[row["id"]]
             matches = [note for note in matches
-                       if (note["id"], note["discussion_id"]) == known[row["id"]]]
+                       if (nid is None or note["id"] == nid)
+                       and (did is None or note["discussion_id"] == did)]
         matches_by_row.append((row, matches))
     note_claims = Counter((note.get("id"), note.get("discussion_id"))
                           for _, matches in matches_by_row for note in matches)
