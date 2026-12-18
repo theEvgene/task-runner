@@ -69,6 +69,28 @@ class AreaTargetingTests(unittest.TestCase):
         self.assertEqual(self.selected("docs/runtime.md"), {"tests/feature/entry.test.mjs"})
         self.assertEqual(self.selected("scripts/feature/ghost.mjs"), set())
 
+    def test_static_template_prose_does_not_select_but_commands_and_interpolation_do(self):
+        self.write("docs/ignored.md", "prose\n")
+        self.write("docs/runtime.md", "runtime\n")
+        self.write("scripts/feature/tool.mjs", "export {};\n")
+        self.write(
+            "scripts/feature/entry.mjs",
+            'export const guide = `See docs/ignored.md`;\n'
+            'export const command = `node scripts/feature/tool.mjs --check`;\n'
+            'const root = "/repo";\n'
+            'export const runtime = `${root}/docs/runtime.md`;\n',
+        )
+        self.write(
+            "tests/feature/entry.test.mjs",
+            'import "../../scripts/feature/entry.mjs";\n',
+        )
+        self.write("tests/feature/unrelated.test.mjs", "// unrelated\n")
+        self.assertEqual(self.selected("docs/ignored.md"), set())
+        self.assertEqual(self.selected("scripts/feature/tool.mjs"),
+                         {"tests/feature/entry.test.mjs"})
+        self.assertEqual(self.selected("docs/runtime.md"),
+                         {"tests/feature/entry.test.mjs"})
+
     def test_js_help_variable_can_hold_a_runtime_path(self):
         self.write("docs/runtime.md", "runtime\n")
         self.write("scripts/feature/read.mjs", 'const help = "docs/runtime.md";\nreadFileSync(help);\n')

@@ -76,6 +76,28 @@ class ExecSyncPyDependencyTests(unittest.TestCase):
         self.write("tests/feature/test_unrelated.py", "import unittest\n")
         self.assertEqual(self.selected(tool), {caller})
 
+    def test_env_launcher_and_relative_runtime_read_stay_dependencies(self):
+        tool = "scripts/feature/tool.mjs"
+        doc = "docs/runtime.md"
+        runner = "tests/runner.mjs"
+        caller = "tests/feature/runner.test.mjs"
+        self.write(tool, "export {};\n")
+        self.write(doc, "runtime\n")
+        self.write("scripts/ignored.py", "VALUE = 1\n")
+        self.write(
+            runner,
+            'import { execSync } from "node:child_process";\n'
+            'import { readFileSync } from "node:fs";\n'
+            'execSync("env node scripts/feature/tool.mjs --help");\n'
+            'readFileSync("../docs/runtime.md", "utf8");\n'
+            'export const guide = "Use py -3 scripts/ignored.py --help";\n',
+        )
+        self.write(caller, 'import "../runner.mjs";\n')
+        self.write("tests/feature/unrelated.test.mjs", "// unrelated\n")
+        self.assertEqual(self.selected(tool), {caller})
+        self.assertEqual(self.selected(doc), {caller})
+        self.assertEqual(self.selected("scripts/ignored.py"), set())
+
     def test_docs_runtime_dependency_survives_and_prose_does_not_match(self):
         runner = "scripts/feature/runner.mjs"
         caller = "tests/feature/runner.test.mjs"

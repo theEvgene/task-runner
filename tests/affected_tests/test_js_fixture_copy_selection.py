@@ -52,6 +52,17 @@ class JsFixtureCopySelectionTests(unittest.TestCase):
         self.assertEqual(selected(self.root, "scripts/t-jira.mjs"), set())
         self.assertEqual(selected(self.root, "skills/t-jira/SKILL.md"), set())
 
+    def test_fixture_copy_followed_by_content_read_is_a_dependency(self) -> None:
+        content_used = COPY_SOURCE.replace(
+            "\n}\n",
+            '\n  assert.equal(readFileSync(dest, "utf8"), expected);\n}\n',
+        )
+        self.write(COPY_TEST, content_used)
+        self.assertEqual(selected(self.root, "scripts/t-jira.mjs"), {COPY_TEST})
+        self.assertEqual(selected(self.root, "skills/t-jira/SKILL.md"), {COPY_TEST})
+        (self.root / "scripts/t-jira.mjs").unlink()
+        self.assertEqual(selected(self.root, "scripts/t-jira.mjs"), {COPY_TEST})
+
     def test_runtime_reads_and_imports_outside_fixture_copy_still_select(self) -> None:
         for extra in (
             'readFileSync(join(repoRoot, "scripts/t-jira.mjs"), "utf8");\n',

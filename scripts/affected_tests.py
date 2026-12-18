@@ -19,7 +19,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from affected_tests_dispatch import (  # noqa: E402
-    GITLAB_COMMAND_DISPATCH,
+    active_command_dispatch,
     make_command_filter,
 )
 from affected_tests_graph import (  # noqa: E402
@@ -314,7 +314,8 @@ def select_affected(
                 "reasons": ["all_flag"],
             }
     else:
-        commands_for_test = make_command_filter(root, forward)
+        dispatch = active_command_dispatch(root)
+        commands_for_test = make_command_filter(root, forward, dispatch=dispatch)
         for start in normalized_changed:
             queue: deque[tuple[str, list[str], tuple[str, ...]]] = deque([(start, [start], ())])
             visited: set[tuple[str, tuple[str, ...]]] = {(start, ())}
@@ -347,7 +348,7 @@ def select_affected(
                     if reason not in entry["reasons"]:
                         entry["reasons"].append(reason)
                 for nxt in sorted(reverse.get(cur, set())):
-                    edge_command = GITLAB_COMMAND_DISPATCH.get((nxt, cur))
+                    edge_command = dispatch.get((nxt, cur))
                     next_required = required_commands
                     if edge_command and edge_command not in next_required:
                         next_required = tuple(sorted((*required_commands, edge_command)))

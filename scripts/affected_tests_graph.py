@@ -8,6 +8,13 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
+from affected_tests_graph_helpers import (
+    JS_CHILD_PROCESS_PREFIX_RE,
+    JS_FIXTURE_COPY_RE,
+    _fixture_copy_spans,
+    _match_repo_path,
+)
+
 JS_IMPORT_RE = re.compile(
     r"""(?:import|export)\s+[^'"]*?from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|import\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s*['"]([^'"]+)['"]"""
 )
@@ -31,8 +38,11 @@ REPO_ANCHOR_NAMES = {
 # values are excluded: help=Path(...).read_text() remains a real input.
 DISPLAY_FIELDS = frozenset({"guide", "help", "hint", "summary", "description", "message"})
 COMMAND_LITERAL_RE = re.compile(
-    r"^(?:&\s|(?:python[\d.]*(?:\.exe)?|py(?:\.exe)?|node(?:\.exe)?|powershell(?:\.exe)?|pwsh|cmd(?:\.exe)?|"
-    r"bash|sh|cat|type|Get-Content)\s|(?:scripts|skills)/[\w./-]+\.(?:py|mjs|js|ps1|sh)(?:\s|$))"
+    r"^(?:&\s|"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
+    r"(?:env\s+(?:-\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?"
+    r"(?:(?:python[\d.]*(?:\.exe)?|py(?:\.exe)?|node(?:\.exe)?|powershell(?:\.exe)?|pwsh|cmd(?:\.exe)?|"
+    r"bash|sh|cat|type|Get-Content)\s|(?:scripts|skills)/[\w./-]+\.(?:py|mjs|js|ps1|sh)(?:\s|$)))"
 )
 
 
@@ -269,7 +279,9 @@ def _strip_js_comments(src: str) -> str:
                 o.append("\n" if s[i] in "\r\n" else " "); i += 1
             continue
         if ch == "/" and ok and (m := re.match(r"/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\\r\n])+/", s[i:])):
-            o.append(m[0]); i += len(m[0]); ok = False; continue
+            # Blank the regex body while preserving offsets so the literal
+            # lexer cannot mistake quotes inside it for string delimiters.
+            o.append(" " * len(m[0])); i += len(m[0]); ok = False; continue
         if ch.isalpha() or ch in "_$":
             w = re.match(r"[\w$]+", s[i:])[0]
             o.append(w); i += len(w)
@@ -314,10 +326,7 @@ def _js_string_literals(code: str) -> list[tuple[int, str, bool]]:
 _JS_DISPLAY_PREFIX_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_])(?:guide|help|hint|summary|description|message)\s*:\s*$"
 )
-JS_FIXTURE_COPY_RE = re.compile(
-    r"""\bfor\s*\(\s*const\s+(\w+)\s+of\s*\[([^\]]*)\]\s*\)\s*\{[\s\S]{0,400}?\bcpSync\s*\(\s*join\s*\(\s*repoRoot\s*,\s*\1\s*\)""",
-    re.S,
-)
+
 
 
 def _resolve_py_imports(
@@ -412,14 +421,9 @@ def _resolve_py_imports(
                     if COMMAND_LITERAL_RE.match(value.lstrip()):
                         candidates.extend(PLAIN_REPO_PATH_RE.findall(value))
                     for raw in candidates:
-                        token = _normalize_rel(raw)
-                        if "/" not in token:
-                            continue
-                        for candidate in (token, f"scripts/{token}", f"docs/{token}"):
-                            if candidate in all_set:
-                                if candidate != rel:
-                                    deps.add(candidate)
-                                break
+                        match = _match_repo_path(raw, all_set, rel)
+                        if match:
+                            deps.add(match)
     return deps
 
 
@@ -431,7 +435,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     except OSError:
         return deps
     code = _strip_js_comments(src)
-    fixture_lists = [m.span(2) for m in JS_FIXTURE_COPY_RE.finditer(code)]
+    fixture_lists = _fixture_copy_spans(code)
     parent_posix = Path(rel).parent.as_posix()
 
     # Resolve simple URL helper calls such as script("t-jira.mjs") where
@@ -485,12 +489,14 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
         if _JS_DISPLAY_PREFIX_RE.search(prefix):
             continue
         token = _normalize_rel(value)
-        if "/" in token:
-            for candidate in (token, f"scripts/{token}", f"docs/{token}"):
-                if candidate in all_set and candidate != rel:
-                    deps.add(candidate)
-                    break
-        if is_template or COMMAND_LITERAL_RE.match(value.lstrip()):
+        match = _match_repo_path(value, all_set, rel)
+        if match:
+            deps.add(match)
+        is_command = bool(
+            COMMAND_LITERAL_RE.match(value.lstrip())
+            or JS_CHILD_PROCESS_PREFIX_RE.search(prefix)
+        )
+        if is_command or (is_template and "${" in value):
             for found in PLAIN_REPO_PATH_RE.findall(value):
                 plain = _normalize_rel(found.replace("\\/", "/"))
                 if plain in all_set and plain != rel:

@@ -27,6 +27,7 @@ COMMAND_TESTS = {
     "tests/t_gitlab/test_transfer_review_apply.py",
     "tests/t_gitlab/test_transfer_review_identity.py",
     "tests/t_gitlab/test_transfer_review_helper.py",
+    "tests/t_gitlab/test_transfer_review_cli_string.py",
 }
 DIRECT_EVIDENCE_TEST = "tests/t_gitlab/test_transfer_review_direct_evidence.py"
 DIRECT_INPUT_TEST = "tests/t_gitlab/test_transfer_review_direct_input.py"
@@ -148,10 +149,16 @@ class GitlabCommandDispatchTests(unittest.TestCase):
                 '"""Transfer-review helper coverage."""\n'
                 "from transfer_review_test_support import ARGS\n"
             ),
+            "tests/t_gitlab/test_transfer_review_cli_string.py": (
+                "from transfer_review_fakes import main\n"
+                'COMMAND = "python scripts/t-gitlab.py transfer-review --plan"\n'
+            ),
             "tests/t_gitlab/test_transfer_review_docs_only.py": (
                 '"""transfer-review schema docs."""\n'
                 "from transfer_review_fakes import main\n"
-                "SCHEMA = 't-gitlab/transfer-review-input/1'\n"
+                "SCHEMA = 't-gitlab/transfer-review/1'\n"
+                "INPUT_SCHEMA = 't-gitlab/transfer-review-input/1'\n"
+                "HELP = 'See transfer-review for details'\n"
                 "# transfer-review --plan in a comment\n"
             ),
             "tests/t_gitlab/test_transfer_review_direct_input.py": (
@@ -238,6 +245,21 @@ class GitlabCommandDispatchTests(unittest.TestCase):
             "tests/t_gitlab/test_validate.py",
             self.selected("scripts/t_gitlab/validate.py"),
         )
+
+    def test_unconditional_import_disables_command_guard(self):
+        self.write(
+            "scripts/t_gitlab/cli_exec.py",
+            "from .bridge_runner import execute_via_bridge\n"
+            "from .core_reconcile import reconcile_mutation_readback\n"
+            "from .models import VALUE\n"
+            "from .transfer_review_exec import execute_transfer_review\n"
+            "def execute_local(command):\n"
+            "    if command == 'transfer-review':\n"
+            "        return execute_transfer_review()\n",
+        )
+        selected = self.selected("scripts/t_gitlab/transfer_review_exec.py")
+        self.assertIn(AUTO_STORAGE_TEST, selected)
+        self.assertTrue(COMMAND_TESTS <= selected)
 
     def test_shared_dependency_and_mixed_changes_stay_broad(self):
         shared = self.selected("scripts/t_gitlab/models.py")
