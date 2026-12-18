@@ -155,6 +155,11 @@ def _row_matches_intent(row: dict, intent: dict, mapped_keys: set) -> bool:
         parent_id = int(raw_parent) if raw_parent is not None else None
     except (TypeError, ValueError):
         parent_id = None
+    parent_thread = str(intent.get("parent_thread_id") or "")
+    parent_namespace = _thread_namespace(parent_thread)
+    if parent_namespace is not None \
+            and parent_namespace != ("review" if is_review else "issue"):
+        return False
     if parent_id is not None and row_id == parent_id:
         return False
     if parent is not None and parent != "":
@@ -162,7 +167,6 @@ def _row_matches_intent(row: dict, intent: dict, mapped_keys: set) -> bool:
             return parent_id is not None and int(parent) == parent_id
         except (TypeError, ValueError):
             return False
-    parent_thread = str(intent.get("parent_thread_id") or "")
     if parent_thread.startswith("gh-thread-"):
         return is_review and _row_thread_id(row) == parent_thread
     if parent_thread.startswith("issue-thread-"):
