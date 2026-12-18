@@ -12,6 +12,7 @@ from unittest.mock import patch
 from transfer_review_fakes import MR_URL, SHA_A, SHA_B, TransferReviewAPI, cli, comment, common, write_snapshot
 from t_gitlab.models import EXIT_OK, EXIT_UNKNOWN_MUTATION
 from t_gitlab.transfer_review_retry import _next_action_retry
+from t_gitlab.transfer_review_rules import format_summary_report
 
 
 class TransferReviewRetryActionTests(unittest.TestCase):
@@ -218,3 +219,125 @@ class TransferReviewRetryActionTests(unittest.TestCase):
                     self.assertEqual(action["command"], "t-gitlab resume --op-id op-file-resume")
                     self.assertEqual(action["args"], {"op_id": "op-file-resume"})
                     self.assertNotIn("--input-file", action["command"])
+
+
+class TransferReviewPartialRetryApplyTests(unittest.TestCase):
+    def test_partial_publication_6_of_8_then_idempotent_retry_sends_only_missing_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            api = TransferReviewAPI(lines=[f"line{i}" for i in range(1, 9)])
+            comments = [
+                comment(f"C{i}", f"Замечание {i}", i, "Согласовано", line_text=f"line{i}")
+                for i in range(1, 9)
+            ]
+            snapshot = write_snapshot(root, comments)
+            api.fail_post_at = 7
+
+            code, first = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION, first)
+            self.assertFalse(first["ok"])
+            self.assertTrue(first["partial"])
+            self.assertEqual(first["error"]["code"], "transfer_review_partial")
+            self.assertEqual(
+                first["summary"],
+                {
+                    "Согласовано": 8,
+                    "Опубликовано": 6,
+                    "Подтверждено": 6,
+                    "Ожидают повтора": 2,
+                    "Дубликатов": 0,
+                },
+            )
+            self.assertEqual(
+                first["counts"],
+                {"agreed": 8, "published": 6, "confirmed": 6, "pending_retry": 2, "duplicates": 0},
+            )
+            self.assertEqual(first["posted_this_run"], 6)
+            self.assertEqual(first["readback_verified"], 6)
+            self.assertEqual(api.successful_posts, 6)
+            self.assertEqual(api.post_attempts, 7)
+            self.assertEqual(len(api.discussions), 6)
+            self.assertEqual(first["report"], format_summary_report(first["summary"]))
+            report_lines = first["report"].splitlines()
+            self.assertEqual(len(report_lines), 5)
+            self.assertEqual([line.split()[0] for line in report_lines[:2]], ["Согласовано", "Опубликовано"])
+            self.assertEqual(report_lines[4].split(), ["Дубликатов", "0"])
+            self.assertEqual(first["next_actions"][0]["kind"], "retry")
+            self.assertIn("transfer-review --pr 27 --apply", first["next_actions"][0]["command"])
+            rows = {row["comment"]: row for row in first["rows"]}
+            self.assertEqual([rows[f"C{i}"]["status"] for i in range(1, 7)], ["confirmed"] * 6)
+            self.assertEqual(rows["C7"]["status"], "pending_retry")
+            self.assertEqual(rows["C8"]["status"], "pending_retry")
+            self.assertEqual(rows["C8"]["error_code"], "not_attempted_after_error")
+            self.assertEqual(first["error"]["details"]["pending_comment_ids"], ["C7", "C8"])
+
+            api.fail_post_at = None
+            posts_before = api.post_attempts
+            code, second = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_OK, second)
+            self.assertTrue(second["ok"])
+            self.assertFalse(second["partial"])
+            self.assertEqual(api.post_attempts - posts_before, 2)
+            self.assertEqual(api.successful_posts, 8)
+            self.assertEqual(len(api.discussions), 8)
+            self.assertEqual(len(set(api.posted_bodies)), 8)
+            self.assertEqual(len(api.posted_bodies), 8)
+            self.assertEqual(second["posted_this_run"], 2)
+            self.assertEqual(second["readback_verified"], 8)
+            self.assertEqual(second["duplicates"], 0)
+            self.assertEqual(
+                second["summary"],
+                {
+                    "Согласовано": 8,
+                    "Опубликовано": 8,
+                    "Подтверждено": 8,
+                    "Ожидают повтора": 0,
+                    "Дубликатов": 0,
+                },
+            )
+            by_id = {row["comment"]: row for row in second["rows"]}
+            self.assertEqual([by_id[f"C{i}"]["status"] for i in range(1, 7)], ["already_published"] * 6)
+            self.assertEqual([by_id["C7"]["status"], by_id["C8"]["status"]], ["confirmed", "confirmed"])
+            self.assertEqual(second["next_actions"], [])
+
+    def test_readback_verification_failure_stays_pending_and_retry_sends_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            api = TransferReviewAPI()
+            api.drop_next_post_storage = True
+            snapshot = write_snapshot(root, [comment("C1", "Текст для проверки", 1, "Согласовано")])
+
+            code, first = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION, first)
+            self.assertFalse(first["ok"])
+            self.assertEqual(first["error"]["code"], "transfer_review_partial")
+            self.assertEqual(
+                first["summary"],
+                {"Согласовано": 1, "Опубликовано": 0, "Подтверждено": 0, "Ожидают повтора": 1, "Дубликатов": 0},
+            )
+            self.assertEqual(first["rows"][0]["status"], "pending_retry")
+            self.assertEqual(first["rows"][0]["error_code"], "readback_verification_failed")
+            self.assertEqual(first["readback_verified"], 0)
+            self.assertEqual(len(api.discussions), 0)
+
+            code, second = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_OK, second)
+            self.assertEqual(
+                second["summary"],
+                {"Согласовано": 1, "Опубликовано": 1, "Подтверждено": 1, "Ожидают повтора": 0, "Дубликатов": 0},
+            )
+            self.assertEqual(second["posted_this_run"], 1)
+            self.assertEqual(len(api.posted_bodies), 2)
+            self.assertEqual(len(api.discussions), 1)
