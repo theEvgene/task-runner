@@ -1,4 +1,4 @@
-from .auto_engine_helpers import _BAD, _Pause, _manual_waiting, _merge_pending, _mr_lock, _observe, _raw, _readback, _skip_absent, _stored_pending, _stored_threads, _threads, _valid_snap
+from .auto_engine_helpers import _BAD, _Pause, _manual_waiting, _merge_pending, _mr_lock, _observe, _paused_blocked, _raw, _readback, _snapshot_updates, _skip_absent, _stored_pending, _stored_threads, _threads, _valid_snap
 from .auto_feedback import profile_fingerprint as _pf
 from .auto_store import ScopeChanged, scope_for_config as _sc
 
@@ -54,7 +54,7 @@ class _Tick:
         self.audit(url, "merged")
         self.rec(url, "merged")
 
-    def may_write(self, url):
+    def may_write(self, url, *, refresh=False):
         try:
             if hasattr(self.store, "config_and_row"): cfg, row = self.store.config_and_row(url, **self._kw())
             else:
@@ -64,7 +64,13 @@ class _Tick:
         except ScopeChanged: raise
         except Exception: return None
         if not isinstance(cfg, dict) or not cfg.get("enabled") or cfg.get("observe_only"): return None
-        if not isinstance(row, dict) or not row or row.get("excluded") or row.get("absent_since") is not None or row.get("status") in (PAUSED, MERGED):
+        if not isinstance(row, dict) or not row or row.get("excluded") or row.get("absent_since") is not None:
+            return None
+        if refresh:
+            pending = _stored_pending(row)
+            if pending is not None or _paused_blocked(row, pending):
+                return None
+        elif row.get("status") in (PAUSED, MERGED):
             return None
         if _manual_waiting(url): return None
         return cfg
@@ -115,23 +121,23 @@ class _Tick:
         return _observe(self, cfg)
 
     valid = staticmethod(_valid_snap)
-    _skip_absent = staticmethod(_skip_absent)
 
     def row(self, row):
         url = row.get("url")
         if not isinstance(url, str) or not url: return
         if row.get("excluded"): return self.rec(url, "skipped", reason="excluded")
-        if row.get("status") in (PAUSED, MERGED): return self.rec(url, "skipped", reason=row.get("status"))
-        if self._skip_absent(row, _stored_pending(row)): return self.rec(url, "skipped", reason="absent")
+        pending = _stored_pending(row)
+        if _paused_blocked(row, pending): return self.rec(url, "skipped", reason=row.get("status"))
+        if _skip_absent(row, pending): return self.rec(url, "skipped", reason="absent")
         with _mr_lock(url, manual=False) as locked:
             if not locked: return self.rec(url, "skipped", reason="manual_lock")
             fresh = self._g(url)
             if not fresh: return self.rec(url, "skipped", reason="absent")
             if fresh.get("excluded"): return self.rec(url, "skipped", reason="excluded")
-            if fresh.get("status") in (PAUSED, MERGED):
-                return self.rec(url, "skipped", reason=fresh.get("status"))
             pending = _stored_pending(fresh)
-            if self._skip_absent(fresh, pending): return self.rec(url, "skipped", reason="absent")
+            if _paused_blocked(fresh, pending):
+                return self.rec(url, "skipped", reason=fresh.get("status"))
+            if _skip_absent(fresh, pending): return self.rec(url, "skipped", reason="absent")
             try: cfg = self.store.config() or {}
             except Exception: return self.rec(url, "stopped", reason="config_unavailable")
             if _pf(cfg) != self.prof: raise ScopeChanged()
@@ -218,17 +224,16 @@ class _Tick:
         if stored is _BAD or stored_all is _BAD: return self.pause(url, "unexpected_state")
         if (stored is not None and stored != current) or (stored_all is not None and all_cur is not None and stored_all != all_cur):
             return self.pause(url, "threads_changed")
-        old_sha = row.get("sha")
-        if isinstance(old_sha, str) and old_sha and old_sha != snap.get("sha"):
-            return self.pause(url, "sha_changed")
-        updates = {}
-        if row.get("sha") != snap.get("sha"): updates["sha"] = snap.get("sha")
-        if stored is None or stored != current: updates["threads"] = _raw(current)
-        if all_cur is not None and (stored_all is None or stored_all != all_cur): updates["all_threads"] = _raw(all_cur)
-        if row.get("status") != ACTIVE: updates["status"] = ACTIVE
+        updates, refresh = _snapshot_updates(row, snap, current, stored, all_cur, stored_all)
+        if refresh and snap.get("eligible") is not True:
+            return self.rec(url, "waiting", reason="not_eligible")
+        if refresh and self.may_write(url, refresh=True) is None:
+            return self.rec(url, "skipped", reason="guard")
         if updates:
-            self._u(url, **updates)
+            self._u(url, require_enabled=refresh, **updates)
             row = {**row, **updates}
+        if refresh:
+            return self.rec(url, "waiting", reason="sha_changed")
         self.rec(url, "observed", eligible=snap.get("eligible") is True,
                  approved=snap.get("approved") is True, threads=len(current),
                  need_rebase=snap.get("need_rebase") is True,

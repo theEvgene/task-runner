@@ -363,20 +363,6 @@ class DriftAndPersistenceTests(BaseEngineTest):
         st["target_branch"] = "main"; self.tick(1300)
         self.assertEqual((self.provider.perform_calls, self.store.data[URL1]["status"]), ([], "paused"))
 
-    def test_sha_drift_across_cycles_pauses_persistently(self):
-        self.provider.states[URL1]["approved"] = False
-        self.tick(1000)
-        self.assertEqual(self.store.data[URL1]["sha"], SHA_A)
-        self.provider.states[URL1]["approved"] = True
-        self.provider.states[URL1]["sha"] = SHA_B
-        self.tick(1300)
-        self.assertEqual(self.provider.perform_calls, [])
-        self.assertEqual(self.store.data[URL1]["status"], "paused")
-        self.provider.states[URL1]["sha"] = SHA_A
-        self.tick(1600)
-        self.assertEqual(self.provider.perform_calls, [])
-        self.assertEqual(self.store.data[URL1]["status"], "paused")
-
     def test_thread_snapshot_change_across_cycles_pauses_persistently(self):
         self.store.configure(resolve_discussions=True)
         self.provider.states[URL1]["eligible"] = False
