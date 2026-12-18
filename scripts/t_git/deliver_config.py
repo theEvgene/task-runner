@@ -153,6 +153,22 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
         authorize = [item.strip() for item in authorize.split(",") if item.strip()]
     if not isinstance(authorize, list) or not all(isinstance(item, str) for item in authorize):
         raise TGitError("config-invalid", "authorize must be a string list")
+    if "create_only" in config:
+        create_only = config["create_only"]
+        if not isinstance(create_only, bool):
+            raise TGitError("config-invalid", "create_only must be boolean")
+        if create_only:
+            if intent != "branch":
+                raise TGitError("config-invalid", "create_only requires branch intent")
+            if (config.get("history") or "fast-forward") != "fast-forward":
+                raise TGitError("config-invalid",
+                                "create_only requires fast-forward history")
+            if "publish-rewrite" in authorize or config.get("rewrite"):
+                raise TGitError("config-invalid",
+                                "create_only conflicts with rewrite proof")
+            if config.get("expected_remote_sha") or config.get("expected_previous"):
+                raise TGitError("config-invalid",
+                                "create_only conflicts with expected leases")
     if intent == "base":
         prep = config.get("base_prepare") or {}
         if not isinstance(prep, dict):

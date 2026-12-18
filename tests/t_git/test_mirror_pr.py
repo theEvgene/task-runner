@@ -234,6 +234,36 @@ class MirrorPrTests(unittest.TestCase):
         self.assertEqual(adapter.counts["set_draft"], 0)
         self.assertFalse(state.exists())
 
+    def test_gitlab_branch_drift_before_github_push_is_refused_without_writes(self):
+        cases = {
+            "absent-initial": (None, "7" * 40),
+            "present-initial": (self.fixture.old_head, "8" * 40),
+        }
+        for name, (initial, drifted) in cases.items():
+            with self.subTest(name=name):
+                case_root = self.root / name
+                case_root.mkdir()
+                fixture = RepoFixture(case_root)
+                adapter = FakeAdapter(fixture)
+                old_head = fixture.old_head
+                adapter.gitlab_branch = initial
+                adapter.branch_reads = [
+                    {"github": old_head, "gitlab": initial},
+                    {"github": old_head, "gitlab": drifted},
+                ]
+                result, code = self.run_pr(
+                    adapter, state_dir=case_root / "state")
+                self.assertEqual(code, 4, result)
+                self.assertEqual(result["error"]["code"], "mirror-pr-sha-drift")
+                details = result["error"]["details"]
+                self.assertEqual(details["ref"], "gitlab:feature/topic")
+                self.assertEqual(details["phase"], "before-github-push-write")
+                self.assertEqual(details["expected"], initial)
+                self.assertEqual(details["observed"], drifted)
+                self.assertEqual(adapter.counts["push_github"], 0)
+                self.assertEqual(adapter.counts["push_gitlab"], 0)
+                self.assertEqual(adapter.counts["create_mr"], 0)
+
     def test_non_base_target_branch_is_refused(self):
         adapter = self.adapter()
         adapter.target_branch = "develop"

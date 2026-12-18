@@ -85,6 +85,8 @@ def branch_delivery(route, pair, repo, owned: dict[str, Any], action: dict[str, 
                 "queue": route["queue_dir"], "key_file": route["key_file"],
                 "key_format": route["key_format"], "lenovo_python": route["lenovo_python"],
                 "lenovo_skill_dir": route["lenovo_checkout"]}
+    if old is None:
+        delivery["create_only"] = True
     if rewrite:
         delivery.update({
             "history": "rewritten",

@@ -130,6 +130,19 @@ def main():
         operation_id = c.get('operation_id')
         if 'isolated_push' in c and not isinstance(c['isolated_push'], bool):
             raise Stop('request-malformed', detail='isolated_push must be boolean')
+        if 'create_only' in c and not isinstance(c['create_only'], bool):
+            raise Stop('request-malformed', detail='create_only must be boolean')
+        if c.get('create_only'):
+            if c.get('intent') is not None and c.get('intent') != 'branch':
+                raise Stop('request-malformed', detail='create_only requires branch intent')
+            if (c.get('history') or 'fast-forward') != 'fast-forward':
+                raise Stop('request-malformed', detail='create_only requires fast-forward history')
+            if c.get('rewrite') or 'publish-rewrite' in str(c.get('authorize') or ''):
+                raise Stop('request-malformed', detail='create_only conflicts with rewrite proof')
+            if c.get('expected_previous') or c.get('expected_remote_sha'):
+                raise Stop('request-malformed', detail='create_only conflicts with expected leases')
+            if c.get('isolated_push'):
+                raise Stop('request-malformed', detail='create_only conflicts with isolated_push')
         queue, shared = Path(c['queue']), Path(c['shared'])
         bridge = load_bridge(Path(c.get('bridge_dir') or default_bridge_dir()))
         key = read_key(bridge, queue, Path(c['key_file']), c.get('key_format', 'raw'),
@@ -181,6 +194,7 @@ def main():
                                  '--rewrite-base-sha', proof['expected_base_sha'],
                                  '--rewrite-tree-sha', proof['tree_sha']]
                     if c.get('isolated_push'): argv.append('--isolated-push')
+                    if c.get('create_only'): argv.append('--create-only')
                     # Retired: lenovo_flow_dir is ignored when present and never
                     # forwarded. The binding excludes it (branch_operation), so
                     # an upgraded config keeps the same operation and job id.

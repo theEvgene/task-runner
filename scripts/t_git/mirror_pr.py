@@ -9,6 +9,7 @@ readback.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,8 @@ from .mirror_pr_model import (DEFAULT_BASE_BRANCH, MODE_DRAFT,
 from .mirror_pr_model import observe_base as model_observe_base
 from .mirror_pr_publish import publish_mr
 from .retain_source import state_directory
+
+_SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 
 def _plan_only(adapter: Any, *, op_id: str, mode: str, squash: bool,
@@ -171,12 +174,30 @@ def _sync_or_verify_base(ctx: MirrorContext, adapter: Any, *,
     ctx.checks["base_freshness"] = verified
     prior = ctx.steps.get("base_sync") if isinstance(ctx.steps.get("base_sync"), dict) else {}
     recovered = bool(prior.get("attempted")) and not bool(prior.get("verified"))
-    ctx.steps["base_sync"] = {
+    if recovered:
+        prior_to = prior.get("to_sha")
+        if (not isinstance(prior_to, str) or not _SHA.fullmatch(prior_to)
+                or first["github_master_sha"] != prior_to
+                or first["gitlab_master_sha"] != prior_to):
+            raise TGitError(
+                "mirror-pr-base-sync-unproven",
+                "Previous GitHub base sync outcome is unknown and readback did not "
+                "confirm its exact target; refusing recovery by readback",
+                exit_code=EXIT_UNKNOWN,
+                details={"from_sha": prior.get("from_sha"), "to_sha": prior.get("to_sha"),
+                         "observed_github_sha": first["github_master_sha"],
+                         "observed_gitlab_sha": first["gitlab_master_sha"]},
+            )
+    step = {
         "attempted": bool(prior.get("attempted")),
         "verified": True,
         "observed_sha": verified["github_master_sha"],
         **({"recovered_by_readback": True} if recovered else {}),
     }
+    for key in ("from_sha", "to_sha"):
+        if key in prior:
+            step[key] = prior[key]
+    ctx.steps["base_sync"] = step
     ctx.persist(steps=ctx.steps)
     return verified
 

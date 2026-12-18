@@ -193,6 +193,9 @@ class FakeProviderRunner:
         self.github_pr_state = "open"
         self.github_source_ref = "feature/topic"
         self.github_target_ref = "master"
+        self.pull_head_repo = GITHUB_REPO
+        self.pull_head_ref = self.github_source_ref
+        self.pull_head_sha: str | None = None
         self.resume_mr: dict[str, Any] | None = None
         self.resume_error = "op_not_found"
         self.created_url = self.mr_url
@@ -316,7 +319,9 @@ class FakeProviderRunner:
                 "draft": False,
                 "title": "Fixture PR",
                 "body": "Fixture body",
-                "head": {"ref": self.github_source_ref, "sha": self.github_head},
+                "head": {"ref": self.pull_head_ref,
+                         "sha": self.pull_head_sha or self.github_head,
+                         "repo": {"full_name": self.pull_head_repo}},
                 "base": {"ref": self.github_target_ref, "sha": self.github_base},
             }), ""
         raise AssertionError(f"unexpected gh api endpoint: {endpoint}")

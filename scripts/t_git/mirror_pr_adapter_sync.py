@@ -45,9 +45,24 @@ class MirrorPrTransportMixin:
         ident = raw["identity"]
         status, data = self.api.request(
             "GET", f"{self.api.prefix}/pulls/{ident['number']}")
-        if (status != 200 or data.get("html_url") != ident["url"]
-                or data.get("number") != ident["number"]):
-            _fail("mirror-pr-pr-unreadable", "GitHub PR metadata is unavailable")
+        fields: list[str] = []
+        if status != 200:
+            fields.append("status")
+        if data.get("html_url") != ident["url"]:
+            fields.append("html_url")
+        if data.get("number") != ident["number"]:
+            fields.append("number")
+        head_row = data.get("head") if isinstance(data.get("head"), dict) else {}
+        head_repo = head_row.get("repo") if isinstance(head_row.get("repo"), dict) else {}
+        if head_repo.get("full_name") != c["github_repo"]:
+            fields.append("head.repo")
+        if head_row.get("ref") != raw["sourceRef"]:
+            fields.append("head.ref")
+        if str(head_row.get("sha") or "").lower() != raw["headSha"].lower():
+            fields.append("head.sha")
+        if fields:
+            _fail("mirror-pr-pr-unreadable", "GitHub PR metadata is unavailable",
+                  exit_code=EXIT_CONFLICT, reason="metadata-mismatch", fields=fields)
         source, target = raw["sourceRef"], raw["targetRef"]
         head, base = raw["headSha"], raw["baseSha"]
         if not _BRANCH.fullmatch(source) or not _BRANCH.fullmatch(target):
@@ -97,6 +112,61 @@ class MirrorPrTransportMixin:
         return {"github": {"branch": self.base_branch, "sha": gh.lower()},
                 "gitlab": {"branch": self.base_branch, "sha": gl}}
 
+    def _verify_push_destination(self, repo: Path, remote: str, *,
+                                 injected_url: str | None) -> None:
+        """Prove the sole effective push URL is the mapped GitHub mirror."""
+
+        def refuse(reason: str) -> None:
+            _fail("mirror-pr-push-destination-unproven",
+                  "Effective Git push destination is not the mapped GitHub mirror",
+                  exit_code=EXIT_CONFLICT, reason=reason, remote=remote)
+
+        def query(args: list[str]) -> tuple[int, str]:
+            argv = ["git", "-C", str(repo)]
+            if injected_url is not None:
+                argv += ["-c", f"remote.{remote}.url={injected_url}"]
+            argv += args
+            try:
+                code, out, err = self.runner(argv)
+            except OSError:
+                refuse("git-unavailable")
+                raise AssertionError("unreachable")
+            return int(code), str(out or "")
+
+        def values(out: str) -> list[str]:
+            parts = out.split("\0")
+            if parts and parts[-1] == "":
+                parts.pop()
+            return parts
+
+        code, out = query(["config", "--null", "--get-all",
+                           f"remote.{remote}.pushurl"])
+        if code not in (0, 1):
+            refuse("config-unavailable")
+        if code == 0:
+            candidates, source = values(out), "pushurl"
+        else:
+            code, out = query(["config", "--null", "--get-all",
+                               f"remote.{remote}.url"])
+            if code not in (0, 1):
+                refuse("config-unavailable")
+            if code == 1:
+                refuse("url-unproven")
+            candidates, source = values(out), "url"
+        if len(candidates) != 1 or candidates[0] != self.github_url:
+            refuse(f"{source}-unproven")
+        code, out = query(["config", "--null", "--get-regexp",
+                           r"^url\..*\.(insteadof|pushinsteadof)$"])
+        if code == 0:
+            for record in values(out):
+                _, sep, value = record.partition("\n")
+                if not sep:
+                    refuse("redirect-rule-unreadable")
+                if self.github_url.startswith(value):
+                    refuse("url-redirect")
+        elif code != 1:
+            refuse("config-unavailable")
+
     def sync_github_base(self, *, expected_sha: str, observed_old_sha: str) -> None:
         self._check_inputs()
         current = self.api.ref_sha(self.base_branch)
@@ -137,6 +207,8 @@ class MirrorPrTransportMixin:
                   exit_code=EXIT_CONFLICT, expected=expected_sha,
                   observed=observed_old_sha)
         remote = "mirrorpr"
+        self._verify_push_destination(self.repo, remote,
+                                      injected_url=self.github_url)
         try:
             push_args = github_push_args(
                 remote, self.base_branch, observed_old_sha, expected_sha)
@@ -193,9 +265,7 @@ class MirrorPrTransportMixin:
         code, _ = git.run("remote", "get-url", remote, allowed=(0, 2))
         if code == 2:
             git.run("remote", "add", remote, self.github_url)
-        elif git.text("remote", "get-url", remote) != self.github_url:
-            _fail("mirror-pr-push-destination-unproven",
-                  "Scratch mirror remote URL is unexpected", exit_code=EXIT_CONFLICT)
+        self._verify_push_destination(workspace, remote, injected_url=None)
         try:
             push_args = github_push_args(remote, source_branch, old_head, new_head)
         except PairError as error:

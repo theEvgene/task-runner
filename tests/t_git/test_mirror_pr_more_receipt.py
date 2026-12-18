@@ -48,6 +48,7 @@ class SignedRouteRunner:
         self.fetch_response: tuple[int, str, str] | None = None
         self.request_response: tuple[int, str, str] | None = None
         self.submit_response: tuple[int, str, str] | None = None
+        self.request: dict | None = None
 
     @staticmethod
     def fetch_result(exported, *, code: int = 0, err: str = "",
@@ -92,6 +93,7 @@ class SignedRouteRunner:
             "bundleName": f"dell-first-{token}.bundle",
             "manifestName": f"dell-first-{token}.manifest.json",
         }
+        self.request = request
         text = json.dumps(request, separators=(",", ":")) + "\n"
         request_path.write_bytes(text.encode("utf-8"))
         command_file.write_text("fixture\n", encoding="utf-8")
@@ -158,11 +160,14 @@ class SignedRouteRunner:
     def _fetch(self, parts: list[str]) -> tuple[int, str, str]:
         if self.fetch_response is not None:
             return self.fetch_response
+        request = self.request or {}
         exported = {
             "schema": "dell-lan-first-export/1",
             "outcome": "refused",
-            "reason": "remote-unavailable",
-            "detail": "ambiguous ref",
+            "reason": "ref-absent",
+            "detail": "ls-remote reported no ref",
+            "refFull": request.get("refFull"),
+            "remoteUrl": request.get("remoteUrl"),
         }
         return self.fetch_result(exported)
 
@@ -366,12 +371,19 @@ class MirrorPrMoreReceiptTests(unittest.TestCase):
         self.assertEqual(_arg(runner.calls[-1], "--id"), JOB_ID)
 
     def test_transport_failure_is_never_mistaken_for_missing_branch(self):
-        refused = {
-            "schema": "dell-lan-first-export/1",
-            "outcome": "refused",
-            "reason": "remote-unavailable",
-            "detail": "ls-remote failed",
-        }
+        def bound(**overrides):
+            exported = {
+                "schema": "dell-lan-first-export/1",
+                "outcome": "refused",
+                "reason": "ref-absent",
+                "detail": "ls-remote reported no ref",
+                "refFull": f"refs/heads/{BRANCH}",
+                "remoteUrl": self.config["gitlab_remote"],
+            }
+            exported.update(overrides)
+            return exported
+
+        refused = bound(reason="remote-unavailable", detail="ls-remote failed")
         cases = (
             ("fetch-process-failed",
              (1, "", "queue result unavailable"),
@@ -380,17 +392,39 @@ class MirrorPrMoreReceiptTests(unittest.TestCase):
              (0, "not json", ""),
              "mirror-pr-remote-observation-failed", EXIT_UNKNOWN),
             ("fetch-success-contradiction",
-             SignedRouteRunner.fetch_result(
-                 {"schema": "dell-lan-first-export/1", "outcome": "refused",
-                  "reason": "remote-unavailable", "detail": "ambiguous ref"},
-                 status="ok", exit_code=0),
+             SignedRouteRunner.fetch_result(bound(), status="ok", exit_code=0),
              "mirror-pr-remote-observation-failed", EXIT_UNKNOWN),
             ("ls-remote-failed",
              SignedRouteRunner.fetch_result(refused),
              "mirror-pr-remote-observation-failed", EXIT_BLOCKED),
             ("no-factual-tip",
              SignedRouteRunner.fetch_result(
-                 {**refused, "detail": "no factual tip"}),
+                 bound(reason="remote-unavailable", detail="no factual tip")),
+             "mirror-pr-remote-observation-failed", EXIT_BLOCKED),
+            ("ambiguous-multiple",
+             SignedRouteRunner.fetch_result(
+                 bound(reason="remote-unavailable", detail="ambiguous ref")),
+             "mirror-pr-remote-observation-failed", EXIT_BLOCKED),
+            ("wrong-ref",
+             SignedRouteRunner.fetch_result(bound(refFull="refs/heads/other")),
+             "mirror-pr-remote-observation-failed", EXIT_BLOCKED),
+            ("wrong-remote",
+             SignedRouteRunner.fetch_result(
+                 bound(remoteUrl="https://gitlab.example/group/other.git")),
+             "mirror-pr-remote-observation-failed", EXIT_BLOCKED),
+            ("missing-binding",
+             SignedRouteRunner.fetch_result({
+                 "schema": "dell-lan-first-export/1", "outcome": "refused",
+                 "reason": "ref-absent", "detail": "ls-remote reported no ref"}),
+             "mirror-pr-remote-observation-failed", EXIT_BLOCKED),
+            ("old-ambiguous-payload",
+             SignedRouteRunner.fetch_result({
+                 "schema": "dell-lan-first-export/1", "outcome": "refused",
+                 "reason": "remote-unavailable", "detail": "ambiguous ref"}),
+             "mirror-pr-remote-observation-failed", EXIT_BLOCKED),
+            ("suffix-only",
+             SignedRouteRunner.fetch_result(
+                 bound(reason="remote-unavailable", detail="no factual tip")),
              "mirror-pr-remote-observation-failed", EXIT_BLOCKED),
             ("non-export-stdout",
              SignedRouteRunner.fetch_result("plain failure"),

@@ -52,6 +52,26 @@ def validated(request_path: Path, expected_digest: str, reconcile: bool) -> dict
     unknown = sorted(set(authorized) - set(ACTIONS))
     if unknown:
         raise Stop("request-malformed", detail=f"unknown authorization: {', '.join(unknown)}")
+    if "createOnly" in request:
+        create_only = request["createOnly"]
+        if not isinstance(create_only, bool):
+            raise Stop("request-malformed", detail="createOnly must be boolean")
+        if create_only:
+            if request.get("schema") != PUBLISH_REQUEST_SCHEMA:
+                raise Stop("request-malformed",
+                           detail="createOnly requires the publish request schema")
+            if request.get("state") != "branch":
+                raise Stop("request-malformed", detail="createOnly requires branch state")
+            if request.get("expectedRemoteSha") not in (None, "") \
+                    or request.get("expectedPreviousCommit") not in (None, ""):
+                raise Stop("request-malformed",
+                           detail="createOnly conflicts with expected leases")
+            if request.get("history", "fast-forward") != "fast-forward":
+                raise Stop("request-malformed",
+                           detail="createOnly requires fast-forward history")
+            if request.get("isolatedPush"):
+                raise Stop("request-malformed",
+                           detail="createOnly conflicts with isolatedPush")
     if request.get("schema") == PUBLISH_REQUEST_SCHEMA:
         if request.get("state") != "branch":
             raise Stop("retired-use-t-gitlab", detail=(

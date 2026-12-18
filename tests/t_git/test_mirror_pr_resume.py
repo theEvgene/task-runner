@@ -122,7 +122,45 @@ class MirrorPrResumeTests(unittest.TestCase):
         self.assertTrue(second["resumed"])
         self.assertTrue(second["steps"]["base_sync"]["verified"])
         self.assertTrue(second["steps"]["base_sync"].get("recovered_by_readback"))
+        self.assertEqual(second["steps"]["base_sync"]["from_sha"],
+                         self.fixture.old_base)
+        self.assertEqual(second["steps"]["base_sync"]["to_sha"],
+                         self.fixture.new_base)
         self.assertEqual(adapter.counts["sync_base"], 1)
+
+    def test_attempted_base_sync_recovery_refuses_when_both_bases_moved_past_target(self):
+        adapter = FakeAdapter(self.fixture)
+        adapter.ignore_sync = True
+        first, code = self.run_pr(adapter)
+        self.assertEqual(code, 3, first)
+        self.assertEqual(first["error"]["code"], "mirror-pr-stale-base")
+        self.assertTrue(first["steps"]["base_sync"]["attempted"])
+        self.assertFalse(first["steps"]["base_sync"]["verified"])
+
+        third = self.fixture.advance_master("third.txt", "third\n")
+        adapter.github_master = third
+        adapter.gitlab_master = third
+        adapter.ignore_sync = False
+        second, code = self.run_pr(adapter)
+        self.assertEqual(code, 3, second)
+        self.assertEqual(second["outcome"], "unknown")
+        self.assertEqual(second["error"]["code"],
+                         "mirror-pr-base-sync-unproven")
+        self.assertEqual(second["error"]["details"], {
+            "from_sha": self.fixture.old_base,
+            "to_sha": self.fixture.new_base,
+            "observed_github_sha": third,
+            "observed_gitlab_sha": third,
+        })
+        self.assertEqual(adapter.counts["sync_base"], 1)
+        self.assertEqual(adapter.counts["push_github"], 0)
+        self.assertEqual(adapter.counts["push_gitlab"], 0)
+        self.assertEqual(adapter.counts["create_mr"], 0)
+        step = second["steps"]["base_sync"]
+        self.assertTrue(step["attempted"])
+        self.assertFalse(step["verified"])
+        self.assertEqual(step["from_sha"], self.fixture.old_base)
+        self.assertEqual(step["to_sha"], self.fixture.new_base)
 
     def test_resume_reuses_saved_plan_after_gitlab_push_unknown(self):
         adapter = FakeAdapter(self.fixture)

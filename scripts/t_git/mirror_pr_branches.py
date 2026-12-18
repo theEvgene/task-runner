@@ -45,7 +45,8 @@ def _record_gitlab_initial(ctx: model.MirrorContext, branches: dict[str, Any],
 
 def _push_github(ctx: model.MirrorContext, adapter: Any, *, plan: dict[str, Any],
                  source_branch: str, old_head: str, new_head: str,
-                 github_master: str, branches: dict[str, Any]) -> None:
+                 github_master: str, initial_gitlab: str | None,
+                 branches: dict[str, Any]) -> None:
     gh_step = dict(ctx.steps.get("github_push") or {})
     if gh_step.get("attempted") and not gh_step.get("verified"):
         if branches["github"] == new_head:
@@ -95,6 +96,10 @@ def _push_github(ctx: model.MirrorContext, adapter: Any, *, plan: dict[str, Any]
     checks.check_sha_not_drifted(
         ref="github:" + source_branch, phase="before-github-push-write",
         expected=old_head, observed=fresh["github"])
+    checks.check_sha_not_drifted(
+        ref="gitlab:" + source_branch, phase="before-github-push-write",
+        expected=initial_gitlab, observed=fresh["gitlab"],
+        allow_absent=initial_gitlab is None)
     ctx.steps["github_push"] = {
         "attempted": True, "verified": False,
         "expected_old_sha": old_head, "new_sha": new_head,
@@ -200,7 +205,8 @@ def sync_feature_branches(ctx: model.MirrorContext, adapter: Any, *,
         ctx, branches, old_head=old_head, new_head=new_head)
     _push_github(ctx, adapter, plan=plan, source_branch=source_branch,
                  old_head=old_head, new_head=new_head,
-                 github_master=github_master, branches=branches)
+                 github_master=github_master, initial_gitlab=initial_gitlab,
+                 branches=branches)
 
     gl_base = model.observe_base(
         adapter, ctx.base_branch, "before-gitlab-branch",

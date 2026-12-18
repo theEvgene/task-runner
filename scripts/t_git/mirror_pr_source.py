@@ -280,7 +280,8 @@ def _validate_imported(receipt: dict[str, Any], *, job_id: str, remote: str,
     return tip
 
 
-def _absence_proven(runner: Runner, route: dict[str, Any], job_id: str) -> bool:
+def _absence_proven(runner: Runner, route: dict[str, Any], job_id: str, *,
+                    branch: str, remote: str) -> bool:
     """Inspect the MAC-verified job result to distinguish absence from failure."""
 
     argv = [
@@ -311,8 +312,9 @@ def _absence_proven(runner: Runner, route: dict[str, Any], job_id: str) -> bool:
     if (isinstance(exported, dict)
             and exported.get("schema") == FIRST_EXPORT_SCHEMA
             and exported.get("outcome") == "refused"
-            and exported.get("reason") == "remote-unavailable"
-            and exported.get("detail") == "ambiguous ref"):
+            and exported.get("reason") == "ref-absent"
+            and exported.get("refFull") == f"refs/heads/{branch}"
+            and exported.get("remoteUrl") == remote):
         return True
     detail = ""
     if isinstance(exported, dict):
@@ -449,7 +451,8 @@ def signed_import_branch(
         receipt = _read_receipt(receipt_path, out)
         if (receipt.get("verdict") == "rejected"
                 and receipt.get("reason") == "base-job-failed"):
-            if _absence_proven(runner, route, job_id):
+            if _absence_proven(runner, route, job_id, branch=branch,
+                                remote=remote):
                 yield None
                 return
             raise AssertionError("unreachable")
