@@ -264,14 +264,16 @@ def _git_blob_lines(checkout: Path, revision: str, path: str) -> list[str] | Non
 
 
 def anchored_file_lines(checkout: Path, revision: str,
-                        discussions: list[dict]) -> dict[str, list[str]]:
-    """Snapshot anchored paths from the pinned source commit.
+                        discussions: list[dict]) -> dict[str, dict[str, str]]:
+    """Snapshot only referenced anchored lines from the pinned source commit.
 
-    Missing files/lines stay absent so the discussion planner marks them
-    stale instead of trusting an optional API ``file_lines`` payload.
+    Each referenced path maps its referenced 1-based line numbers (as compact
+    JSON keys) to their text. Missing files/lines stay absent so the
+    discussion planner marks them stale instead of trusting an optional API
+    ``file_lines`` payload.
     """
 
-    paths: list[str] = []
+    referenced: dict[str, set[int]] = {}
     for discussion in discussions or []:
         if not isinstance(discussion, dict):
             continue
@@ -282,13 +284,25 @@ def anchored_file_lines(checkout: Path, revision: str,
             if not isinstance(anchor, dict):
                 continue
             path = str(anchor.get("path") or "")
-            if path and path not in paths:
-                paths.append(path)
-    file_lines: dict[str, list[str]] = {}
-    for path in paths:
+            if not path:
+                continue
+            wanted = referenced.setdefault(path, set())
+            try:
+                line = int(anchor.get("line"))
+            except (TypeError, ValueError):
+                continue
+            if line > 0:
+                wanted.add(line)
+    file_lines: dict[str, dict[str, str]] = {}
+    for path, wanted in referenced.items():
         lines = _git_blob_lines(checkout, revision, path)
-        if lines is not None:
-            file_lines[path] = lines
+        if lines is None:
+            continue
+        file_lines[path] = {
+            str(number): lines[number - 1]
+            for number in sorted(wanted)
+            if 1 <= number <= len(lines)
+        }
     return file_lines
 
 
