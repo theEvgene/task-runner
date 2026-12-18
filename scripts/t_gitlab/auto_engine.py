@@ -226,6 +226,8 @@ class _Tick:
         if (stored is not None and stored != current) or (stored_all is not None and all_cur is not None and stored_all != all_cur):
             return self.pause(url, "threads_changed")
         updates, refresh = _snapshot_updates(row, snap, current, stored, all_cur, stored_all)
+        if refresh and snap.get("eligible") is not True:
+            return self.rec(url, "waiting", reason="not_eligible")
         if refresh and self.may_write(url, refresh=True) is None:
             return self.rec(url, "skipped", reason="guard")
         if updates:

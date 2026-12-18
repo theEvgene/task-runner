@@ -39,6 +39,25 @@ def raw_threads(threads):
 
 
 class ShaRefreshTests(BaseEngineTest):
+    def test_draft_does_not_consume_refresh_cycle(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.setUp()
+                state = self.provider.states[URL1]
+                state.update(sha=SHA_A, approved=False)
+                self.tick(1000)
+                if legacy:
+                    self.store.data[URL1].update(status="paused", paused_reason="sha_changed")
+                state.update(sha=SHA_B, eligible=False, approved=False)
+                self.tick(1300)
+                self.assertEqual(self.store.data[URL1]["sha"], SHA_A)
+                state.update(eligible=True, approved=True, ci_passed=True)
+                self.tick(1600)
+                self.assertEqual(self.store.data[URL1]["sha"], SHA_B)
+                self.assertEqual(self.provider.perform_calls, [])
+                self.tick(1900)
+                self.assertEqual(self.actions(), [("merge", URL1, None)])
+
     def test_sha_drift_refreshes_once_then_requires_current_approval_ci_and_merges(self):
         self.provider.states[URL1]["approved"] = False
         self.tick(1000)
