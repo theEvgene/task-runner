@@ -8,10 +8,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from test_transfer_review_identity import IdentityAPI, note_discussion, seed_operation
-from transfer_review_fakes import MR_URL, SHA_A, comment, common, write_snapshot
+from test_transfer_review_live import _comment, _meta, _reply
+from transfer_review_fakes import MR_URL, SHA_A, cli, comment, common, write_snapshot
 from t_gitlab.bridge_stage import build_lenovo_argv
 from t_gitlab.models import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION, TGitlabError
 from t_gitlab.state import StateStore
@@ -24,6 +26,11 @@ from t_gitlab.transfer_review_evidence import (
 
 def _state_record(root: Path, op_id: str) -> dict:
     return StateStore(root / "state").get_operation(op_id) or {}
+
+
+def _bridge_cfg(root: Path) -> dict:
+    return {"lenovo_python": sys.executable, "lenovo_checkout": "C:/tools/task-runner",
+            "shared_dell_dir": str(root / "dell-share"), "shared_lenovo_dir": "C:/bridge/share"}
 
 
 class TransferReviewRetryEvidenceTests(unittest.TestCase):
@@ -111,6 +118,72 @@ class TransferReviewRetryEvidenceTests(unittest.TestCase):
             self.assertEqual(after["status"], "completed")
 
 
+def _live_api(): return IdentityAPI(lines=["one", "two", "three"])
+
+
+def _live_run(state):
+    def run(cmd, **kw):
+        return CompletedProcess(cmd, 0, json.dumps(state["meta"] if cmd[1] == "pr" else state["pages"]).encode(), b"")
+    return patch("t_gitlab.transfer_review_input.subprocess.run", side_effect=run)
+
+
+def _live_state(body2="Второй"):
+    return {"meta": _meta(), "pages": [[
+        _comment(101, line=2), _comment(102, line=3, body=body2),
+        _reply(201, 101, "owner", "Согласовано", "2026-12-15T10:00:00Z"),
+        _reply(202, 102, "owner", "Согласовано", "2026-12-15T10:01:00Z"),
+    ]]}
+
+
+class TransferReviewLiveRetryEvidenceTests(unittest.TestCase):
+    def _partial(self, root, api, state):
+        args = ["transfer-review", "--pr", "27", "--repo", "org/svc", "--apply", "--op-id", "op-live", *common(root)]
+        api.fail_post_at = 2
+        with _live_run(state): code, out = cli_args(args, api)
+        self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
+        return args, _state_record(root, "op-live")
+
+    def _assert_rejected(self, root, api, state, args, before):
+        attempts, discs = api.post_attempts, len(api.discussions)
+        with _live_run(state): code, out = cli_args(args, api)
+        self.assertEqual((code, out.get("error", {}).get("code")), (EXIT_INVALID, "op_id_request_mismatch"), out)
+        self.assertEqual((api.post_attempts, len(api.discussions)), (attempts, discs))
+        after = _state_record(root, "op-live")
+        for key in ("pre_write", "mr_url", "status"):
+            self.assertEqual(after[key], before[key])
+        self.assertNotEqual(after["status"], "completed")
+
+    def test_live_partial_retry_rejects_body_and_empty_drift(self):
+        for name, mutate in (("body", lambda s: s.update(_live_state("Изменённый текст"))),
+                             ("empty", lambda s: s.update(pages=[]))):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root, api, state = Path(tmp), _live_api(), _live_state()
+                args, before = self._partial(root, api, state)
+                mutate(state)
+                self._assert_rejected(root, api, state, args, before)
+
+    def test_live_noop_retry_rejects_actor_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, api, state = Path(tmp), _live_api(), _live_state()
+            args, before = self._partial(root, api, state)
+            api.user = {"id": 10, "username": "other-user"}
+            for disc in api.discussions:
+                disc["notes"][0]["author"] = dict(api.user)
+            api.discussions.append(note_discussion("d-102", 102, "Второй", line=3, author="other-user", author_id=10))
+            self._assert_rejected(root, api, state, args, before)
+
+    def test_live_partial_unchanged_retry_posts_missing_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, api, state = Path(tmp), _live_api(), _live_state()
+            args, before = self._partial(root, api, state)
+            self.assertEqual((api.post_attempts, api.successful_posts, len(api.discussions)), (2, 1, 1))
+            with _live_run(state): code, out = cli_args(args, api)
+            self.assertEqual(code, EXIT_OK, out)
+            self.assertEqual((api.post_attempts, api.successful_posts, len(api.discussions)), (3, 2, 2))
+            after = _state_record(root, "op-live")
+            self.assertEqual((after["pre_write"], after["mr_url"], after["status"]), (before["pre_write"], before["mr_url"], "completed"))
+
+
 class TransferReviewInputDigestTests(unittest.TestCase):
     def test_parser_rechecks_bytes_after_receiver_verification(self):
         from t_gitlab.transfer_review_input import load_review_input
@@ -170,12 +243,7 @@ class TransferReviewInputDigestTests(unittest.TestCase):
             root = Path(tmp)
             snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
             digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
-            cfg = {
-                "lenovo_python": sys.executable,
-                "lenovo_checkout": "C:/tools/task-runner",
-                "shared_dell_dir": str(root / "dell-share"),
-                "shared_lenovo_dir": "C:/bridge/share",
-            }
+            cfg = _bridge_cfg(root)
             staged: list[Path] = []
             argv, _ = build_lenovo_argv(
                 "transfer-review",
@@ -211,39 +279,22 @@ class TransferReviewInputDigestTests(unittest.TestCase):
             root = Path(tmp)
             snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
             expected = hashlib.sha256(snapshot.read_bytes()).hexdigest()
-            cfg = {
-                "lenovo_python": sys.executable,
-                "lenovo_checkout": "C:/tools/task-runner",
-                "shared_dell_dir": str(root / "dell-share"),
-                "shared_lenovo_dir": "C:/bridge/share",
-            }
+            cfg = _bridge_cfg(root)
             write_snapshot(root, [comment("C1", "Изменённый текст", 1, "Согласовано")])
             with self.assertRaises(TGitlabError) as ctx:
-                build_lenovo_argv(
-                    "transfer-review",
-                    {
-                        "pr": 27, "plan": False, "apply": True, "url": MR_URL,
-                        "expected_sha": SHA_A, "input_file": str(snapshot),
-                        "input_sha256": expected,
-                    },
-                    cfg,
-                    "op-changed",
-                )
+                build_lenovo_argv("transfer-review", {
+                    "pr": 27, "plan": False, "apply": True, "url": MR_URL,
+                    "expected_sha": SHA_A, "input_file": str(snapshot), "input_sha256": expected,
+                }, cfg, "op-changed")
             self.assertEqual(ctx.exception.code, "transfer_input_digest_mismatch")
 
             with self.assertRaises(TGitlabError) as ctx:
-                build_lenovo_argv(
-                    "transfer-review",
-                    {
-                        "pr": 27, "plan": False, "apply": True, "url": MR_URL,
-                        "expected_sha": SHA_A, "input_file": "C:/bridge/share/missing.json",
-                        "input_file_prestaged": True,
-                        "input_file_dell": str(root / "missing.json"),
-                        "input_sha256": expected,
-                    },
-                    cfg,
-                    "op-missing-staged",
-                )
+                build_lenovo_argv("transfer-review", {
+                    "pr": 27, "plan": False, "apply": True, "url": MR_URL,
+                    "expected_sha": SHA_A, "input_file": "C:/bridge/share/missing.json",
+                    "input_file_prestaged": True, "input_file_dell": str(root / "missing.json"),
+                    "input_sha256": expected,
+                }, cfg, "op-missing-staged")
             self.assertEqual(ctx.exception.code, "transfer_input_unreadable")
 
             staged_file = root / "prepared.json"
@@ -255,10 +306,7 @@ class TransferReviewInputDigestTests(unittest.TestCase):
                 "input_file_prestaged": True,
                 "input_file_dell": str(staged_file),
             }
-            with patch(
-                "t_gitlab.transfer_review_input.prepare_bridge_transfer_input",
-                return_value=prepared,
-            ):
+            with patch("t_gitlab.transfer_review_input.prepare_bridge_transfer_input", return_value=prepared):
                 bound = prepare_bridge_transfer_params({"pr": 27, "plan": True, "apply": False}, cfg=cfg, op_id="op-live")
             self.assertEqual(bound["input_sha256"], staged_digest)
 
@@ -387,9 +435,7 @@ class TransferReviewResumeEvidenceTests(unittest.TestCase):
             self.assertEqual(out["confirmed"], 1)
 
 
-def cli_args(argv: list[str], api: IdentityAPI | None = None) -> tuple[int, dict]:
-    from transfer_review_fakes import cli
-    return cli(argv, api)
+cli_args = cli
 
 
 if __name__ == "__main__":

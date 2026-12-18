@@ -8,6 +8,96 @@ from .models import EXIT_INVALID, EXIT_OK, TGitlabError
 from .state import StateStore, compute_op_request_digest, operation_matches_request
 
 
+def _frozen_destination(frozen: dict[str, Any]) -> str | None:
+    dest = frozen.get("destination")
+    if isinstance(dest, dict):
+        dest = dest.get("mr_url")
+    if not isinstance(dest, str) or not dest.strip():
+        dest = frozen.get("mr_url")
+    return dest.strip() if isinstance(dest, str) and dest.strip() else None
+
+
+def _normalized_sha(value: Any) -> str | None:
+    return value.strip().lower() if isinstance(value, str) and value.strip() else None
+
+
+def _reject_retry_drift(op_id: str, field: str, expected: Any, observed: Any, reason: str) -> None:
+    raise TGitlabError(
+        "op_id_request_mismatch",
+        f"--op-id {op_id} live retry evidence drifted from frozen baseline: {reason}",
+        exit_code=EXIT_INVALID,
+        hint="Use a fresh --op-id after re-reviewing the live GitHub PR and GitLab MR state",
+        details={"op_id": op_id, "field": field, "expected": expected, "observed": observed},
+    )
+
+
+def _approved_rows_match(expected: Any, observed: Any) -> tuple[bool, str | None]:
+    from .transfer_review import SEND
+
+    if not isinstance(expected, list) or not expected or not isinstance(observed, list):
+        return False, "frozen approved rows are missing, empty, or invalid"
+    if len(expected) != len(observed):
+        return False, "approved row count changed"
+    for index, (frozen_row, current_row) in enumerate(zip(expected, observed)):
+        if not isinstance(frozen_row, dict) or not isinstance(current_row, dict):
+            return False, f"approved row {index} is malformed"
+        for key in ("comment", "body", "path", "new_line"):
+            if frozen_row.get(key) != current_row.get(key):
+                return False, f"approved row {index} {key} changed"
+        frozen_action, current_action = frozen_row.get("action"), current_row.get("action")
+        if frozen_action != current_action and not (
+            {frozen_action, current_action} <= set(SEND) | {"already_published"}
+            and "already_published" in (frozen_action, current_action)
+        ):
+            return False, f"approved row {index} action changed"
+    return True, None
+
+
+def _validate_frozen_snapshot(
+    snapshot: dict[str, Any], frozen: dict[str, Any], op_id: str, *, rows: Any
+) -> None:
+    frozen_dest = _frozen_destination(frozen)
+    current_dest = snapshot.get("destination") or snapshot.get("mr_url")
+    if not isinstance(current_dest, str) or not current_dest.strip():
+        current_dest = None
+    if frozen_dest is None or frozen_dest != current_dest:
+        _reject_retry_drift(op_id, "destination", frozen_dest, current_dest, "target MR destination changed")
+    frozen_sha = _normalized_sha(frozen.get("expected_sha"))
+    current_sha = _normalized_sha(snapshot.get("expected_sha"))
+    if frozen_sha is None or frozen_sha != current_sha:
+        _reject_retry_drift(op_id, "expected_sha", frozen_sha, current_sha, "approved revision changed")
+    matched, reason = _approved_rows_match(frozen.get("approved_rows"), rows)
+    if not matched:
+        _reject_retry_drift(op_id, "approved_rows", frozen.get("approved_rows"), rows, reason or "approved rows changed")
+
+
+def _validate_frozen_actor(snapshot: dict[str, Any], frozen: dict[str, Any], op_id: str) -> None:
+    frozen_actor, frozen_actor_id = frozen.get("actor"), frozen.get("actor_id")
+    expected = {"actor": frozen_actor, "actor_id": frozen_actor_id}
+    observed = {"actor": snapshot.get("actor"), "actor_id": snapshot.get("actor_id")}
+    if (not isinstance(frozen_actor, str) or not frozen_actor.strip()
+            or type(frozen_actor_id) is not int or frozen_actor_id < 1):
+        _reject_retry_drift(op_id, "actor", expected, observed, "frozen actor evidence is missing or invalid")
+    if frozen_actor != snapshot.get("actor") or frozen_actor_id != snapshot.get("actor_id"):
+        _reject_retry_drift(op_id, "actor", expected, observed, "active GitLab actor changed")
+
+
+def _snapshot_approved_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    from .transfer_review import SEND
+    from .transfer_review_rules import classify_response, desired_body_for
+
+    rows: list[dict[str, Any]] = []
+    for comment in snapshot.get("comments") or []:
+        action = classify_response(comment.get("response"))
+        if action in SEND:
+            rows.append({
+                "comment": comment["id"], "action": action,
+                "body": desired_body_for(comment, action),
+                "path": comment["path"], "new_line": comment["new_line"],
+            })
+    return rows
+
+
 def execute_transfer_review(
     command: str,
     params: dict[str, Any],
@@ -18,6 +108,7 @@ def execute_transfer_review(
 ) -> tuple[dict[str, Any], int]:
     from .transfer_review import run_transfer_review
     from .transfer_review_evidence import verify_transfer_input
+    from .transfer_review_input import load_review_input
 
     plan_only = bool(params.get("plan"))
     verify_transfer_input(params)
@@ -59,19 +150,35 @@ def execute_transfer_review(
             initial_update["pre_write"] = {}
         elif not existing.get("mr_url") and preserved_destination:
             initial_update["mr_url"] = preserved_destination
-        store.upsert_operation(op_id, initial_update)
 
-        def _prepared(snapshot: dict[str, Any]) -> None:
-            # Preserve any frozen pre-write rows/destination across interrupted retries.
+        preloaded_snapshot: dict[str, Any] | None = None
+        if existing_pre:
+            preloaded_snapshot = load_review_input(params)
+            _validate_frozen_snapshot(
+                preloaded_snapshot, existing_pre, op_id, rows=_snapshot_approved_rows(preloaded_snapshot)
+            )
+        else:
+            store.upsert_operation(op_id, initial_update)
+
+        def _prepared(snapshot: dict[str, Any], *, send_rows: bool = True) -> None:
+            # Validate frozen evidence before any retry POST, no-op success, or record change.
             if existing_pre:
-                destination = preserved_destination or snapshot.get("destination") or params.get("url")
+                _validate_frozen_snapshot(snapshot, existing_pre, op_id, rows=snapshot.get("approved_rows"))
+                _validate_frozen_actor(snapshot, existing_pre, op_id)
+                destination = preserved_destination or snapshot.get("destination") or snapshot.get("mr_url") or params.get("url")
+                update = dict(initial_update)
                 if destination:
-                    store.upsert_operation(op_id, {"mr_url": destination})
+                    update["mr_url"] = destination
+                store.upsert_operation(op_id, update)
+                return
+            if not send_rows:
                 return
             destination = snapshot.get("destination") or snapshot.get("mr_url") or preserved_destination or params.get("url")
             store.upsert_operation(op_id, {"pre_write": snapshot, "mr_url": destination})
 
-        result, code = run_transfer_review(client, params, plan_only=False, on_prepared=_prepared)
+        result, code = run_transfer_review(
+            client, params, plan_only=False, on_prepared=_prepared, snapshot=preloaded_snapshot
+        )
         store.upsert_operation(op_id, {
             "command": command,
             "mode": mode,

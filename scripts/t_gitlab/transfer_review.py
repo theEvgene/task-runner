@@ -178,9 +178,9 @@ def _rejected_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_only: bool = False,
-                        on_prepared: Callable[[dict[str, Any]], None] | None = None) -> tuple[dict[str, Any], int]:
-    snapshot = load_review_input(params)
-    # load_review_input rejects duplicate IDs before indexing.
+                        on_prepared: Callable[..., None] | None = None,
+                        snapshot: dict[str, Any] | None = None) -> tuple[dict[str, Any], int]:
+    snapshot = snapshot if snapshot is not None else load_review_input(params)
     comments_by_id = {comment["id"]: comment for comment in snapshot["comments"]}
     ident = parse_mr_url(snapshot["mr_url"])
     expected_sha = snapshot.get("expected_sha")
@@ -224,10 +224,11 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
     send_rows = [row for row in rows if row["action"] in SEND]
     if send_rows:
         _freshness_preflight(client, ident, expected_sha, [comments_by_id[row["comment"]] for row in send_rows])
-    if send_rows and on_prepared is not None:
+    if on_prepared is not None:
         on_prepared({"destination": ident["url"], "mr_url": ident["url"],
                      "approved_rows": [{k: row[k] for k in ("comment", "action", "body", "path", "new_line")} for row in agreed_rows],
-                     "expected_sha": expected_sha, "actor": actor, "actor_id": actor_id, "baseline_complete": True})
+                     "expected_sha": expected_sha, "actor": actor, "actor_id": actor_id, "baseline_complete": True},
+                    send_rows=bool(send_rows))
     errors: list[dict[str, Any]] = []
     posted_this_run = 0
     for index, row in enumerate(send_rows):
