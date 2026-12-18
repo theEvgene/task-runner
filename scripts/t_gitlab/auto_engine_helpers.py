@@ -83,13 +83,23 @@ def _paused_blocked(row, pending):
     return not (row.get("paused_reason") == "sha_changed" and pending is None)
 
 
-def _refresh_blocked(row, pending):
-    if not isinstance(row, dict) or not row or row.get("excluded") or row.get("absent_since") is not None:
-        return True
-    status = row.get("status")
-    if status == "merged" or pending is not None:
-        return True
-    return status == "paused" and row.get("paused_reason") != "sha_changed"
+def _snapshot_updates(row, snap, current, stored, all_cur, stored_all):
+    """Only previously tracked heads or legacy SHA pauses need a settling tick."""
+    old_sha = row.get("sha")
+    changed = isinstance(old_sha, str) and bool(old_sha) and old_sha != snap.get("sha")
+    legacy = row.get("status") == "paused" and row.get("paused_reason") == "sha_changed"
+    updates = {}
+    if old_sha != snap.get("sha"):
+        updates["sha"] = snap.get("sha")
+    if stored is None:
+        updates["threads"] = _raw(current)
+    if all_cur is not None and stored_all is None:
+        updates["all_threads"] = _raw(all_cur)
+    if row.get("status") != "active":
+        updates["status"] = "active"
+    if legacy:
+        updates["paused_reason"] = None
+    return updates, changed or legacy
 
 
 def _observe(tick, cfg):
