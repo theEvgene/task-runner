@@ -317,11 +317,14 @@ class Store:
                 conn.execute("COMMIT")
         return cfg, ({} if row is None else self._decode_row(url, row[0]))
 
-    def update(self, url: str, *, scope: str | None = None, expected_profile: str | None = None, **fields: Any) -> dict[str, Any]:
+    def update(self, url: str, *, scope: str | None = None, expected_profile: str | None = None,
+               require_enabled: bool = False, **fields: Any) -> dict[str, Any]:
         clean_fields = {k: v for k, v in fields.items() if k != "url"}
 
         def apply(conn: sqlite3.Connection) -> dict[str, Any]:
             current_scope = self._scoped(conn, scope, expected_profile)
+            if require_enabled and self._config_row(conn).get("enabled") is not True:
+                raise ScopeChanged("Auto-merge disabled before SHA refresh")
             row = conn.execute(
                 "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (current_scope, url)
             ).fetchone()

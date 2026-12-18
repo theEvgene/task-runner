@@ -121,7 +121,6 @@ class _Tick:
         return _observe(self, cfg)
 
     valid = staticmethod(_valid_snap)
-    _skip_absent = staticmethod(_skip_absent)
 
     def row(self, row):
         url = row.get("url")
@@ -129,7 +128,7 @@ class _Tick:
         if row.get("excluded"): return self.rec(url, "skipped", reason="excluded")
         pending = _stored_pending(row)
         if _paused_blocked(row, pending): return self.rec(url, "skipped", reason=row.get("status"))
-        if self._skip_absent(row, pending): return self.rec(url, "skipped", reason="absent")
+        if _skip_absent(row, pending): return self.rec(url, "skipped", reason="absent")
         with _mr_lock(url, manual=False) as locked:
             if not locked: return self.rec(url, "skipped", reason="manual_lock")
             fresh = self._g(url)
@@ -138,7 +137,7 @@ class _Tick:
             pending = _stored_pending(fresh)
             if _paused_blocked(fresh, pending):
                 return self.rec(url, "skipped", reason=fresh.get("status"))
-            if self._skip_absent(fresh, pending): return self.rec(url, "skipped", reason="absent")
+            if _skip_absent(fresh, pending): return self.rec(url, "skipped", reason="absent")
             try: cfg = self.store.config() or {}
             except Exception: return self.rec(url, "stopped", reason="config_unavailable")
             if _pf(cfg) != self.prof: raise ScopeChanged()
@@ -231,7 +230,7 @@ class _Tick:
         if refresh and self.may_write(url, refresh=True) is None:
             return self.rec(url, "skipped", reason="guard")
         if updates:
-            self._u(url, **updates)
+            self._u(url, require_enabled=refresh, **updates)
             row = {**row, **updates}
         if refresh:
             return self.rec(url, "waiting", reason="sha_changed")

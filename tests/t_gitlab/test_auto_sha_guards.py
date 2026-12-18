@@ -38,6 +38,7 @@ def raw_threads(threads):
     return json.dumps(threads, sort_keys=True, separators=(",", ":"))
 
 
+@patch.object(auto_engine, "_manual_waiting", new=lambda url: False)
 class ShaRefreshTests(BaseEngineTest):
     def test_draft_does_not_consume_refresh_cycle(self):
         for legacy in (False, True):
@@ -87,6 +88,7 @@ class ShaRefreshTests(BaseEngineTest):
         self.assertIsNone(self.store.data[URL1]["pending"])
 
 
+@patch.object(auto_engine, "_manual_waiting", new=lambda url: False)
 class ShaRefreshGuardTests(unittest.TestCase):
     def setUp(self):
         self.store = FakeStore()

@@ -95,6 +95,25 @@ class LegacyPausedShaChangedRestartTests(unittest.TestCase):
         self.fake.pipelines.append({"id": 8, "sha": SHA2, "status": "success"})
         self.fake.details[8] = {"id": 8, "sha": SHA2, "status": "success"}
 
+    def test_disable_before_refresh_transaction_preserves_pause(self):
+        self.simulate_push_and_ready_current_sha()
+        self.store = Store(self.db_path)
+        self.provider = Provider(self.fake)
+        update = self.store.update
+
+        def disable_then_update(url, **fields):
+            Store(self.db_path).configure(enabled=False)
+            return update(url, **fields)
+
+        with patch.object(self.store, "update", side_effect=disable_then_update) as intercepted:
+            result = self.tick(NOW)
+        intercepted.assert_called_once()
+        self.assertEqual(result["blocked"], "scope_changed")
+        row = self.store.get(URL)
+        self.assertEqual((row["status"], row["paused_reason"], row["sha"]),
+                         ("paused", "sha_changed", SHA1))
+        self.assertEqual(self.fake.put_calls, [])
+
     def test_legacy_paused_sha_changed_recovers_after_restart_without_manual_action(self) -> None:
         self.simulate_push_and_ready_current_sha()
 
