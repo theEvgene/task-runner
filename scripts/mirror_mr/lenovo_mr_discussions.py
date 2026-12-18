@@ -12,6 +12,8 @@ from urllib.parse import quote as _quote
 from mirror_mr_common import DETAIL_MAX, Stop
 from mirror_mr_discussions import normalise_gitlab_discussions
 
+MAX_PAGES = 1000
+
 
 def discussions_endpoint(project: str, iid: int, page: int | None = None,
                          per_page: int = 100) -> str:
@@ -30,7 +32,7 @@ def read_discussions(request: dict, get) -> list[dict]:
     per_page = 100
     all_items: list[dict] = []
     seen_ids: set[str] = set()
-    for page in range(1, 1001):
+    for page in range(1, MAX_PAGES + 1):
         endpoint = discussions_endpoint(project, iid, page=page,
                                         per_page=per_page)
         try:
@@ -54,9 +56,13 @@ def read_discussions(request: dict, get) -> list[dict]:
                 seen_ids.add(disc_id)
             all_items.append(item)
             added += 1
-        if len(data) < per_page or added == 0:
-            break
-    return normalise_gitlab_discussions(all_items)
+        if len(data) < per_page:
+            return normalise_gitlab_discussions(all_items)
+        if added == 0:
+            raise Stop("discussions-unreadable",
+                       detail=f"full discussion page {page} repeated without progress")
+    raise Stop("discussions-unreadable",
+               detail="discussion page limit reached without a terminal page")
 
 
 __all__ = ["discussions_endpoint", "read_discussions"]

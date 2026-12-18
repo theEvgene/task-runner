@@ -106,6 +106,23 @@ class JsFixtureCopySelectionTests(unittest.TestCase):
             self.assertEqual(selected(root, "scripts/t-jira.mjs"), {REVISION_MARKER_TEST})
             self.assertEqual(selected(root, "scripts/t-jira-session.mjs"), set())
 
+    def test_revision_marker_vendor_change_and_deletion(self) -> None:
+        vendor = "scripts/t-jira-otpauth-vendor.mjs"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, content in (
+                (vendor, 'import "./t-jira-session.mjs";\n'),
+                ("scripts/t-jira-session.mjs", "export {};\n"),
+                (REVISION_MARKER_TEST, (ROOT / REVISION_MARKER_TEST).read_text(encoding="utf-8")),
+            ):
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            self.assertEqual(selected(root, vendor), {REVISION_MARKER_TEST})
+            self.assertEqual(selected(root, "scripts/t-jira-session.mjs"), set())
+            (root / vendor).unlink()
+            self.assertEqual(selected(root, vendor), {REVISION_MARKER_TEST})
+
 
 if __name__ == "__main__":
     unittest.main()

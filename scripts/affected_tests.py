@@ -78,10 +78,10 @@ RUNTIME_INPUTS = {
         "skills/t-gitlab/scripts/resolve.ps1",
         "skills/t-gitlab/t-gitlab.cmd",
     },
-    # Copies and hashes the launcher bytes in its fixture checkout. Keep the
-    # direct launcher dependency while _T_JIRA_COPY_FIXTURES excludes its
-    # unrelated transitive imports.
-    "tests/two_host_rollout/lenovo-revision-marker.test.mjs": {_JIRA_LAUNCHER},
+    # Direct copies only. _T_JIRA_COPY_FIXTURES excludes transitive imports.
+    "tests/two_host_rollout/lenovo-revision-marker.test.mjs": {
+        _JIRA_LAUNCHER, "scripts/t-jira-otpauth-vendor.mjs",
+    },
 }
 
 # These paths occur in fixture checkouts or quoted commands. Their repository
