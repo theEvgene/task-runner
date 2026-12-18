@@ -49,19 +49,16 @@ def read_discussions(request: dict, get) -> list[dict]:
             raise Stop("discussions-unreadable",
                        detail="GitLab discussions response is not an array")
         validate_gitlab_discussions(data)
-        added = 0
         for index, item in enumerate(data):
             disc_id = _discussion_identity(item, index)
             if disc_id in seen_ids:
-                continue
+                raise Stop("discussions-unreadable", detail=(
+                    f"discussion identity {disc_id!r} repeated on page {page}"
+                )[:DETAIL_MAX])
             seen_ids.add(disc_id)
             all_items.append(item)
-            added += 1
         if len(data) < per_page:
             return normalise_gitlab_discussions(all_items)
-        if added == 0:
-            raise Stop("discussions-unreadable",
-                       detail=f"full discussion page {page} repeated without progress")
     raise Stop("discussions-unreadable",
                detail="discussion page limit reached without a terminal page")
 

@@ -10,27 +10,17 @@ GitLab; applying a plan only calls the GitHub side through ``github_ops``.
 from __future__ import annotations
 
 import copy
-import os
-import tempfile
-from pathlib import Path
 
 from mirror_mr_anchor import (_is_outdated, _make_anchor, content_hash,
                               normalise_gitlab_discussions)
-from mirror_mr_common import Stop
+from mirror_mr_common import DETAIL_MAX, Stop
+from mirror_mr_map import (MAP_SCHEMA, REQUIRED_ENTITY_FIELDS,
+                           _validate_map_data, key_of, load_map, save_map)  # noqa: E402
 
-MAP_SCHEMA = "mirror-mr-discussion-map/1"
 SUMMARY_SCHEMA = "mirror-mr-discussions-summary/1"
 POST_INTENT_FIELD = "post_intent"
 DELETE_INTENT_FIELD = "delete_intent"
 MODES = ("open-only", "review")
-REQUIRED_ENTITY_FIELDS = (
-    "gitlab_mr_iid", "gitlab_discussion_id", "gitlab_note_id",
-    "github_pr_number", "github_thread_id", "github_comment_id",
-    "content_hash", "source_revision", "last_synced_at",
-)
-def key_of(entity: dict) -> tuple:
-    return (int(entity["gitlab_mr_iid"]), str(entity["gitlab_discussion_id"]),
-            int(entity["gitlab_note_id"]))
 
 
 def _intent_hashes(intent: dict) -> set:
@@ -122,13 +112,24 @@ def _anchor_matches(row: dict, intent: dict) -> bool:
     row_side = str(row.get("side") or "").upper()
     if expected_side and row_side and expected_side != row_side:
         return False
-    expected, raw_line = intent.get("line"), row.get("line")
+    expected = intent.get("line")
     try:
-        row_line = int(raw_line) if raw_line is not None else None
+        row_lines = {int(value) for value in
+                     (row.get("line"), row.get("original_line"))
+                     if value is not None}
         expected_line = int(expected) if expected is not None else None
     except (TypeError, ValueError):
         return False
-    return expected_line is None or row_line == expected_line
+    if expected_line is not None and expected_line not in row_lines:
+        return False
+    expected_commit = str(intent.get("commit_id") or "").strip().lower()
+    if expected_commit:
+        row_commits = {str(value).strip().lower() for value in
+                       (row.get("commit_id"), row.get("original_commit_id"))
+                       if value}
+        if row_commits and expected_commit not in row_commits:
+            return False
+    return True
 
 
 def _row_matches_intent(row: dict, intent: dict, mapped_keys: set) -> bool:
@@ -204,44 +205,6 @@ def _build_post_intent(op: str, rendered: str, path: str | None,
     }
 
 
-def load_map(path: Path) -> dict:
-    path = Path(path)
-    if not path.is_file():
-        return {"version": MAP_SCHEMA, "entities": []}
-    try:
-        import json
-        data = json.loads(path.read_text(encoding="utf-8", errors="strict"))
-    except (OSError, ValueError) as error:
-        raise Stop("discussion-map-malformed", detail=str(error)[:400])
-    if not isinstance(data, dict) or data.get("version") != MAP_SCHEMA \
-            or not isinstance(data.get("entities"), list):
-        raise Stop("discussion-map-malformed",
-                   detail=f"expected {MAP_SCHEMA} with entities[]")
-    for entity in data["entities"]:
-        if not isinstance(entity, dict) or not entity.get("gitlab_discussion_id"):
-            raise Stop("discussion-map-malformed",
-                       detail="mapping entity lacks gitlab_discussion_id")
-    return data
-
-
-def save_map(path: Path, data: dict) -> None:
-    """Write the mapping atomically as UTF-8 (Cyrillic is never escaped)."""
-
-    import json
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n"
-    handle, temp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    os.close(handle)
-    try:
-        Path(temp_name).write_bytes(text.encode("utf-8"))
-        os.replace(temp_name, path)
-    finally:
-        if Path(temp_name).exists():
-            Path(temp_name).unlink()
-
-
 def _looks_normalised(discussions: list) -> bool:
     """True when input is already the output of ``normalise_gitlab_discussions``.
 
@@ -286,23 +249,14 @@ def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,
     if mode not in MODES:
         raise Stop("usage", code=2, detail=f"--mode must be one of {MODES}")
     target_pr = int(pr_number)
-    for raw_entity in map_data.get("entities", []):
-        if not isinstance(raw_entity, dict):
-            continue
-        raw_pr = raw_entity.get("github_pr_number")
-        try:
-            entity_pr = int(raw_pr)
-        except (TypeError, ValueError):
-            entity_pr = None
-        if entity_pr != target_pr:
-            raise Stop("discussion-map-pr-mismatch", detail=(
-                f"discussion mapping targets GitHub PR #{raw_pr}, "
-                f"refusing to apply to PR #{target_pr}"))
+    validated_entities = _validate_map_data(
+        map_data, expected_mr_iid=int(mr_iid),
+        expected_pr_number=target_pr)
     normalised = discussions if _looks_normalised(discussions) \
         else normalise_gitlab_discussions(discussions)
     work: dict[tuple, dict] = {}
     order: list[tuple] = []
-    for raw_entity in map_data.get("entities", []):
+    for raw_entity in validated_entities:
         entity = copy.deepcopy(raw_entity)
         key = key_of(entity)
         work[key] = entity
@@ -316,6 +270,9 @@ def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,
         disc_id = str(discussion.get("discussion_id"))
         disc_closed = bool(discussion.get("resolved"))
         notes = discussion.get("notes") or []
+        has_open_notes = not disc_closed and any(
+            isinstance(note, dict) and not note.get("closed")
+            for note in notes)
         if not disc_closed:
             open_discussions += 1
             open_notes += sum(1 for note in notes
@@ -331,6 +288,11 @@ def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,
             body_hash = content_hash(body)
             explicit_outdated = bool(note.get("outdated"))
             note_closed = disc_closed or bool(note.get("closed"))
+            if index == 0 and has_open_notes:
+                # A discussion with a surviving open note needs a viable root
+                # before any reply is mirrored; a resolved root cannot be
+                # skipped or deleted while an open reply still targets it.
+                note_closed = False
             entity = work.get(key)
             if entity is None:
                 if note_closed:

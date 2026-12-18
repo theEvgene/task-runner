@@ -259,6 +259,8 @@ def _slurped_pages(text: str, what: str) -> list[dict]:
         raise GithubError(f"{what} is not JSON: {error}")
     if not isinstance(value, list):
         raise GithubError(f"{what} is not an array of pages")
+    if not value:
+        raise GithubError(f"{what} returned no pages")
     return _flatten_pages(value, what)
 
 

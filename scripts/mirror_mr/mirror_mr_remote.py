@@ -126,6 +126,20 @@ def _effective_urls(mirror: Path, args: tuple[str, ...], kind: str) -> list[str]
     return [line.strip() for line in output.splitlines() if line.strip()]
 
 
+def require_private_mirror(github, mirror_repo: str) -> None:
+    """Refuse unless the destination mirror is verified private."""
+
+    try:
+        visibility = github.repo_visibility(mirror_repo)
+    except github.GithubError as error:
+        raise Stop("destination-unverified", detail=(
+            f"cannot verify mirror visibility for {mirror_repo}: "
+            f"{str(error)[:DETAIL_MAX]}"))
+    if visibility != "private":
+        raise Stop("destination-not-private",
+                   detail=f"{mirror_repo} is not private")
+
+
 def verify_mirror_remote(mirror: Path, mirror_repo: str, *,
                          allow_local_fixture: bool = False) -> None:
     """Refuse unless origin has one fetch and one push URL, both naming mirror_repo."""

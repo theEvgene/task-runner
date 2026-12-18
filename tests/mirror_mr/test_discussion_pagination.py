@@ -44,3 +44,11 @@ class DiscussionPaginationTests(unittest.TestCase):
     def test_exact_page_with_empty_terminal_page_is_complete(self):
         pages = iter([[discussion(i) for i in range(1, 101)], []])
         self.assertEqual(len(reader.read_discussions(REQUEST, lambda *_: next(pages))), 100)
+
+    def test_short_overlapping_final_page_is_rejected(self) -> None:
+        first = [discussion(i) for i in range(1, 101)]
+        pages = iter([first, [discussion(100)]])
+        with self.assertRaises(reader.Stop) as caught:
+            reader.read_discussions(REQUEST, lambda *_: next(pages))
+        self.assertEqual(caught.exception.reason, "discussions-unreadable")
+        self.assertIn("repeated", caught.exception.detail)

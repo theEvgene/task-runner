@@ -17,7 +17,8 @@ from mirror_mr_common import DETAIL_MAX, Stop
 from mirror_mr_discussions import (DELETE_INTENT_FIELD, MAP_SCHEMA, MODES,
                                    POST_INTENT_FIELD, _build_post_intent,
                                    _entity_comment_key, _row_comment_id,
-                                   _row_comment_key, _row_matches_intent,
+                                   _row_comment_key, _row_is_review,
+                                   _row_matches_intent, _thread_namespace,
                                    content_hash, key_of, save_map)
 from mirror_mr_delete import delete_intent, reconcile_delete_intent
 
@@ -87,7 +88,12 @@ def _save_progress(path, work: dict, order: list) -> None:
                 if work[key].get("state") != "pending"
                 or work[key].get(POST_INTENT_FIELD)
                 or work[key].get(DELETE_INTENT_FIELD)]
-    save_map(path, {"version": MAP_SCHEMA, "entities": entities})
+    try:
+        save_map(path, {"version": MAP_SCHEMA, "entities": entities})
+    except Exception as error:
+        raise Stop("discussion-checkpoint-failed", detail=(
+            "cannot persist discussion map checkpoint: "
+            f"{str(error)[:DETAIL_MAX]}"), code=3, verdict="unknown") from error
 
 
 def _active_count(work: dict, order: list, attribute: str) -> int:
@@ -147,16 +153,34 @@ def _match_post_comment(github, repo: str, pr_number: int, work: dict,
         identity = _entity_comment_key(work[other_key])
         if identity is not None:
             mapped_keys.add(identity)
-    matches, seen = [], set()
+    mirror_id = work[key].get("mirror_id")
+    marker = f"<!-- mirror-mr:{mirror_id} -->" if mirror_id else None
+    if intent.get("is_root"):
+        expected_namespace = ("review" if intent.get("path")
+                              and intent.get("line") else "issue")
+    else:
+        expected_namespace = _thread_namespace(
+            intent.get("parent_thread_id")) or (
+            "review" if intent.get("path") and intent.get("line") else "issue")
+    matches, conflicts, seen = [], [], set()
     for row in comments:
         if not isinstance(row, dict):
             continue
         row_key = _row_comment_key(row)
         if row_key is None or row_key in seen:
             continue
-        if _row_matches_intent(row, intent, mapped_keys):
-            seen.add(row_key)
-            matches.append(row)
+        matched = _row_matches_intent(row, intent, mapped_keys)
+        row_namespace = "review" if _row_is_review(row) else "issue"
+        if marker and marker in str(row.get("body") or "") \
+                and row_namespace == expected_namespace and not matched:
+            conflicts.append(row)
+            continue
+        if not matched:
+            continue
+        seen.add(row_key)
+        matches.append(row)
+    if conflicts:
+        return "conflict", conflicts
     if not matches:
         return "none", None
     if len(matches) > 1:
@@ -228,6 +252,12 @@ def _persist_create_with_recovery(github, repo: str, pr_number: int,
         if status == "error":
             raise Stop("discussion-recovery-read-failed", detail=(
                 f"cannot verify {context}: {str(found)[:DETAIL_MAX]}"),
+                code=3, verdict="unknown")
+        if status == "conflict":
+            ids = ", ".join(str(_row_comment_id(row)) for row in found)
+            raise Stop("discussion-recovery-marker-conflict", detail=(
+                f"GitHub comment(s) {ids} carry the mirror marker for "
+                f"{context} but do not match its creation identity"),
                 code=3, verdict="unknown")
         if status == "ambiguous":
             ids = ", ".join(str(_row_comment_id(row)) for row in found)
@@ -394,7 +424,12 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
     try:
         comments = github.list_pr_comments(repo, pr_number)
     except Exception as error:
-        raise Stop("discussion-read-failed", detail=str(error)[:DETAIL_MAX])
+        raise Stop("discussion-read-failed", detail=str(error)[:DETAIL_MAX],
+                   code=3, verdict="unknown")
+    if not isinstance(comments, list):
+        raise Stop("discussion-read-failed",
+                   detail="comment listing is not an array",
+                   code=3, verdict="unknown")
     mapped_keys = {_entity_comment_key(work[key]) for key in order
                    if work[key].get("github_comment_id") is not None
                    and work[key].get("state") in ("active", "hidden")}

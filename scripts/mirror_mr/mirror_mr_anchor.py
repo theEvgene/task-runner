@@ -205,6 +205,10 @@ def _make_anchor(source_anchor: dict | None, file_lines,
     if isinstance(file_lines, dict):
         text = _line_text(file_lines, anchor["path"], anchor["line"])
         if text is _MISSING:
+            # The pinned snapshot cannot prove a RIGHT-side line here.
+            # Keep the original location for the outdated suffix, but
+            # never request an inline comment on an unproven position.
+            anchor["post_path"] = None
             return anchor, True
         anchor["line_hash"] = content_hash(text)
     return anchor, False

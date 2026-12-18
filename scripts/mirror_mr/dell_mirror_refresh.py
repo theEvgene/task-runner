@@ -31,7 +31,8 @@ from mirror_mr_summary import build_summary
 from dell_mirror_import import (fetch_into_mirror, load_github, verify_artifacts,
                                 verify_mirror_job, verify_payload)
 from dell_mirror_publish import push_refs, read_remote_refs, reconcile_refs
-from mirror_mr_remote import verify_mirror_remote
+from mirror_mr_remote import require_private_mirror, verify_mirror_remote
+from mirror_mr_map import validate_map_pr
 from dell_lan_common import (default_bridge_dir, fetch_verified, load_bridge,
                              now_iso, read_key, write_json_atomic)
 
@@ -40,12 +41,16 @@ REFRESH_STATE_SCHEMA = "mirror-mr-refresh-state/1"
 NEXT_ACTION = {
     "refreshed": "share the PR URL and refresh summary; no further action",
     "discussion-sync-partial": "re-run the same command; completed actions are checkpointed",
+    "discussion-checkpoint-failed": "re-run the same command; the mapping checkpoint may lag completed actions",
+    "discussion-read-failed": "re-run the same command; completed actions are checkpointed",
+    "discussion-recovery-marker-conflict": "inspect the marked GitHub copy before retrying",
     "encoding-corrupted": "fix the source encoding upstream; nothing was mirrored",
     "source-ref-conflict": "resolve the conflicting source ref by hand, then retry",
     "target-not-fast-forward": "re-read the mirror target ref; a new request names current SHAs",
     "pr-conflict": "resolve the conflicting PR or ref by hand, then retry",
     "destination-not-private": "make the mirror private, or remap to a private mirror",
     "destination-unverified": "point the mirror clone origin and push URLs at the configured private mirror, then retry",
+    "io-error": "re-run the same command; the state or mapping write may have succeeded",
     "outcome-unknown": "re-run the same command: it resumes the same job id",
     "state-mismatch": "use the state file belonging to this MR and job id",
 }
@@ -116,23 +121,6 @@ def build_summary_from(result: dict | None, *, meta: dict, pr: dict,
         local_preserved=int(result.get("localPreserved", 0)),
         discussions_mode=mode, counts=counts, changed=changed,
         partial_failure=partial_failure)
-
-
-def validate_map_pr(map_data: dict, pr_number: int | None) -> None:
-    for raw_entity in (map_data or {}).get("entities", []):
-        if not isinstance(raw_entity, dict):
-            continue
-        raw_pr = raw_entity.get("github_pr_number")
-        try:
-            entity_pr = int(raw_pr)
-        except (TypeError, ValueError):
-            entity_pr = None
-        if pr_number is None or entity_pr != int(pr_number):
-            target = ("no existing PR" if pr_number is None
-                      else f"PR #{int(pr_number)}")
-            raise Stop("discussion-map-pr-mismatch", detail=(
-                f"discussion mapping targets GitHub PR #{raw_pr}, "
-                f"refusing to apply to {target}"))
 
 
 def validate_pr_identity(record: dict, mr_url: str, map_data: dict) -> None:
@@ -263,7 +251,7 @@ def main(argv=None) -> int:
         mirror_repo = resolve_mirror(mapping, meta["host"], meta["project"])
         receipt["mirrorRepo"] = mirror_repo
         state["mirrorRepo"] = mirror_repo
-        map_data = load_map(map_path)
+        map_data = load_map(map_path, mr_iid=meta["iid"])
         if not mirror.is_dir():
             raise Stop("mirror-unavailable", detail=f"no mirror checkout: {mirror}")
         github = load_github(args.github_dir)
@@ -308,9 +296,7 @@ def main(argv=None) -> int:
             raise Stop("evidence-gap", verdict="mismatch", detail=(
                 "source and target share no merge-base; the change cannot be "
                 "proven equivalent"))
-        if github.repo_visibility(mirror_repo) != "private":
-            raise Stop("destination-not-private",
-                       detail=f"{mirror_repo} is not private")
+        require_private_mirror(github, mirror_repo)
         fixture_remote = args.github_dir is not None
         verify_mirror_remote(mirror, mirror_repo,
                              allow_local_fixture=fixture_remote)
@@ -341,9 +327,7 @@ def main(argv=None) -> int:
                 state["headUpdated"] = bool(
                     moved.get("source", {}).get("updated"))
                 save_state(state_path, state)
-        if github.repo_visibility(mirror_repo) != "private":
-            raise Stop("destination-not-private",
-                       detail=f"{mirror_repo} is not private")
+        require_private_mirror(github, mirror_repo)
         pr = sync_metadata(github, mirror_repo, state, exported, map_data)
         receipt.update({"prUrl": pr["url"], "prNumber": pr["number"],
                         "sourceSha": state["sourceSha"],
@@ -417,10 +401,10 @@ def main(argv=None) -> int:
         receipt["detail"] = stop.detail
         code = stop.code
     except OSError as error:
-        receipt["verdict"] = "mismatch"
+        receipt["verdict"] = "unknown"
         receipt["reason"] = "io-error"
         receipt["detail"] = str(error)[:DETAIL_MAX]
-        code = 1
+        code = 3
     receipt["nextAction"] = NEXT_ACTION.get(
         receipt["reason"], "stop and reconcile before any retry")
     if state.get("prUrl"):

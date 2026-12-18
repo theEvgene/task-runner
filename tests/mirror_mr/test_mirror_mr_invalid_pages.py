@@ -185,6 +185,10 @@ class InvalidPageRecoveryTests(unittest.TestCase):
         for endpoint in ("pulls", "issues"):
             self._assert_fails_closed(endpoint, "")
 
+    def test_zero_page_array_on_both_endpoints_fails_closed(self) -> None:
+        for endpoint in ("pulls", "issues"):
+            self._assert_fails_closed(endpoint, "[]")
+
     def test_object_root_on_both_endpoints_fails_closed(self) -> None:
         for endpoint in ("pulls", "issues"):
             self._assert_fails_closed(endpoint, "{}")

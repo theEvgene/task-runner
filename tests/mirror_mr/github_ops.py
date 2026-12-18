@@ -89,7 +89,14 @@ def _comments(record: dict) -> dict:
     return record["comments"]
 
 
+_visibility_calls = 0
+
+
 def repo_visibility(repo: str) -> str:
+    global _visibility_calls
+    _visibility_calls += 1
+    if os.environ.get("MIRROR_FIXTURE_FAIL_VISIBILITY_AT") == str(_visibility_calls):
+        raise GithubError("simulated visibility read failure")
     state = _load()
     _require_repo(state, repo)
     visibility = str(state.get("visibility") or "").lower()
@@ -204,6 +211,8 @@ def _normalise_comment(comment_id: int, record: dict) -> dict:
 
 
 def list_pr_comments(repo: str, pr_number: int) -> list[dict]:
+    if os.environ.get("MIRROR_FIXTURE_FAIL_LIST_COMMENTS") == "1":
+        raise GithubError("simulated PR comment listing failure")
     state = _load()
     _require_repo(state, repo)
     record = state.get("prs", {}).get(str(int(pr_number)))
