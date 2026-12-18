@@ -243,45 +243,43 @@ def _advisory_string_ids(rel: str, tree: ast.Module) -> set[int]:
 
 
 def _strip_js_comments(src: str) -> str:
-    """Blank comments while preserving string/template bodies and line layout."""
-    out: list[str] = []
-    i, n = 0, len(src)
+    """Blank comments; keep strings/regex."""
+    s = src; o,i,n,ok = [], 0, len(s), True
+    k = " await case default delete do else extends in instanceof new of return throw typeof void yield "
     while i < n:
-        ch = src[i]
+        ch = s[i]
         if ch in "'\"`":
-            quote = ch
-            out.append(ch)
-            i += 1
+            q = ch; o.append(ch); i += 1
             while i < n:
-                cur = src[i]
-                out.append(cur)
-                if cur == "\\" and i + 1 < n:
-                    out.append(src[i + 1])
-                    i += 2
-                    continue
+                c = s[i]; o.append(c)
+                if c == "\\" and i+1 < n:
+                    o.append(s[i+1]); i += 2; continue
                 i += 1
-                if cur == quote:
-                    break
+                if c == q: break
+            ok = False; continue
+        if s[i:i+2] == "//":
+            while i < n and s[i] not in "\r\n":
+                o.append(" "); i += 1
             continue
-        if ch == "/" and i + 1 < n and src[i + 1] == "/":
-            while i < n and src[i] not in "\r\n":
-                out.append(" ")
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and src[i + 1] == "*":
-            out.append("  ")
-            i += 2
+        if s[i:i+2] == "/*":
+            o.append("  "); i += 2
             while i < n:
-                if src[i] == "*" and i + 1 < n and src[i + 1] == "/":
-                    out.append("  ")
-                    i += 2
-                    break
-                out.append("\n" if src[i] in "\r\n" else " ")
-                i += 1
+                if s[i] == "*" and s[i+1:i+2] == "/":
+                    o.append("  "); i += 2; break
+                o.append("\n" if s[i] in "\r\n" else " "); i += 1
             continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+        if ch == "/" and ok and (m := re.match(r"/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\\r\n])+/", s[i:])):
+            o.append(m[0]); i += len(m[0]); ok = False; continue
+        if ch.isalpha() or ch in "_$":
+            w = re.match(r"[\w$]+", s[i:])[0]
+            o.append(w); i += len(w)
+            ok = f" {w} " in k; continue
+        o.append(ch); i += 1
+        if ch.isspace(): continue
+        ok = not (ch in ")]." or ch.isdigit())
+        if ch in "+-" and s[i:i+1] == ch:
+            o.append(ch); i += 1; ok = False
+    return "".join(o)
 
 
 def _js_string_literals(code: str) -> list[tuple[int, str, bool]]:
