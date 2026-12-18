@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from urllib.parse import quote as _quote
 
+from mirror_mr_anchor import _discussion_identity, validate_gitlab_discussions
 from mirror_mr_common import DETAIL_MAX, Stop
 from mirror_mr_discussions import normalise_gitlab_discussions
 
@@ -47,13 +48,13 @@ def read_discussions(request: dict, get) -> list[dict]:
         if not isinstance(data, list):
             raise Stop("discussions-unreadable",
                        detail="GitLab discussions response is not an array")
+        validate_gitlab_discussions(data)
         added = 0
-        for item in data:
-            disc_id = str(item.get("id") or "") if isinstance(item, dict) else ""
-            if disc_id and disc_id in seen_ids:
+        for index, item in enumerate(data):
+            disc_id = _discussion_identity(item, index)
+            if disc_id in seen_ids:
                 continue
-            if disc_id:
-                seen_ids.add(disc_id)
+            seen_ids.add(disc_id)
             all_items.append(item)
             added += 1
         if len(data) < per_page:

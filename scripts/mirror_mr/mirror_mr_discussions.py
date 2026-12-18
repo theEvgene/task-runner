@@ -203,13 +203,32 @@ def _looks_normalised(discussions: list) -> bool:
     ``closed``.
     """
 
-    if not discussions or not isinstance(discussions[0], dict):
+    if not isinstance(discussions, list) or not discussions:
         return False
-    notes = discussions[0].get("notes")
-    if not isinstance(notes, list):
-        return False
-    return all(isinstance(note, dict) and "note_id" in note and "anchor" in note
-               and "closed" in note for note in notes)
+    for discussion in discussions:
+        if not isinstance(discussion, dict):
+            return False
+        discussion_id = discussion.get("discussion_id")
+        if isinstance(discussion_id, bool) \
+                or not isinstance(discussion_id, (str, int)):
+            return False
+        if isinstance(discussion_id, int):
+            if discussion_id <= 0:
+                return False
+        elif not discussion_id.strip():
+            return False
+        notes = discussion.get("notes")
+        if not isinstance(notes, list):
+            return False
+        for note in notes:
+            if not isinstance(note, dict) or not all(
+                    key in note for key in ("note_id", "anchor", "closed")):
+                return False
+            note_id = note.get("note_id")
+            if isinstance(note_id, bool) or not isinstance(note_id, int) \
+                    or note_id <= 0:
+                return False
+    return True
 
 
 def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,

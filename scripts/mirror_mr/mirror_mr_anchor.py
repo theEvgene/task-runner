@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 
+from mirror_mr_common import DETAIL_MAX, Stop
+
 _MISSING = object()
 
 
@@ -11,26 +13,74 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
 
 
+def _discussion_identity(discussion: dict, index: int) -> str:
+    raw_id = discussion.get("id")
+    if raw_id is None or raw_id == "":
+        raw_id = discussion.get("discussion_id")
+    if isinstance(raw_id, bool) or not isinstance(raw_id, (str, int)):
+        raise Stop("discussions-unreadable", detail=(
+            f"discussion {index + 1} has no valid identity")[:DETAIL_MAX])
+    if isinstance(raw_id, int):
+        if raw_id <= 0:
+            raise Stop("discussions-unreadable", detail=(
+                f"discussion {index + 1} has no valid identity")[:DETAIL_MAX])
+        return str(raw_id)
+    if not raw_id.strip():
+        raise Stop("discussions-unreadable", detail=(
+            f"discussion {index + 1} has no valid identity")[:DETAIL_MAX])
+    return raw_id
+
+
+def _note_identity(note: dict, index: int) -> int:
+    raw_id = note.get("id")
+    if raw_id is None:
+        raw_id = note.get("note_id")
+    if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id <= 0:
+        raise Stop("discussions-unreadable", detail=(
+            f"discussion {index + 1} has a non-system note without a "
+            "valid identity")[:DETAIL_MAX])
+    return raw_id
+
+
+def validate_gitlab_discussions(raw) -> None:
+    """Fail closed on malformed discussions before normalisation or cleanup."""
+
+    if not isinstance(raw, list):
+        raise Stop("discussions-unreadable",
+                   detail="GitLab discussions snapshot is not an array")
+    for index, discussion in enumerate(raw):
+        if not isinstance(discussion, dict):
+            raise Stop("discussions-unreadable", detail=(
+                f"discussion {index + 1} is not an object")[:DETAIL_MAX])
+        _discussion_identity(discussion, index)
+        raw_notes = discussion.get("notes")
+        if not isinstance(raw_notes, list):
+            raise Stop("discussions-unreadable", detail=(
+                f"discussion {index + 1} notes are not an array")[:DETAIL_MAX])
+        for note in raw_notes:
+            if not isinstance(note, dict):
+                raise Stop("discussions-unreadable", detail=(
+                    f"discussion {index + 1} contains a non-object note"
+                )[:DETAIL_MAX])
+            if note.get("system") is True:
+                continue
+            _note_identity(note, index)
+
+
 def normalise_gitlab_discussions(raw: list) -> list:
     """Normalise GitLab discussion records into a stable read-only shape.
 
     System notes are skipped.  Each kept note carries its original body and
     optional diff anchor; closed/resolved state is captured per discussion.
+    Malformed snapshots are rejected before any normalisation or filtering.
     """
 
+    validate_gitlab_discussions(raw)
     result = []
-    if not isinstance(raw, list):
-        return result
     for index, discussion in enumerate(raw):
-        if not isinstance(discussion, dict):
-            continue
-        discussion_id = str(discussion.get("id")
-                            or discussion.get("discussion_id")
-                            or f"discussion-{index + 1}")
+        discussion_id = _discussion_identity(discussion, index)
         notes = []
-        raw_notes = discussion.get("notes")
-        if not isinstance(raw_notes, list):
-            raw_notes = [discussion] if discussion.get("body") is not None else []
+        raw_notes = discussion["notes"]
         resolvable = [note for note in raw_notes
                       if isinstance(note, dict) and bool(note.get("resolvable"))]
         closed = bool(
@@ -41,12 +91,9 @@ def normalise_gitlab_discussions(raw: list) -> list:
             or (bool(resolvable)
                 and all(note.get("resolved") is True for note in resolvable)))
         for note in raw_notes:
-            if not isinstance(note, dict) or note.get("system") is True:
+            if note.get("system") is True:
                 continue
-            try:
-                note_id = int(note.get("id") or note.get("note_id"))
-            except (TypeError, ValueError):
-                continue
+            note_id = _note_identity(note, index)
             body = str(note.get("body") if note.get("body") is not None else "")
             position = note.get("position") if isinstance(note.get("position"), dict) else {}
             new_line_raw = position.get("new_line")
