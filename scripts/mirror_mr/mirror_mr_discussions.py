@@ -50,15 +50,55 @@ def _row_comment_id(row: dict):
         return None
 
 
+def _thread_namespace(value) -> str | None:
+    text = str(value or "")
+    for prefix, namespace in (("gh-thread-", "review"),
+                              ("issue-thread-", "issue")):
+        if text.startswith(prefix) and len(text) > len(prefix):
+            return namespace
+    return None
+
+
 def _row_is_review(row: dict) -> bool:
     if "is_review" in row:
         return bool(row.get("is_review"))
-    thread_id = str(row.get("thread_id") or "")
-    if thread_id.startswith("issue-thread-"):
-        return False
-    if thread_id.startswith("gh-thread-"):
-        return True
+    namespace = _thread_namespace(row.get("thread_id"))
+    if namespace is not None:
+        return namespace == "review"
     return bool(row.get("path") and row.get("line"))
+
+
+def _comment_namespace(item: dict, *, entity: bool = False) -> str:
+    if entity:
+        namespace = _thread_namespace(item.get("github_thread_id"))
+        if namespace is not None:
+            return namespace
+        if "is_review" in item:
+            return "review" if item.get("is_review") else "issue"
+        anchor = item.get("anchor")
+        if isinstance(anchor, dict) and anchor.get("path") \
+                and anchor.get("line"):
+            return "review"
+        return "issue"
+    return "review" if _row_is_review(item) else "issue"
+
+
+def _row_comment_key(row: dict) -> tuple | None:
+    row_id = _row_comment_id(row)
+    if row_id is None:
+        return None
+    return (_comment_namespace(row), row_id)
+
+
+def _entity_comment_key(entity: dict) -> tuple | None:
+    raw_id = entity.get("github_comment_id")
+    try:
+        comment_id = int(raw_id) if raw_id is not None else None
+    except (TypeError, ValueError):
+        return None
+    if comment_id is None:
+        return None
+    return (_comment_namespace(entity, entity=True), comment_id)
 
 
 def _row_thread_id(row: dict) -> str:
@@ -90,9 +130,11 @@ def _anchor_matches(row: dict, intent: dict) -> bool:
     return expected_line is None or row_line == expected_line
 
 
-def _row_matches_intent(row: dict, intent: dict, mapped_ids: set) -> bool:
+def _row_matches_intent(row: dict, intent: dict, mapped_keys: set) -> bool:
     row_id = _row_comment_id(row)
-    if row_id is None or row_id in mapped_ids:
+    if row_id is None:
+        return False
+    if _row_comment_key(row) in mapped_keys or row_id in mapped_keys:
         return False
     if content_hash(str(row.get("body") or "")) not in _intent_hashes(intent):
         return False

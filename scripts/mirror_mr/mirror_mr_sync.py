@@ -15,7 +15,8 @@ from datetime import datetime, timezone
 
 from mirror_mr_common import DETAIL_MAX, Stop
 from mirror_mr_discussions import (MAP_SCHEMA, MODES, POST_INTENT_FIELD,
-                                   _build_post_intent, _row_comment_id,
+                                   _build_post_intent, _entity_comment_key,
+                                   _row_comment_id, _row_comment_key,
                                    _row_matches_intent, content_hash, key_of,
                                    save_map)
 
@@ -137,25 +138,22 @@ def _match_post_comment(github, repo: str, pr_number: int, work: dict,
         return "error", error
     if not isinstance(comments, list):
         return "error", "list_pr_comments returned a non-list"
-    mapped_ids = set()
+    mapped_keys = set()
     for other_key in order:
-        raw_id = work[other_key].get("github_comment_id") \
-            if other_key != key else None
-        if raw_id is None:
+        if other_key == key:
             continue
-        try:
-            mapped_ids.add(int(raw_id))
-        except (TypeError, ValueError):
-            continue
+        identity = _entity_comment_key(work[other_key])
+        if identity is not None:
+            mapped_keys.add(identity)
     matches, seen = [], set()
     for row in comments:
         if not isinstance(row, dict):
             continue
-        row_id = _row_comment_id(row)
-        if row_id is None or row_id in seen:
+        row_key = _row_comment_key(row)
+        if row_key is None or row_key in seen:
             continue
-        if _row_matches_intent(row, intent, mapped_ids):
-            seen.add(row_id)
+        if _row_matches_intent(row, intent, mapped_keys):
+            seen.add(row_key)
             matches.append(row)
     if not matches:
         return "none", None
@@ -388,12 +386,12 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
         comments = github.list_pr_comments(repo, pr_number)
     except Exception as error:
         raise Stop("discussion-read-failed", detail=str(error)[:DETAIL_MAX])
-    mapped_ids = {int(work[key]["github_comment_id"]) for key in order
-                  if work[key].get("github_comment_id") is not None
-                  and work[key].get("state") in ("active", "hidden")}
+    mapped_keys = {_entity_comment_key(work[key]) for key in order
+                   if work[key].get("github_comment_id") is not None
+                   and work[key].get("state") in ("active", "hidden")}
+    mapped_keys.discard(None)
     local_preserved = sum(1 for row in comments
-                          if int(row.get("id") or row.get("comment_id"))
-                          not in mapped_ids)
+                          if _row_comment_key(row) not in mapped_keys)
     outdated_copies = sum(1 for key in order
                           if work[key].get("state") in ("active", "hidden")
                           and bool(work[key].get("outdated")))
