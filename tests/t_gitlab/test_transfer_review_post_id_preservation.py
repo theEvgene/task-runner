@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import subprocess
 import tempfile
 import unittest
@@ -40,7 +41,168 @@ class FirstReadbackAPI(TransferReviewAPI):
         return super().__call__(argv, **kwargs)
 
 
+class PartialPostIdAPI(FirstReadbackAPI):
+    """Transfer-review fake whose POST reply exposes only one of the two IDs."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.post_reply_only: str | None = None
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        method = argv[argv.index("--method") + 1]
+        path = argv[-1]
+        if path.endswith("/discussions") and method == "POST":
+            proc = super().__call__(argv, **kwargs)
+            if proc.returncode == 0 and self.post_reply_only is not None:
+                payload = json.loads(proc.stdout)
+                if self.post_reply_only == "discussion-only":
+                    for note in payload.get("notes") or []:
+                        if isinstance(note, dict):
+                            note.pop("id", None)
+                elif self.post_reply_only == "note-only":
+                    payload.pop("id", None)
+                else:
+                    raise AssertionError(self.post_reply_only)
+                proc = subprocess.CompletedProcess(
+                    proc.args, proc.returncode, stdout=json.dumps(payload), stderr=proc.stderr
+                )
+            return proc
+        return super().__call__(argv, **kwargs)
+
+
 class TransferReviewPostIdPreservationTests(unittest.TestCase):
+    def _partial_ids(self, mode: str) -> dict[str, Any]:
+        return {
+            "note_id": 11 if mode == "note-only" else None,
+            "discussion_id": "d-11" if mode == "discussion-only" else None,
+        }
+
+    def test_partial_post_id_original_matches_on_final_scan(self) -> None:
+        for mode in ("discussion-only", "note-only"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                api = PartialPostIdAPI()
+                api.post_reply_only = mode
+                api.next_note_id = 10  # The POST creates note 11 in discussion d-11.
+                snapshot = write_snapshot(root, [comment("C1", "Approved comment body", 1, "approved")])
+                code, out = cli(
+                    ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                    api,
+                )
+                self.assertEqual(code, EXIT_OK, out)
+                self.assertTrue(out["ok"])
+                row = out["rows"][0]
+                self.assertTrue(row["confirmed"])
+                self.assertEqual(row["status"], "confirmed")
+                self.assertEqual(row["note_id"], 11)
+                self.assertEqual(row["discussion_id"], "d-11")
+                self.assertEqual(out["duplicates"], 0)
+                self.assertEqual(out["posted_this_run"], 1)
+                self.assertEqual(out["errors"], [])
+                self.assertNotIn("error_code", row)
+                self.assertEqual(api.post_attempts, 1)
+
+    def test_partial_post_id_substitute_stays_pending_on_final_scan_and_retry(self) -> None:
+        for mode in ("discussion-only", "note-only"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                api = PartialPostIdAPI()
+                api.post_reply_only = mode
+                api.next_note_id = 10  # The POST creates note 11 in discussion d-11.
+                original: dict[str, Any] = {}
+                partial = self._partial_ids(mode)
+
+                def replace_posted_note(api: PartialPostIdAPI) -> None:
+                    posted = copy.deepcopy(api.discussions[-1])
+                    self.assertEqual(posted["notes"][0]["id"], 11)
+                    original["discussion"] = posted
+                    replacement = copy.deepcopy(posted)
+                    replacement["id"] = "d-22"
+                    replacement["notes"][0]["id"] = 22
+                    api.discussions[:] = [replacement]
+
+                api.after_post = replace_posted_note
+                snapshot = write_snapshot(root, [comment("C1", "Approved comment body", 1, "approved")])
+                apply_cmd = ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot),
+                             "--op-id", "op-preserve", *common(root)]
+
+                def assert_pending_substitute(label: str) -> None:
+                    code, out = cli(apply_cmd, api)
+                    self.assertEqual(code, EXIT_UNKNOWN_MUTATION, (mode, label, out))
+                    self.assertFalse(out["ok"], (mode, label, out))
+                    self.assertIn("rows", out, (mode, label, out))
+                    row = out["rows"][0]
+                    self.assertFalse(row["confirmed"], (mode, label, out))
+                    self.assertEqual(row["status"], "pending_retry", (mode, label, out))
+                    self.assertEqual(row["note_id"], partial["note_id"], (mode, label, out))
+                    self.assertEqual(row["discussion_id"], partial["discussion_id"], (mode, label, out))
+                    self.assertEqual(out["duplicates"], 0, (mode, label, out))
+                    self.assertEqual(api.post_attempts, 1, (mode, label, out))
+                    self.assertEqual(len(api.discussions), 1, (mode, label, out))
+
+                assert_pending_substitute("final-scan")
+                assert_pending_substitute("retry")
+
+                api.discussions[:] = [copy.deepcopy(original["discussion"])]
+                code, out = cli(apply_cmd, api)
+                self.assertEqual(code, EXIT_OK, (mode, out))
+                self.assertTrue(out["ok"], (mode, out))
+                row = out["rows"][0]
+                self.assertTrue(row["confirmed"], (mode, out))
+                self.assertEqual(row["note_id"], 11, (mode, out))
+                self.assertEqual(row["discussion_id"], "d-11", (mode, out))
+                self.assertEqual(out["duplicates"], 0, (mode, out))
+                self.assertEqual(out["posted_this_run"], 0, (mode, out))
+                self.assertEqual(out["errors"], [], (mode, out))
+                self.assertEqual(api.post_attempts, 1, (mode, out))
+
+    def test_partial_post_id_substitute_stays_pending_on_resume_until_original_matches(self) -> None:
+        for mode in ("discussion-only", "note-only"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                api = PartialPostIdAPI()
+                api.post_reply_only = mode
+                api.next_note_id = 10
+                original: dict[str, Any] = {}
+                partial = self._partial_ids(mode)
+
+                def replace_posted_note(api: PartialPostIdAPI) -> None:
+                    posted = copy.deepcopy(api.discussions[-1])
+                    original["discussion"] = posted
+                    replacement = copy.deepcopy(posted)
+                    replacement["id"] = "d-22"
+                    replacement["notes"][0]["id"] = 22
+                    api.discussions[:] = [replacement]
+
+                api.after_post = replace_posted_note
+                snapshot = write_snapshot(root, [comment("C1", "Approved comment body", 1, "approved")])
+                apply_cmd = ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot),
+                             "--op-id", "op-preserve", *common(root)]
+                resume_cmd = ["resume", "--op-id", "op-preserve", *common(root)]
+
+                code, out = cli(apply_cmd, api)
+                self.assertEqual(code, EXIT_UNKNOWN_MUTATION, (mode, out))
+                row = out["rows"][0]
+                self.assertEqual(row["note_id"], partial["note_id"], (mode, out))
+                self.assertEqual(row["discussion_id"], partial["discussion_id"], (mode, out))
+                self.assertEqual(api.post_attempts, 1, (mode, out))
+
+                code, out = cli(resume_cmd, api)
+                self.assertEqual(code, EXIT_UNKNOWN_MUTATION, (mode, out))
+                self.assertFalse(out["ok"], (mode, out))
+                self.assertEqual(api.post_attempts, 1, (mode, out))
+                self.assertEqual(len(api.discussions), 1, (mode, out))
+
+                api.discussions[:] = [copy.deepcopy(original["discussion"])]
+                code, out = cli(resume_cmd, api)
+                self.assertEqual(code, EXIT_OK, (mode, out))
+                self.assertTrue(out["ok"], (mode, out))
+                self.assertTrue(out["verified"], (mode, out))
+                self.assertEqual(out["confirmed"], 1, (mode, out))
+                self.assertEqual(out["pending_retry"], 0, (mode, out))
+                self.assertEqual(api.post_attempts, 1, (mode, out))
+                self.assertEqual(len(api.discussions), 1, (mode, out))
+
     def test_substituted_note_before_first_readback_stays_pending_with_post_ids(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
