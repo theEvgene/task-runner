@@ -10,7 +10,8 @@ from .diff_parser import _norm_path, resolve_new_side_position
 from .gitlab_client import GitLabClient
 from .models import (EXIT_BLOCKED, EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION,
                      TGitlabError, build_next_actions, parse_mr_url, valid_note_id)
-from .transfer_review_matching import _new_side_line_text, _known_discussion_id, _matching_notes, _mismatch_reason
+from .transfer_review_matching import (_bind_known_post_id, _capture_post_ids, _confirm_known_post_ids, _has_known_post_id,
+                                       _new_side_line_text, _known_discussion_id, _matching_notes, _matches_known_post_id, _mismatch_reason)
 from .transfer_review_input import load_review_input
 from .transfer_review_rules import (ACTION_LABELS, _counts_en, _counts_ru, classify_response, desired_body_for,
                                     format_summary_report, render_table, validate_transfer_content)
@@ -56,7 +57,7 @@ def _scan_notes(client: GitLabClient, ident: dict[str, Any]) -> list[dict[str, A
 
 
 def _build_rows(comments: list[dict[str, Any]], notes: list[dict[str, Any]], *,
-                saved_post_ids: dict[str, tuple[int, str]] | None = None, **identity: Any) -> list[dict[str, Any]]:
+                saved_post_ids: dict[str, tuple[int | None, str | None]] | None = None, **identity: Any) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     saved = saved_post_ids or {}
     for comment in comments:
@@ -66,7 +67,7 @@ def _build_rows(comments: list[dict[str, Any]], notes: list[dict[str, Any]], *,
         matches = _matching_notes(notes, {"body": desired, "path": comment["path"], "new_line": comment["new_line"]}, **identity) if sendable else []
         saved_pair = saved.get(comment["id"])
         if saved_pair is not None:
-            matches = [n for n in matches if (n.get("id"), n.get("discussion_id")) == saved_pair]
+            matches = [n for n in matches if _matches_known_post_id(n, *saved_pair)]
         action = "already_published" if sendable and matches else base
         issues = validate_transfer_content(comment, desired, action=action) if action in SEND else []
         response_display = comment.get("response") if comment.get("response") not in (None, "") else "Нет ответа"
@@ -151,7 +152,7 @@ def _rejected_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_only: bool = False,
                         on_prepared: Callable[..., None] | None = None,
                         snapshot: dict[str, Any] | None = None,
-                        saved_post_ids: dict[str, tuple[int, str]] | None = None) -> tuple[dict[str, Any], int]:
+                        saved_post_ids: dict[str, tuple[int | None, str | None]] | None = None) -> tuple[dict[str, Any], int]:
     snapshot = snapshot if snapshot is not None else load_review_input(params)
     saved_post_ids = dict(saved_post_ids or {})
     comments_by_id = {comment["id"]: comment for comment in snapshot["comments"]}
@@ -218,9 +219,7 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
                                         expected_sha=expected_sha, body=str(row["body"]), plan_only=False, verbatim=True)
         except TGitlabError as exc:
             row.update(status="pending_retry", error_code=exc.code, error=exc.message)
-            details = exc.details if isinstance(exc.details, dict) else {}
-            if valid_note_id(details.get("note_id")) and _known_discussion_id(details.get("discussion_id")):
-                row.update(note_id=details["note_id"], discussion_id=details["discussion_id"])
+            _capture_post_ids(row, exc.details)
             errors.append({"comment": row["comment"], "error_code": exc.code, "message": exc.message})
             for later in send_rows[index + 1:]:
                 later.update(status="pending_retry", error_code="not_attempted_after_error",
@@ -228,6 +227,7 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
             break
         result_note_id = result.get("note_id") if isinstance(result, dict) else None
         result_discussion_id = result.get("discussion_id") if isinstance(result, dict) else None
+        _capture_post_ids(row, result)
         if (code != EXIT_OK or not isinstance(result, dict) or not result.get("verified")
                 or not valid_note_id(result_note_id) or not _known_discussion_id(result_discussion_id)):
             row.update(status="pending_retry", error_code="comment_line_unconfirmed",
@@ -263,17 +263,14 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
         matches = _matching_notes(final_notes, row, **identity)
         duplicate_count += max(0, len(matches) - 1)
         saved_pair = saved_post_ids.get(row["comment"])
-        known_post_ids = valid_note_id(row.get("note_id")) and _known_discussion_id(row.get("discussion_id"))
-        if saved_pair is not None or (row["action"] in SEND and known_post_ids):
-            matches = [note for note in matches
-                       if note.get("id") == row.get("note_id") and note.get("discussion_id") == row.get("discussion_id")]
+        matches = _bind_known_post_id(matches, row)
+        known_post_ids = _has_known_post_id(row.get("note_id"), row.get("discussion_id"))
         if row.get("error_code") in terminal:
             row.update(confirmed=False, published=False, status="pending_retry")
         elif matches:
             recovered_post = (row["action"] in SEND and known_post_ids and not row.get("posted_this_run")
                               and saved_pair is None)
-            row.update(confirmed=True, published=True, note_id=row.get("note_id") or matches[0].get("id"),
-                       discussion_id=row.get("discussion_id") or matches[0].get("discussion_id"))
+            row.update(confirmed=True, published=True, **_confirm_known_post_ids(row, matches[0]))
             if row["action"] == "already_published":
                 row.update(status="already_published", existing_note_ids=[n.get("id") for n in matches])
             else:

@@ -82,7 +82,7 @@ def _validate_frozen_actor(snapshot: dict[str, Any], frozen: dict[str, Any], op_
         _reject_retry_drift(op_id, "actor", expected, observed, "active GitLab actor changed")
 
 
-def _saved_post_ids(operation: dict[str, Any], op_id: str) -> dict[str, tuple[int, str]]:
+def _saved_post_ids(operation: dict[str, Any], op_id: str) -> dict[str, tuple[int | None, str | None]]:
     from .transfer_review_matching import _known_discussion_id
 
     result = operation.get("result")
@@ -98,16 +98,18 @@ def _saved_post_ids(operation: dict[str, Any], op_id: str) -> dict[str, tuple[in
     )
     if not isinstance(rows, list) or not all(isinstance(item, dict) for item in rows):
         raise fail()
-    saved: dict[str, tuple[int, str]] = {}
+    saved: dict[str, tuple[int | None, str | None]] = {}
     for item in rows:
         note_id, discussion_id = item.get("note_id"), item.get("discussion_id")
         if note_id is None and discussion_id is None:
             continue  # Lost POST response: only frozen content and actor are available.
         comment_id = item.get("comment")
         if (not isinstance(comment_id, str) or not comment_id or comment_id in saved
-                or not valid_note_id(note_id) or not _known_discussion_id(discussion_id)):
+                or (note_id is not None and not valid_note_id(note_id))
+                or (discussion_id is not None and not _known_discussion_id(discussion_id))):
             raise fail()
-        saved[comment_id] = (note_id, discussion_id)
+        saved[comment_id] = (note_id if valid_note_id(note_id) else None,
+                             discussion_id if _known_discussion_id(discussion_id) else None)
     return saved
 
 
@@ -148,7 +150,7 @@ def execute_transfer_review(
         existing = store.get_operation(op_id)
         existing_pre: dict[str, Any] = {}
         preserved_destination: str | None = None
-        saved_post_ids: dict[str, tuple[int, str]] = {}
+        saved_post_ids: dict[str, tuple[int | None, str | None]] = {}
         if existing:
             if not operation_matches_request(existing, command, params):
                 raise TGitlabError(

@@ -289,7 +289,11 @@ def comment_line(
     notes = [n for n in ((created or {}).get("notes") or []) if isinstance(n, dict)]
     note_id = notes[0].get("id") if notes else None
     if not disc_id or not valid_note_id(note_id):
-        known = {k: v for k, v in (("discussion_id", disc_id or None), ("note_id", note_id)) if v is not None}
+        known: dict[str, Any] = {}
+        if disc_id:
+            known["discussion_id"] = disc_id
+        if valid_note_id(note_id):
+            known["note_id"] = note_id
         raise TGitlabError("comment_line_unconfirmed", "POST inline discussion returned no ID", exit_code=EXIT_UNKNOWN_MUTATION, details=known or None)
 
     try:

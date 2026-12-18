@@ -11,6 +11,41 @@ def _known_discussion_id(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _has_known_post_id(note_id: Any = None, discussion_id: Any = None) -> bool:
+    return valid_note_id(note_id) or _known_discussion_id(discussion_id)
+
+
+def _matches_known_post_id(note: dict[str, Any], note_id: Any = None, discussion_id: Any = None) -> bool:
+    if valid_note_id(note_id) and note.get("id") != note_id:
+        return False
+    if _known_discussion_id(discussion_id) and note.get("discussion_id") != discussion_id:
+        return False
+    return True
+
+
+def _capture_post_ids(row: dict[str, Any], source: Any) -> None:
+    if not isinstance(source, dict):
+        return
+    if valid_note_id(source.get("note_id")):
+        row["note_id"] = source["note_id"]
+    if _known_discussion_id(source.get("discussion_id")):
+        row["discussion_id"] = source["discussion_id"]
+
+
+def _bind_known_post_id(notes: list[dict[str, Any]], row: dict[str, Any]) -> list[dict[str, Any]]:
+    note_id, discussion_id = row.get("note_id"), row.get("discussion_id")
+    if not _has_known_post_id(note_id, discussion_id):
+        return notes
+    return [note for note in notes if _matches_known_post_id(note, note_id, discussion_id)]
+
+
+def _confirm_known_post_ids(row: dict[str, Any], match: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "note_id": row["note_id"] if valid_note_id(row.get("note_id")) else match.get("id"),
+        "discussion_id": row["discussion_id"] if _known_discussion_id(row.get("discussion_id")) else match.get("discussion_id"),
+    }
+
+
 def _note_identity_mismatch(note: dict[str, Any], *, actor: str | None = None,
                             actor_id: int | None = None, expected_sha: str | None = None) -> str | None:
     author = note.get("author")
