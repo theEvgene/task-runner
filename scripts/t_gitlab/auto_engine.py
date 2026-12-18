@@ -68,7 +68,8 @@ class _Tick:
             return None
         if refresh:
             pending = _stored_pending(row)
-            if pending is not None or _paused_blocked(row, pending):return None
+            if pending is not None or _paused_blocked(row, pending):
+                return None
         elif row.get("status") in (PAUSED, MERGED):
             return None
         if _manual_waiting(url): return None
