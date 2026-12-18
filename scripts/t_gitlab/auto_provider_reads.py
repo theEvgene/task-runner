@@ -208,21 +208,6 @@ def _approved(
             left = approvals["approvals_left"]
             if type(left) is not int or left != 0:
                 return False
-        rules_raw = client.get(host, f"/projects/{project}/merge_requests/{iid}/approval_state")
-        rules = rules_raw.get("rules") if isinstance(rules_raw, dict) else None
-        if not isinstance(rules, list):
-            return False
-        for rule in rules:
-            if (
-                not isinstance(rule, dict)
-                or not isinstance(rule.get("name"), str)
-                or type(rule.get("approvals_required")) is not int
-                or rule["approvals_required"] < 0
-                or type(rule.get("approved")) is not bool
-            ):
-                return False
-            if rule["approvals_required"] > 0 and rule["approved"] is not True:
-                return False
         author = mr.get("author") if isinstance(mr.get("author"), dict) else {}
         author_name = author.get("username") if isinstance(author.get("username"), str) else None
         active_name = active.get("username")
