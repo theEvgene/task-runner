@@ -363,19 +363,33 @@ class DriftAndPersistenceTests(BaseEngineTest):
         st["target_branch"] = "main"; self.tick(1300)
         self.assertEqual((self.provider.perform_calls, self.store.data[URL1]["status"]), ([], "paused"))
 
-    def test_sha_drift_across_cycles_pauses_persistently(self):
+    def test_sha_drift_refreshes_once_then_requires_current_approval_ci_and_merges(self):
         self.provider.states[URL1]["approved"] = False
         self.tick(1000)
         self.assertEqual(self.store.data[URL1]["sha"], SHA_A)
-        self.provider.states[URL1]["approved"] = True
+        # New head SHA is already ready in the snapshot, but the drift tick
+        # must only refresh the tracked SHA without merging or any other write.
         self.provider.states[URL1]["sha"] = SHA_B
         self.tick(1300)
         self.assertEqual(self.provider.perform_calls, [])
-        self.assertEqual(self.store.data[URL1]["status"], "paused")
-        self.provider.states[URL1]["sha"] = SHA_A
+        row = self.store.data[URL1]
+        self.assertEqual((row["status"], row["sha"], row.get("paused_reason")), ("active", SHA_B, None))
+        self.assertIsNone(row["pending"])
+        # Current-SHA approvals and CI are both still required after refresh.
+        self.provider.states[URL1]["approved"] = False
         self.tick(1600)
         self.assertEqual(self.provider.perform_calls, [])
-        self.assertEqual(self.store.data[URL1]["status"], "paused")
+        self.assertEqual((self.store.data[URL1]["status"], self.store.data[URL1]["sha"]), ("active", SHA_B))
+        self.provider.states[URL1]["approved"], self.provider.states[URL1]["ci_passed"] = True, False
+        self.tick(1900)
+        self.assertEqual(self.provider.perform_calls, [])
+        self.assertEqual((self.store.data[URL1]["status"], self.store.data[URL1]["sha"]), ("active", SHA_B))
+        # With current approvals and CI present, the next tick merges the new SHA.
+        self.provider.states[URL1]["ci_passed"] = True
+        self.tick(2200)
+        self.assertEqual(self.actions(), [("merge", URL1, None)])
+        self.assertEqual((self.store.data[URL1]["status"], self.store.data[URL1]["sha"]), ("merged", SHA_B))
+        self.assertIsNone(self.store.data[URL1]["pending"])
 
     def test_thread_snapshot_change_across_cycles_pauses_persistently(self):
         self.store.configure(resolve_discussions=True)
