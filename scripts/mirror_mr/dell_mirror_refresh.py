@@ -118,26 +118,67 @@ def build_summary_from(result: dict | None, *, meta: dict, pr: dict,
         partial_failure=partial_failure)
 
 
-def sync_metadata(github, repo: str, state: dict, exported: dict) -> dict:
-    head, base = state["sourceBranch"], state["targetBranch"]
-    title = str(state.get("title") or "") or f"Mirror {state.get('mrUrl') or ''}"
-    body = pr_body(state)
-    draft = bool(exported.get("draft"))
+def validate_map_pr(map_data: dict, pr_number: int | None) -> None:
+    for raw_entity in (map_data or {}).get("entities", []):
+        if not isinstance(raw_entity, dict):
+            continue
+        raw_pr = raw_entity.get("github_pr_number")
+        try:
+            entity_pr = int(raw_pr)
+        except (TypeError, ValueError):
+            entity_pr = None
+        if pr_number is None or entity_pr != int(pr_number):
+            target = ("no existing PR" if pr_number is None
+                      else f"PR #{int(pr_number)}")
+            raise Stop("discussion-map-pr-mismatch", detail=(
+                f"discussion mapping targets GitHub PR #{raw_pr}, "
+                f"refusing to apply to {target}"))
+
+
+def validate_pr_identity(record: dict, mr_url: str, map_data: dict) -> None:
+    number = int(record.get("number") or 0)
+    state = str(record.get("state") or "open").lower()
+    if state not in ("open", "opened"):
+        raise Stop("pr-conflict",
+                   detail=f"PR #{number} is {record.get('state')}")
+    marker = f"Mirror of {mr_url}"
+    lines = str(record.get("body") or "").splitlines()
+    if not lines or lines[0] != marker:
+        raise Stop("pr-conflict", detail=(
+            f"PR #{number} body marker is not exactly {marker!r}"))
+    validate_map_pr(map_data, number)
+
+
+def find_existing_pr(github, repo: str, state: dict, head: str,
+                     base: str) -> dict | None:
     pr_url = state.get("prUrl")
-    before = None
     if not pr_url:
         try:
             existing = github.find_open_pr(repo, head, base)
         except github.GithubError as error:
             raise Stop("pr-unreadable", detail=str(error)[:DETAIL_MAX])
-        if existing is not None:
-            pr_url = existing["url"]
-    if pr_url:
-        try:
-            before = github.read_pr(pr_url)
-        except github.GithubError as error:
-            raise Stop("pr-unreadable", detail=str(error)[:DETAIL_MAX])
+        if existing is None:
+            return None
+        pr_url = existing["url"]
+    try:
+        return github.read_pr(pr_url)
+    except github.GithubError as error:
+        raise Stop("pr-unreadable", detail=str(error)[:DETAIL_MAX])
+
+
+def sync_metadata(github, repo: str, state: dict, exported: dict,
+                  map_data: dict | None = None) -> dict:
+    head, base = state["sourceBranch"], state["targetBranch"]
+    title = str(state.get("title") or "") or f"Mirror {state.get('mrUrl') or ''}"
+    body = pr_body(state)
+    draft = bool(exported.get("draft"))
+    before = find_existing_pr(github, repo, state, head, base)
+    pr_url = state.get("prUrl") or (before or {}).get("url")
+    if before is not None:
+        validate_pr_identity(before, state.get("mrUrl") or "",
+                             map_data or {})
     else:
+        validate_map_pr(map_data or {}, None)
         try:
             created = github.create_pr(repo, title, body, base, head,
                                        draft=draft)
@@ -222,6 +263,7 @@ def main(argv=None) -> int:
         mirror_repo = resolve_mirror(mapping, meta["host"], meta["project"])
         receipt["mirrorRepo"] = mirror_repo
         state["mirrorRepo"] = mirror_repo
+        map_data = load_map(map_path)
         if not mirror.is_dir():
             raise Stop("mirror-unavailable", detail=f"no mirror checkout: {mirror}")
         github = load_github(args.github_dir)
@@ -241,6 +283,13 @@ def main(argv=None) -> int:
         if state.get("sourceSha") not in (None, exported["sourceSha"].lower()) \
                 or state.get("targetSha") not in (None, exported["targetSha"].lower()):
             raise Stop("state-mismatch", detail="sealed SHAs moved under one job id")
+        existing_pr = find_existing_pr(
+            github, mirror_repo, state, exported["sourceBranch"],
+            exported["targetBranch"])
+        if existing_pr is None:
+            validate_map_pr(map_data, None)
+        else:
+            validate_pr_identity(existing_pr, args.mr_url, map_data)
         state.update({"token": exported.get("token"),
                       "sourceSha": exported["sourceSha"].lower(),
                       "targetSha": exported["targetSha"].lower(),
@@ -295,7 +344,7 @@ def main(argv=None) -> int:
         if github.repo_visibility(mirror_repo) != "private":
             raise Stop("destination-not-private",
                        detail=f"{mirror_repo} is not private")
-        pr = sync_metadata(github, mirror_repo, state, exported)
+        pr = sync_metadata(github, mirror_repo, state, exported, map_data)
         receipt.update({"prUrl": pr["url"], "prNumber": pr["number"],
                         "sourceSha": state["sourceSha"],
                         "targetSha": state["targetSha"]})
@@ -315,7 +364,6 @@ def main(argv=None) -> int:
             if not isinstance(discussions, list):
                 raise Stop("export-malformed",
                            detail="discussions is not an array")
-            map_data = load_map(map_path)
             plan = plan_discussion_sync(
                 map_data, mr_iid=meta["iid"], pr_number=pr["number"],
                 source_revision=state["sourceSha"], discussions=discussions,
