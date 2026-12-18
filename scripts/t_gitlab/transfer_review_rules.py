@@ -64,9 +64,13 @@ def is_agent_service_message(text: str, flagged: bool = False) -> bool:
     return any(pattern.search(text or "") for pattern in _AGENT_PATTERNS)
 
 
+def rewrite_missing_edited_body(comment: dict[str, Any]) -> bool:
+    return comment.get("edited_body") is None or not str(comment.get("edited_body") or "").strip()
+
+
 def validate_transfer_content(comment: dict[str, Any], body: str, *, action: str | None = None) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
-    if action == "rewrite_and_transfer" and (comment.get("edited_body") is None or not str(comment.get("edited_body") or "").strip()):
+    if action == "rewrite_and_transfer" and rewrite_missing_edited_body(comment):
         issues.append({"reason": "rewrite_missing_edited_body", "message": "Rewrite requested but edited_body is missing; refusing to publish original text"})
     if not (body or "").strip():
         issues.append({"reason": "empty_body", "message": "Comment body is empty"})

@@ -13,7 +13,7 @@ from .transfer_review import _current_actor, _final_readback_notes, _matching_no
 from .transfer_review_evidence import verify_transfer_input
 from .transfer_review_input import load_review_input
 from .transfer_review_matching import _known_discussion_id
-from .transfer_review_rules import classify_response, desired_body_for
+from .transfer_review_rules import classify_response, desired_body_for, validate_transfer_content
 
 
 def _verified(op_id: str | None, cmd: str, mr_url: str, **fields: Any) -> dict[str, Any]:
@@ -66,8 +66,19 @@ def reconcile_transfer_review(
         canonical = canonical or str(snap.get("mr_url") or "")
         raw_sha = snap.get("expected_sha")
         sha = str(raw_sha).strip().lower() if isinstance(raw_sha, str) else ""
-        rows = [{"id": i["id"], "comment": i["id"], "body": desired_body_for(i, b), "path": i["path"], "new_line": i["new_line"]}
-                for i in snap["comments"] for b in (classify_response(i.get("response")),) if b in ("transfer_verbatim", "rewrite_and_transfer")]
+        rows = []
+        for comment in snap["comments"]:
+            action = classify_response(comment.get("response"))
+            if action not in ("transfer_verbatim", "rewrite_and_transfer"):
+                continue
+            body = desired_body_for(comment, action)
+            if any(issue.get("reason") == "rewrite_missing_edited_body"
+                   for issue in validate_transfer_content(comment, body, action=action)):
+                return fail("transfer_review_reconcile_input_invalid",
+                            f"Saved review input contains rewrite without edited_body for comment {comment['id']}",
+                            details={"comment": comment["id"], "reason": "rewrite_missing_edited_body"})
+            rows.append({"id": comment["id"], "comment": comment["id"], "body": body,
+                         "path": comment["path"], "new_line": comment["new_line"]})
         if not rows:
             return fail("transfer_review_reconcile_missing_input", "Saved review input contains no approved rows to verify")
     frozen_actor = pre_write.get("actor")

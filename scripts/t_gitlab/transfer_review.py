@@ -15,7 +15,8 @@ from .transfer_review_matching import (_bind_known_post_id, _capture_post_ids, _
                                        _new_side_line_text, _known_discussion_id, _matching_notes, _matches_known_post_id, _mismatch_reason)
 from .transfer_review_input import load_review_input
 from .transfer_review_rules import (ACTION_LABELS, _counts_en, _counts_ru, classify_response, desired_body_for,
-                                    format_summary_report, render_table, validate_transfer_content)
+                                    format_summary_report, render_table, rewrite_missing_edited_body,
+                                    validate_transfer_content)
 
 SEND = ("transfer_verbatim", "rewrite_and_transfer")
 
@@ -65,11 +66,14 @@ def _build_rows(comments: list[dict[str, Any]], notes: list[dict[str, Any]], *,
         base = classify_response(comment.get("response"))
         desired = desired_body_for(comment, base)
         sendable = base in SEND
-        matches = _matching_notes(notes, {"body": desired, "path": comment["path"], "new_line": comment["new_line"]}, **identity) if sendable else []
+        reject_rewrite = base == "rewrite_and_transfer" and rewrite_missing_edited_body(comment)
+        matches = []
+        if sendable and not reject_rewrite:
+            matches = _matching_notes(notes, {"body": desired, "path": comment["path"], "new_line": comment["new_line"]}, **identity)
         saved_pair = saved.get(comment["id"])
         if saved_pair is not None:
             matches = [n for n in matches if _matches_known_post_id(n, *saved_pair)]
-        action = "already_published" if sendable and matches else base
+        action = "already_published" if sendable and not reject_rewrite and matches else base
         issues = validate_transfer_content(comment, desired, action=action) if action in SEND else []
         response_display = comment.get("response") if comment.get("response") not in (None, "") else "Нет ответа"
         rows.append({
