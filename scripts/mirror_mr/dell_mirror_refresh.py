@@ -100,7 +100,7 @@ def pr_body(state: dict) -> str:
     return (f"Mirror of {state.get('mrUrl') or ''}\n\n"
             f"Source: {state['sourceBranch']}@{state['sourceSha']}\n"
             f"Target: {state['targetBranch']}@{state['targetSha']}\n\n"
-            f"{state.get('description') or ''}").strip() + "\n"
+            f"{state.get('description') or ''}")
 
 
 def find_existing_pr(github, repo: str, state: dict, head: str,
