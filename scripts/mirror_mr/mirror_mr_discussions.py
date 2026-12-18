@@ -21,6 +21,7 @@ from mirror_mr_common import Stop
 MAP_SCHEMA = "mirror-mr-discussion-map/1"
 SUMMARY_SCHEMA = "mirror-mr-discussions-summary/1"
 POST_INTENT_FIELD = "post_intent"
+DELETE_INTENT_FIELD = "delete_intent"
 MODES = ("open-only", "review")
 REQUIRED_ENTITY_FIELDS = (
     "gitlab_mr_iid", "gitlab_discussion_id", "gitlab_note_id",
@@ -459,5 +460,6 @@ def plan_discussion_sync(map_data: dict, *, mr_iid: int, pr_number: int,
     }
 
 __all__ = ["MAP_SCHEMA", "SUMMARY_SCHEMA", "MODES", "POST_INTENT_FIELD",
+           "DELETE_INTENT_FIELD",
            "REQUIRED_ENTITY_FIELDS", "content_hash", "key_of", "load_map",
            "save_map", "normalise_gitlab_discussions", "plan_discussion_sync"]

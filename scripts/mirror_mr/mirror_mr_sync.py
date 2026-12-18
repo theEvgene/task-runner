@@ -14,11 +14,12 @@ import uuid
 from datetime import datetime, timezone
 
 from mirror_mr_common import DETAIL_MAX, Stop
-from mirror_mr_discussions import (MAP_SCHEMA, MODES, POST_INTENT_FIELD,
-                                   _build_post_intent, _entity_comment_key,
-                                   _row_comment_id, _row_comment_key,
-                                   _row_matches_intent, content_hash, key_of,
-                                   save_map)
+from mirror_mr_discussions import (DELETE_INTENT_FIELD, MAP_SCHEMA, MODES,
+                                   POST_INTENT_FIELD, _build_post_intent,
+                                   _entity_comment_key, _row_comment_id,
+                                   _row_comment_key, _row_matches_intent,
+                                   content_hash, key_of, save_map)
+from mirror_mr_delete import delete_intent, reconcile_delete_intent
 
 
 def now_iso() -> str:
@@ -84,7 +85,8 @@ def _require_current_fields(entity: dict, key: tuple, pr_number: int) -> None:
 def _save_progress(path, work: dict, order: list) -> None:
     entities = [work[key] for key in order
                 if work[key].get("state") != "pending"
-                or work[key].get(POST_INTENT_FIELD)]
+                or work[key].get(POST_INTENT_FIELD)
+                or work[key].get(DELETE_INTENT_FIELD)]
     save_map(path, {"version": MAP_SCHEMA, "entities": entities})
 
 
@@ -319,11 +321,18 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                 entity["last_synced_at"] = now_iso()
                 _ = record
             elif op == "delete":
-                github.delete_discussion_comment(
-                    repo, pr_number, int(entity["github_comment_id"]),
-                    thread_id=entity.get("github_thread_id"))
+                if entity.get(DELETE_INTENT_FIELD) is not None:
+                    reconcile_delete_intent(github, repo, pr_number, entity)
+                else:
+                    intent = delete_intent(entity, pr_number)
+                    entity[DELETE_INTENT_FIELD] = intent
+                    _save_progress(map_path, work, order)
+                    github.delete_discussion_comment(
+                        repo, pr_number, intent["github_comment_id"],
+                        thread_id=intent["github_thread_id"])
                 entity["state"] = "deleted"
                 entity["rendered_hash"] = None
+                entity.pop(DELETE_INTENT_FIELD, None)
                 entity["source_revision"] = str(source_revision)
                 entity["last_synced_at"] = now_iso()
             elif op == "hide":
