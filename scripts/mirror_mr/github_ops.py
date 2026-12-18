@@ -272,24 +272,77 @@ def reply_to_discussion_comment(repo: str, pr_number: int, thread_id: str,
     return record
 
 
+_THREAD_PREFIXES = ("gh-thread-", "issue-thread-")
+
+
+def _thread_type(value: object) -> str | None:
+    text = str(value or "")
+    for prefix in _THREAD_PREFIXES:
+        if text.startswith(prefix) and len(text) > len(prefix):
+            return prefix
+    return None
+
+
+def _mutation_comment(repo: str, pr_number: int, comment_id: int,
+                      thread_id: str | None) -> dict:
+    """Resolve one comment by numeric ID plus GitHub thread type.
+
+    GitHub review and issue comment IDs live in separate namespaces and may
+    collide.  A supplied ``thread_id`` selects the expected ``gh-thread-`` or
+    ``issue-thread-`` namespace; only the type prefix is matched so issue
+    replies (which keep their parent thread ID in the map) still resolve by
+    their own numeric comment ID.  Missing or ambiguous identities fail closed
+    before any mutation.
+    """
+
+    expected = None
+    if thread_id is not None:
+        expected = _thread_type(thread_id)
+        if expected is None:
+            raise GithubError(
+                f"invalid thread identity for PR comment {comment_id}: "
+                f"{thread_id!r}")
+    candidates = []
+    for row in list_pr_comments(repo, pr_number):
+        try:
+            row_id = int(row["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if row_id != int(comment_id):
+            continue
+        row_type = _thread_type(row.get("thread_id"))
+        if row_type is None:
+            continue
+        if expected is not None and row_type != expected:
+            continue
+        candidates.append(row)
+    if not candidates:
+        qualifier = f" in {expected}" if expected else ""
+        raise GithubError(f"PR comment {comment_id}{qualifier} is missing")
+    if len(candidates) > 1:
+        raise GithubError(
+            f"PR comment {comment_id} identity is ambiguous "
+            f"({len(candidates)} matches)")
+    return candidates[0]
+
+
 def update_discussion_comment(repo: str, pr_number: int, comment_id: int,
-                              body: str, *, path: str | None = None,
+                              body: str, *, thread_id: str | None = None,
+                              path: str | None = None,
                               line: int | None = None,
                               commit_id: str | None = None,
                               outdated: bool = False) -> dict:
     """Update the text/binding of one mirrored comment copy."""
 
-    current = next((row for row in list_pr_comments(repo, pr_number)
-                    if int(row["id"]) == int(comment_id)), None)
-    if current is None:
-        raise GithubError(f"PR comment {comment_id} is missing")
+    current = _mutation_comment(repo, pr_number, comment_id, thread_id)
     endpoint = (f"repos/{repo}/pulls/comments/{int(comment_id)}"
                 if current.get("is_review")
                 else f"repos/{repo}/issues/comments/{int(comment_id)}")
     data = _loads(_gh("api", "--method", "PATCH", endpoint,
                       "-f", f"body={body}"), "update comment")
     record = _comment_record(data)
-    record["thread_id"] = current["thread_id"]
+    record["thread_id"] = (str(thread_id) if thread_id is not None
+                           else current["thread_id"])
     record["is_review"] = current.get("is_review", False)
     if current.get("is_review"):
         record["path"] = path if path is not None else current.get("path")
@@ -300,13 +353,11 @@ def update_discussion_comment(repo: str, pr_number: int, comment_id: int,
 
 
 def delete_discussion_comment(repo: str, pr_number: int,
-                              comment_id: int) -> None:
+                              comment_id: int, *,
+                              thread_id: str | None = None) -> None:
     """Delete one mirrored copy; never a foreign/unmapped comment."""
 
-    current = next((row for row in list_pr_comments(repo, pr_number)
-                    if int(row["id"]) == int(comment_id)), None)
-    if current is None:
-        return
+    current = _mutation_comment(repo, pr_number, comment_id, thread_id)
     endpoint = (f"repos/{repo}/pulls/comments/{int(comment_id)}"
                 if current.get("is_review")
                 else f"repos/{repo}/issues/comments/{int(comment_id)}")
@@ -314,13 +365,11 @@ def delete_discussion_comment(repo: str, pr_number: int,
 
 
 def hide_discussion_comment(repo: str, pr_number: int, comment_id: int,
-                            hidden: bool = True) -> dict:
+                            hidden: bool = True, *,
+                            thread_id: str | None = None) -> dict:
     """Minimize/unminimize a mirrored copy without deleting discussion history."""
 
-    current = next((row for row in list_pr_comments(repo, pr_number)
-                    if int(row["id"]) == int(comment_id)), None)
-    if current is None:
-        raise GithubError(f"PR comment {comment_id} is missing")
+    current = _mutation_comment(repo, pr_number, comment_id, thread_id)
     node_id = current.get("node_id")
     if not node_id:
         raise GithubError(f"PR comment {comment_id} has no GraphQL node id")
@@ -332,6 +381,8 @@ def hide_discussion_comment(repo: str, pr_number: int, comment_id: int,
     _loads(_gh("api", "graphql", "-f", f"query={mutation}",
                "-f", f"id={node_id}"), "minimize comment")
     record = dict(current)
+    if thread_id is not None:
+        record["thread_id"] = str(thread_id)
     record["hidden"] = bool(hidden)
     return record
 
