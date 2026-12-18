@@ -159,10 +159,23 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
     return read_pr(url)
 
 
+def _positive_int(value, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise GithubError(f"{what} is not a positive integer: {value!r}")
+    return value
+
+
 def _comment_record(row: dict) -> dict:
-    comment_id = int(row.get("id"))
+    if not isinstance(row, dict):
+        raise GithubError("comment record is not an object")
+    comment_id = _positive_int(row.get("id"), "comment id")
     parent = row.get("in_reply_to_id")
-    root = int(parent) if parent else comment_id
+    if parent is not None:
+        parent = _positive_int(parent, "comment in_reply_to_id")
+    root = parent or comment_id
+    user = row.get("user")
+    if user is not None and not isinstance(user, dict):
+        raise GithubError("comment user is not an object")
     pos = row.get("position")
     return {
         "id": comment_id, "comment_id": comment_id,
@@ -174,39 +187,51 @@ def _comment_record(row: dict) -> dict:
         "commit_id": row.get("commit_id"),
         "outdated": bool(row.get("outdated") or (isinstance(pos, dict) and pos.get("outdated"))),
         "hidden": False, "node_id": row.get("node_id"),
-        "author": (row.get("user") or {}).get("login"),
+        "author": (user or {}).get("login"),
         "in_reply_to_id": parent,
     }
 
 
-def _flatten_pages(value) -> list[dict]:
+def _flatten_pages(value, what: str = "paginated response") -> list[dict]:
     if not isinstance(value, list):
-        return []
+        raise GithubError(f"{what} is not an array of pages")
     out: list[dict] = []
-    for item in value:
-        if isinstance(item, list):
-            out.extend(row for row in item if isinstance(row, dict))
-        elif isinstance(item, dict):
-            out.append(item)
+    for page in value:
+        if not isinstance(page, list):
+            raise GithubError(f"{what} contains a non-array page")
+        for row in page:
+            if not isinstance(row, dict):
+                raise GithubError(f"{what} contains a non-object comment record")
+            out.append(row)
     return out
+
+
+def _slurped_pages(text: str, what: str) -> list[dict]:
+    if not isinstance(text, str) or not text.strip():
+        raise GithubError(f"{what} returned empty output")
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise GithubError(f"{what} is not JSON: {error}")
+    if not isinstance(value, list):
+        raise GithubError(f"{what} is not an array of pages")
+    return _flatten_pages(value, what)
 
 
 def list_pr_comments(repo: str, pr_number: int) -> list[dict]:
     """All PR review/issue comments visible to the mirror, in stable order."""
 
-    review = _flatten_pages(_loads(
-        _gh("api", "--paginate", "--slurp",
-            f"repos/{repo}/pulls/{int(pr_number)}/comments"),
-        "pr comments"))
-    issue = _flatten_pages(_loads(
-        _gh("api", "--paginate", "--slurp",
-            f"repos/{repo}/issues/{int(pr_number)}/comments"),
-        "issue comments"))
+    review = _slurped_pages(_gh(
+        "api", "--paginate", "--slurp",
+        f"repos/{repo}/pulls/{int(pr_number)}/comments"), "pr comments")
     rows = []
     for row in review:
         record = _comment_record(row)
         record["is_review"] = True
         rows.append(record)
+    issue = _slurped_pages(_gh(
+        "api", "--paginate", "--slurp",
+        f"repos/{repo}/issues/{int(pr_number)}/comments"), "issue comments")
     for row in issue:
         record = _comment_record(row)
         record["is_review"] = False
