@@ -47,6 +47,7 @@ def build_validate_result(
         ("op_id", "--op-id"),
         ("path", "--path"),
         ("pr", "--pr"),
+        ("repo", "--repo"),
         ("expected_sha", "--expected-sha"),
         ("discussion_sha256", "--discussion-sha256"),
         ("decisions_file", "--decisions-file"),

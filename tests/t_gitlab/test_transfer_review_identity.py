@@ -26,16 +26,21 @@ class IdentityAPI(TransferReviewAPI):
         super().__init__(**kwargs)
         self.calls: list[tuple[str, str]] = []
         self.user = self.post_author = {"id": 9, "username": "reviewer-dev"}
+        self.user_queue: list[dict] | None = None
         self.discussions_once: list[dict] | None = None
         self.on_post = self.after_post = None
-        self.individual_author = self.individual_head_sha = None
+        self.individual_author = self.individual_author_id = self.individual_head_sha = None
 
     def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
         method = argv[argv.index("--method") + 1]
         path = argv[-1]
         self.calls.append((method, path))
         if path == "/user":
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.user), stderr="")
+            if self.user_queue:
+                user = self.user_queue.pop(0) if len(self.user_queue) > 1 else self.user_queue[0]
+            else:
+                user = self.user
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(user), stderr="")
         if "/discussions?" in path and method == "GET" and self.discussions_once is not None:
             rows = self.discussions_once if "&page=1" in path else []
             self.discussions_once = None
@@ -51,12 +56,14 @@ class IdentityAPI(TransferReviewAPI):
             return proc
         if "/discussions/" in path and method == "GET":
             did = path.rsplit("/", 1)[-1]
-            if self.individual_author is not None or self.individual_head_sha is not None:
+            if self.individual_author is not None or self.individual_author_id is not None or self.individual_head_sha is not None:
                 found = next((d for d in self.discussions if d.get("id") == did), {})
                 copied = copy.deepcopy(found)
                 for note in copied.get("notes", []):
                     if self.individual_author is not None:
                         note.setdefault("author", {})["username"] = self.individual_author
+                    if self.individual_author_id is not None:
+                        note.setdefault("author", {})["id"] = self.individual_author_id
                     if self.individual_head_sha is not None and isinstance(note.get("position"), dict):
                         note["position"]["head_sha"] = self.individual_head_sha
                 self.readback_calls += 1
@@ -148,16 +155,80 @@ class TransferReviewIdentityTests(unittest.TestCase):
             root = Path(tmp)
             api = IdentityAPI()
             api.post_author = {"id": 10, "username": "reviewer-dev"}
-            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+            snapshot = write_snapshot(
+                root,
+                [comment("C1", "Текст", 1, "Согласовано"), comment("C2", "Второй", 2, "Согласовано")],
+            )
             code, out = cli(
                 ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
                 api,
             )
             self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
             self.assertFalse(out["ok"])
+            self.assertEqual(api.post_attempts, 1)
+            rows = out["rows"]
+            self.assertFalse(rows[0]["confirmed"])
+            self.assertEqual(rows[0]["status"], "pending_retry")
+            self.assertEqual(rows[0]["error_code"], "readback_actor_mismatch")
+            self.assertEqual(rows[1]["status"], "pending_retry")
+            self.assertEqual(rows[1]["error_code"], "not_attempted_after_error")
+
+    def test_immediate_readback_rejects_wrong_author_id_with_same_username(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            api = IdentityAPI()
+            api.individual_author_id = 10
+            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+            code, out = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
+            self.assertEqual(api.post_attempts, 1)
             row = out["rows"][0]
             self.assertFalse(row["confirmed"])
             self.assertEqual(row["error_code"], "readback_actor_mismatch")
+
+    def test_account_switch_at_send_time_blocks_before_post(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            api = IdentityAPI()
+            api.user_queue = [
+                {"id": 9, "username": "reviewer-dev"},
+                {"id": 10, "username": "other-user"},
+            ]
+            snapshot = write_snapshot(
+                root,
+                [comment("C1", "Текст", 1, "Согласовано"), comment("C2", "Второй", 2, "Согласовано")],
+            )
+            code, out = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
+            self.assertEqual(api.post_attempts, 0)
+            rows = out["rows"]
+            self.assertEqual(rows[0]["status"], "pending_retry")
+            self.assertEqual(rows[0]["error_code"], "gitlab_user_mismatch")
+            self.assertEqual(rows[1]["status"], "pending_retry")
+            self.assertEqual(rows[1]["error_code"], "not_attempted_after_error")
+
+    def test_send_time_username_match_wrong_id_blocks_before_post(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            api = IdentityAPI()
+            api.user_queue = [
+                {"id": 9, "username": "reviewer-dev"},
+                {"id": 10, "username": "reviewer-dev"},
+            ]
+            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+            code, out = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
+            self.assertEqual(api.post_attempts, 0)
+            self.assertEqual(out["rows"][0]["error_code"], "gitlab_user_mismatch")
 
     def test_final_readback_rejects_wrong_note_revision(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

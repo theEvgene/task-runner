@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .models import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION, TGitlabError, valid_note_id
+from .models import EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION, TGitlabError, valid_note_id
 from .state import StateStore, compute_op_request_digest, operation_matches_request
 
 
@@ -137,6 +137,7 @@ def execute_transfer_review(
     op_id: str,
     mode: str,
 ) -> tuple[dict[str, Any], int]:
+    from . import cli_exec
     from .transfer_review import run_transfer_review
     from .transfer_review_evidence import verify_transfer_input
     from .transfer_review_input import load_review_input
@@ -145,6 +146,28 @@ def execute_transfer_review(
     verify_transfer_input(params)
     if plan_only:
         return run_transfer_review(client, params, plan_only=True)
+    snapshot = load_review_input(params)
+    with cli_exec.mr_lock(snapshot["mr_url"], manual=True) as locked:
+        if not locked:
+            raise TGitlabError(
+                "mr_lock_unavailable",
+                f"Could not acquire the manual MR lock for {snapshot['mr_url']}",
+                exit_code=EXIT_BLOCKED,
+            )
+        return _execute_locked(command, params, client, store, op_id, mode, snapshot)
+
+
+def _execute_locked(
+    command: str,
+    params: dict[str, Any],
+    client: Any,
+    store: StateStore,
+    op_id: str,
+    mode: str,
+    snapshot: dict[str, Any],
+) -> tuple[dict[str, Any], int]:
+    from .transfer_review import run_transfer_review
+
     digest = compute_op_request_digest(command, params)
     with store.operation_lock(op_id):
         existing = store.get_operation(op_id)
@@ -184,21 +207,19 @@ def execute_transfer_review(
         elif not existing.get("mr_url") and preserved_destination:
             initial_update["mr_url"] = preserved_destination
 
-        preloaded_snapshot: dict[str, Any] | None = None
         if existing_pre:
-            preloaded_snapshot = load_review_input(params)
             _validate_frozen_snapshot(
-                preloaded_snapshot, existing_pre, op_id, rows=_snapshot_approved_rows(preloaded_snapshot)
+                snapshot, existing_pre, op_id, rows=_snapshot_approved_rows(snapshot)
             )
         else:
             store.upsert_operation(op_id, initial_update)
 
-        def _prepared(snapshot: dict[str, Any], *, send_rows: bool = True) -> None:
+        def _prepared(prepared_snapshot: dict[str, Any], *, send_rows: bool = True) -> None:
             # Validate frozen evidence before any retry POST, no-op success, or record change.
             if existing_pre:
-                _validate_frozen_snapshot(snapshot, existing_pre, op_id, rows=snapshot.get("approved_rows"))
-                _validate_frozen_actor(snapshot, existing_pre, op_id)
-                destination = preserved_destination or snapshot.get("destination") or snapshot.get("mr_url") or params.get("url")
+                _validate_frozen_snapshot(prepared_snapshot, existing_pre, op_id, rows=prepared_snapshot.get("approved_rows"))
+                _validate_frozen_actor(prepared_snapshot, existing_pre, op_id)
+                destination = preserved_destination or prepared_snapshot.get("destination") or prepared_snapshot.get("mr_url") or params.get("url")
                 update = dict(initial_update)
                 if destination:
                     update["mr_url"] = destination
@@ -206,11 +227,11 @@ def execute_transfer_review(
                 return
             if not send_rows:
                 return
-            destination = snapshot.get("destination") or snapshot.get("mr_url") or preserved_destination or params.get("url")
-            store.upsert_operation(op_id, {"pre_write": snapshot, "mr_url": destination})
+            destination = prepared_snapshot.get("destination") or prepared_snapshot.get("mr_url") or preserved_destination or params.get("url")
+            store.upsert_operation(op_id, {"pre_write": prepared_snapshot, "mr_url": destination})
 
         result, code = run_transfer_review(
-            client, params, plan_only=False, on_prepared=_prepared, snapshot=preloaded_snapshot,
+            client, params, plan_only=False, on_prepared=_prepared, snapshot=snapshot,
             saved_post_ids=saved_post_ids,
         )
         store.upsert_operation(op_id, {

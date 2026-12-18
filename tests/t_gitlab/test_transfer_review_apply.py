@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+import shlex
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from test_transfer_review_identity import IdentityAPI
 from transfer_review_fakes import (
     MR_URL,
     OTHER_SHA,
@@ -19,9 +26,16 @@ from transfer_review_fakes import (
     discussion,
     write_snapshot,
 )
+from t_gitlab import auto_lock
 from t_gitlab.bridge_stage import build_lenovo_argv
+from t_gitlab.cli_parser import _build_parser
+from t_gitlab.gitlab_client import GitLabClient
 from t_gitlab.models import EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION
+from t_gitlab.state import StateStore
+from t_gitlab.transfer_review import _next_action_retry
+from t_gitlab.transfer_review_exec import execute_transfer_review
 from t_gitlab.transfer_review_rules import format_summary_report
+from t_gitlab.validate import extract_and_validate_params
 
 
 class TransferReviewApplyTests(unittest.TestCase):
@@ -419,6 +433,210 @@ class TransferReviewApplyTests(unittest.TestCase):
             self.assertTrue(remote_input.startswith("C:/bridge/share/t-gitlab-staging/"))
             self.assertEqual(len(staged), 1)
             self.assertEqual(staged[0].read_bytes(), snapshot.read_bytes())
+
+    def _direct_apply_params(self, snapshot: Path) -> dict:
+        return {
+            "pr": 27, "repo": None, "plan": False, "apply": True, "url": None,
+            "input_file": str(snapshot), "expected_sha": None,
+            "input_sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+        }
+
+    def test_apply_fails_before_writes_when_auto_lock_occupied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, {"T_GITLAB_AUTO_LOCK_DIR": str(Path(tmp) / "locks")}
+        ):
+            root = Path(tmp)
+            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+            api = TransferReviewAPI()
+            with auto_lock.mr_lock(MR_URL, manual=False) as locked:
+                self.assertTrue(locked)
+                code, out = cli(
+                    ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot),
+                     "--op-id", "op-lock-blocked", *common(root)],
+                    api,
+                )
+            self.assertEqual(code, EXIT_BLOCKED, out)
+            self.assertEqual(out["error"]["code"], "mr_lock_unavailable")
+            self.assertEqual(api.post_attempts, 0)
+            self.assertIsNone(StateStore(root / "state").get_operation("op-lock-blocked"))
+
+    def test_overlapping_applies_serialize_on_manual_lock_and_post_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, {"T_GITLAB_AUTO_LOCK_DIR": str(Path(tmp) / "locks")}
+        ):
+            root = Path(tmp)
+            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+            api = IdentityAPI()
+            post_started = threading.Event()
+            release_post = threading.Event()
+
+            def hold_post() -> None:
+                post_started.set()
+                if not release_post.wait(timeout=5):
+                    raise AssertionError("POST hold timed out")
+
+            api.on_post = hold_post
+            client = GitLabClient(runner=api)
+            results: dict[int, tuple[dict, int]] = {}
+            errors: list[BaseException] = []
+
+            def run_worker(index: int, op_id: str) -> None:
+                try:
+                    results[index] = execute_transfer_review(
+                        "transfer-review", self._direct_apply_params(snapshot), client,
+                        StateStore(root / "state"), op_id, "lenovo-local",
+                    )
+                except BaseException as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+            first = threading.Thread(target=run_worker, args=(0, "op-parallel-a"))
+            second = threading.Thread(target=run_worker, args=(1, "op-parallel-b"))
+            try:
+                first.start()
+                self.assertTrue(post_started.wait(timeout=5))
+                second.start()
+                time.sleep(0.1)
+                self.assertEqual(api.post_attempts, 0)
+                self.assertTrue(second.is_alive())
+            finally:
+                release_post.set()
+                first.join(timeout=10)
+                second.join(timeout=10)
+            self.assertEqual(errors, [])
+            self.assertFalse(first.is_alive())
+            self.assertFalse(second.is_alive())
+            self.assertEqual(api.post_attempts, 1)
+            self.assertEqual(api.successful_posts, 1)
+            first_result, first_code = results[0]
+            second_result, second_code = results[1]
+            self.assertEqual(first_code, EXIT_OK, first_result)
+            self.assertEqual(second_code, EXIT_OK, second_result)
+            self.assertEqual(first_result["posted_this_run"], 1)
+            self.assertEqual(second_result["posted_this_run"], 0)
+            self.assertEqual(second_result["rows"][0]["action"], "already_published")
+
+    def test_partial_retry_pins_explicit_destination_and_revision(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker_url = MR_URL.replace("/27", "/26")
+            snapshot = write_snapshot(
+                root,
+                [comment("C1", "Первый", 1, "Согласовано"), comment("C2", "Второй", 2, "Согласовано")],
+                mr_url=marker_url,
+                expected_sha=SHA_B,
+            )
+            api = TransferReviewAPI()
+            api.fail_post_at = 2
+            code, out = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot),
+                 "--url", MR_URL, "--expected-sha", SHA_A, *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
+            action = out["next_actions"][0]
+            command = action["command"]
+            self.assertNotIn("<original-snapshot>", command)
+            self.assertNotIn("--op-id", command)
+            self.assertIn("--url " + MR_URL, command)
+            self.assertIn("--expected-sha " + SHA_A, command)
+            digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+            self.assertIn("--input-sha256 " + digest, command)
+            self.assertEqual(action["args"]["url"], MR_URL)
+            self.assertEqual(action["args"]["expected_sha"], SHA_A)
+            self.assertEqual(Path(action["args"]["input_file"]).resolve(), snapshot.resolve())
+            self.assertEqual(action["args"]["input_sha256"], digest)
+            tokens = shlex.split(command)
+            self.assertEqual(tokens[:2], ["t-gitlab", "transfer-review"])
+            api.fail_post_at = None
+            attempts = api.post_attempts
+            code2, out2 = cli([*tokens[1:], *common(root)], api)
+            self.assertEqual(code2, EXIT_OK, out2)
+            self.assertEqual(api.post_attempts - attempts, 1)
+            self.assertEqual(api.successful_posts, 2)
+            self.assertEqual(len(api.discussions), 2)
+            self.assertEqual(out2["posted_this_run"], 1)
+
+    def test_partial_retry_roundtrips_file_only_and_file_with_repo(self) -> None:
+        for name, extra in (("file_only", []), ("file_with_repo", ["--repo", "org/svc"])):
+            with self.subTest(variant=name), tempfile.TemporaryDirectory() as tmp, patch(
+                "t_gitlab.transfer_review_input.subprocess.run",
+                side_effect=AssertionError("live gh read during file retry"),
+            ):
+                root = Path(tmp)
+                snapshot = write_snapshot(
+                    root,
+                    [comment("C1", "Первый", 1, "Согласовано"), comment("C2", "Второй", 2, "Согласовано")],
+                )
+                api = TransferReviewAPI()
+                api.fail_post_at = 2
+                code, out = cli(
+                    ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot),
+                     *extra, *common(root)],
+                    api,
+                )
+                self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
+                action = out["next_actions"][0]
+                command = action["command"]
+                self.assertNotIn("<original-snapshot>", command)
+                self.assertNotIn("--op-id", command)
+                tokens = shlex.split(command)
+                self.assertEqual(tokens[:2], ["t-gitlab", "transfer-review"])
+                self.assertIn("--input-file", tokens)
+                self.assertEqual(Path(tokens[tokens.index("--input-file") + 1]).resolve(), snapshot.resolve())
+                digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+                self.assertIn("--input-sha256", tokens)
+                self.assertEqual(tokens[tokens.index("--input-sha256") + 1], digest)
+                self.assertEqual(action["args"]["input_sha256"], digest)
+                if name == "file_with_repo":
+                    self.assertIn("--repo", tokens)
+                    self.assertEqual(tokens[tokens.index("--repo") + 1], "org/svc")
+                    self.assertEqual(action["args"]["repo"], "org/svc")
+                else:
+                    self.assertNotIn("--repo", tokens)
+                    self.assertNotIn("repo", action["args"])
+                api.fail_post_at = None
+                attempts = api.post_attempts
+                code2, out2 = cli([*tokens[1:], *common(root)], api)
+                self.assertEqual(code2, EXIT_OK, out2)
+                self.assertEqual(api.post_attempts - attempts, 1)
+                self.assertEqual(api.successful_posts, 2)
+                self.assertEqual(len(api.discussions), 2)
+                self.assertEqual(out2["posted_this_run"], 1)
+
+    def test_retry_action_retains_live_source_mode_for_staged_bridge_params(self) -> None:
+        snapshot = {"pr": 27, "mr_url": MR_URL, "expected_sha": SHA_A, "source": "live-github"}
+        action = _next_action_retry(
+            {"pr": 27, "repo": "org/svc", "input_file": "R:/share/t-gitlab-staging/live.json",
+             "input_sha256": "a" * 64},
+            snapshot,
+        )
+        self.assertIn("--repo org/svc", action["command"])
+        self.assertNotIn("--input-file", action["command"])
+        self.assertNotIn("--input-sha256", action["command"])
+        self.assertEqual(action["args"]["repo"], "org/svc")
+        self.assertNotIn("input_file", action["args"])
+        self.assertEqual(action["args"]["url"], MR_URL)
+        self.assertEqual(action["args"]["expected_sha"], SHA_A)
+
+    def test_validate_transfer_review_replay_includes_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            code, out = cli(
+                ["validate", "--target-command", "transfer-review", "--repo", "org/app",
+                 "--pr", "27", "--apply", *common(root)]
+            )
+            self.assertEqual(code, EXIT_OK, out)
+            action = out["next_actions"][0]
+            self.assertEqual(action["args"]["repo"], "org/app")
+            self.assertTrue(action["args"]["apply"])
+            self.assertIn("--repo org/app", action["command"])
+            tokens = shlex.split(action["command"])
+            self.assertEqual(tokens[:2], ["t-gitlab", "transfer-review"])
+            parsed = _build_parser(command="transfer-review").parse_args(tokens[1:])
+            replayed = extract_and_validate_params("transfer-review", parsed)
+            self.assertEqual(replayed["repo"], "org/app")
+            self.assertEqual(replayed["pr"], 27)
+            self.assertTrue(replayed["apply"])
 
 
 if __name__ == "__main__":

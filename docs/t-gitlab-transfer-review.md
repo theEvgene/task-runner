@@ -7,7 +7,7 @@ Plan first, then apply after explicit approval:
 & $py -X utf8 $cli transfer-review --repo <owner/name> --pr <N> --apply
 ```
 
-`--plan` prints a Markdown table (`Комментарий | Твой ответ | Действие`) plus JSON `rows`, `table`, `summary`, `counts`, `report` and `next_actions`. It never posts. Actions and labels:
+`--plan` prints a Markdown table (`Комментарий | Твой ответ | Действие`) plus JSON `rows`, `table`, `summary`, `counts`, `report` and `next_actions`. It never posts, but it is not offline: it still performs live GitLab reads (`/user` for the active actor's username + numeric ID and MR discussions for duplicate detection). In `--mode auto` / bridge mode, `--plan` (and `--apply`) also requires signed bridge configuration and a shared staging directory, even when `--input-file` is passed. Actions and labels:
 
 | Action                 | Label                         |
 | ---------------------- | ----------------------------- |
@@ -19,7 +19,7 @@ Plan first, then apply after explicit approval:
 
 Live mode requires an explicit `--repo <owner/name>` (without `--input-file`; missing/invalid repo exits `2`). Dell reads PR metadata and paginated review comments via `gh` for that repository, verifies the PR URL/number belong to it, and rejects duplicate GitHub comment IDs before staging. Dell then writes a normalized snapshot to a content-addressed file (`t-gitlab-staging/t-gitlab-<op_id>-<digest>.json`) in the shared LAN directory and the signed Lenovo job reads that staged snapshot (`input_file_prestaged`); conflicting bytes at the same staged name refuse as `staging_conflict`. Only the latest non-bot reply from the PR author counts as a decision; replies from any other human or bot are ignored. Comments must reference the current PR head (`commit_id == headRefOid`), use the `RIGHT` side, and have a non-null positive `line`; outdated comments with null `line` are refused, never falling back to `original_line`. When `diff_hunk` is present, the line must be a current RIGHT-side added/context hunk line and its `line_text` is derived for later verification. Unless you pass `--url`, the PR body must contain exactly one standalone `Mirror of <MR_URL>` line; other links are ignored. Missing, malformed, or multiple markers block both plan and apply (`transfer_input_invalid`), and PR/snapshot mismatches refuse as `transfer_pr_mismatch`.
 
-For offline testing, pass `--input-file <PATH>` with a `t-gitlab/transfer-review-input/1` JSON snapshot:
+For offline testing, pass `--input-file <PATH>` with a `t-gitlab/transfer-review-input/1` JSON snapshot. `--input-file` replaces only the GitHub reads (PR metadata and review comments); GitLab reads (actor identity and discussions), manual MR lock handling on apply, and bridge staging/config requirements in auto mode still apply:
 
 ```json
 {

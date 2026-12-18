@@ -213,6 +213,8 @@ def comment_line(
     plan_only: bool = False,
     on_before_post: Any | None = None,
     verbatim: bool = False,
+    expected_actor: str | None = None,
+    expected_actor_id: int | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Publish an inline review comment ONLY on an existing added/context new-side line."""
     ident = parse_mr_url(mr_url)
@@ -282,6 +284,21 @@ def comment_line(
     if not isinstance(user, dict) or not user.get("username"):
         raise TGitlabError("gitlab_user_unconfirmed", "Could not verify active Lenovo GitLab account", exit_code=EXIT_BLOCKED)
     actor = str(user["username"])
+    if expected_actor is not None:
+        actor_id = user.get("id")
+        if (
+            actor != expected_actor
+            or type(expected_actor_id) is not int
+            or type(actor_id) is not int
+            or actor_id != expected_actor_id
+        ):
+            raise TGitlabError(
+                "gitlab_user_mismatch",
+                f"Active GitLab user {actor!r} ({actor_id!r}) does not match reviewed actor {expected_actor!r} ({expected_actor_id!r})",
+                exit_code=EXIT_BLOCKED,
+                details={"expected_actor": expected_actor, "expected_actor_id": expected_actor_id,
+                         "observed_actor": actor, "observed_actor_id": actor_id},
+            )
     if on_before_post is not None:
         on_before_post({"position": gitlab_pos})
     created = client.post(host, f"/projects/{proj}/merge_requests/{iid}/discussions", {"body": clean_body, "position": gitlab_pos})
@@ -301,8 +318,22 @@ def comment_line(
         matched = next((n for n in ((readback or {}).get("notes") or []) if isinstance(n, dict) and n.get("id") == note_id), None)
         if matched is None:
             raise TGitlabError("readback_verification_failed", f"Inline discussion {disc_id} missing on readback", exit_code=EXIT_UNKNOWN_MUTATION)
-        matched_author = (matched.get("author") or {}).get("username") if isinstance(matched.get("author"), dict) else None
-        if not matched_author or matched_author != actor:
+        matched_author_obj = matched.get("author") if isinstance(matched.get("author"), dict) else {}
+        matched_author = matched_author_obj.get("username")
+        matched_author_id = matched_author_obj.get("id")
+        if expected_actor is not None:
+            if (
+                matched_author != expected_actor
+                or type(expected_actor_id) is not int
+                or type(matched_author_id) is not int
+                or matched_author_id != expected_actor_id
+            ):
+                raise TGitlabError(
+                    "readback_actor_mismatch",
+                    f"Inline note {note_id} author {matched_author!r} ({matched_author_id!r}) != {expected_actor!r} ({expected_actor_id!r})",
+                    exit_code=EXIT_UNKNOWN_MUTATION,
+                )
+        elif not matched_author or matched_author != actor:
             raise TGitlabError("readback_actor_mismatch", f"Inline note {note_id} author {matched_author!r} != {actor!r}", exit_code=EXIT_UNKNOWN_MUTATION)
         observed_body = str(matched.get("body") or "")
         body_matches = observed_body == clean_body if verbatim else observed_body.strip() == clean_body

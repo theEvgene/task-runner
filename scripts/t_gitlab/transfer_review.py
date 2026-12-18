@@ -134,15 +134,45 @@ def _final_readback_notes(client: GitLabClient, ident: dict[str, Any], expected_
     return _scan_notes(client, ident)
 
 
-def _next_action_retry(pr: int, repo: str | None) -> dict[str, Any]:
-    args = {"pr": pr, "apply": True}
-    command = f"t-gitlab transfer-review --pr {pr} --apply"
-    if repo:
+def _next_action_retry(params: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+    from .validate import ps_quote
+
+    pr = snapshot["pr"]
+    args: dict[str, Any] = {"pr": pr, "apply": True}
+    parts = ["t-gitlab", "transfer-review", "--pr", str(pr), "--apply"]
+    repo = params.get("repo")
+    input_file = params.get("input_file")
+    file_mode = snapshot.get("source") != "live-github" and bool(input_file)
+    if file_mode:
+        input_digest = params.get("input_sha256")
+        if not isinstance(input_digest, str) or not input_digest.strip():
+            from .transfer_review_evidence import input_bytes_sha256
+
+            input_digest = input_bytes_sha256(str(input_file))
+        args["input_file"] = str(input_file)
+        args["input_sha256"] = input_digest
+        parts.extend(["--input-file", ps_quote(str(input_file))])
+        if repo:
+            args["repo"] = repo
+            parts.extend(["--repo", ps_quote(str(repo))])
+        parts.extend(["--input-sha256", ps_quote(input_digest)])
+    elif repo:
         args["repo"] = repo
-        command += f" --repo {repo}"
-    else:
-        command += " --input-file <original-snapshot>"
-    return {"kind": "retry", "command": command, "reason": "Retry only missing comments using the same source", "args": args}
+        parts.extend(["--repo", ps_quote(str(repo))])
+    mr_url = snapshot.get("mr_url")
+    if mr_url:
+        args["url"] = mr_url
+        parts.extend(["--url", ps_quote(str(mr_url))])
+    expected_sha = snapshot.get("expected_sha")
+    if expected_sha:
+        args["expected_sha"] = expected_sha
+        parts.extend(["--expected-sha", ps_quote(str(expected_sha))])
+    return {
+        "kind": "retry",
+        "command": " ".join(parts),
+        "reason": "Retry only missing comments using the same source, pinned destination, and reviewed revision",
+        "args": args,
+    }
 
 
 def _rejected_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -216,7 +246,8 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
     for index, row in enumerate(send_rows):
         try:
             result, code = comment_line(client, mr_url=ident["url"], path=str(row["path"]), new_line=int(row["new_line"]),
-                                        expected_sha=expected_sha, body=str(row["body"]), plan_only=False, verbatim=True)
+                                        expected_sha=expected_sha, body=str(row["body"]), plan_only=False, verbatim=True,
+                                        expected_actor=actor, expected_actor_id=actor_id)
         except TGitlabError as exc:
             row.update(status="pending_retry", error_code=exc.code, error=exc.message)
             _capture_post_ids(row, exc.details)
@@ -303,7 +334,7 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
         "table": render_table(rows), "rows": rows, "summary": ru, "counts": en, "summary_report": report,
         "report": report, "duplicates": duplicate_count, "posted_this_run": posted_this_run,
         "readback_verified": confirmed_count, "errors": errors,
-        "next_actions": build_next_actions([] if ok else [_next_action_retry(snapshot["pr"], params.get("repo"))]),
+        "next_actions": build_next_actions([] if ok else [_next_action_retry(params, snapshot)]),
     }
     if not ok:
         payload["exit_code"] = EXIT_UNKNOWN_MUTATION

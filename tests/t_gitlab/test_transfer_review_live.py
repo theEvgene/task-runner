@@ -11,10 +11,10 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
-from transfer_review_fakes import MR_URL, SHA_A, SHA_B, comment, common, write_snapshot
+from transfer_review_fakes import MR_URL, SHA_A, SHA_B, cli, comment, common, write_snapshot
 from t_gitlab.bridge_stage import build_lenovo_argv
 from t_gitlab.cli import main
-from t_gitlab.models import EXIT_INVALID, TGitlabError
+from t_gitlab.models import EXIT_INVALID, EXIT_OK, TGitlabError
 from t_gitlab.transfer_review_input import (
     load_review_input,
     prepare_bridge_transfer_input,
@@ -305,6 +305,101 @@ class BridgeTransferLiveInputTests(unittest.TestCase):
             with patch("t_gitlab.cli.execute_via_bridge", side_effect=AssertionError("must not submit")), redirect_stdout(io.StringIO()):
                 code = main(args)
             self.assertEqual(code, EXIT_INVALID)
+
+
+class TransferReviewPlanTransportTests(unittest.TestCase):
+    def test_auto_plan_without_bridge_config_fails_closed_even_with_input_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+            sources = {"live_repo": ["--repo", "org/svc"], "input_file": ["--input-file", str(snapshot)]}
+            for source_name, source_args in sources.items():
+                for mode_args in ([], ["--mode", "auto"], ["--mode", "bridge"]):
+                    with self.subTest(source=source_name, mode=mode_args), patch(
+                        "t_gitlab.cli.execute_via_bridge",
+                        side_effect=AssertionError("must not submit"),
+                    ), patch(
+                        "t_gitlab.transfer_review_input.subprocess.run",
+                        side_effect=AssertionError("must not read gh"),
+                    ):
+                        code, out = cli(
+                            ["transfer-review", "--pr", "27", "--plan", *source_args, *mode_args,
+                             "--config", str(root / "missing.json"),
+                             "--state-dir", str(root / "state"),
+                             "--log-file", str(root / "log.jsonl")]
+                        )
+                        self.assertEqual(code, EXIT_INVALID, out)
+                        self.assertEqual(out["error"]["code"], "bridge_config_missing")
+
+    def test_configured_auto_plan_dispatches_to_bridge_and_input_file_only_replaces_github(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+            cfg_args = [
+                "--queue", str(root / "queue"), "--key-file", str(root / "key"),
+                "--lenovo-python", "python", "--lenovo-checkout", r"R:\repo",
+                "--shared-dell-dir", str(root / "dell-share"), "--shared-lenovo-dir", "R:/share",
+            ]
+            captured: dict = {}
+
+            def fake_bridge(**kwargs):
+                captured.update(kwargs)
+                return {"schema": "t-gitlab/1", "ok": True, "planned": True, "job_id": "a" * 32}, EXIT_OK
+
+            with patch("t_gitlab.cli.execute_via_bridge", side_effect=fake_bridge), patch(
+                "t_gitlab.transfer_review_input.subprocess.run",
+                side_effect=AssertionError("file plan must not read live GitHub"),
+            ):
+                code, out = cli(
+                    ["transfer-review", "--pr", "27", "--plan", "--mode", "auto",
+                     "--input-file", str(snapshot), *cfg_args,
+                     "--state-dir", str(root / "state"),
+                     "--log-file", str(root / "log.jsonl")]
+                )
+            self.assertEqual(code, EXIT_OK, out)
+            self.assertEqual(captured["command"], "transfer-review")
+            self.assertEqual(Path(captured["params"]["input_file"]).resolve(), snapshot.resolve())
+            self.assertTrue(captured["params"]["plan"])
+
+    def test_auto_plan_with_input_file_requires_shared_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+            cfg_args = [
+                "--queue", str(root / "queue"), "--key-file", str(root / "key"),
+                "--lenovo-python", "python", "--lenovo-checkout", r"R:\repo",
+            ]
+            with patch("t_gitlab.bridge_runner._load_key_checked", return_value=b"key"), patch(
+                "t_gitlab.transfer_review_input.subprocess.run",
+                side_effect=AssertionError("file plan must not read live GitHub"),
+            ):
+                code, out = cli(
+                    ["transfer-review", "--pr", "27", "--plan", "--mode", "auto",
+                     "--input-file", str(snapshot), *cfg_args,
+                     "--state-dir", str(root / "state"),
+                     "--log-file", str(root / "log.jsonl")]
+                )
+            self.assertEqual(code, EXIT_INVALID, out)
+            self.assertEqual(out["error"]["code"], "shared_dir_required")
+
+    def test_local_plan_reads_live_gitlab_identity_and_discussions_without_posting(self) -> None:
+        from test_transfer_review_identity import IdentityAPI
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            api = IdentityAPI()
+            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+            code, out = cli(
+                ["transfer-review", "--pr", "27", "--plan", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_OK, out)
+            self.assertTrue(out["planned"])
+            self.assertEqual(api.post_attempts, 0)
+            self.assertTrue(api.calls)
+            self.assertTrue(all(method == "GET" for method, _path in api.calls))
+            self.assertTrue(any(path == "/user" for _method, path in api.calls))
+            self.assertTrue(any("/discussions?" in path for _method, path in api.calls))
 
 
 if __name__ == "__main__":
