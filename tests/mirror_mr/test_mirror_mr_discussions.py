@@ -400,6 +400,7 @@ class DeletedLineSideTests(unittest.TestCase):
 
         def fake_gh(*args, **kwargs):
             seen["args"] = args
+            seen["payload"] = json.loads(kwargs["input_text"])
             return json.dumps({"id": 9, "body": "x", "path": "src/a.py",
                                "line": 3, "side": "LEFT"})
 
@@ -407,11 +408,13 @@ class DeletedLineSideTests(unittest.TestCase):
             github_ops.create_discussion_comment(
                 "o/r", 1, "body", path="src/a.py", line=3,
                 commit_id=SHA, outdated=True, side="LEFT")
-        args = seen["args"]
-        self.assertIn("side=LEFT", args)
-        self.assertNotIn("side=RIGHT", args)
-        self.assertIn("line=3", args)
-        self.assertIn("path=src/a.py", args)
+        args, payload = seen["args"], seen["payload"]
+        self.assertIn("--input", args)
+        self.assertEqual(args[args.index("--input") + 1], "-")
+        self.assertEqual(
+            (payload["side"], payload["line"], payload["path"],
+             payload["commit_id"], payload["body"]),
+            ("LEFT", 3, "src/a.py", SHA, "body"))
 
 
 class SummaryAndUtf8Tests(unittest.TestCase):

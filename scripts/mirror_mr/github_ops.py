@@ -113,6 +113,37 @@ def read_pr(url: str) -> dict:
     return data
 
 
+def _require_pr_readback(record: dict, url: str, *, title: str | None = None,
+                         body: str | None = None, base: str | None = None,
+                         head: str | None = None, draft: bool | None = None,
+                         head_oid: str | None = None,
+                         base_oid: str | None = None) -> dict:
+    """Validate one final PR read against the exact requested metadata."""
+
+    if not isinstance(record, dict):
+        raise GithubError(f"PR readback for {url} is not an object")
+    if record.get("url") != url:
+        raise GithubError(f"PR readback identity is not {url}")
+    if str(record.get("state") or "").lower() not in ("open", "opened"):
+        raise GithubError(
+            f"{url} is {record.get('state') or 'unknown'}, not open")
+    for field, wanted in (("headRefName", head), ("baseRefName", base),
+                          ("title", title), ("body", body)):
+        if wanted is not None and record.get(field) != wanted:
+            raise GithubError(f"{url} {field} readback does not match")
+    if draft is not None:
+        value = record.get("isDraft")
+        if not isinstance(value, bool) or value != bool(draft):
+            raise GithubError(f"{url} isDraft readback does not match")
+    if head_oid is not None \
+            and str(record.get("headRefOid") or "").lower() != head_oid.lower():
+        raise GithubError(f"{url} head OID is not {head_oid[:12]}")
+    if base_oid is not None \
+            and str(record.get("baseRefOid") or "").lower() != base_oid.lower():
+        raise GithubError(f"{url} base OID is not {base_oid[:12]}")
+    return record
+
+
 def update_pr(repo: str, url: str, *, title: str | None = None,
               body: str | None = None, base: str | None = None,
               head: str | None = None, draft: bool | None = None,
@@ -123,10 +154,13 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
     GitHub does not support changing a PR's head branch in place; a renamed
     head refuses explicitly instead of silently leaving the PR on the wrong
     branch.  ``head_oid``/``base_oid`` are readback expectations owned by the
-    caller; branch refs are pushed by the caller before this call.
+    caller; branch refs are pushed by the caller before this call.  The single
+    final read must confirm the open PR identity, branches, both OIDs, and
+    exact title/body/draft state; the same validated record is returned.
     """
 
     current = read_pr(url)
+    _require_pr_readback(current, url)
     if head is not None and head != current.get("headRefName"):
         raise GithubError(
             "GitHub cannot change a PR head branch in place; "
@@ -148,15 +182,13 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
             _gh("pr", "ready", url, "--undo")
         else:
             _gh("pr", "ready", url)
-    if head_oid is not None or base_oid is not None:
-        record = read_pr(url)
-        if head_oid is not None \
-                and str(record.get("headRefOid") or "").lower() != head_oid.lower():
-            raise GithubError(f"{url} head OID is not {head_oid[:12]}")
-        if base_oid is not None \
-                and str(record.get("baseRefOid") or "").lower() != base_oid.lower():
-            raise GithubError(f"{url} base OID is not {base_oid[:12]}")
-    return read_pr(url)
+    record = read_pr(url)
+    if current.get("number") is not None \
+            and record.get("number") != current.get("number"):
+        raise GithubError(f"{url} readback number does not match")
+    return _require_pr_readback(
+        record, url, title=title, body=body, base=base, head=head,
+        draft=draft, head_oid=head_oid, base_oid=base_oid)
 
 
 def _positive_int(value, what: str) -> int:
@@ -177,15 +209,27 @@ def _comment_record(row: dict) -> dict:
     if user is not None and not isinstance(user, dict):
         raise GithubError("comment user is not an object")
     pos = row.get("position")
+    pos_dict = pos if isinstance(pos, dict) else {}
+    original_line = row.get("original_line")
+    if original_line is None:
+        original_line = pos_dict.get("original_line")
+    original_position = row.get("original_position")
+    if original_position is None:
+        original_position = pos_dict.get("original_position")
+    original_commit_id = row.get("original_commit_id")
+    if original_commit_id is None:
+        original_commit_id = pos_dict.get("original_commit_id")
     return {
         "id": comment_id, "comment_id": comment_id,
         "thread_id": f"gh-thread-{root}",
         "body": str(row.get("body") or ""),
         "path": row.get("path"), "line": row.get("line") or row.get("original_line"),
-        "side": row.get("side") or (
-            pos.get("side") if isinstance(pos, dict) else None),
+        "original_line": original_line,
+        "original_position": original_position,
+        "side": row.get("side") or pos_dict.get("side"),
         "commit_id": row.get("commit_id"),
-        "outdated": bool(row.get("outdated") or (isinstance(pos, dict) and pos.get("outdated"))),
+        "original_commit_id": original_commit_id,
+        "outdated": bool(row.get("outdated") or pos_dict.get("outdated")),
         "hidden": False, "node_id": row.get("node_id"),
         "author": (user or {}).get("login"),
         "in_reply_to_id": parent,
@@ -241,6 +285,10 @@ def list_pr_comments(repo: str, pr_number: int) -> list[dict]:
     return rows
 
 
+def _api_payload(payload: dict) -> str:
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def create_discussion_comment(repo: str, pr_number: int, body: str, *,
                               path: str | None = None, line: int | None = None,
                               commit_id: str | None = None,
@@ -252,20 +300,24 @@ def create_discussion_comment(repo: str, pr_number: int, body: str, *,
         side_value = str(side or "RIGHT").upper()
         if side_value not in ("LEFT", "RIGHT"):
             raise GithubError(f"unsupported review comment side: {side}")
+        payload = {"body": body, "path": path, "line": int(line),
+                   "side": side_value}
+        if commit_id:
+            payload["commit_id"] = commit_id
         data = _loads(_gh(
             "api", "--method", "POST",
             f"repos/{repo}/pulls/{int(pr_number)}/comments",
-            "-f", f"body={body}", "-f", f"path={path}",
-            "-F", f"line={int(line)}", "-f", f"side={side_value}",
-            "-f", f"commit_id={commit_id or ''}"), "create review comment")
+            "--input", "-", input_text=_api_payload(payload)),
+            "create review comment")
         record = _comment_record(data)
         record["thread_id"] = f"gh-thread-{record['id']}"
         record["is_review"] = True
         return record
+    payload = {"body": body}
     data = _loads(_gh(
         "api", "--method", "POST",
         f"repos/{repo}/issues/{int(pr_number)}/comments",
-        "-f", f"body={body}"), "create issue comment")
+        "--input", "-", input_text=_api_payload(payload)), "create issue comment")
     record = _comment_record(data)
     record["thread_id"] = f"issue-thread-{record['id']}"
     record["is_review"] = False
@@ -277,20 +329,21 @@ def reply_to_discussion_comment(repo: str, pr_number: int, thread_id: str,
     """Add a reply inside the existing GitHub thread."""
 
     if str(thread_id).startswith("gh-thread-"):
+        payload = {"body": body, "in_reply_to": int(parent_comment_id)}
         data = _loads(_gh(
             "api", "--method", "POST",
             f"repos/{repo}/pulls/{int(pr_number)}/comments",
-            "-f", f"body={body}",
-            "-F", f"in_reply_to={int(parent_comment_id)}"),
+            "--input", "-", input_text=_api_payload(payload)),
             "create review reply")
         record = _comment_record(data)
         record["thread_id"] = str(thread_id)
         record["is_review"] = True
         return record
+    payload = {"body": body}
     data = _loads(_gh(
         "api", "--method", "POST",
         f"repos/{repo}/issues/{int(pr_number)}/comments",
-        "-f", f"body={body}"), "create issue reply")
+        "--input", "-", input_text=_api_payload(payload)), "create issue reply")
     record = _comment_record(data)
     record["thread_id"] = str(thread_id)
     record["is_review"] = False
@@ -364,7 +417,8 @@ def update_discussion_comment(repo: str, pr_number: int, comment_id: int,
                 if current.get("is_review")
                 else f"repos/{repo}/issues/comments/{int(comment_id)}")
     data = _loads(_gh("api", "--method", "PATCH", endpoint,
-                      "-f", f"body={body}"), "update comment")
+                      "--input", "-", input_text=_api_payload({"body": body})),
+                  "update comment")
     record = _comment_record(data)
     record["thread_id"] = (str(thread_id) if thread_id is not None
                            else current["thread_id"])
@@ -374,6 +428,10 @@ def update_discussion_comment(repo: str, pr_number: int, comment_id: int,
         record["line"] = line if line is not None else current.get("line")
         record["commit_id"] = commit_id or current.get("commit_id")
         record["outdated"] = bool(outdated)
+        for field in ("original_line", "original_position",
+                      "original_commit_id"):
+            if record.get(field) is None:
+                record[field] = current.get(field)
     return record
 
 

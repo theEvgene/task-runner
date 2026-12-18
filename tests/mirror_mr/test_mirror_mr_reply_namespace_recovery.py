@@ -88,12 +88,13 @@ class FakeGhServer:
             return json.dumps([self.issue])
         raise AssertionError(f"unexpected list endpoint: {endpoint!r}")
 
-    def _body(self, args: tuple) -> str:
-        for index, item in enumerate(args):
-            if item == "-f" and index + 1 < len(args) \
-                    and args[index + 1].startswith("body="):
-                return args[index + 1][len("body="):]
-        raise AssertionError(f"missing body field: {args!r}")
+    def _body(self, args: tuple, kwargs: dict) -> str:
+        if args[4:6] != ("--input", "-"):
+            raise AssertionError(f"missing stdin input flag: {args!r}")
+        payload = json.loads(kwargs.get("input_text") or "{}")
+        if not isinstance(payload, dict) or not isinstance(payload.get("body"), str):
+            raise AssertionError(f"missing body field: {payload!r}")
+        return payload["body"]
 
     def _target(self, endpoint: str) -> tuple[list[dict], int]:
         for prefix, rows in (
@@ -104,12 +105,11 @@ class FakeGhServer:
         raise AssertionError(f"unexpected comment endpoint: {endpoint!r}")
 
     def __call__(self, *args: str, **kwargs) -> str:
-        del kwargs
         self.calls.append(args)
         if args[:3] == ("api", "--paginate", "--slurp"):
             return self._payload(args[3])
         if args[:3] == ("api", "--method", "POST"):
-            endpoint, body = args[3], self._body(args)
+            endpoint, body = args[3], self._body(args, kwargs)
             self.writes.append(("POST", endpoint))
             if endpoint != ISSUE_ENDPOINT:
                 raise AssertionError(f"unexpected POST endpoint: {endpoint!r}")
@@ -130,7 +130,7 @@ class FakeGhServer:
             if method == "DELETE":
                 rows.remove(row)
                 return ""
-            row["body"] = self._body(args)
+            row["body"] = self._body(args, kwargs)
             return json.dumps(row)
         raise AssertionError(f"unexpected gh call: {args!r}")
 

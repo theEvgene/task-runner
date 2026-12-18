@@ -57,7 +57,6 @@ class CollisionGitHub:
         return [call for call in self.calls if "--paginate" not in call]
 
     def __call__(self, *args: str, **kwargs) -> str:
-        del kwargs
         self.calls.append(args)
         if args[:3] == ("api", "--paginate", "--slurp"):
             endpoint = args[3]
@@ -67,7 +66,8 @@ class CollisionGitHub:
                 return json.dumps([[_issue_row()]])
         if args[:3] == ("api", "--method", "PATCH"):
             endpoint = args[3]
-            body = args[5].removeprefix("body=")
+            assert args[4:6] == ("--input", "-")
+            body = json.loads(kwargs["input_text"])["body"]
             if endpoint == ISSUE_ENDPOINT:
                 return json.dumps(_issue_row(body))
             if endpoint == REVIEW_ENDPOINT:
