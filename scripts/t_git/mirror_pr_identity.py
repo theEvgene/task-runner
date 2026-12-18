@@ -56,6 +56,8 @@ class MirrorPrIdentityMixin:
         if not isinstance(observed, dict) or not isinstance(
                 observed.get("identity"), dict):
             _fail("mirror-pr-mr-invalid", "GitLab MR observation is malformed")
+        if not isinstance(observed.get("draft"), bool):
+            _fail("mirror-pr-mr-invalid", "GitLab MR draft flag is missing or invalid")
         ident = self._mr_identity(observed["identity"].get("url"))
         if expected_url is not None:
             expected = self._mr_identity(expected_url)
@@ -83,8 +85,6 @@ class MirrorPrIdentityMixin:
         normalized = dict(observed)
         normalized["identity"] = ident
         normalized["state"] = str(observed.get("state") or "").lower()
-        if not isinstance(observed.get("draft"), bool):
-            _fail("mirror-pr-mr-invalid", "GitLab MR draft flag is missing or invalid")
         for field in ("headSha", "baseSha", "startSha"):
             value = observed.get(field)
             if not isinstance(value, str) or not _SHA.fullmatch(value.lower()):

@@ -301,7 +301,7 @@ def read_overview(
             "iid": iid,
             "title": mr.get("title"),
             "state": mr.get("state"),
-            "draft": bool(mr.get("draft", False)),
+            "draft": mr.get("draft"),
             "sha": sha,
             "source_branch": mr.get("source_branch"),
             "target_branch": mr.get("target_branch"),
