@@ -206,7 +206,7 @@ def _adopt_recovered_comment(github, repo: str, pr_number: int, map_path,
     _save_progress(map_path, work, order)
     updated = github.update_discussion_comment(
         repo, pr_number, row_id, rendered, path=path, line=line,
-        commit_id=commit, outdated=outdated)
+        commit_id=commit, outdated=outdated, thread_id=thread_id)
     if isinstance(updated, dict):
         record = dict(updated)
     record = dict(record, id=row_id, comment_id=row_id, thread_id=thread_id)
@@ -310,7 +310,8 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                 comment_id = int(entity["github_comment_id"])
                 record = github.update_discussion_comment(
                     repo, pr_number, comment_id, rendered, path=path,
-                    line=line, commit_id=commit, outdated=outdated)
+                    line=line, commit_id=commit, outdated=outdated,
+                    thread_id=entity.get("github_thread_id"))
                 entity["content_hash"] = str(
                     action.get("content_hash") or entity.get("content_hash"))
                 entity["outdated"] = outdated
@@ -321,7 +322,8 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                 _ = record
             elif op == "delete":
                 github.delete_discussion_comment(
-                    repo, pr_number, int(entity["github_comment_id"]))
+                    repo, pr_number, int(entity["github_comment_id"]),
+                    thread_id=entity.get("github_thread_id"))
                 entity["state"] = "deleted"
                 entity["rendered_hash"] = None
                 entity["source_revision"] = str(source_revision)
@@ -329,7 +331,7 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
             elif op == "hide":
                 github.hide_discussion_comment(
                     repo, pr_number, int(entity["github_comment_id"]),
-                    hidden=True)
+                    hidden=True, thread_id=entity.get("github_thread_id"))
                 entity["state"] = "hidden"
                 entity["source_revision"] = str(source_revision)
                 entity["last_synced_at"] = now_iso()
@@ -349,10 +351,12 @@ def sync_discussions(github, repo: str, pr_number: int, map_data: dict,
                 else:
                     comment_id = int(entity["github_comment_id"])
                     github.hide_discussion_comment(
-                        repo, pr_number, comment_id, hidden=False)
+                        repo, pr_number, comment_id, hidden=False,
+                        thread_id=entity.get("github_thread_id"))
                     record = github.update_discussion_comment(
                         repo, pr_number, comment_id, rendered, path=path,
-                        line=line, commit_id=commit, outdated=outdated)
+                        line=line, commit_id=commit, outdated=outdated,
+                        thread_id=entity.get("github_thread_id"))
                 entity["outdated"] = outdated
                 _mark_active(entity, record, rendered,
                              str(action.get("content_hash") or ""),

@@ -301,7 +301,8 @@ def update_discussion_comment(repo: str, pr_number: int, comment_id: int,
                               body: str, *, path: str | None = None,
                               line: int | None = None,
                               commit_id: str | None = None,
-                              outdated: bool = False) -> dict:
+                              outdated: bool = False,
+                              thread_id: str | None = None) -> dict:
     state = _load()
     _require_repo(state, repo)
     record, comment = _find_comment(state, comment_id)
@@ -324,7 +325,8 @@ def update_discussion_comment(repo: str, pr_number: int, comment_id: int,
 
 
 def delete_discussion_comment(repo: str, pr_number: int,
-                              comment_id: int) -> None:
+                              comment_id: int, *,
+                              thread_id: str | None = None) -> None:
     state = _load()
     _require_repo(state, repo)
     record, comment = _find_comment(state, comment_id)
@@ -337,7 +339,8 @@ def delete_discussion_comment(repo: str, pr_number: int,
 
 
 def hide_discussion_comment(repo: str, pr_number: int, comment_id: int,
-                            hidden: bool = True) -> dict:
+                            hidden: bool = True, *,
+                            thread_id: str | None = None) -> dict:
     state = _load()
     _require_repo(state, repo)
     record, comment = _find_comment(state, comment_id)

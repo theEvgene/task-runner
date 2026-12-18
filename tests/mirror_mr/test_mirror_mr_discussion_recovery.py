@@ -81,7 +81,7 @@ class LostResponseGitHub:
 
     def update_discussion_comment(self, repo, pr_number, comment_id, body, *,
                                   path=None, line=None, commit_id=None,
-                                  outdated=False):
+                                  outdated=False, thread_id=None):
         self.update_calls += 1
         row = next(item for item in self.comments
                    if item["id"] == int(comment_id))

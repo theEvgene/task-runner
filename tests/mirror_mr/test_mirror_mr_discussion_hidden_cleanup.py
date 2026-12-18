@@ -46,14 +46,16 @@ class CleanupGitHub:
         return [dict(row) for _, row in sorted(self.comments.items())]
 
     def hide_discussion_comment(self, repo: str, pr_number: int,
-                                comment_id: int, hidden: bool = True) -> dict:
+                                comment_id: int, hidden: bool = True, *,
+                                thread_id: str | None = None) -> dict:
         self.hide_calls.append((int(comment_id), bool(hidden)))
         row = self.comments[int(comment_id)]
         row["hidden"] = bool(hidden)
         return dict(row)
 
     def delete_discussion_comment(self, repo: str, pr_number: int,
-                                  comment_id: int) -> None:
+                                  comment_id: int, *,
+                                  thread_id: str | None = None) -> None:
         self.delete_calls.append((int(comment_id), int(pr_number)))
         self.comments.pop(int(comment_id), None)
 
