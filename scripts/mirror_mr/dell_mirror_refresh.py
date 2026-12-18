@@ -27,12 +27,14 @@ from mirror_mr_common import (DETAIL_MAX, JOB_RE, RECEIPT_SCHEMA, Stop,
 from mirror_mr_utf8 import configure_stdio, guard_text
 from mirror_mr_discussions import (load_map, plan_discussion_sync)
 from mirror_mr_sync import sync_discussions
-from mirror_mr_summary import build_summary
+from mirror_mr_refresh_guards import (DISCUSSION_COUNTS, build_summary_from,
+    confirmed_progress, path_usage_error, source_totals,
+    validate_discussion_scope, validate_map_pr, validate_pr_destination,
+    validate_pr_identity, validate_saved_pr_state, work_snapshot)
 from dell_mirror_import import (fetch_into_mirror, load_github, verify_artifacts,
                                 verify_mirror_job, verify_payload)
 from dell_mirror_publish import push_refs, read_remote_refs, reconcile_refs
 from mirror_mr_remote import require_private_mirror, verify_mirror_remote
-from mirror_mr_map import validate_map_pr
 from dell_lan_common import (default_bridge_dir, fetch_verified, load_bridge,
                              now_iso, read_key, write_json_atomic)
 
@@ -69,6 +71,8 @@ def parse(argv=None):
     parser.add_argument("--state", required=True)
     parser.add_argument("--receipt", required=True)
     parser.add_argument("--discussion-map", default=None)
+    parser.add_argument("--discussions", default="open",
+                        choices=("open", "review", "none"))
     parser.add_argument("--fetch-timeout", type=float, default=60.0)
     parser.add_argument("--poll", type=float, default=5.0)
     parser.add_argument("--provenance", default="fixture", choices=("fixture", "live"))
@@ -99,44 +103,6 @@ def pr_body(state: dict) -> str:
             f"{state.get('description') or ''}").strip() + "\n"
 
 
-def build_summary_from(result: dict | None, *, meta: dict, pr: dict,
-                       state: dict, exported: dict, mode: str,
-                       counts: dict, changed: bool,
-                       partial_failure: str | None = None) -> dict:
-    result = result or {}
-    return build_summary(
-        mr_iid=meta["iid"], mr_url=state["mrUrl"],
-        pr_number=int(pr.get("number") or 0),
-        pr_url=str(pr.get("url") or state.get("prUrl") or ""),
-        base={"branch": state["targetBranch"], "sha": state["targetSha"],
-              "updated": bool(state.get("baseUpdated"))},
-        head={"branch": state["sourceBranch"], "sha": state["sourceSha"],
-              "updated": bool(state.get("headUpdated"))},
-        title=str(state.get("title") or ""),
-        description=str(state.get("description") or ""),
-        draft=bool(state.get("draft")),
-        open_discussions=int(result.get("openDiscussions", 0)),
-        open_notes=int(result.get("openNotes", 0)),
-        outdated_copies=int(result.get("outdatedCopies", 0)),
-        local_preserved=int(result.get("localPreserved", 0)),
-        discussions_mode=mode, counts=counts, changed=changed,
-        partial_failure=partial_failure)
-
-
-def validate_pr_identity(record: dict, mr_url: str, map_data: dict) -> None:
-    number = int(record.get("number") or 0)
-    state = str(record.get("state") or "open").lower()
-    if state not in ("open", "opened"):
-        raise Stop("pr-conflict",
-                   detail=f"PR #{number} is {record.get('state')}")
-    marker = f"Mirror of {mr_url}"
-    lines = str(record.get("body") or "").splitlines()
-    if not lines or lines[0] != marker:
-        raise Stop("pr-conflict", detail=(
-            f"PR #{number} body marker is not exactly {marker!r}"))
-    validate_map_pr(map_data, number)
-
-
 def find_existing_pr(github, repo: str, state: dict, head: str,
                      base: str) -> dict | None:
     pr_url = state.get("prUrl")
@@ -155,7 +121,8 @@ def find_existing_pr(github, repo: str, state: dict, head: str,
 
 
 def sync_metadata(github, repo: str, state: dict, exported: dict,
-                  map_data: dict | None = None) -> dict:
+                  map_data: dict | None = None, *, mr_iid: int | None = None,
+                  expected_host: str | None = None) -> dict:
     head, base = state["sourceBranch"], state["targetBranch"]
     title = str(state.get("title") or "") or f"Mirror {state.get('mrUrl') or ''}"
     body = pr_body(state)
@@ -163,10 +130,16 @@ def sync_metadata(github, repo: str, state: dict, exported: dict,
     before = find_existing_pr(github, repo, state, head, base)
     pr_url = state.get("prUrl") or (before or {}).get("url")
     if before is not None:
+        validate_pr_destination(
+            before, repo, expected_number=state.get("prNumber"),
+            expected_host=expected_host)
+        if pr_url and str(before.get("url") or "") != pr_url:
+            raise Stop("pr-conflict", detail=(
+                f"PR record URL {before.get('url')} != {pr_url}"))
         validate_pr_identity(before, state.get("mrUrl") or "",
-                             map_data or {})
+                             map_data or {}, mr_iid=mr_iid)
     else:
-        validate_map_pr(map_data or {}, None)
+        validate_map_pr(map_data or {}, None, mr_iid)
         try:
             created = github.create_pr(repo, title, body, base, head,
                                        draft=draft)
@@ -174,6 +147,7 @@ def sync_metadata(github, repo: str, state: dict, exported: dict,
             raise Stop("pr-write-unknown", verdict="unknown", code=3,
                        detail=str(error)[:DETAIL_MAX])
         pr_url = created["url"]
+        validate_pr_destination(created, repo, expected_host=expected_host)
         state["prUrl"] = pr_url
     try:
         record = github.update_pr(
@@ -183,6 +157,10 @@ def sync_metadata(github, repo: str, state: dict, exported: dict,
     except github.GithubError as error:
         raise Stop("pr-write-unknown", verdict="unknown", code=3,
                    detail=str(error)[:DETAIL_MAX])
+    validate_pr_destination(record, repo, expected_host=expected_host)
+    if str(record.get("url") or "") != pr_url:
+        raise Stop("pr-conflict", detail=(
+            f"PR readback URL {record.get('url')} != {pr_url}"))
     changed = before is None
     if before is not None:
         changed = (str(before.get("title") or "") != title
@@ -213,11 +191,10 @@ def main(argv=None) -> int:
                for path in (mirror, state_path, receipt_path, map_path)):
         print("dell mirror refresh usage: paths must be absolute", file=sys.stderr)
         return 2
-    for path in (state_path, receipt_path, map_path):
-        if path == mirror or mirror in path.parents:
-            print("dell mirror refresh usage: state/receipt/discussion-map "
-                  "must stay outside the mirror", file=sys.stderr)
-            return 2
+    usage = path_usage_error(mirror, state_path, receipt_path, map_path)
+    if usage:
+        print(f"dell mirror refresh usage: {usage}", file=sys.stderr)
+        return 2
     receipt: dict = {"schema": RECEIPT_SCHEMA, "route": "refresh",
                      "provenance": args.provenance, "verdict": None,
                      "reason": None, "detail": "", "mrUrl": args.mr_url,
@@ -245,10 +222,13 @@ def main(argv=None) -> int:
     meta = None
     pr = None
     summary_context = None
+    mode = "open-only"
+    discussions_skipped = False
     try:
         meta = parse_mr_url(args.mr_url)
         mapping = load_mapping(Path(args.mapping_file))
         mirror_repo = resolve_mirror(mapping, meta["host"], meta["project"])
+        saved_host = validate_saved_pr_state(state, mirror_repo)
         receipt["mirrorRepo"] = mirror_repo
         state["mirrorRepo"] = mirror_repo
         map_data = load_map(map_path, mr_iid=meta["iid"])
@@ -271,13 +251,20 @@ def main(argv=None) -> int:
         if state.get("sourceSha") not in (None, exported["sourceSha"].lower()) \
                 or state.get("targetSha") not in (None, exported["targetSha"].lower()):
             raise Stop("state-mismatch", detail="sealed SHAs moved under one job id")
+        mode = validate_discussion_scope(exported, args.discussions)
+        discussions_skipped = mode == "none"
         existing_pr = find_existing_pr(
             github, mirror_repo, state, exported["sourceBranch"],
             exported["targetBranch"])
         if existing_pr is None:
-            validate_map_pr(map_data, None)
+            validate_map_pr(map_data, None, meta["iid"])
         else:
-            validate_pr_identity(existing_pr, args.mr_url, map_data)
+            validate_pr_destination(
+                existing_pr, mirror_repo,
+                expected_number=state.get("prNumber"),
+                expected_host=saved_host)
+            validate_pr_identity(existing_pr, args.mr_url, map_data,
+                                 mr_iid=meta["iid"])
         state.update({"token": exported.get("token"),
                       "sourceSha": exported["sourceSha"].lower(),
                       "targetSha": exported["targetSha"].lower(),
@@ -328,32 +315,26 @@ def main(argv=None) -> int:
                     moved.get("source", {}).get("updated"))
                 save_state(state_path, state)
         require_private_mirror(github, mirror_repo)
-        pr = sync_metadata(github, mirror_repo, state, exported, map_data)
+        pr = sync_metadata(github, mirror_repo, state, exported, map_data,
+                           mr_iid=meta["iid"], expected_host=saved_host)
         receipt.update({"prUrl": pr["url"], "prNumber": pr["number"],
                         "sourceSha": state["sourceSha"],
                         "targetSha": state["targetSha"]})
         state.update({"prUrl": pr["url"], "prNumber": pr["number"],
                       "stage": "pr-updated"})
         save_state(state_path, state)
-        discussions_present = "discussions" in exported
-        raw_mode = str(exported.get("discussionsMode") or "open")
-        mode = "review" if raw_mode == "review" else "open-only"
-        counts = {name: 0 for name in ("create", "add_reply", "update",
-                                       "delete", "hide", "restore", "noop")}
+        counts = {name: 0 for name in DISCUSSION_COUNTS}
         changed = bool(pr["metadataChanged"] or state.get("baseUpdated")
                        or state.get("headUpdated"))
         sync_result = {}
-        if discussions_present:
-            discussions = exported.get("discussions")
-            if not isinstance(discussions, list):
-                raise Stop("export-malformed",
-                           detail="discussions is not an array")
+        if not discussions_skipped:
+            discussions = exported["discussions"]
             plan = plan_discussion_sync(
                 map_data, mr_iid=meta["iid"], pr_number=pr["number"],
                 source_revision=state["sourceSha"], discussions=discussions,
                 file_lines=exported.get("fileLines"), mode=mode)
             counts = dict(plan["counts"])
-            summary_context = (plan, mode)
+            summary_context = (plan, mode, work_snapshot(plan))
             sync_result = sync_discussions(
                 github, mirror_repo, pr["number"], map_data, map_path, plan,
                 source_revision=state["sourceSha"])
@@ -364,7 +345,8 @@ def main(argv=None) -> int:
             changed=bool(changed or any(counts.get(name)
                                         for name in ("create", "add_reply",
                                                      "update", "delete",
-                                                     "hide", "restore"))))
+                                                     "hide", "restore"))),
+            discussions_skipped=discussions_skipped)
         receipt["summary"] = summary
         receipt["table"] = summary["table"]
         state["stage"] = "refreshed"
@@ -379,15 +361,19 @@ def main(argv=None) -> int:
                 pass
         if meta is not None and pr is not None:
             counts = {}
-            mode = "open-only"
+            pending_counts = None
+            totals = {}
             if summary_context:
-                plan, mode = summary_context
-                counts = dict(plan.get("counts") or {})
+                plan, mode, before = summary_context
+                counts, pending_counts = confirmed_progress(plan, before)
+                totals = source_totals(plan)
             try:
                 summary = build_summary_from(
-                    {}, meta=meta, pr=pr, state=state,
+                    totals, meta=meta, pr=pr, state=state,
                     exported=exported if "exported" in locals() else {},
                     mode=mode, counts=counts,
+                    pending_counts=pending_counts,
+                    discussions_skipped=discussions_skipped,
                     changed=bool(state.get("baseUpdated")
                                  or state.get("headUpdated")),
                     partial_failure=stop.reason)

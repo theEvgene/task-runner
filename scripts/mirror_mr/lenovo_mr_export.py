@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -36,6 +35,9 @@ from mirror_mr_common import (DETAIL_MAX, EXPORT_SCHEMA, REQUEST_SCHEMA, SHA_RE,
                               Stop, check_branch, parse_mr_url)
 from mirror_mr_utf8 import configure_stdio
 from lenovo_mr_discussions import read_discussions  # noqa: E402
+from lenovo_mr_export_anchors import anchored_file_lines  # noqa: E402
+from mirror_mr_refresh_guards import (refresh_request_scope,
+                                      require_same_snapshot)  # noqa: E402
 from dell_lan_common import (git, git_ok, load_json, manifest_digest, now_iso,
                              safe_name, sha256_bytes, sha256_file,
                              write_json_atomic)  # noqa: E402
@@ -65,6 +67,7 @@ def validated(request_path: Path, expected_digest: str) -> dict:
             raise Stop("request-malformed", detail=f"{name} must be one contained file")
     if not str(request.get("mrUrl") or "").startswith("https://"):
         raise Stop("request-malformed", detail="mrUrl must be https")
+    refresh_request_scope(request)
     shared = Path(str(request.get("shared") or ""))
     if not shared.is_dir():
         raise Stop("shared-unavailable", detail=str(shared)[:DETAIL_MAX])
@@ -239,73 +242,6 @@ def _enc_project(project: str) -> str:
     return _quote(project, safe="")
 
 
-def _git_blob_lines(checkout: Path, revision: str, path: str) -> list[str] | None:
-    """Read one file's lines from the exact pinned commit object, or None."""
-
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(checkout), "cat-file", "blob",
-             f"{revision}:{path}"],
-            capture_output=True, check=False)
-    except OSError:
-        return None
-    if proc.returncode != 0:
-        return None
-    try:
-        text = proc.stdout.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    if not text:
-        return []
-    lines = text.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    return [line[:-1] if line.endswith("\r") else line for line in lines]
-
-
-def anchored_file_lines(checkout: Path, revision: str,
-                        discussions: list[dict]) -> dict[str, dict[str, str]]:
-    """Snapshot only referenced anchored lines from the pinned source commit.
-
-    Each referenced path maps its referenced 1-based line numbers (as compact
-    JSON keys) to their text. Missing files/lines stay absent so the
-    discussion planner marks them stale instead of trusting an optional API
-    ``file_lines`` payload.
-    """
-
-    referenced: dict[str, set[int]] = {}
-    for discussion in discussions or []:
-        if not isinstance(discussion, dict):
-            continue
-        for note in discussion.get("notes") or []:
-            if not isinstance(note, dict):
-                continue
-            anchor = note.get("anchor")
-            if not isinstance(anchor, dict):
-                continue
-            path = str(anchor.get("path") or "")
-            if not path:
-                continue
-            wanted = referenced.setdefault(path, set())
-            try:
-                line = int(anchor.get("line"))
-            except (TypeError, ValueError):
-                continue
-            if line > 0:
-                wanted.add(line)
-    file_lines: dict[str, dict[str, str]] = {}
-    for path, wanted in referenced.items():
-        lines = _git_blob_lines(checkout, revision, path)
-        if lines is None:
-            continue
-        file_lines[path] = {
-            str(number): lines[number - 1]
-            for number in sorted(wanted)
-            if 1 <= number <= len(lines)
-        }
-    return file_lines
-
-
 def fetch_branch_tip(request: dict, get, branch: str) -> str:
     endpoint = (f"projects/{_enc_project(request['gitlabProject'])}"
                 f"/repository/branches/{_quote(branch, safe='')}")
@@ -405,16 +341,17 @@ def main(argv=None, transport=None) -> int:
                 "(GitLabClient over dp glab api)"))
         get = transport if transport is not None else load_transport()
         request = validated(Path(args.request), args.request_sha256)
+        scope = refresh_request_scope(request)
         observed = read_mr(request, get)
         resolve(request, observed)
         exported = export(request, observed)
         staged = [exported["bundle"], exported["manifestPath"]]
+        discussions = None
+        if scope in ("open", "review"):
+            discussions = read_discussions(request, get)
         rechecked = read_mr(request, get)
-        if rechecked["sourceSha"] != observed["sourceSha"] \
-                or rechecked["targetSha"] != observed["targetSha"]:
-            raise Stop("mr-moved", detail=(
-                "MR moved between observation and export; "
-                "re-read before any retry"))
+        require_same_snapshot(observed, rechecked)
+        resolve(request, rechecked)
         result = {"schema": EXPORT_SCHEMA, "token": request["token"],
                   "mrUrl": request["mrUrl"], "mrIid": request["mrIid"],
                   "status": "opened", "title": observed["title"],
@@ -433,16 +370,15 @@ def main(argv=None, transport=None) -> int:
                   "observedAt": now_iso()}
         if observed.get("fileLines"):
             result["fileLines"] = observed["fileLines"]
-        if request.get("includeDiscussions"):
-            discussions = read_discussions(request, get)
-            result["discussions"] = discussions
-            if request.get("discussions"):
-                result["discussionsMode"] = str(request["discussions"])
-            if not isinstance(observed.get("fileLines"), dict) \
-                    or not observed.get("fileLines"):
-                result["fileLines"] = anchored_file_lines(
-                    Path(request["lenovoCheckout"]), observed["sourceSha"],
-                    discussions)
+        if scope is not None:
+            result["discussionsMode"] = scope
+            if scope in ("open", "review"):
+                result["discussions"] = discussions
+                if not isinstance(observed.get("fileLines"), dict) \
+                        or not observed.get("fileLines"):
+                    result["fileLines"] = anchored_file_lines(
+                        Path(request["lenovoCheckout"]),
+                        observed["sourceSha"], discussions)
     except Stop as stop:
         for path in staged:
             try:

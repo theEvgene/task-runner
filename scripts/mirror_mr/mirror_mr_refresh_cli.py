@@ -18,6 +18,8 @@ from pathlib import Path
 from mirror_mr_common import (DETAIL_MAX, TOKEN_RE, Stop, is_absolute_lenovo_path,
                               load_mapping, parse_mr_url)
 from mirror_mr_utf8 import json_text, run_utf8, utf8_env
+from dell_lan_common import canonical_identity, containment, inside
+from dell_lan_paths import _UnprovablePath
 
 CLI_SCHEMA = "mirror-mr-refresh-cli/1"
 DETAIL = DETAIL_MAX
@@ -79,9 +81,23 @@ def resolve_url(args, state_path: Path) -> str:
         if iid is not None and meta["iid"] != iid:
             raise Stop("usage", code=2,
                        detail="--mr disagrees with --mr-url")
+        if args.host is not None or args.project is not None:
+            if not args.host or not args.project:
+                raise Stop("usage", code=2, detail=(
+                    "--host and --project must be passed together"))
+            if meta["host"] != args.host.lower().rstrip(".") \
+                    or meta["project"].lower() != args.project.lower():
+                raise Stop("usage", code=2,
+                           detail="--host/--project disagree with --mr-url")
         return meta["url"]
     if iid is None:
         raise Stop("usage", code=2, detail="pass --mr <iid> or --mr-url <url>")
+    if args.host is not None or args.project is not None:
+        if not args.host or not args.project:
+            raise Stop("usage", code=2, detail=(
+                "--host and --project must be passed together"))
+        return parse_mr_url(
+            f"https://{args.host}/{args.project}/-/merge_requests/{iid}")["url"]
     if state_path.is_file():
         try:
             saved = json.loads(state_path.read_text(encoding="utf-8"))
@@ -94,9 +110,7 @@ def resolve_url(args, state_path: Path) -> str:
                 return meta["url"]
     mapping = load_mapping(Path(args.mapping_file))
     keys = list(mapping["mirrors"])
-    if args.host and args.project:
-        host, project = args.host, args.project
-    elif len(keys) == 1:
+    if len(keys) == 1:
         host, project = keys[0].split("/", 1)
     else:
         raise Stop("usage", code=2, detail=(
@@ -180,6 +194,29 @@ def submit_job(args, mr_url: str, request_discussions: str, token: str,
     return job_id
 
 
+def _inside_mirror(path: Path, mirror: Path) -> bool:
+    try:
+        if inside(path, mirror):
+            return True
+        return containment(path, mirror) is not False
+    except (OSError, RuntimeError, ValueError):
+        return True
+
+
+def _require_distinct(entries: list[tuple[str, Path]]) -> None:
+    seen: dict[str, str] = {}
+    for label, path in entries:
+        try:
+            identity = canonical_identity(path)
+        except (OSError, RuntimeError, ValueError, _UnprovablePath) as error:
+            raise Stop("usage", code=2, detail=(
+                f"{label} cannot be resolved: {error}")[:DETAIL])
+        if identity in seen:
+            raise Stop("usage", code=2, detail=(
+                f"{label} must name a distinct file from {seen[identity]}"))
+        seen[identity] = label
+
+
 def run_refresh(args, *, discussions_only: bool = False) -> int:
     import os
     env = utf8_env(dict(os.environ))
@@ -191,16 +228,19 @@ def run_refresh(args, *, discussions_only: bool = False) -> int:
                    for path in (state_path, receipt_path, mirror)):
             raise Stop("usage", code=2,
                        detail="--state/--receipt/--mirror-dir must be absolute")
-        for path in (state_path, receipt_path):
-            if path == mirror or mirror in path.parents:
-                raise Stop("usage", code=2,
-                           detail="--state/--receipt must stay outside the mirror")
         map_path = Path(args.discussion_map) if args.discussion_map \
             else state_path.parent / f"{state_path.stem}.discussions.json"
-        if not map_path.is_absolute() or map_path == mirror \
-                or mirror in map_path.parents:
+        if not map_path.is_absolute():
             raise Stop("usage", code=2,
                        detail="--discussion-map must be absolute and outside the mirror")
+        for label, path in (("--state", state_path), ("--receipt", receipt_path),
+                            ("--discussion-map", map_path)):
+            if _inside_mirror(path, mirror):
+                raise Stop("usage", code=2, detail=(
+                    f"{label} must stay outside the mirror"))
+        _require_distinct([("--state", state_path),
+                           ("--receipt", receipt_path),
+                           ("--discussion-map", map_path)])
         for label, value in (("--lenovo-checkout", args.lenovo_checkout),
                              ("--python", args.python)):
             if not value or not is_absolute_lenovo_path(value):
@@ -221,6 +261,15 @@ def run_refresh(args, *, discussions_only: bool = False) -> int:
             if not TOKEN_RE.match(token):
                 raise Stop("usage", code=2,
                            detail="--token must be 16 lowercase hex")
+            _require_distinct([
+                ("--state", state_path),
+                ("--receipt", receipt_path),
+                ("--discussion-map", map_path),
+                ("derived command file",
+                 state_path.parent / f"mirror-refresh-command-{token}.txt"),
+                ("derived request file",
+                 Path(args.shared) / f"mirror-request-{token}.json"),
+            ])
             cli["token"] = token
             job_id = submit_job(args, mr_url, request_discussions, token,
                                 state_path, env)
@@ -230,11 +279,18 @@ def run_refresh(args, *, discussions_only: bool = False) -> int:
         here = Path(__file__).resolve().parent
         import_state = state_path.parent / (
             f"{state_path.stem}.import-{job_id}.json")
+        _require_distinct([
+            ("--state", state_path),
+            ("--receipt", receipt_path),
+            ("--discussion-map", map_path),
+            ("derived import state", import_state),
+        ])
         imp_cmd = [sys.executable, str(here / "dell_mirror_refresh.py"),
                    "--queue", args.queue, "--key-file", args.key_file,
                    "--key-format", args.key_format, "--job-id", job_id,
                    "--shared", args.shared, "--mirror-dir", args.mirror_dir,
                    "--mapping-file", args.mapping_file, "--mr-url", mr_url,
+                   "--discussions", request_discussions,
                    "--state", str(import_state), "--receipt", args.receipt,
                    "--discussion-map", str(map_path),
                    "--fetch-timeout", str(args.fetch_timeout),
