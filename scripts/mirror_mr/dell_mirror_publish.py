@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dell_lan"))
 
 from mirror_mr_common import DETAIL_MAX, Stop  # noqa: E402
+from mirror_mr_remote import verify_mirror_remote  # noqa: E402
 from dell_lan_common import git_ok  # noqa: E402
 
 ZERO_OID = "0" * 40
@@ -137,7 +138,12 @@ def reconcile_refs(mirror: Path, exported: dict,
     return moved
 
 
-def read_remote_refs(mirror: Path, branches: set[str]) -> dict:
+def read_remote_refs(mirror: Path, branches: set[str], *,
+                     mirror_repo: str | None = None,
+                     allow_local_fixture: bool = False) -> dict:
+    if mirror_repo is not None:
+        verify_mirror_remote(mirror, mirror_repo,
+                             allow_local_fixture=allow_local_fixture)
     ok, output = git_ok(mirror, "ls-remote", "--heads", "origin")
     if not ok:
         raise Stop("remote-unreadable", detail=output[:DETAIL_MAX])
@@ -151,10 +157,17 @@ def read_remote_refs(mirror: Path, branches: set[str]) -> dict:
     return refs
 
 
-def push_refs(mirror: Path, exported: dict) -> dict:
+def push_refs(mirror: Path, exported: dict, *,
+              mirror_repo: str | None = None,
+              allow_local_fixture: bool = False) -> dict:
+    if mirror_repo is not None:
+        verify_mirror_remote(mirror, mirror_repo,
+                             allow_local_fixture=allow_local_fixture)
     branches = [exported["targetBranch"], exported["sourceBranch"]]
     ok, failure = git_ok(mirror, "push", "origin", *branches)
-    observed = read_remote_refs(mirror, set(branches))
+    observed = read_remote_refs(
+        mirror, set(branches), mirror_repo=mirror_repo,
+        allow_local_fixture=allow_local_fixture)
     if not ok:
         raise Stop("push-failed", detail=(
             f"{failure[:DETAIL_MAX]}; remote now {observed}"))

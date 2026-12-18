@@ -144,7 +144,8 @@ class Workspace:
         self.key = self.root / "key.bin"
         self.gitlab_state = self.root / "gitlab-state.json"
         self.github_state = self.root / "github-state.json"
-        self.github_origin = self.root / "github-origin.git"
+        owner, repo = MIRROR_REPO.split("/", 1)
+        self.github_origin = self.root / "github" / owner / f"{repo}.git"
         self.mirror = self.root / "mirror-checkout"
         self.mapping = self.root / "mapping.json"
         self.key_bytes = os.urandom(32)
@@ -183,6 +184,7 @@ class Workspace:
                 "source_sha": self.feature, "target_sha": self.base}},
             "liveTips": {BASE_BRANCH: self.base},
         }, indent=2), encoding="utf-8")
+        self.github_origin.parent.mkdir(parents=True, exist_ok=True)
         git("init", "-q", "--bare", "-b", BASE_BRANCH, str(self.github_origin))
         git("init", "-q", "-b", BASE_BRANCH, cwd=self.mirror)
         for name, value in (("user.email", "fixture@example.invalid"),

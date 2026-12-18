@@ -31,6 +31,7 @@ from mirror_mr_summary import build_summary
 from dell_mirror_import import (fetch_into_mirror, load_github, verify_artifacts,
                                 verify_mirror_job, verify_payload)
 from dell_mirror_publish import push_refs, read_remote_refs, reconcile_refs
+from mirror_mr_remote import verify_mirror_remote
 from dell_lan_common import (default_bridge_dir, fetch_verified, load_bridge,
                              now_iso, read_key, write_json_atomic)
 
@@ -44,6 +45,7 @@ NEXT_ACTION = {
     "target-not-fast-forward": "re-read the mirror target ref; a new request names current SHAs",
     "pr-conflict": "resolve the conflicting PR or ref by hand, then retry",
     "destination-not-private": "make the mirror private, or remap to a private mirror",
+    "destination-unverified": "point the mirror clone origin and push URLs at the configured private mirror, then retry",
     "outcome-unknown": "re-run the same command: it resumes the same job id",
     "state-mismatch": "use the state file belonging to this MR and job id",
 }
@@ -260,24 +262,31 @@ def main(argv=None) -> int:
         if github.repo_visibility(mirror_repo) != "private":
             raise Stop("destination-not-private",
                        detail=f"{mirror_repo} is not private")
+        fixture_remote = args.github_dir is not None
+        verify_mirror_remote(mirror, mirror_repo,
+                             allow_local_fixture=fixture_remote)
         branches = {state["sourceBranch"], state["targetBranch"]}
         if not state.get("refsPushed"):
             moved = reconcile_refs(mirror, state, allow_source_ff=True)
-            push_refs(mirror, state)
+            push_refs(mirror, state, mirror_repo=mirror_repo,
+                      allow_local_fixture=fixture_remote)
             state["baseUpdated"] = bool(moved.get("target", {}).get("updated"))
             state["headUpdated"] = bool(moved.get("source", {}).get("updated"))
             state["refsPushed"] = True
             state["stage"] = "refs-published"
             save_state(state_path, state)
         else:
-            observed = read_remote_refs(mirror, branches)
+            observed = read_remote_refs(
+                mirror, branches, mirror_repo=mirror_repo,
+                allow_local_fixture=fixture_remote)
             stale = any(observed.get(branch) != state[key_name]
                         for branch, key_name in (
                             (state["targetBranch"], "targetSha"),
                             (state["sourceBranch"], "sourceSha")))
             if stale:
                 moved = reconcile_refs(mirror, state, allow_source_ff=True)
-                push_refs(mirror, state)
+                push_refs(mirror, state, mirror_repo=mirror_repo,
+                          allow_local_fixture=fixture_remote)
                 state["baseUpdated"] = bool(
                     moved.get("target", {}).get("updated"))
                 state["headUpdated"] = bool(
