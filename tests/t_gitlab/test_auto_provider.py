@@ -62,7 +62,7 @@ class FakeProviderGitLab:
         self.pipeline_completeness = dict(COMPLETE)
         self.details = {7: {"id": 7, "sha": SHA1, "status": "success"}}
         self.approvals = {"approved_by": [{"user": {"username": "reviewer"}}]}
-        self.approval_state = {"rules": [{"name": "review", "approvals_required": 1, "approved": True}]}
+        self.approval_state_calls = 0
         self.devplatform_error: TGitlabError | None = None
         self.branches = {"main": {"commit": {"id": TARGET_TIP}}, "feat/1": {"commit": {"id": SHA1}}}
         self.ancestors = {(TARGET_TIP, SHA1)}
@@ -114,7 +114,7 @@ class FakeProviderGitLab:
             doc = copy.deepcopy(self.mr)
             if self.change_sha_on_get and self.mr_gets == self.change_sha_on_get: doc["sha"] = self.changed_sha
             return doc
-        if suffix == "/approval_state": return copy.deepcopy(self.approval_state)
+        if suffix == "/approval_state": self.approval_state_calls += 1; return {"rules": []}
         if suffix and suffix.startswith("/discussions/"):
             disc_id = suffix.split("/")[-1]
             if disc_id not in self.discussions: raise TGitlabError("gitlab_not_found", "discussion unavailable", exit_code=1)
@@ -231,19 +231,16 @@ class ProviderTests(unittest.TestCase):
         for key in ("eligible", "mergeable", "need_rebase"): self.assertFalse(result[key])
         self.assertEqual(self.fake.resolve_calls, [])
 
-    def test_inspect_requires_external_reviewer_rules_and_platform_sha(self) -> None:
-        self.fake.approvals = {"approved_by": [{"user": {"username": "bot"}}]}
-        self.assertFalse(self.inspect_f()["approved"])
-        self.fake.approvals = {"approved_by": [{"user": {"username": "reviewer"}}], "approvals_left": 1}
-        self.assertFalse(self.inspect_f()["approved"])
+    def test_inspect_external_approval_no_state(self) -> None:
+        self.assertTrue(self.inspect_f()["approved"])
+        for approvals in ({}, {"approved_by": []}, {"approved_by": [{"user": {"username": "bot"}}]},
+                          {"approved_by": [{"user": {"username": "reviewer"}}], "approvals_left": 1}):
+            self.fake.approvals = approvals
+            self.assertFalse(self.inspect_f()["approved"])
         self.fake.approvals = {"approved_by": [{"user": {"username": "reviewer"}}]}
-        self.fake.approval_state = {"rules": [{"name": "review", "approvals_required": 1, "approved": False}]}
-        self.assertFalse(self.inspect_f()["approved"])
-        self.fake.approval_state = {"rules": [{"name": "review", "approvals_required": -1, "approved": True}]}
-        self.assertFalse(self.inspect_f()["approved"])
-        self.fake.approval_state = {"rules": [{"name": "review", "approvals_required": 1, "approved": True}]}
         self.fake.devplatform_error = TGitlabError("devplatform_head_mismatch", "head differs")
         self.assertFalse(self.inspect_f()["approved"])
+        self.assertEqual(self.fake.approval_state_calls, 0)
 
     def test_inspect_requires_current_sha_green_ci_and_native_rebase_need(self) -> None:
         self.fake.details[7]["status"] = "running"; self.assertFalse(self.inspect_f()["ci_passed"])
