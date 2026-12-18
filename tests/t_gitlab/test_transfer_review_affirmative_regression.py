@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from transfer_review_fakes import TransferReviewAPI, cli, comment, common, write_snapshot
-from t_gitlab.models import EXIT_OK
+from transfer_review_fakes import TransferReviewAPI, cli, comment, common, discussion, write_snapshot
+from t_gitlab.models import EXIT_BLOCKED, EXIT_OK
 from t_gitlab.transfer_review_rules import classify_response
 
 
@@ -119,6 +119,91 @@ class TransferReviewAffirmativeRegressionTests(unittest.TestCase):
             self.assertEqual(api.post_attempts, 1)
             self.assertEqual(api.successful_posts, 1)
             self.assertEqual(api.posted_bodies, [edited])
+
+    def test_plan_rejects_rewrite_missing_edited_body_matching_original_note(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = "Исходный текст"
+            api = TransferReviewAPI(
+                discussions=[discussion("d-original", 501, original, "src/app.py", 1)]
+            )
+            snapshot = write_snapshot(
+                root,
+                [
+                    comment("C1", original, 1, "Перепиши с примером"),
+                    comment("C2", "Второй одобренный текст", 2, "Согласовано"),
+                ],
+            )
+            code, out = cli(
+                ["transfer-review", "--pr", "27", "--plan", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_OK, out)
+            row = out["rows"][0]
+            self.assertTrue(row["blocked"])
+            self.assertEqual(row["reason"], "rewrite_missing_edited_body")
+            self.assertNotEqual(row["action"], "already_published")
+            self.assertEqual(api.post_attempts, 0)
+
+    def test_apply_rejects_rewrite_missing_edited_body_without_send_or_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = "Исходный текст"
+            existing = discussion("d-original", 501, original, "src/app.py", 1)
+            api = TransferReviewAPI(discussions=[existing])
+            snapshot = write_snapshot(
+                root,
+                [
+                    comment("C1", original, 1, "Перепиши с примером"),
+                    comment("C2", "Второй одобренный текст", 2, "Согласовано"),
+                ],
+            )
+            code, out = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_BLOCKED, out)
+            self.assertEqual(out["error"]["code"], "transfer_review_rejected")
+            rejected = out["error"]["details"]["rejected"]
+            self.assertEqual([item["comment"] for item in rejected], ["C1"])
+            self.assertEqual(rejected[0]["issues"][0]["reason"], "rewrite_missing_edited_body")
+            self.assertNotEqual(out.get("ok"), True)
+            self.assertFalse(any(row.get("confirmed") for row in out.get("rows", [])))
+            self.assertEqual(api.post_attempts, 0)
+            self.assertEqual(api.successful_posts, 0)
+            self.assertEqual(api.discussions, [existing])
+
+    def test_plan_and_apply_accept_rewrite_with_edited_body_control(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = "Исходный текст"
+            edited = "**Исправленный** текст с примером"
+            api = TransferReviewAPI(
+                discussions=[discussion("d-original", 501, original, "src/app.py", 1)]
+            )
+            snapshot = write_snapshot(
+                root,
+                [comment("C1", original, 1, "Перепиши с примером", edited_body=edited)],
+            )
+            code, plan = cli(
+                ["transfer-review", "--pr", "27", "--plan", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_OK, plan)
+            self.assertEqual(plan["rows"][0]["action"], "rewrite_and_transfer")
+            self.assertFalse(plan["rows"][0]["blocked"])
+            self.assertIsNone(plan["rows"][0]["reason"])
+            self.assertEqual(api.post_attempts, 0)
+
+            code, out = cli(
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                api,
+            )
+            self.assertEqual(code, EXIT_OK, out)
+            self.assertTrue(out["ok"])
+            self.assertTrue(out["rows"][0]["confirmed"])
+            self.assertEqual(api.posted_bodies, [edited])
+            self.assertEqual(api.post_attempts, 1)
 
     def test_apply_makes_zero_posts_for_negative_and_ambiguous_decisions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
