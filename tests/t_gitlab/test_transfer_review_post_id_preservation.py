@@ -82,6 +82,74 @@ class TransferReviewPostIdPreservationTests(unittest.TestCase):
             self.assertEqual(code, EXIT_OK, out)
             self.assertEqual(api.post_attempts, 1)
 
+    def test_apply_resume_cycles_require_saved_pair_for_substituted_absent_and_restored_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            api = FirstReadbackAPI()
+            api.next_note_id = 10  # The POST creates note 11.
+            original_note: dict[str, Any] = {}
+
+            def replace_posted_note(api: FirstReadbackAPI) -> None:
+                original = copy.deepcopy(api.discussions[-1])
+                self.assertEqual(original["notes"][0]["id"], 11)
+                original_note["original"] = original
+                replacement = copy.deepcopy(original)
+                replacement["id"] = "d-22"
+                replacement["notes"][0]["id"] = 22
+                api.discussions[:] = [replacement]
+
+            api.after_post = replace_posted_note
+            snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
+            apply_cmd = ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot),
+                         "--op-id", "op-preserve", *common(root)]
+            resume_cmd = ["resume", "--op-id", "op-preserve", *common(root)]
+
+            code, out = cli(apply_cmd, api)
+            self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
+            self.assertEqual(out["rows"][0]["note_id"], 11)
+            self.assertEqual(out["rows"][0]["discussion_id"], "d-11")
+            self.assertEqual(api.post_attempts, 1)
+
+            def assert_pending_cycle(label: str) -> None:
+                for command in (apply_cmd, resume_cmd, apply_cmd, resume_cmd):
+                    code, out = cli(command, api)
+                    self.assertEqual(code, EXIT_UNKNOWN_MUTATION, (label, command[0], out))
+                    if command is apply_cmd:
+                        row = out["rows"][0]
+                        self.assertFalse(row["confirmed"], (label, out))
+                        self.assertEqual(row["status"], "pending_retry", (label, out))
+                        self.assertEqual(row["note_id"], 11, (label, out))
+                        self.assertEqual(row["discussion_id"], "d-11", (label, out))
+                        self.assertEqual(out["duplicates"], 0, (label, out))
+                    self.assertEqual(api.post_attempts, 1, (label, command[0], out))
+
+            # The substituted note 22/d-22 must not be accepted or reposted over.
+            assert_pending_cycle("substituted")
+
+            # A missing original note must stay pending without a duplicate POST.
+            api.discussions[:] = []
+            assert_pending_cycle("absent")
+
+            # Restored original 11/d-11 confirms on both same-op apply and resume.
+            api.discussions[:] = [copy.deepcopy(original_note["original"])]
+            code, out = cli(apply_cmd, api)
+            self.assertEqual(code, EXIT_OK, out)
+            self.assertTrue(out["ok"])
+            row = out["rows"][0]
+            self.assertTrue(row["confirmed"])
+            self.assertEqual(row["note_id"], 11)
+            self.assertEqual(row["discussion_id"], "d-11")
+            self.assertEqual(out["duplicates"], 0)
+            self.assertEqual(api.post_attempts, 1)
+
+            code, out = cli(resume_cmd, api)
+            self.assertEqual(code, EXIT_OK, out)
+            self.assertTrue(out["ok"])
+            self.assertTrue(out["resumed"])
+            self.assertEqual(out["rows"][0]["note_id"], 11)
+            self.assertEqual(out["rows"][0]["discussion_id"], "d-11")
+            self.assertEqual(api.post_attempts, 1)
+
     def test_failed_first_readback_preserves_post_ids_for_final_confirmation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

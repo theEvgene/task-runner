@@ -55,13 +55,18 @@ def _scan_notes(client: GitLabClient, ident: dict[str, Any]) -> list[dict[str, A
     return notes
 
 
-def _build_rows(comments: list[dict[str, Any]], notes: list[dict[str, Any]], **identity: Any) -> list[dict[str, Any]]:
+def _build_rows(comments: list[dict[str, Any]], notes: list[dict[str, Any]], *,
+                saved_post_ids: dict[str, tuple[int, str]] | None = None, **identity: Any) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    saved = saved_post_ids or {}
     for comment in comments:
         base = classify_response(comment.get("response"))
         desired = desired_body_for(comment, base)
         sendable = base in SEND
         matches = _matching_notes(notes, {"body": desired, "path": comment["path"], "new_line": comment["new_line"]}, **identity) if sendable else []
+        saved_pair = saved.get(comment["id"])
+        if saved_pair is not None:
+            matches = [n for n in matches if (n.get("id"), n.get("discussion_id")) == saved_pair]
         action = "already_published" if sendable and matches else base
         issues = validate_transfer_content(comment, desired, action=action) if action in SEND else []
         response_display = comment.get("response") if comment.get("response") not in (None, "") else "Нет ответа"
@@ -71,8 +76,10 @@ def _build_rows(comments: list[dict[str, Any]], notes: list[dict[str, Any]], **i
             "body": desired, "path": comment["path"], "new_line": comment["new_line"],
             "existing_note_ids": [n.get("id") for n in matches], "duplicates": max(0, len(matches) - 1),
             "blocked": bool(issues), "issues": issues, "reason": issues[0]["reason"] if issues else None,
-            "status": action, "published": False, "confirmed": False, "note_id": None,
-            "discussion_id": None, "note_url": None, "author": None,
+            "status": action, "published": False, "confirmed": False,
+            "note_id": saved_pair[0] if saved_pair is not None else None,
+            "discussion_id": saved_pair[1] if saved_pair is not None else None,
+            "note_url": None, "author": None,
         })
     return rows
 
@@ -143,8 +150,10 @@ def _rejected_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_only: bool = False,
                         on_prepared: Callable[..., None] | None = None,
-                        snapshot: dict[str, Any] | None = None) -> tuple[dict[str, Any], int]:
+                        snapshot: dict[str, Any] | None = None,
+                        saved_post_ids: dict[str, tuple[int, str]] | None = None) -> tuple[dict[str, Any], int]:
     snapshot = snapshot if snapshot is not None else load_review_input(params)
+    saved_post_ids = dict(saved_post_ids or {})
     comments_by_id = {comment["id"]: comment for comment in snapshot["comments"]}
     ident = parse_mr_url(snapshot["mr_url"])
     expected_sha = snapshot.get("expected_sha")
@@ -157,7 +166,7 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
     actor, actor_id = _current_actor(client, ident["host"])
     identity: dict[str, Any] = {"actor": actor, "actor_id": actor_id, "expected_sha": expected_sha}
     notes = _scan_notes(client, ident)
-    rows = _build_rows(snapshot["comments"], notes, **identity)
+    rows = _build_rows(snapshot["comments"], notes, saved_post_ids=saved_post_ids, **identity)
     table = render_table(rows)
     if plan_only:
         agreed = sum(1 for row in rows if row["action"] in (*SEND, "already_published"))
@@ -184,7 +193,7 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
     to_check = [comments_by_id[row["comment"]] for row in rows if row["action"] in SEND]
     _freshness_preflight(client, ident, expected_sha, to_check)
     notes = _scan_notes(client, ident)
-    rows = _build_rows(snapshot["comments"], notes, **identity)
+    rows = _build_rows(snapshot["comments"], notes, saved_post_ids=saved_post_ids, **identity)
     rejected_after_rescan = _rejected_rows(rows)
     if rejected_after_rescan:
         raise TGitlabError("transfer_review_rejected", f"{len(rejected_after_rescan)} approved comment(s) failed mandatory content safety checks after rescan",
@@ -193,7 +202,7 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
         row["status"] = ("excluded" if row["action"] == "exclude" else "leave_pending" if row["action"] == "leave_pending"
                          else "already_published" if row["action"] == "already_published" else "pending_retry")
     agreed_rows = [row for row in rows if row["action"] in (*SEND, "already_published")]
-    send_rows = [row for row in rows if row["action"] in SEND]
+    send_rows = [row for row in rows if row["action"] in SEND and row["comment"] not in saved_post_ids]
     if send_rows:
         _freshness_preflight(client, ident, expected_sha, [comments_by_id[row["comment"]] for row in send_rows])
     if on_prepared is not None:
@@ -253,14 +262,16 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
             continue
         matches = _matching_notes(final_notes, row, **identity)
         duplicate_count += max(0, len(matches) - 1)
-        known_post_ids = row["action"] in SEND and valid_note_id(row.get("note_id")) and _known_discussion_id(row.get("discussion_id"))
-        if row.get("posted_this_run") or known_post_ids:
+        saved_pair = saved_post_ids.get(row["comment"])
+        known_post_ids = valid_note_id(row.get("note_id")) and _known_discussion_id(row.get("discussion_id"))
+        if saved_pair is not None or (row["action"] in SEND and known_post_ids):
             matches = [note for note in matches
                        if note.get("id") == row.get("note_id") and note.get("discussion_id") == row.get("discussion_id")]
         if row.get("error_code") in terminal:
             row.update(confirmed=False, published=False, status="pending_retry")
         elif matches:
-            recovered_post = known_post_ids and not row.get("posted_this_run")
+            recovered_post = (row["action"] in SEND and known_post_ids and not row.get("posted_this_run")
+                              and saved_pair is None)
             row.update(confirmed=True, published=True, note_id=row.get("note_id") or matches[0].get("id"),
                        discussion_id=row.get("discussion_id") or matches[0].get("discussion_id"))
             if row["action"] == "already_published":
