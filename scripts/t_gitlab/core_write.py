@@ -273,6 +273,11 @@ def comment_line(
     else:
         gitlab_pos = resolve_new_side_position(diffs=diffs_paged["items"], diff_refs=diff_refs, target_path=str(path), new_line=int(new_line), mr_url=canonical)  # type: ignore[arg-type]
 
+    if str(gitlab_pos.get("head_sha") or "").lower() != clean_sha:
+        raise TGitlabError("sha_mismatch", "Resolved comment position does not match the expected MR revision",
+                           exit_code=EXIT_BLOCKED, details={"expected_sha": clean_sha, "observed_sha": gitlab_pos.get("head_sha")},
+                           next_actions=diff_action)
+
     user = client.get(host, "/user")
     if not isinstance(user, dict) or not user.get("username"):
         raise TGitlabError("gitlab_user_unconfirmed", "Could not verify active Lenovo GitLab account", exit_code=EXIT_BLOCKED)

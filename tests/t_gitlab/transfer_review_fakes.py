@@ -68,6 +68,8 @@ class TransferReviewAPI:
         path: str = "src/app.py",
         lines: list[str] | None = None,
         head_sha: str = SHA_A,
+        diff_head_sha: str | None = None,
+        diff_head_from_read: int = 1,
         discussions: list[dict[str, Any]] | None = None,
     ) -> None:
         self.path = path
@@ -86,6 +88,9 @@ class TransferReviewAPI:
             }
         ]
         self.head_sha = head_sha
+        self.diff_head_sha = diff_head_sha
+        self.diff_head_from_read = diff_head_from_read
+        self.mr_read_count = 0
         self.base_sha = BASE_SHA
         self.start_sha = START_SHA
         self.discussions = list(discussions or [])
@@ -109,7 +114,11 @@ class TransferReviewAPI:
         if path == "/user":
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"id": 9, "username": "reviewer-dev"}), stderr="")
         if path.endswith("/merge_requests/27") and method == "GET":
-            refs = {"base_sha": self.base_sha, "start_sha": self.start_sha, "head_sha": self.head_sha}
+            self.mr_read_count += 1
+            diff_head = self.head_sha
+            if self.diff_head_sha is not None and self.mr_read_count >= self.diff_head_from_read:
+                diff_head = self.diff_head_sha
+            refs = {"base_sha": self.base_sha, "start_sha": self.start_sha, "head_sha": diff_head}
             return subprocess.CompletedProcess(
                 argv,
                 0,

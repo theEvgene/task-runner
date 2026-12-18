@@ -131,6 +131,26 @@ class TransferReviewApplyTests(unittest.TestCase):
                 self.assertEqual(item["issues"][0]["reason"], "agent_service_message")
             self.assertEqual(api.post_attempts, 0)
 
+    def test_apply_rejects_stale_diff_head_before_post(self) -> None:
+        # Reads 1-4 cover two preflights. Read 5 starts comment-line resolution.
+        for first_stale in (1, 5):
+            with self.subTest(first_stale=first_stale), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                api = TransferReviewAPI(head_sha=SHA_A, diff_head_sha=SHA_B, diff_head_from_read=first_stale)
+                snapshot = write_snapshot(root, [comment("C1", "Text", 1, "yes")])
+                code, out = cli(
+                    ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                    api,
+                )
+                self.assertEqual(api.post_attempts, 0)
+                self.assertFalse(out["ok"])
+                if first_stale == 1:
+                    self.assertEqual(code, EXIT_BLOCKED)
+                    self.assertEqual(out["error"]["code"], "transfer_review_sha_drift")
+                else:
+                    self.assertNotEqual(code, EXIT_OK)
+                    self.assertEqual(out["rows"][0]["error_code"], "sha_mismatch")
+
     def test_apply_refuses_sha_and_line_drift_without_writes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -6,11 +6,11 @@ from typing import Any, Callable
 
 from . import SCHEMA_VERSION
 from .core_write import comment_line
-from .diff_parser import HUNK_HEADER_RE, _norm_path, resolve_new_side_position
+from .diff_parser import _norm_path, resolve_new_side_position
 from .gitlab_client import GitLabClient
 from .models import (EXIT_BLOCKED, EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION,
                      TGitlabError, build_next_actions, parse_mr_url, valid_note_id)
-from .transfer_review_matching import _known_discussion_id, _matching_notes, _mismatch_reason
+from .transfer_review_matching import _new_side_line_text, _known_discussion_id, _matching_notes, _mismatch_reason
 from .transfer_review_input import load_review_input
 from .transfer_review_rules import (ACTION_LABELS, _counts_en, _counts_ru, classify_response, desired_body_for,
                                     format_summary_report, render_table, validate_transfer_content)
@@ -77,42 +77,6 @@ def _build_rows(comments: list[dict[str, Any]], notes: list[dict[str, Any]], **i
     return rows
 
 
-def _new_side_line_text(diff_text: str, target_line: int) -> str | None:
-    in_hunk = False
-    old_ln = new_ln = old_rem = new_rem = 0
-    for raw_line in diff_text.splitlines():
-        match = HUNK_HEADER_RE.match(raw_line)
-        if match:
-            in_hunk = True
-            old_ln = int(match.group(1))
-            old_rem = int(match.group(2)) if match.group(2) is not None else 1
-            new_ln = int(match.group(3))
-            new_rem = int(match.group(4)) if match.group(4) is not None else 1
-            continue
-        if not in_hunk:
-            continue
-        if raw_line.startswith("\\ No newline at end of file"):
-            continue
-        if raw_line.startswith("+"):
-            if new_ln == target_line:
-                return raw_line[1:]
-            new_ln += 1
-            new_rem = max(0, new_rem - 1)
-        elif raw_line.startswith("-"):
-            old_ln += 1
-            old_rem = max(0, old_rem - 1)
-        elif raw_line.startswith(" ") or (raw_line == "" and old_rem > 0 and new_rem > 0):
-            if new_ln == target_line:
-                return raw_line[1:] if raw_line.startswith(" ") else ""
-            old_ln += 1
-            new_ln += 1
-            old_rem = max(0, old_rem - 1)
-            new_rem = max(0, new_rem - 1)
-        else:
-            in_hunk = False
-    return None
-
-
 def _freshness_preflight(client: GitLabClient, ident: dict[str, Any], expected_sha: str, comments: list[dict[str, Any]]) -> None:
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
     mr_path = f"/projects/{proj}/merge_requests/{iid}"
@@ -125,6 +89,10 @@ def _freshness_preflight(client: GitLabClient, ident: dict[str, Any], expected_s
                            exit_code=EXIT_BLOCKED, details={"expected_sha": expected_sha, "observed_sha": observed_sha},
                            next_actions=[{"kind": "diff", "command": f"t-gitlab diff --url {canonical}", "reason": "Re-read the updated MR diff and line positions", "args": {"url": canonical}}])
     diff_refs = (mr or {}).get("diff_refs") or {}
+    diff_head = str(diff_refs.get("head_sha") or "").lower() if isinstance(diff_refs, dict) else ""
+    if diff_head != expected_sha:
+        raise TGitlabError("transfer_review_sha_drift", "MR diff does not match the reviewed revision",
+                           exit_code=EXIT_BLOCKED, details={"expected_sha": expected_sha, "observed_sha": diff_head})
     diffs_paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/diffs?unidiff=true")
     if not diffs_paged["completeness"]["comprehensive"]:
         raise TGitlabError("transfer_review_diff_incomplete", "Cannot verify line freshness: incomplete diff pagination", exit_code=EXIT_INCOMPLETE, details=diffs_paged["completeness"])
