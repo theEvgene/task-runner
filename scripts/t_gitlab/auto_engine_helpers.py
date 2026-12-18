@@ -74,6 +74,24 @@ def _skip_absent(row, pending):
     return row.get("absent_since") is not None and not _merge_pending(pending)
 
 
+def _paused_blocked(row, pending):
+    status = row.get("status")
+    if status == "merged":
+        return True
+    if status != "paused":
+        return False
+    return not (row.get("paused_reason") == "sha_changed" and pending is None)
+
+
+def _refresh_blocked(row, pending):
+    if not isinstance(row, dict) or not row or row.get("excluded") or row.get("absent_since") is not None:
+        return True
+    status = row.get("status")
+    if status == "merged" or pending is not None:
+        return True
+    return status == "paused" and row.get("paused_reason") != "sha_changed"
+
+
 def _observe(tick, cfg):
     from .auto_store import ScopeChanged
 
