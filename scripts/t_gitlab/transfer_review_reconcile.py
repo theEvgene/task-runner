@@ -7,11 +7,12 @@ from collections import Counter
 from typing import Any
 
 from . import SCHEMA_VERSION
-from .models import EXIT_OK, TGitlabError, parse_mr_url
+from .models import EXIT_OK, TGitlabError, parse_mr_url, valid_note_id
 from .reconcile_result import _unknown_reconcile
 from .transfer_review import _current_actor, _matching_notes, _mismatch_reason, _scan_notes
 from .transfer_review_evidence import verify_transfer_input
 from .transfer_review_input import load_review_input
+from .transfer_review_matching import _known_discussion_id
 from .transfer_review_rules import classify_response, desired_body_for
 
 
@@ -100,7 +101,26 @@ def reconcile_transfer_review(
         notes = _scan_notes(client, ident)
     except TGitlabError as exc:
         return fail("transfer_review_reconcile_incomplete", f"Discussion readback failed: {exc.message}", details={"cause": exc.code})
-    matches_by_row = [(row, _matching_notes(notes, row, **identity)) for row in rows]
+    result = op_record.get("result")
+    saved = result.get("rows", []) if isinstance(result, dict) else []
+    if not isinstance(saved, list) or not all(isinstance(item, dict) for item in saved):
+        return fail("transfer_review_reconcile_incomplete", "Invalid saved review rows")
+    known = {}
+    for item in saved:
+        nid, did = item.get("note_id"), item.get("discussion_id")
+        if nid is None and did is None:
+            continue  # Lost POST response: only the frozen content and actor are available.
+        cid = item.get("comment")
+        if not isinstance(cid, str) or cid in known or not valid_note_id(nid) or not _known_discussion_id(did):
+            return fail("transfer_review_reconcile_incomplete", "Invalid saved note identity")
+        known[cid] = (nid, did)
+    matches_by_row = []
+    for row in rows:
+        matches = _matching_notes(notes, row, **identity)
+        if row["id"] in known:
+            matches = [note for note in matches
+                       if (note["id"], note["discussion_id"]) == known[row["id"]]]
+        matches_by_row.append((row, matches))
     note_claims = Counter((note.get("id"), note.get("discussion_id"))
                           for _, matches in matches_by_row for note in matches)
     missing, ambiguous, author_bad, rev_bad = [], [], [], []

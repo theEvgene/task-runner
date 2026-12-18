@@ -58,7 +58,8 @@ class TransferReviewPostIdPreservationTests(unittest.TestCase):
             api.after_post = replace_posted_note
             snapshot = write_snapshot(root, [comment("C1", "Текст", 1, "Согласовано")])
             code, out = cli(
-                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot), *common(root)],
+                ["transfer-review", "--pr", "27", "--apply", "--input-file", str(snapshot),
+                 "--op-id", "op-preserve", *common(root)],
                 api,
             )
             self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
@@ -70,6 +71,16 @@ class TransferReviewPostIdPreservationTests(unittest.TestCase):
             self.assertEqual(row["note_id"], 11)
             self.assertEqual(row["discussion_id"], "d-11")
             self.assertEqual(out["duplicates"], 0)
+            resume = ["resume", "--op-id", "op-preserve", *common(root)]
+            for nid, did in [(22, "d-22"), (11, "d-22"), (22, "d-11")]:
+                api.discussions[0]["id"] = did
+                api.discussions[0]["notes"][0]["id"] = nid
+                code, out = cli(resume, api)
+                self.assertEqual(code, EXIT_UNKNOWN_MUTATION, out)
+            api.discussions[0]["notes"][0]["id"] = 11
+            code, out = cli(resume, api)
+            self.assertEqual(code, EXIT_OK, out)
+            self.assertEqual(api.post_attempts, 1)
 
     def test_failed_first_readback_preserves_post_ids_for_final_confirmation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
