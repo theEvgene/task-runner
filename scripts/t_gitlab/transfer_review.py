@@ -10,6 +10,7 @@ from .diff_parser import _norm_path, resolve_new_side_position
 from .gitlab_client import GitLabClient
 from .models import (EXIT_BLOCKED, EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION,
                      TGitlabError, build_next_actions, parse_mr_url, valid_note_id)
+from .transfer_review_retry import _next_action_retry
 from .transfer_review_matching import (_bind_known_post_id, _capture_post_ids, _confirm_known_post_ids, _has_known_post_id,
                                        _new_side_line_text, _known_discussion_id, _matching_notes, _matches_known_post_id, _mismatch_reason)
 from .transfer_review_input import load_review_input
@@ -134,47 +135,6 @@ def _final_readback_notes(client: GitLabClient, ident: dict[str, Any], expected_
     return _scan_notes(client, ident)
 
 
-def _next_action_retry(params: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
-    from .validate import ps_quote
-
-    pr = snapshot["pr"]
-    args: dict[str, Any] = {"pr": pr, "apply": True}
-    parts = ["t-gitlab", "transfer-review", "--pr", str(pr), "--apply"]
-    repo = params.get("repo")
-    input_file = params.get("input_file")
-    file_mode = snapshot.get("source") != "live-github" and bool(input_file)
-    if file_mode:
-        input_digest = params.get("input_sha256")
-        if not isinstance(input_digest, str) or not input_digest.strip():
-            from .transfer_review_evidence import input_bytes_sha256
-
-            input_digest = input_bytes_sha256(str(input_file))
-        args["input_file"] = str(input_file)
-        args["input_sha256"] = input_digest
-        parts.extend(["--input-file", ps_quote(str(input_file))])
-        if repo:
-            args["repo"] = repo
-            parts.extend(["--repo", ps_quote(str(repo))])
-        parts.extend(["--input-sha256", ps_quote(input_digest)])
-    elif repo:
-        args["repo"] = repo
-        parts.extend(["--repo", ps_quote(str(repo))])
-    mr_url = snapshot.get("mr_url")
-    if mr_url:
-        args["url"] = mr_url
-        parts.extend(["--url", ps_quote(str(mr_url))])
-    expected_sha = snapshot.get("expected_sha")
-    if expected_sha:
-        args["expected_sha"] = expected_sha
-        parts.extend(["--expected-sha", ps_quote(str(expected_sha))])
-    return {
-        "kind": "retry",
-        "command": " ".join(parts),
-        "reason": "Retry only missing comments using the same source, pinned destination, and reviewed revision",
-        "args": args,
-    }
-
-
 def _rejected_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{"comment": r["comment"], "action": r["action"], "issues": r["issues"]} for r in rows if r["blocked"]]
 
@@ -182,7 +142,8 @@ def _rejected_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_only: bool = False,
                         on_prepared: Callable[..., None] | None = None,
                         snapshot: dict[str, Any] | None = None,
-                        saved_post_ids: dict[str, tuple[int | None, str | None]] | None = None) -> tuple[dict[str, Any], int]:
+                        saved_post_ids: dict[str, tuple[int | None, str | None]] | None = None,
+                        op_id: str | None = None) -> tuple[dict[str, Any], int]:
     snapshot = snapshot if snapshot is not None else load_review_input(params)
     saved_post_ids = dict(saved_post_ids or {})
     comments_by_id = {comment["id"]: comment for comment in snapshot["comments"]}
@@ -334,7 +295,7 @@ def run_transfer_review(client: GitLabClient, params: dict[str, Any], *, plan_on
         "table": render_table(rows), "rows": rows, "summary": ru, "counts": en, "summary_report": report,
         "report": report, "duplicates": duplicate_count, "posted_this_run": posted_this_run,
         "readback_verified": confirmed_count, "errors": errors,
-        "next_actions": build_next_actions([] if ok else [_next_action_retry(params, snapshot)]),
+        "next_actions": build_next_actions([] if ok else [_next_action_retry(params, snapshot, op_id=op_id)]),
     }
     if not ok:
         payload["exit_code"] = EXIT_UNKNOWN_MUTATION

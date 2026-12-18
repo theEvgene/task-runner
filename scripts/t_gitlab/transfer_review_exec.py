@@ -167,7 +167,9 @@ def _execute_locked(
     snapshot: dict[str, Any],
 ) -> tuple[dict[str, Any], int]:
     from .transfer_review import run_transfer_review
+    from .transfer_review_retry import pin_transfer_params
 
+    params = pin_transfer_params(params, snapshot)
     digest = compute_op_request_digest(command, params)
     with store.operation_lock(op_id):
         existing = store.get_operation(op_id)
@@ -232,7 +234,7 @@ def _execute_locked(
 
         result, code = run_transfer_review(
             client, params, plan_only=False, on_prepared=_prepared, snapshot=snapshot,
-            saved_post_ids=saved_post_ids,
+            saved_post_ids=saved_post_ids, op_id=op_id,
         )
         store.upsert_operation(op_id, {
             "command": command,

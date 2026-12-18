@@ -98,6 +98,7 @@ class TransferReviewAPI:
         self.successful_posts = 0
         self.readback_calls = 0
         self.posted_bodies: list[str] = []
+        self.post_paths: list[str] = []
         self.fail_post_at: int | None = None
         self.drop_next_post_storage = False
         self.next_note_id = 100
@@ -133,6 +134,7 @@ class TransferReviewAPI:
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
         if path.endswith("/discussions") and method == "POST":
             self.post_attempts += 1
+            self.post_paths.append(path)
             if self.fail_post_at is not None and self.post_attempts == self.fail_post_at:
                 return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 500 server error")
             self.successful_posts += 1

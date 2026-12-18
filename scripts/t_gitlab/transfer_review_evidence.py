@@ -118,8 +118,47 @@ def prepare_bridge_transfer_params(
     params: dict[str, Any], *, cfg: dict[str, Any], op_id: str
 ) -> dict[str, Any]:
     """Prepare a bridge transfer-review request and bind its staged snapshot bytes."""
+    if params.get("input_file_prestaged"):
+        # Already staged by Dell: verify the local staged bytes without reading the
+        # Lenovo-side path, and stay idempotent once the staged file was cleaned up.
+        from .transfer_review_input import load_review_input
+        from .transfer_review_retry import pin_transfer_params
+
+        updated = dict(params)
+        staged_input = updated.get("input_file_dell")
+        staged_ok = isinstance(staged_input, str) and bool(staged_input) and Path(staged_input).is_file()
+        supplied = updated.get("input_sha256")
+        if staged_ok:
+            actual = input_bytes_sha256(staged_input)
+            if supplied is not None:
+                expected = normalize_input_sha256(supplied)
+                if actual != expected:
+                    raise TGitlabError(
+                        "transfer_input_digest_mismatch",
+                        f"Staged transfer-review input bytes changed: expected SHA-256 {expected}, observed {actual}",
+                        exit_code=EXIT_INVALID,
+                        details={"expected_sha256": expected, "observed_sha256": actual},
+                    )
+                updated["input_sha256"] = expected
+            else:
+                updated["input_sha256"] = actual
+            snapshot = load_review_input({**updated, "input_file": staged_input})
+            updated = pin_transfer_params(updated, snapshot)
+        elif supplied is None:
+            raise TGitlabError(
+                "transfer_input_digest_missing",
+                "Staged transfer-review input bytes are unavailable for digest binding",
+                exit_code=EXIT_INVALID,
+            )
+        else:
+            updated["input_sha256"] = normalize_input_sha256(supplied)
+        return updated
     if params.get("input_file"):
-        return bind_transfer_input(params)
+        from .transfer_review_input import load_review_input
+        from .transfer_review_retry import pin_transfer_params
+
+        snapshot = load_review_input(params)
+        return bind_transfer_input(pin_transfer_params(params, snapshot))
     from .transfer_review_input import prepare_bridge_transfer_input
 
     prepared = prepare_bridge_transfer_input(params, cfg=cfg, op_id=op_id)

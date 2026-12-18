@@ -11,6 +11,7 @@ from typing import Any
 from .diff_parser import new_side_line_text, parse_unidiff_new_lines
 from .models import EXIT_BLOCKED, EXIT_INVALID, TGitlabError, parse_mr_url, validate_sha
 
+from .transfer_review_retry import pin_transfer_params
 from .transfer_review_snapshot import INPUT_SCHEMA, _input_error, _read_snapshot
 _GITLAB_MR_RE = re.compile(r"https://[^\s)<>\]]+/-/merge_requests/[1-9]\d*")
 _GITHUB_PR_RE = re.compile(
@@ -383,13 +384,16 @@ def prepare_bridge_transfer_input(params: dict[str, Any], *, cfg: dict[str, Any]
         op_id=op_id,
         stage_name=f"t-gitlab-{op_id}-{digest}.json",
     )
-    return {
-        **params,
-        "input_file": lenovo_path,
-        "input_file_prestaged": True,
-        "input_file_dell": str(dell_path),
-        "input_sha256": digest,
-    }
+    return pin_transfer_params(
+        {
+            **params,
+            "input_file": lenovo_path,
+            "input_file_prestaged": True,
+            "input_file_dell": str(dell_path),
+            "input_sha256": digest,
+        },
+        snapshot,
+    )
 
 
 def _strict_pr_number(value: Any, *, label: str) -> int:
