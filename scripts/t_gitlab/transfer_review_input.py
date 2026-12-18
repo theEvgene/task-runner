@@ -392,8 +392,19 @@ def prepare_bridge_transfer_input(params: dict[str, Any], *, cfg: dict[str, Any]
     }
 
 
+def _strict_pr_number(value: Any, *, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise TGitlabError(
+            "invalid_pr_number",
+            f"{label} must be a positive integer",
+            exit_code=EXIT_INVALID,
+            details={"pr": value},
+        )
+    return value
+
+
 def load_review_input(params: dict[str, Any]) -> dict[str, Any]:
-    pr = int(params["pr"])
+    pr = _strict_pr_number(params.get("pr"), label="--pr")
     input_file = params.get("input_file")
     if input_file:
         snapshot = _read_snapshot(str(input_file), params.get("input_sha256"))
@@ -403,8 +414,14 @@ def load_review_input(params: dict[str, Any]) -> dict[str, Any]:
         source = "live-github"
         if not params.get("url") and not snapshot.get("mr_url"):
             raise _input_error("Expected exactly one 'Mirror of <MR_URL>' line in the PR body or explicit --url")
-    if snapshot.get("pr") is not None and int(snapshot["pr"]) != pr:
-        raise TGitlabError("transfer_pr_mismatch", f"Review snapshot belongs to PR #{snapshot['pr']}, requested --pr {pr}", exit_code=EXIT_INVALID)
+    if snapshot.get("pr") is not None:
+        snapshot_pr = _strict_pr_number(snapshot["pr"], label="Review snapshot pr")
+        if snapshot_pr != pr:
+            raise TGitlabError(
+                "transfer_pr_mismatch",
+                f"Review snapshot belongs to PR #{snapshot_pr}, requested --pr {pr}",
+                exit_code=EXIT_INVALID,
+            )
     mr_url = params.get("url") or snapshot.get("mr_url")
     if not mr_url and isinstance(snapshot.get("mr"), dict):
         mr_url = snapshot["mr"].get("url")

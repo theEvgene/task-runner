@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
+from test_transfer_review_identity import IdentityAPI
 from transfer_review_fakes import TransferReviewAPI, cli, comment, common, discussion, write_snapshot
 from transfer_review_fakes import MR_URL
 from t_gitlab.models import EXIT_INVALID, EXIT_OK, TGitlabError
@@ -129,6 +130,20 @@ class TransferReviewPlanTests(unittest.TestCase):
             )
             self.assertEqual(code, EXIT_INVALID, out)
             self.assertEqual(out["error"]["code"], "file_not_found")
+
+    def test_invalid_snapshot_pr_is_rejected_before_any_api_read(self) -> None:
+        for snapshot_pr, requested in ((27.5, "27"), (True, "1"), ("abc", "27")):
+            with self.subTest(snapshot_pr=snapshot_pr), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                snapshot = write_snapshot(root, [comment("C1", "Body", 1, "approved")], pr=snapshot_pr)
+                api = IdentityAPI()
+                code, out = cli(
+                    ["transfer-review", "--pr", requested, "--plan", "--input-file", str(snapshot), *common(root)],
+                    api,
+                )
+                self.assertEqual(code, EXIT_INVALID, out)
+                self.assertIn("error", out)
+                self.assertEqual(api.calls, [])
 
 
 class LiveMirrorTargetTests(unittest.TestCase):

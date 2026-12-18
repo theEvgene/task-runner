@@ -12,6 +12,7 @@ from typing import Any
 
 from transfer_review_fakes import TransferReviewAPI, cli, comment, common, write_snapshot
 from t_gitlab.models import EXIT_OK, EXIT_UNKNOWN_MUTATION
+from t_gitlab.state import StateStore
 
 
 class FirstReadbackAPI(TransferReviewAPI):
@@ -187,13 +188,36 @@ class TransferReviewPostIdPreservationTests(unittest.TestCase):
                 self.assertEqual(row["discussion_id"], partial["discussion_id"], (mode, out))
                 self.assertEqual(api.post_attempts, 1, (mode, out))
 
+                record = StateStore(root / "state").get_operation("op-preserve") or {}
+                reconcile_file = root / "reconcile.json"
+                reconcile_file.write_text(json.dumps({
+                    "op_id": "op-preserve",
+                    "command": "transfer-review",
+                    "params": record["params"],
+                    "pre_write": record.get("pre_write") or {},
+                }), encoding="utf-8")
+                remote_resume_cmd = ["resume", "--op-id", "op-preserve",
+                                     "--reconcile-file", str(reconcile_file), *common(root)]
+
                 code, out = cli(resume_cmd, api)
+                self.assertEqual(code, EXIT_UNKNOWN_MUTATION, (mode, out))
+                self.assertFalse(out["ok"], (mode, out))
+                code, out = cli(remote_resume_cmd, api)
                 self.assertEqual(code, EXIT_UNKNOWN_MUTATION, (mode, out))
                 self.assertFalse(out["ok"], (mode, out))
                 self.assertEqual(api.post_attempts, 1, (mode, out))
                 self.assertEqual(len(api.discussions), 1, (mode, out))
 
                 api.discussions[:] = [copy.deepcopy(original["discussion"])]
+                code, out = cli(remote_resume_cmd, api)
+                self.assertEqual(code, EXIT_OK, (mode, out))
+                self.assertTrue(out["ok"], (mode, out))
+                self.assertTrue(out["verified"], (mode, out))
+                self.assertEqual(out["confirmed"], 1, (mode, out))
+                self.assertEqual(out["pending_retry"], 0, (mode, out))
+                self.assertEqual(api.post_attempts, 1, (mode, out))
+                self.assertEqual(len(api.discussions), 1, (mode, out))
+
                 code, out = cli(resume_cmd, api)
                 self.assertEqual(code, EXIT_OK, (mode, out))
                 self.assertTrue(out["ok"], (mode, out))
