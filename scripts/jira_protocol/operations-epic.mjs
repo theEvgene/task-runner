@@ -13,6 +13,11 @@ import {
   persistedValueMatches,
   validStatusId,
 } from "./operations-shared.mjs";
+import {
+  actualAssigneeLogin,
+  assertAllowedCreateFields,
+  expectedAssigneeLogin,
+} from "./create-guards.mjs";
 
 export async function createEpic(
   transport,
@@ -27,6 +32,9 @@ export async function createEpic(
 ) {
   const title = String(summary ?? "").trim();
   if (!title) throw new JiraProtocolError("summary is required");
+  assertAllowedCreateFields(fields, {
+    context: "backlog issue creation payload",
+  });
   const suppliedFields = {
     ...fields,
     summary: title,
@@ -57,6 +65,15 @@ export async function createEpic(
       },
     }
   );
+  const modelFieldMetadata = Object.fromEntries(
+    (Array.isArray(model?.fields) ? model.fields : [])
+      .filter((field) => field && field.id !== undefined && field.id !== null)
+      .map((field) => [String(field.id), field])
+  );
+  assertAllowedCreateFields(suppliedFields, {
+    metadata: modelFieldMetadata,
+    context: "backlog issue creation payload",
+  });
   const { form, missing, safeForm, modelFields } = createFormFromModel(
     model,
     suppliedFields
@@ -134,9 +151,12 @@ export async function verifyCreatedEpic(
   let backlog;
   try {
     const readbackFields = [
-      "project",
-      "issuetype",
-      ...Object.keys(suppliedFields),
+      ...new Set([
+        "project",
+        "issuetype",
+        "assignee",
+        ...Object.keys(suppliedFields),
+      ]),
     ];
     [issue, board, backlog] = await Promise.all([
       getIssueState(transport, issueKey, readbackFields),
@@ -199,11 +219,16 @@ export async function verifyCreatedEpic(
   const fieldsPersisted = Object.values(persistedFields).every(
     (field) => field.matched
   );
+  const actualAssignee = actualAssigneeLogin(issue.fields.assignee);
+  const expectedAssignee = expectedAssigneeLogin(suppliedFields);
+  const assigneeMatched =
+    expectedAssignee === null || actualAssignee === expectedAssignee;
   if (
     !isExpectedProject ||
     !isEpic ||
     !(requireBacklog ? inBacklog : isOnBoard) ||
-    !fieldsPersisted
+    !fieldsPersisted ||
+    !assigneeMatched
   )
     throw new JiraAmbiguousOutcome(
       "created issue could not be confirmed with the requested persisted fields as an LEL Epic on the board",
@@ -214,6 +239,7 @@ export async function verifyCreatedEpic(
           isEpic,
           isOnBoard,
           fieldsPersisted,
+          assigneeMatched,
           ...(requireBacklog ? { inBacklog } : {}),
         },
       }
@@ -228,6 +254,8 @@ export async function verifyCreatedEpic(
       issueTypeName: issue.fields.issuetype.name,
       onBoard: isOnBoard,
       ...(requireBacklog ? { inBacklog } : {}),
+      assignee: actualAssignee,
+      assigneeMatched,
       persistedFields,
     },
   };

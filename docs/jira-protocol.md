@@ -100,3 +100,23 @@ verified step results; it never guesses a further edge or replays a write.
 Pending plans created before this contract keep their stored dispatch behavior
 for board-column transitions, and a plan that cannot be read safely under the
 current live state fails stale before any mutation.
+
+## Idempotent ensure and creation guards
+
+`ensure` reuses the existing assignment and status-route plans under one
+`--op-id`. Planning reads the issue status/assignee, skips targets already
+satisfied, and resolves `--assignee me` through the read-only
+`GET /rest/api/2/myself` response. A fully satisfied request publishes a
+`Completed` no-op receipt (`writes: 0`). Otherwise the confirmation digest binds
+the issue, resolved assignee, and status-route confirmation. Confirm runs only
+the needed assignment and transition steps, writes durable intent/result
+records around each write, and verifies the final status id and assignee by
+readback. Resume with the same op-id reconciles live state and continues only
+unattempted steps; recorded pending intents are never replayed.
+
+Creation payloads for `create-subtask` (single and batch) and
+`create-backlog-issue` reject checklist and engineering-hour/time-estimate
+fields offline and against live create metadata (field id, name, label, key,
+and schema patterns) before any creation POST. Creation readback requests and
+reports `assignee`; when the payload supplied an expected assignee, the exact
+login must match or the outcome stays ambiguous/Unknown.

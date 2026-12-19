@@ -274,7 +274,14 @@ function describeStep(transition) {
 // step outcome stops the route without an automatic retry.
 export async function transitionToStatus(
   transport,
-  { issueKey, status, confirm, maxSteps = ROUTE_MAX_STEPS }
+  {
+    issueKey,
+    status,
+    confirm,
+    maxSteps = ROUTE_MAX_STEPS,
+    beforeStep = null,
+    afterStep = null,
+  }
 ) {
   const planned = await planTransitionRoute(transport, { issueKey, status });
   if (planned.state === "Completed") return planned;
@@ -345,6 +352,7 @@ export async function transitionToStatus(
         "first route step changed after confirmation; re-plan before writing"
       );
     const from = current;
+    if (beforeStep) await beforeStep({ index, step, fromStatus: from });
     let done;
     try {
       const preview = await transitionIssue(watched, {
@@ -382,6 +390,13 @@ export async function transitionToStatus(
     }
     if (done.state !== "Completed")
       throw new JiraProtocolError("single-step transition refused to confirm");
+    if (afterStep)
+      await afterStep({
+        index,
+        step,
+        fromStatus: from,
+        toStatus: String(done.readback.statusId),
+      });
     steps.push({
       transitionId: step.transitionId,
       transitionName: step.transitionName,

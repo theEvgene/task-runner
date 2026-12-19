@@ -8,6 +8,7 @@ import { planComment } from "./jira_protocol/operations-comment.mjs";
 import { assertIssueKey, integer } from "./jira_protocol/operations.mjs";
 import { parseFieldList } from "./jira_protocol/read-fields.mjs";
 import { assertAssigneeLogin } from "./jira_protocol/siblings.mjs";
+import { prohibitedCreateFieldReason } from "./jira_protocol/create-guards.mjs";
 import { validateOpId } from "./t-jira-store.mjs";
 
 import { REGISTRY } from "./t-jira-registry.mjs";
@@ -69,6 +70,11 @@ function parseJsonFields(raw, reservedKeys) {
       throw new Error("--fields must not contain an empty field name");
     if (reservedKeys.includes(key))
       throw new Error(`--fields must not include managed field '${key}'`);
+    const prohibited = prohibitedCreateFieldReason(key);
+    if (prohibited)
+      throw new Error(
+        `--fields must not include prohibited field '${key}': ${prohibited}`
+      );
     if (
       typeof value !== "string" &&
       !(typeof value === "number" && Number.isFinite(value)) &&
@@ -267,6 +273,32 @@ export async function validateCommandRequest(command, options) {
   if (command === "status" || command === "resume") return { opId };
   if (command === "confirm")
     return { opId, digest: parseNonEmpty(options.digest, "digest") };
+  if (command === "ensure") {
+    const issueKey = assertIssueKey(options.issue);
+    let assignee;
+    if (options.assignee !== undefined) {
+      const text = String(options.assignee).trim();
+      if (text.toLowerCase() === "me") assignee = "me";
+      else if (/^[a-z0-9._@-]+$/i.test(text)) assignee = text;
+      else throw new Error("--assignee must be an exact Jira login or me");
+    }
+    let status;
+    if (options.status !== undefined) {
+      status = parseNonEmpty(options.status, "status");
+      if (/^[0-9.\s]+$/.test(status) && !/^[1-9]\d*$/.test(status))
+        throw new Error(
+          "--status must be a positive numeric status ID or unambiguous status name"
+        );
+    }
+    if (assignee === undefined && status === undefined)
+      throw new Error("ensure requires --assignee and/or --status");
+    return {
+      opId,
+      issueKey,
+      ...(assignee !== undefined ? { assignee } : {}),
+      ...(status !== undefined ? { status } : {}),
+    };
+  }
   if (command === "comment") {
     const issueKey = assertIssueKey(options.issue);
     const fragments = await readJsonFile(options.fragments, "fragments");

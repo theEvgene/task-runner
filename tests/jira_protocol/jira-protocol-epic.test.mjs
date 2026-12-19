@@ -524,6 +524,7 @@ test("Epic creation refuses Completed when board membership is not proven", asyn
         isEpic: true,
         isOnBoard: false,
         fieldsPersisted: true,
+        assigneeMatched: true,
       });
       return true;
     }

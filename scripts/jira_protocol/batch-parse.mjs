@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { JiraProtocolError, confirmationDigest } from "./protocol.mjs";
+import { prohibitedCreateFieldReason } from "./create-guards.mjs";
 
 export const BATCH_MAX_ITEMS = 50;
 
@@ -27,6 +28,11 @@ function coerceFields(fields, index) {
     );
   const coerced = {};
   for (const [key, value] of Object.entries(fields)) {
+    const prohibited = prohibitedCreateFieldReason(key);
+    if (prohibited)
+      throw new JiraProtocolError(
+        `batch item ${index}: field ${key} is prohibited: ${prohibited}`
+      );
     if (
       typeof value !== "string" &&
       typeof value !== "number" &&

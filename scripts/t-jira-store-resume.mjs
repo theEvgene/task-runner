@@ -17,11 +17,37 @@ import {
   readEditState,
 } from "./jira_protocol/operations-edit.mjs";
 import { JiraSessionError } from "./t-jira-session.mjs";
+import { reconcileEnsure } from "./jira_protocol/operations-ensure.mjs";
 
-export async function resumeOperation(id, makeTransport, read, publishResult) {
+export async function resumeOperation(
+  id,
+  makeTransport,
+  read,
+  publishResult,
+  { publish, readOptional } = {}
+) {
   const local = await this.status(id);
   if (local.state !== "Unknown") return local;
   const plan = await read(id, "plan");
+  if (plan.kind === "ensure") {
+    try {
+      const result = await reconcileEnsure(await makeTransport(), plan, {
+        record: (suffix, value) => publish(id, suffix, value),
+        read: (suffix) => readOptional(id, suffix),
+        local,
+      });
+      if (result.state === "Completed")
+        return await publishResult(id, {
+          ...result,
+          op_id: id,
+          next_actions: [],
+        });
+      return result;
+    } catch (error) {
+      if (error instanceof JiraSessionError) throw error;
+      return this.status(id);
+    }
+  }
   if (plan.kind === "ordered-target-status") {
     try {
       const issue = await getIssueState(

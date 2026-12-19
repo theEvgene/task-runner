@@ -47,9 +47,17 @@ key-specific `GET /rest/api/2/issue/{key}`:
 - its `parent.key` equals the requested parent key;
 - every submitted field is returned with the submitted value. Summary and
   Description are exact strings; structured custom fields must expose the
-  submitted value, id, key, or name unambiguously.
+  submitted value, id, key, or name unambiguously;
+- when the payload supplies `assignee`, the actual readback assignee login
+  matches it exactly.
 
 Fields absent from the live create metadata are rejected before writing.
+Checklist and engineering-hour/time-estimate fields are prohibited in single
+and batch creation payloads: obvious field ids are rejected offline, and
+planning also rejects live create metadata whose id, name, label, key, or
+schema matches checklist or engineering-hour/time-estimate patterns. This
+guard runs before any creation POST; put checklist content in the description
+instead.
 For interruptions or an uncertain result, use `status` and `resume` with
 the original operation ID. The CLI records an observed issue key and uses
 it for readback. A verified `Completed` receipt proves the result.

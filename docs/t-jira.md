@@ -95,6 +95,45 @@ assignee, parent and status in the plan before confirming. A changed value
 invalidates the plan. A server rejection after dispatch differs from a local
 failure before dispatch. Recover uncertain outcomes with the original ID.
 
+## Ensure assignee and status
+
+`ensure` converges one issue's assignee and/or status in a single two-phase
+operation:
+
+```text
+t-jira ensure --op-id <ID> --issue <LEL-KEY> [--assignee <LOGIN|me>] [--status <ID|NAME>]
+```
+
+At least one of `--assignee` or `--status` is required. `--assignee me` is
+resolved read-only during planning through `GET /rest/api/2/myself`; the
+resolved login is shown in the plan and bound into the confirmation digest.
+Targets already satisfied on the live issue are skipped. When both targets
+already hold, the command publishes a `Completed` no-op receipt with
+`writes: 0` and no confirmation is needed. Otherwise the plan is
+`AwaitingConfirmation` with the resolved assignee and status route; `confirm`
+executes only the needed assignment and route steps and verifies the final
+status id and assignee by readback.
+
+A partial failure stays `Unknown` under the same `--op-id`. `status` shows the
+recorded local progress and `resume` reconciles live readback: it completes
+without writes when both targets already hold, or continues only unattempted
+remaining steps. Recorded assignment or transition intents are never replayed
+blindly; an attempted assignment/transition with unproven attribution or
+readback stays `Unknown`.
+
+## Creation payload guards
+
+Single and batch creation (`create-subtask`, `create-backlog-issue`) prohibit
+checklist and engineering-hour/time-estimate fields. The offline
+normalization/parse layer rejects obvious field ids (`checklist`,
+`timeoriginalestimate`, `engineering_hours`, and similar), and planning also
+checks supplied field ids against live create metadata names, labels, keys, and
+schemas, because instance-specific checklist/time custom field ids vary. The
+rejection happens before any creation POST. Put checklist content in the
+description when needed. When a creation payload supplies `assignee`, the
+readback must report that exact login; a missing or different assignee is
+`UnknownOutcome`, never a silent success.
+
 ## Description and checklist edit
 
 `edit-meta --issue <LEL-KEY> [--fields <ids>] [--checklist-field customfield_<digits>]`

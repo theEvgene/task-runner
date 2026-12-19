@@ -27,6 +27,11 @@ import {
 } from "./jira_protocol/operations-edit.mjs";
 import { createEpic } from "./jira_protocol/operations-epic.mjs";
 import { createSubtask } from "./jira_protocol/operations-subtask.mjs";
+import {
+  ensureStatus,
+  planEnsure as planEnsureOperation,
+  confirmEnsure,
+} from "./jira_protocol/operations-ensure.mjs";
 
 export function validateOpId(id) {
   if (typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id))
@@ -41,6 +46,14 @@ export function operationStore(root) {
   const path = (id, suffix) => join(root, `${validateOpId(id)}.${suffix}.json`);
   const read = async (id, suffix) =>
     JSON.parse(await readFile(path(id, suffix), "utf8"));
+  async function readOptional(id, suffix) {
+    try {
+      return await read(id, suffix);
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      throw error;
+    }
+  }
   async function exclusive(id, suffix, value) {
     await mkdir(root, { recursive: true });
     const file = await open(path(id, suffix), "wx", 0o600);
@@ -255,6 +268,23 @@ export function operationStore(root) {
       });
       return { op_id: id, ...route, confirmation: single.confirmation };
     },
+    async planEnsure(id, transport, args) {
+      validateOpId(id);
+      const plan = await planEnsureOperation(transport, args);
+      if (plan.state === "Completed") return await publishNoop(id, plan);
+      if (plan.state !== "AwaitingConfirmation") return { op_id: id, ...plan };
+      await publishPlan(id, {
+        kind: "ensure",
+        args,
+        operation: plan.operation,
+        confirmation: plan.confirmation,
+        assign: plan.assign ?? null,
+        transition: plan.transition ?? null,
+        skipped: plan.skipped ?? [],
+        current: plan.current,
+      });
+      return { op_id: id, ...plan };
+    },
     async plan(id, transport, args) {
       validateOpId(id);
       const plan = await planTransition(transport, args);
@@ -354,6 +384,14 @@ export function operationStore(root) {
         return this.status(id);
       };
       try {
+        if (plan.kind === "ensure")
+          return await finish(
+            await confirmEnsure(tracked, plan, {
+              record: (suffix, value) => publish(id, suffix, value),
+              read: (suffix) => readOptional(id, suffix),
+            }),
+            "Ensure plan changed; create a new operation."
+          );
         if (plan.kind === "ordered-target-status") {
           const steps = await executeOrderedRoute(
             tracked,
@@ -477,10 +515,12 @@ export function operationStore(root) {
           "Transition plan changed; create a new operation."
         );
       } catch (error) {
-        if (
-          !dispatched ||
-          (plan.kind === "assign" && error?.notApplied === true)
-        ) {
+        const notApplied =
+          error?.notApplied === true &&
+          (plan.kind === "assign" ||
+            (plan.kind === "ensure" &&
+              !(await readOptional(id, "ensure-assign-result"))));
+        if (!dispatched || notApplied) {
           const stale =
             error?.notApplied !== true &&
             error?.status === undefined &&
@@ -501,7 +541,17 @@ export function operationStore(root) {
       }
     },
     async resume(id, makeTransport) {
-      return resumeOperation.call(this, id, makeTransport, read, publishResult);
+      return resumeOperation.call(
+        this,
+        id,
+        makeTransport,
+        read,
+        publishResult,
+        {
+          publish,
+          readOptional,
+        }
+      );
     },
     async status(id) {
       try {
@@ -534,6 +584,8 @@ export function operationStore(root) {
           return { op_id: id, state: "AwaitingConfirmation", steps };
         }
       }
+      if (plan.kind === "ensure")
+        return await ensureStatus(id, (suffix) => readOptional(id, suffix));
       try {
         await readFile(path(id, "claim"));
         let observation;
