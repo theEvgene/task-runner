@@ -59,7 +59,7 @@ export const WORKFLOWS = Object.freeze([
     summary:
       "Plan a write with --op-id, inspect AwaitingConfirmation + digest, then confirm once",
     steps: [
-      "t-jira <comment|create-backlog-issue|create-subtask|transition|transition-to-status|assign|flag|edit> --op-id <OP_ID> ...",
+      "t-jira <comment|create-backlog-issue|create-subtask|ensure|transition|transition-to-status|assign|flag|edit> --op-id <OP_ID> ...",
       "Inspect state (AwaitingConfirmation) and digest; on MissingRequiredFields (exit 1), replan with a new --op-id",
       "t-jira confirm --op-id <OP_ID> --digest <CONFIRMATION>",
     ],
@@ -67,6 +67,20 @@ export const WORKFLOWS = Object.freeze([
       'confirm exits 0 only when state === "Completed" and readback confirms persistence',
     recovery:
       "Never replay blindly; on interruption or Unknown/Stale (exit 1), run status then resume",
+  },
+  {
+    name: "ensure-issue-state",
+    summary:
+      "Idempotently ensure one issue's assignee and/or status in one two-phase operation",
+    steps: [
+      "t-jira ensure --op-id <OP_ID> --issue <LEL-KEY> [--assignee <LOGIN|me>] [--status <ID|NAME>]",
+      "Already-satisfied targets are skipped; when both targets already hold, the receipt is Completed with writes: 0",
+      "Otherwise inspect AwaitingConfirmation plus the resolved assignee and status route, then confirm once with the digest",
+    ],
+    verification:
+      'confirm exits 0 only when state === "Completed"; readback proves the requested status and resolved assignee',
+    recovery:
+      "On Unknown/Stale run status then resume with the same op-id; resume reconciles readback and continues only unattempted steps without replaying an attempted assignment or transition",
   },
   {
     name: "edit-description-checklist",
@@ -247,6 +261,7 @@ export const REGISTRY = Object.freeze({
       twoPhase: true,
       constraints: [
         "--fields must exclude project, issuetype, pid, atl_token, formToken",
+        "checklist and engineering-hour estimate fields are prohibited",
       ],
       workflows: ["two-phase-write"],
     }
@@ -281,8 +296,39 @@ export const REGISTRY = Object.freeze({
         "mutually_exclusive: --file vs (--summary, --description, --fields)",
         "requires_file: --allow-duplicate requires --file",
         "--fields must exclude parent, project, issuetype",
+        "checklist and engineering-hour estimate fields are prohibited in single and batch creation payloads",
       ],
       workflows: ["two-phase-write", "subtask-batch"],
+    }
+  ),
+  ensure: cmd(
+    "Plan idempotent assignee and/or status convergence for one issue",
+    "write-plan",
+    {
+      "op-id": OP_ID,
+      issue: ISSUE,
+      assignee: opt(
+        "Exact Jira login or 'me' for the authenticated user",
+        "jira-login-or-me"
+      ),
+      status: opt(
+        "Target status ID or unambiguous status name",
+        "status-target"
+      ),
+    },
+    {
+      twoPhase: true,
+      constraints: [
+        "at_least_one_of: --assignee | --status",
+        "already-satisfied targets are skipped; no writes are planned when every target already holds",
+        "--assignee me resolves the authenticated Jira login by read-only /rest/api/2/myself during planning",
+        "confirmation digest binds the issue, resolved assignee, and status route; readback verifies the final assignee and status",
+      ],
+      workflows: [
+        "two-phase-write",
+        "ensure-issue-state",
+        "interruption-recovery",
+      ],
     }
   ),
   "transition-to-status": cmd(

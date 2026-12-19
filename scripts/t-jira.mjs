@@ -300,6 +300,7 @@ try {
           "comment",
           "create-backlog-issue",
           "create-subtask",
+          "ensure",
           "transition",
           "transition-to-status",
           "assign",
@@ -360,6 +361,16 @@ try {
                 ? { description: validated.description }
                 : {}),
               fields: validated.fields,
+            });
+          } else if (command === "ensure") {
+            result = await store.planEnsure(validated.opId, transport, {
+              issueKey: validated.issueKey,
+              ...(validated.assignee !== undefined
+                ? { assignee: validated.assignee }
+                : {}),
+              ...(validated.status !== undefined
+                ? { status: validated.status }
+                : {}),
             });
           } else if (command === "transition-to-status") {
             result = await store.planTarget(validated.opId, transport, {
@@ -534,12 +545,13 @@ try {
       message,
       ...authErrorFields(error),
       ...(bridgeDetails ? { details: bridgeDetails } : {}),
-      ...((["transition", "transition-to-status"].includes(cmd) ||
+      ...((["transition", "transition-to-status", "ensure"].includes(cmd) ||
         (error instanceof JiraSessionError &&
           [
             "create-subtask",
             "create-backlog-issue",
             "comment",
+            "ensure",
             "assign",
             "flag",
             "edit",

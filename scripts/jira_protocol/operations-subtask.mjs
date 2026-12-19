@@ -15,6 +15,11 @@ import {
   restFieldPayload,
   statusFor,
 } from "./operations-shared.mjs";
+import {
+  actualAssigneeLogin,
+  assertAllowedCreateFields,
+  expectedAssigneeLogin,
+} from "./create-guards.mjs";
 
 export async function getSubtaskCreateMeta(transport, { issueTypeId } = {}) {
   const requested =
@@ -125,6 +130,7 @@ export async function createSubtask(
         `field '${reserved}' is managed by the subtask CLI and must not be supplied`
       );
   }
+  assertAllowedCreateFields(fields, { context: "subtask creation payload" });
   const suppliedFields = {
     ...fields,
     summary: title,
@@ -173,6 +179,10 @@ export async function createSubtask(
       throw new JiraProtocolError(
         "parent issue is a subtask; a subtask cannot have a child subtask"
       );
+    assertAllowedCreateFields(suppliedFields, {
+      metadata: meta.fieldsMeta,
+      context: "subtask creation payload",
+    });
     const allowedFields = new Set([
       ...Object.keys(meta.fieldsMeta),
       "summary",
@@ -349,6 +359,7 @@ export async function verifyCreatedSubtask(
       "project",
       "issuetype",
       "parent",
+      "assignee",
       ...Object.keys(suppliedFields),
     ];
     issue = await getIssueState(transport, issueKey, [
@@ -385,11 +396,16 @@ export async function verifyCreatedSubtask(
   const fieldsPersisted = Object.values(persistedFields).every(
     (field) => field.matched
   );
+  const actualAssignee = actualAssigneeLogin(issue.fields.assignee);
+  const expectedAssignee = expectedAssigneeLogin(suppliedFields);
+  const assigneeMatched =
+    expectedAssignee === null || actualAssignee === expectedAssignee;
   if (
     !isExpectedProject ||
     !isExpectedType ||
     !isExpectedParent ||
-    !fieldsPersisted
+    !fieldsPersisted ||
+    !assigneeMatched
   )
     throw new JiraAmbiguousOutcome(
       "created issue could not be confirmed as an LEL subtask of the requested parent",
@@ -400,6 +416,7 @@ export async function verifyCreatedSubtask(
           isExpectedType,
           isExpectedParent,
           fieldsPersisted,
+          assigneeMatched,
         },
       }
     );
@@ -417,6 +434,8 @@ export async function verifyCreatedSubtask(
         issue.fields.parent?.id !== null
           ? String(issue.fields.parent.id)
           : null,
+      assignee: actualAssignee,
+      assigneeMatched,
       persistedFields,
     },
   };

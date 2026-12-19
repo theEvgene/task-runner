@@ -11,6 +11,7 @@ import {
 } from "./operations.mjs";
 import { BATCH_MAX_ITEMS, normalizeSummary } from "./batch-parse.mjs";
 import { verifyCreatedSubtask } from "./operations-subtask.mjs";
+import { assertAllowedCreateFields } from "./create-guards.mjs";
 
 export async function verifyBatchCandidate(transport, key, parent, type, item) {
   const fields = {
@@ -101,6 +102,12 @@ export async function planSubtaskBatch(
     getSubtaskCreateMeta(transport, { issueTypeId }),
     existingSubtasks(transport, parentKey),
   ]);
+  for (const [position, item] of items.entries()) {
+    assertAllowedCreateFields(item.fields ?? {}, {
+      metadata: meta.fieldsMeta,
+      context: `batch item ${position + 1} creation payload`,
+    });
+  }
   const parentProject = parentState.fields?.project;
   if (
     parentProject?.key !== CONTRACT.projectKey ||
