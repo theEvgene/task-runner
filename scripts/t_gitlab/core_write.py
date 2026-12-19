@@ -212,12 +212,16 @@ def comment_line(
     body: str,
     plan_only: bool = False,
     on_before_post: Any | None = None,
+    verbatim: bool = False,
+    expected_actor: str | None = None,
+    expected_actor_id: int | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Publish an inline review comment ONLY on an existing added/context new-side line."""
     ident = parse_mr_url(mr_url)
     host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
-    clean_body = (body or "").strip()
-    if not clean_body:
+    raw_body = body or ""
+    clean_body = raw_body if verbatim else raw_body.strip()
+    if not clean_body.strip():
         raise TGitlabError("empty_body", "Inline comment body must be non-empty", exit_code=EXIT_INVALID)
 
     parsed_pos: dict[str, Any] | None = None
@@ -271,29 +275,74 @@ def comment_line(
     else:
         gitlab_pos = resolve_new_side_position(diffs=diffs_paged["items"], diff_refs=diff_refs, target_path=str(path), new_line=int(new_line), mr_url=canonical)  # type: ignore[arg-type]
 
+    if str(gitlab_pos.get("head_sha") or "").lower() != clean_sha:
+        raise TGitlabError("sha_mismatch", "Resolved comment position does not match the expected MR revision",
+                           exit_code=EXIT_BLOCKED, details={"expected_sha": clean_sha, "observed_sha": gitlab_pos.get("head_sha")},
+                           next_actions=diff_action)
+
     user = client.get(host, "/user")
     if not isinstance(user, dict) or not user.get("username"):
         raise TGitlabError("gitlab_user_unconfirmed", "Could not verify active Lenovo GitLab account", exit_code=EXIT_BLOCKED)
     actor = str(user["username"])
+    if expected_actor is not None:
+        actor_id = user.get("id")
+        if (
+            actor != expected_actor
+            or type(expected_actor_id) is not int
+            or type(actor_id) is not int
+            or actor_id != expected_actor_id
+        ):
+            raise TGitlabError(
+                "gitlab_user_mismatch",
+                f"Active GitLab user {actor!r} ({actor_id!r}) does not match reviewed actor {expected_actor!r} ({expected_actor_id!r})",
+                exit_code=EXIT_BLOCKED,
+                details={"expected_actor": expected_actor, "expected_actor_id": expected_actor_id,
+                         "observed_actor": actor, "observed_actor_id": actor_id},
+            )
     if on_before_post is not None:
         on_before_post({"position": gitlab_pos})
     created = client.post(host, f"/projects/{proj}/merge_requests/{iid}/discussions", {"body": clean_body, "position": gitlab_pos})
     disc_id = str((created or {}).get("id") or "")
     notes = [n for n in ((created or {}).get("notes") or []) if isinstance(n, dict)]
     note_id = notes[0].get("id") if notes else None
-    if not disc_id or note_id is None:
-        raise TGitlabError("comment_line_unconfirmed", "POST inline discussion returned no ID", exit_code=EXIT_UNKNOWN_MUTATION)
+    if not disc_id or not valid_note_id(note_id):
+        known: dict[str, Any] = {}
+        if disc_id:
+            known["discussion_id"] = disc_id
+        if valid_note_id(note_id):
+            known["note_id"] = note_id
+        raise TGitlabError("comment_line_unconfirmed", "POST inline discussion returned no ID", exit_code=EXIT_UNKNOWN_MUTATION, details=known or None)
 
-    readback = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{disc_id}")
-    matched = next((n for n in ((readback or {}).get("notes") or []) if isinstance(n, dict) and n.get("id") == note_id), None)
-    if matched is None:
-        raise TGitlabError("readback_verification_failed", f"Inline discussion {disc_id} missing on readback", exit_code=EXIT_UNKNOWN_MUTATION)
-    matched_author = (matched.get("author") or {}).get("username") if isinstance(matched.get("author"), dict) else None
-    if not matched_author or matched_author != actor:
-        raise TGitlabError("readback_actor_mismatch", f"Inline note {note_id} author {matched_author!r} != {actor!r}", exit_code=EXIT_UNKNOWN_MUTATION)
-    if str(matched.get("body") or "").strip() != clean_body:
-        raise TGitlabError("readback_body_mismatch", f"Readback body mismatch for inline note {note_id}", exit_code=EXIT_UNKNOWN_MUTATION)
-    rb_pos = matched.get("position") if isinstance(matched.get("position"), dict) else {}
-    _verify_inline_readback_position(rb_pos, gitlab_pos, clean_sha)
+    try:
+        readback = client.get(host, f"/projects/{proj}/merge_requests/{iid}/discussions/{disc_id}")
+        matched = next((n for n in ((readback or {}).get("notes") or []) if isinstance(n, dict) and n.get("id") == note_id), None)
+        if matched is None:
+            raise TGitlabError("readback_verification_failed", f"Inline discussion {disc_id} missing on readback", exit_code=EXIT_UNKNOWN_MUTATION)
+        matched_author_obj = matched.get("author") if isinstance(matched.get("author"), dict) else {}
+        matched_author = matched_author_obj.get("username")
+        matched_author_id = matched_author_obj.get("id")
+        if expected_actor is not None:
+            if (
+                matched_author != expected_actor
+                or type(expected_actor_id) is not int
+                or type(matched_author_id) is not int
+                or matched_author_id != expected_actor_id
+            ):
+                raise TGitlabError(
+                    "readback_actor_mismatch",
+                    f"Inline note {note_id} author {matched_author!r} ({matched_author_id!r}) != {expected_actor!r} ({expected_actor_id!r})",
+                    exit_code=EXIT_UNKNOWN_MUTATION,
+                )
+        elif not matched_author or matched_author != actor:
+            raise TGitlabError("readback_actor_mismatch", f"Inline note {note_id} author {matched_author!r} != {actor!r}", exit_code=EXIT_UNKNOWN_MUTATION)
+        observed_body = str(matched.get("body") or "")
+        body_matches = observed_body == clean_body if verbatim else observed_body.strip() == clean_body
+        if not body_matches:
+            raise TGitlabError("readback_body_mismatch", f"Readback body mismatch for inline note {note_id}", exit_code=EXIT_UNKNOWN_MUTATION)
+        rb_pos = matched.get("position") if isinstance(matched.get("position"), dict) else {}
+        _verify_inline_readback_position(rb_pos, gitlab_pos, clean_sha)
+    except TGitlabError as exc:
+        exc.details = {**(exc.details or {}), "discussion_id": disc_id, "note_id": note_id}
+        raise
 
     return {"schema": SCHEMA_VERSION, "ok": True, "verified": True, "command": "comment-line", "mr_url": canonical, "discussion_id": disc_id, "note_id": note_id, "author": actor, "position": gitlab_pos, "next_actions": build_next_actions([{"kind": "discussions", "command": f"t-gitlab discussions --url {canonical} --unresolved", "reason": "Inspect unresolved discussions", "args": {"url": canonical, "unresolved": True}}])}, EXIT_OK

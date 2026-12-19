@@ -23,7 +23,7 @@ Corporate approvers are read from DevPlatform and pinned to HEAD; see [approval 
 `overview` returns SHA-pinned `approval_evidence`, `mergeability`, and resolvable-only `discussions` (`total_discussions` = `resolvable_count`; `non_resolvable_count` separate; `next_actions` omits `discussions --unresolved` when known false). On head drift, re-read.
 
 - **Auth on Lenovo only**: all GitLab REST calls execute via `dp glab api --hostname <host> --method <METHOD> <relative_path>` with `DP_NO_WARNINGS="true"` and a single proxy-strip retry on `127.0.0.1:9` refusal. Never place tokens or URLs with embedded credentials in Dell CLI inputs or the queue.
-- **Fail-closed `--mode auto` on Dell**: default `--mode auto` always targets the signed LAN bridge and refuses live operations on Dell when LAN configuration is missing (`bridge_config_missing`, exit `2` actionable JSON) — never falling back to local `dp glab` even if `T_GITLAB_LOCAL=1` is set. Lenovo worker executions explicitly pass `--mode lenovo-local`; offline `--help`, `--help --json`, `workflows`, `validate`, `eval`, `--plan`/`--dry-run`, `status`, local `read-chunk`, and completed `resume` readback run without bridge config.
+- **Fail-closed `--mode auto` on Dell**: default `--mode auto` always targets the signed LAN bridge and refuses live operations on Dell when LAN configuration is missing (`bridge_config_missing`, exit `2` actionable JSON) — never falling back to local `dp glab` even if `T_GITLAB_LOCAL=1` is set. Lenovo worker executions explicitly pass `--mode lenovo-local`; offline `--help`, `--help --json`, `workflows`, `validate`, `eval`, `--dry-run`, `status`, local `read-chunk`, and completed `resume` readback run without bridge config. `--plan` is only offline on commands that make no live reads; `transfer-review --plan` still reads live GitLab (`/user`, discussions) and in auto/bridge mode requires bridge configuration and shared staging even with `--input-file`.
 - **Transport**: Dell builds one Lenovo argv rendered strictly with `scripts/dell_lan/shell_command.py` (`--dialect powershell`). Multiline/quote-heavy free text (`--body`, `--title`, `--description`) and uploaded images (`--image-file`) are staged onto the owner-provided SMB shared folder (`--shared-dell-dir` -> `--shared-lenovo-dir`), never interpolated inline.
 - **No live writes from worker tests**: automated tests and `t-gitlab eval` use offline HTTP/CLI doubles and disposable local queues only. Manager owns live corporate GitLab acceptance on Lenovo against test branches/MRs.
 
@@ -84,6 +84,10 @@ Acceptance: root human and JSON help must show the actual effective path, and su
 6. **Large outputs, chunk split protocol, & crash reconciliation (`read-chunk`, `status`, `resume`)**:
    - Every chunk stored via `write_chunks` bounds serialized `ensure_ascii=True` output (including `read-chunk` envelope overhead) to `<= 16,384` bytes. Oversized discussion notes split into parts retaining `note.id` + `author` plus `body_part`/`body_total_parts` inside `chunked_part`/`chunked_total_parts` slices so callers reconstruct full threads by joining ordered parts.
    - On exit `3` or `5` (timeout/interruption), **never resubmit** — run `& $py -X utf8 $cli resume --op-id <OP_ID>` to poll an in-flight queue/reconcile job (retaining staged inputs until terminal) or dispatch read-only GitLab readback reconciliation without duplicate writes. (`status --op-id <OP_ID>` returns compact status/identity fields without echoing request bodies.)
+
+## Transfer review
+
+`transfer-review` -> [docs](t-gitlab-transfer-review.md).
 
 ## Remediate approved blockers as one intent
 

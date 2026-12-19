@@ -186,6 +186,53 @@ class FirstImportRefusalTests(unittest.TestCase):
         self.assertFalse(data["origin"]["projectMatches"])
         self.assertFalse((self.ws.root / "copy-pin").exists())
 
+    def _fresh_export(self, branch: str = "main", token: str = "00000000000000aa"):
+        ws = FirstWorkspace().build()
+        self.addCleanup(ws.cleanup)
+        request = ws.first_request(token, branch=branch)
+        job_id = ws.submit(request["commandFile"], return_file=Path(request["returnFile"]))
+        _, worker = ws.run_job(job_id)
+        self.assertNotEqual(worker.returncode, 0, worker.stdout)
+        return ws, branch, json.loads(worker.stdout.strip().splitlines()[-1])
+
+    def test_absent_ref_refusal_is_bound_to_exact_ref_and_remote(self):
+        ws, branch, exported = self._fresh_export("missing-topic", "00000000000000a1")
+        self.assertEqual(exported["schema"], FIRST_EXPORT_SCHEMA)
+        self.assertEqual(exported["outcome"], "refused")
+        self.assertEqual(exported["reason"], "ref-absent")
+        self.assertEqual(exported["refFull"], f"refs/heads/{branch}")
+        self.assertEqual(exported["remoteUrl"], ws.remote_url)
+
+    def test_suffix_ref_alongside_exact_ref_is_ambiguous_not_absent(self):
+        ws = FirstWorkspace().build()
+        self.addCleanup(ws.cleanup)
+        git("--git-dir", str(ws.origin), "update-ref",
+            "refs/heads/x/refs/heads/main", ws.base)
+        request = ws.first_request("00000000000000a2")
+        job_id = ws.submit(request["commandFile"], return_file=Path(request["returnFile"]))
+        _, worker = ws.run_job(job_id)
+        self.assertNotEqual(worker.returncode, 0, worker.stdout)
+        exported = json.loads(worker.stdout.strip().splitlines()[-1])
+        self.assertEqual(exported["reason"], "remote-unavailable")
+        self.assertEqual(exported["detail"], "ambiguous ref")
+        self.assertEqual(exported["refFull"], "refs/heads/main")
+        self.assertEqual(exported["remoteUrl"], ws.remote_url)
+
+    def test_suffix_only_ref_is_no_factual_tip_not_absent(self):
+        ws = FirstWorkspace().build()
+        self.addCleanup(ws.cleanup)
+        git("--git-dir", str(ws.origin), "update-ref",
+            "refs/heads/x/refs/heads/topic", ws.base)
+        request = ws.first_request("00000000000000a3", branch="topic")
+        job_id = ws.submit(request["commandFile"], return_file=Path(request["returnFile"]))
+        _, worker = ws.run_job(job_id)
+        self.assertNotEqual(worker.returncode, 0, worker.stdout)
+        exported = json.loads(worker.stdout.strip().splitlines()[-1])
+        self.assertEqual(exported["reason"], "remote-unavailable")
+        self.assertEqual(exported["detail"], "no factual tip")
+        self.assertEqual(exported["refFull"], "refs/heads/topic")
+        self.assertEqual(exported["remoteUrl"], ws.remote_url)
+
     def test_a_request_digest_the_job_did_not_name_is_refused(self):
         token = "00000000000000f1"
         request = self.ws.first_request(token)

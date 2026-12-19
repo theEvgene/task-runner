@@ -169,6 +169,9 @@ def execute_local(
     from .bridge_route import has_named_route
     if not params.get("plan") and has_named_route(store.get_operation(op_id)):
         raise TGitlabError("target_requires_bridge", "Named operation cannot use local GitLab execution", exit_code=EXIT_INVALID)
+    if command == "transfer-review":
+        from .transfer_review_exec import execute_transfer_review
+        return execute_transfer_review(command, params, client, store, op_id, mode)
     if command == "auto-merge":
         return execute_auto_merge(command, params, store, op_id, mode)
     chunk_dir = args.chunk_dir

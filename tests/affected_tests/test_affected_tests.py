@@ -26,6 +26,7 @@ class AffectedTestsSelectorTests(unittest.TestCase):
         self.assertIn("tests/jira_protocol_skills/system-ca.test.mjs", jira)
         self.assertEqual({Path(f).name for f in jira if f.startswith("tests/two_host_rollout/")},
                          {"apply-host.test.mjs", "apply-host-skills.test.mjs",
+                          "lenovo-revision-marker.test.mjs",
                           "t-jira-bridge-manifest.test.mjs"})
         real = "tests/mirror_mr/test_production_transport_import.py"
         fixture = "tests/mirror_mr/test_mirror_mr_real_cli.py"

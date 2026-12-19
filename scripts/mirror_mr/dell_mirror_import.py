@@ -38,6 +38,7 @@ from mirror_mr_common import (DETAIL_MAX, EXPORT_SCHEMA, JOB_RE, RECEIPT_SCHEMA,
                               verify_export_job)
 from dell_mirror_publish import (adopt_or_create, push_refs,
                                  read_remote_refs, reconcile_refs)  # noqa: E402
+from mirror_mr_utf8 import configure_stdio, guard_text  # noqa: E402
 from dell_lan_common import (default_bridge_dir, fetch_verified, git_ok,
                              load_bridge, load_json, manifest_digest,
                              now_iso, read_key, result_failure, safe_name,
@@ -131,6 +132,10 @@ def verify_payload(payload: dict, job: dict | None = None) -> dict:
         raise Stop("export-malformed", detail=str(error)[:DETAIL_MAX])
     if not isinstance(exported, dict) or exported.get("schema") != EXPORT_SCHEMA:
         raise Stop("export-malformed", detail=f"expected {EXPORT_SCHEMA}")
+    try:
+        guard_text(exported, "Lenovo export")
+    except ValueError as error:
+        raise Stop("encoding-corrupted", detail=str(error)[:DETAIL_MAX])
     if exported.get("outcome") not in (None, "ok"):
         raise Stop("export-job-failed", detail=str(exported.get("reason"))[:DETAIL_MAX])
     if str(exported.get("status") or "") != "opened":
@@ -387,4 +392,5 @@ def finish(receipt: dict, receipt_path: Path, code: int) -> int:
 
 
 if __name__ == "__main__":
+    configure_stdio()
     raise SystemExit(main())

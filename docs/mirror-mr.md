@@ -267,6 +267,81 @@ the identical `--state` and never submits a replacement. Success prints
 the receipt JSON (PR URL, MR status, SHAs/digest) and exits `0`; the PR is
 for review only and is never merged.
 
+## Refresh and discussions (items 2.3 and 3.1)
+
+`python scripts/mirror_mr/mirror_mr.py refresh --mr <iid> --discussions open`
+(or `--discussions review|none`) refreshes an existing mirrored open MR:
+it syncs the base branch, feature branch(s) by fast-forward only, title,
+description, draft status, open GitLab discussions and replies, and their
+GitHub comment bindings. The existing legacy form with `--mr-url` remains
+unchanged. With an explicit URL use `--mr-url`; `--mr <iid>` resolves from
+the single configured mapping key, `--host/--project`, or the saved state.
+The returned receipt carries a compact structured `summary` plus the
+human-readable table with rows `MR !<iid> -> PR #<number>`, `База`,
+`Ветка`, `Заголовок`, `Описание`, `Открытые обсуждения`,
+`Сообщения в них`, `Устаревшие копии`, and `Повторное ревью`.
+
+`python scripts/mirror_mr/mirror_mr.py discussions --mr <iid> --mode open-only`
+or `--mode review` runs the same verified refresh pipeline with the
+discussion sync mode pinned. `open-only` keeps open copies and deletes
+resolved/closed copies (including previously hidden copies); `review`
+instead hides resolved/closed copies and preserves unmapped local GitHub
+comments awaiting the user's decision. In both modes an unmapped/foreign
+GitHub comment is never edited, hidden, or deleted, and GitLab is never
+mutated: the mirror only performs read-only GitLab GETs on Lenovo.
+
+Discussion bindings live in a `mirror-mr-discussion-map/1` JSON file
+(`--discussion-map`, default next to `--state` outside the mirror) with
+one entity per GitLab note: `gitlab_mr_iid`, `gitlab_discussion_id`,
+`gitlab_note_id`, `github_pr_number`, `github_thread_id`,
+`github_comment_id`, `content_hash`, `source_revision`, `last_synced_at`,
+plus `state`, `anchor`, `outdated`, `is_root`, `mirror_id`,
+`rendered_hash`, and (while a POST outcome is unresolved) `post_intent`.
+Diff planning is deterministic: new discussion creates a copy, new reply
+adds to its thread, edited text updates the copy, resolved/closed removes
+or hides it, reopened restores it, and unchanged is a no-op. The anchor
+(`path`, `line`, `original_path`, `original_line`, `line_hash`,
+`commit_sha`) is immutable after creation: when the anchored line changes
+or disappears, the copy is marked outdated (body suffix explicitly naming
+the original `path:line`) and is never rebound to a neighbouring line.
+
+Every created or restored-without-comment entity gets a stable `mirror_id`
+(UUID hex), and its rendered GitHub body ends with the unique hidden HTML
+marker `<!-- mirror-mr:<mirror_id> -->`; updates preserve that marker.
+`rendered_hash` hashes the full rendered body including the marker. Before
+any root or reply POST, the entity is persisted with `post_intent` (the
+operation, rendered hash, prior rendered hashes when recovering an edit,
+anchor, path/line/commit, outdated, root/parent key, parent comment, and
+thread).
+A pending entity is retained on disk while `post_intent` exists, so a lost
+POST response is checkpointed instead of forgotten.
+
+On the next run, a pending intent first reads the PR comments and matches
+only unmapped comments whose content hash matches the rendered (or prior
+rendered) hash and whose anchor/parent/thread identity agrees. The hidden
+marker makes the intended copy uniquely identifiable, so unrelated local
+comments with the same text are not adopted. At most one match is adopted
+without a duplicate POST, updating the existing comment only when the
+currently rendered body changed and keeping the prior hashes for later
+recovery; adoption records the active GitHub thread/comment IDs and clears
+`post_intent`. Zero matches allows a new POST; multiple matches stop
+unknown with `discussion-recovery-ambiguous` (exit `3`), an unreadable
+recovery scan stops with `discussion-recovery-read-failed` (exit `3`), and
+a matched comment without a stable ID stops with
+`discussion-recovery-invalid`. The initial lost write still exits `3`
+(`discussion-sync-partial`, unknown).
+
+The mapping is checkpointed after every GitHub write, so a partial failure
+exits `3` (unknown) with completed work and pending recovery intents
+persisted; rerunning the same command with the same state resumes the same
+signed job and finishes without duplicates. A completed or definitive
+refusal clears the slot so the next invocation observes the MR anew. All
+pipeline I/O is strict UTF-8 (`PYTHONUTF8`/`PYTHONIOENCODING` forced on
+children, stdio reconfigured to strict UTF-8) so Cyrillic, Markdown,
+quotes, and newlines survive byte-for-byte; any U+FFFD replacement
+corruption in the Lenovo payload stops with `encoding-corrupted` before
+any GitHub write.
+
 ## Local verification
 
 ```text

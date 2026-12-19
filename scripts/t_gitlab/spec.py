@@ -8,10 +8,11 @@ from . import SCHEMA_VERSION
 from .common_spec import BRIDGE_TARGET_CONTRACT, COMMON_OPTIONS  # noqa: F401
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 31
+MAX_COMMANDS_THRESHOLD = 32
 
 from .auto_merge_spec import AUTO_MERGE_ACTIONS, AUTO_MERGE_SPEC  # noqa: F401
 from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
+from .transfer_review_spec import TRANSFER_REVIEW_SPEC  # noqa: F401
 
 COMMAND_SPECS: list[dict[str, Any]] = [
     *REMEDIATION_SPECS,
@@ -110,6 +111,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--body-file", "type": "string", "help": "UTF-8 file with comment markdown text"},
         ],
     },
+    TRANSFER_REVIEW_SPEC,
     {
         "name": "create-mr",
         "kind": "write",

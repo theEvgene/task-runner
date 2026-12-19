@@ -29,6 +29,11 @@ $skillDir = if (@($link.Target)[0]) { [string]@($link.Target)[0] } else { $link.
 - `deps-restore` consumes the owned npm cache route and proves the lockfile
   with `npm ci --offline` in a disposable copy. `--verify-only` re-proves
   without changing the worktree's `node_modules`.
+- `mirror-pr` mirrors one GitHub PR onto the canonical GitLab base and creates
+  a verified Draft MR (or Ready with `--ready-if-clean` only after equivalence
+  and clean checks). Use `--plan` read-only first, `--squash` to squash, and
+  the same `--op-id` to resume unknown outcomes without duplicate pushes/MRs.
+  See [docs/t-git-mirror-pr.md](../../docs/t-git-mirror-pr.md).
 
 ## Safety rules
 

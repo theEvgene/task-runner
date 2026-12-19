@@ -74,6 +74,12 @@ INTENT_SYNONYMS: dict[str, tuple[str, ...]] = {
         "cherry pick commit", "применить коммит", "залить коммит в mr",
         "добавить коммит в mr", "перенести локальный коммит",
     ),
+    "transfer-review": (
+        "transfer review", "transfer-review", "transfer pr comments",
+        "github pr comments to gitlab", "mirror pr review comments",
+        "перенести комментарии pr", "перенос ревью комментариев",
+        "перенести замечания github в gitlab",
+    ),
     "source-identity": (
         "source identity", "verify source branch", "branch head sha",
         "paired ref evidence", "source project", "источник ветки",

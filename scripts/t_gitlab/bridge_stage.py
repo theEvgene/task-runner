@@ -38,6 +38,7 @@ MUTATING_COMMANDS = frozenset(
         "reply",
         "resolve",
         "comment-line",
+        "transfer-review",
         "create-mr",
         "set-draft",
         "close-mr",
@@ -169,6 +170,7 @@ def _stage_text_file(
     prefix: str,
     cfg: dict[str, Any],
     op_id: str,
+    stage_name: str | None = None,
 ) -> tuple[Path, str]:
     """Write UTF-8 text into shared LAN directory and return (dell_path, lenovo_path)."""
     dell_root = cfg.get("shared_dell_dir")
@@ -179,11 +181,16 @@ def _stage_text_file(
             "Staging free-text or image payloads over signed bridge requires --shared-dell-dir and --shared-lenovo-dir",
             exit_code=EXIT_INVALID,
         )
-    stage_name = f"t-gitlab-{op_id}-{prefix}-{uuid.uuid4().hex[:8]}.txt"
+    stage_name = stage_name or f"t-gitlab-{op_id}-{prefix}-{uuid.uuid4().hex[:8]}.txt"
     dell_dir = Path(str(dell_root)) / "t-gitlab-staging"
     dell_dir.mkdir(parents=True, exist_ok=True)
     dell_path = dell_dir / stage_name
-    dell_path.write_text(content, encoding="utf-8", newline="\n")
+    try:
+        with dell_path.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(content)
+    except FileExistsError:
+        if dell_path.read_bytes() != content.encode("utf-8"):
+            raise TGitlabError("staging_conflict", "Staged content differs from request", exit_code=EXIT_INVALID)
     sep = "\\" if "\\" in str(lenovo_root) else "/"
     lenovo_base = str(lenovo_root).rstrip("/\\")
     lenovo_path = f"{lenovo_base}{sep}t-gitlab-staging{sep}{stage_name}"
@@ -268,6 +275,8 @@ def build_lenovo_argv(
         ("--expected-pipeline-id", "expected_pipeline_id"),
         ("--discussion-id", "discussion_id"),
         ("--note-id", "note_id"),
+        ("--pr", "pr"),
+        ("--repo", "repo"),
         ("--path", "path"),
         ("--new-line", "new_line"),
         ("--job-id", "job_id"),
@@ -296,6 +305,7 @@ def build_lenovo_argv(
         ("--remove-source-branch", "remove_source_branch"),
         ("--keep-source-branch", "keep_source_branch"),
         ("--plan", "plan"),
+        ("--apply", "apply"),
         ("--attempt-summary", "attempt_summary"),
         ("--observe-only", "observe_only"),
         ("--resolve-discussions", "resolve_discussions"),
@@ -364,6 +374,20 @@ def build_lenovo_argv(
         if staged_out is not None:
             staged_out.append(dell_img)
         argv.extend(["--image-file", lenovo_img])
+
+    if params.get("input_file"):
+        from .transfer_review_evidence import stage_transfer_input_argv
+
+        argv.extend(
+            stage_transfer_input_argv(
+                params,
+                cfg=cfg,
+                op_id=op_id,
+                stage_binary_file=stage_binary_file,
+                cleanup_staged_files=_cleanup_staged_files,
+                staged_out=staged_out,
+            )
+        )
 
     return argv, script_path
 

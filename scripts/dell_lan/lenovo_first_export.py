@@ -91,7 +91,9 @@ def observe_remote_tip(remote: str, ref_full: str, token: str) -> tuple[str, Pat
     if not proc_remote[0]:
         raise Stop("remote-unavailable", detail=ok_lines[:DETAIL_MAX] or "ls-remote failed")
     lines = [line.strip() for line in ok_lines.splitlines() if line.strip()]
-    if len(lines) != 1:
+    if not lines:
+        raise Stop("ref-absent", detail="ls-remote reported no ref")
+    if len(lines) > 1:
         raise Stop("remote-unavailable", detail="ambiguous ref")
     tip, _, got_ref = lines[0].partition("\t")
     if not got_ref:
@@ -262,18 +264,26 @@ def export(request: dict) -> dict:
 
 def main(argv=None) -> int:
     args = parse(argv)
+    request = None
+
+    def refused(reason: str, detail: str) -> dict:
+        payload = {"schema": FIRST_EXPORT_SCHEMA, "outcome": "refused",
+                   "reason": reason, "detail": detail}
+        if isinstance(request, dict):
+            payload["refFull"] = request.get("refFull")
+            payload["remoteUrl"] = request.get("remoteUrl")
+        return payload
+
     try:
         request = validated(Path(args.request), args.request_sha256)
         result = export(request)
     except Stop as stop:
-        print(json.dumps({"schema": FIRST_EXPORT_SCHEMA, "outcome": "refused",
-                          "reason": stop.reason, "detail": stop.detail},
+        print(json.dumps(refused(stop.reason, stop.detail),
                          ensure_ascii=False, separators=(",", ":")))
         print(f"first export refused: {stop.reason}", file=sys.stderr)
         return stop.code
     except OSError as error:
-        print(json.dumps({"schema": FIRST_EXPORT_SCHEMA, "outcome": "refused",
-                          "reason": "io-error", "detail": str(error)[:DETAIL_MAX]},
+        print(json.dumps(refused("io-error", str(error)[:DETAIL_MAX]),
                          ensure_ascii=False, separators=(",", ":")))
         return 1
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))

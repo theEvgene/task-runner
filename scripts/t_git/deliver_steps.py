@@ -357,7 +357,7 @@ def execute_branch(config: dict[str, Any], runner: Runner, token: str, *, before
         "lenovo_worktree": str(config["lenovo_worktree"]),
     }
     for key in ("lenovo_driver_dir", "expected_previous", "expected_remote_sha",
-                "bridge_dir", "operation_id", "history", "rewrite"):
+                "bridge_dir", "operation_id", "history", "rewrite", "create_only"):
         if config.get(key):
             branch_config[key] = config[key]
     if config.get("isolated_push"):

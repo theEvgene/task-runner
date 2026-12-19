@@ -230,7 +230,7 @@ base ancestry.
   deliberately separate: `t-gitlab create-mr`/`set-draft` after the push.
   Pass `job_id` or `reconcile` in the config to resume/observe an existing
   job; never resubmit an unknown one. A rewritten history (`history:
-  "rewritten"` with the exact `rewrite` proof and `publish-rewrite` in
+"rewritten"` with the exact `rewrite` proof and `publish-rewrite` in
   `authorize`) uses the detached prepared artifact and an exact old-head lease
   instead of fast-forward ancestry; normal delivery is unchanged.
 
@@ -375,3 +375,7 @@ intervention telemetry is not available here and is not invented.
 ## Synchronize the main mirror branch
 
 For an explicitly selected base branch, use [t-git sync-base](t-git-sync-base.md). It uses fresh signed GitLab remote first-export evidence; the ordinary deliver/compare contracts are unchanged.
+
+## Mirror a GitHub PR to a GitLab Draft/Ready MR
+
+Use [t-git mirror-pr](t-git-mirror-pr.md) for one high-level GitHub PR -> GitLab MR mirror with the canonical base model, mandatory fail-closed checks, and idempotent `--op-id` resume.

@@ -18,6 +18,10 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from affected_tests_dispatch import (  # noqa: E402
+    active_command_dispatch,
+    make_command_filter,
+)
 from affected_tests_graph import (  # noqa: E402
     _index_repo_files,
     _normalize_rel,
@@ -53,6 +57,8 @@ HEAVY_CHECKS: list[dict[str, str]] = [
     },
 ]
 
+_JIRA_LAUNCHER = "scripts/t-jira.mjs"
+
 # The isolated child imports these files dynamically; static AST traversal cannot
 # see imports inside its program string or the exporter paths passed as argv.
 RUNTIME_INPUTS = {
@@ -67,12 +73,20 @@ RUNTIME_INPUTS = {
         "scripts/mirror_mr/lenovo_mr_history_export.py",
         "scripts/t_gitlab/gitlab_client.py",
     },
+    # Symlinks the installed skill and executes its PowerShell/cmd launchers.
+    "tests/t_gitlab/test_three_axis_discover.py": {
+        "skills/t-gitlab/scripts/resolve.ps1",
+        "skills/t-gitlab/t-gitlab.cmd",
+    },
+    # Direct copies only. _T_JIRA_COPY_FIXTURES excludes transitive imports.
+    "tests/two_host_rollout/lenovo-revision-marker.test.mjs": {
+        _JIRA_LAUNCHER, "scripts/t-jira-otpauth-vendor.mjs",
+    },
 }
 
 # These paths occur in fixture checkouts or quoted commands. Their repository
 # contents are not consumed by these particular tests. Other consumers and
 # changes to the test itself still follow the ordinary graph.
-_JIRA_LAUNCHER = "scripts/t-jira.mjs"
 _HOST_APPLIER = "scripts/two_host_rollout/apply-host.mjs"
 _OBSERVER_LIVE_IMPORTS = {"scripts/t_gitlab/gitlab_client.py", "scripts/t_gitlab/models.py"}
 FIXTURE_INPUTS = {
@@ -131,6 +145,7 @@ _T_JIRA_COPY_FIXTURES = frozenset({
     "tests/two_host_rollout/diagnose-checkouts.test.mjs",
     "tests/two_host_rollout/diagnose-host-role.test.mjs",
     "tests/two_host_rollout/dual-scenario.test.mjs",
+    "tests/two_host_rollout/lenovo-revision-marker.test.mjs",
 })
 _T_JIRA_TLS_TEXT_TEST = "tests/jira_protocol_skills/system-ca.test.mjs"
 
@@ -229,6 +244,19 @@ def build_dependency_graph(
                     forward[t].add(meta)
                     reverse[meta].add(t)
 
+    # Pair each area module with a focused same-stem test when present, so a
+    # newly added module is selected even if its test reaches it indirectly.
+    for rel in files:
+        parts = rel.split("/")
+        if len(parts) != 3 or parts[0] != "scripts" or not rel.endswith((".py", ".mjs", ".js")):
+            continue
+        area, stem = parts[1], Path(parts[2]).stem
+        for variant in {stem, stem.replace("_", "-")}:
+            for test in (f"tests/{area}/test_{variant}.py", f"tests/{area}/{variant}.test.mjs"):
+                if test in all_set and rel not in forward.get(test, set()):
+                    forward.setdefault(test, set()).add(rel)
+                    reverse[rel].add(test)
+
     return forward, reverse, files, disk_files
 
 
@@ -286,14 +314,22 @@ def select_affected(
                 "reasons": ["all_flag"],
             }
     else:
+        dispatch = active_command_dispatch(root)
+        commands_for_test = make_command_filter(root, forward, dispatch=dispatch)
         for start in normalized_changed:
-            queue: deque[tuple[str, list[str]]] = deque([(start, [start])])
-            visited: set[str] = {start}
+            queue: deque[tuple[str, list[str], tuple[str, ...]]] = deque([(start, [start], ())])
+            visited: set[tuple[str, tuple[str, ...]]] = {(start, ())}
             while queue:
-                cur, chain = queue.popleft()
+                cur, chain, required_commands = queue.popleft()
                 suite = _suite_for_test_file(cur)
                 reason_path = _consumed_path(cur, chain, forward, disk_files) if suite else []
-                if reason_path and suite and cur in disk_files and suite["id"] in suites_catalog:
+                if (
+                    reason_path and suite and cur in disk_files and suite["id"] in suites_catalog
+                    and (
+                        not required_commands
+                        or set(required_commands) <= commands_for_test(cur)
+                    )
+                ):
                     base = suites_catalog[suite["id"]]
                     entry = selected_suites.setdefault(
                         suite["id"],
@@ -312,9 +348,14 @@ def select_affected(
                     if reason not in entry["reasons"]:
                         entry["reasons"].append(reason)
                 for nxt in sorted(reverse.get(cur, set())):
-                    if nxt not in visited:
-                        visited.add(nxt)
-                        queue.append((nxt, [*chain, nxt]))
+                    edge_command = dispatch.get((nxt, cur))
+                    next_required = required_commands
+                    if edge_command and edge_command not in next_required:
+                        next_required = tuple(sorted((*required_commands, edge_command)))
+                    state = (nxt, next_required)
+                    if state not in visited:
+                        visited.add(state)
+                        queue.append((nxt, [*chain, nxt], next_required))
         for entry in selected_suites.values():
             entry["test_files"].sort()
 

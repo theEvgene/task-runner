@@ -1,6 +1,6 @@
 ---
 name: t-gitlab
-description: Corporate GitLab MR and CI operations from Dell over the signed LAN bridge (`scripts/t-gitlab.py`). Use for MR overview, multi-MR summaries, post-push CI waits, explicit GitLab merge, diff, discussions, replies, resolves, inline comments, create-mr, set-draft/ready, close-mr, append-image, approve, rebase, CI job logs, and failed job retries, including Russian requests («сводка по нескольким MR», «дождись CI после push», «смёржи MR», «открой/создай MR», «сделай MR Ready», «убери Draft», «переведи в Draft», «посмотри diff/комментарии/треды», «ответь/зарезолвь тред», «оставь inline-комментарий», «апрувни MR», «сделай rebase MR», «прикрепи картинку в MR», «проверь CI/пайплайн», «посмотри лог джобы», «перезапусти/ретрай упавшую джобу», «закрой MR», «дочитай/продолжи по op-id»).
+description: Corporate GitLab MR and CI operations from Dell over the signed LAN bridge (`scripts/t-gitlab.py`). Use for MR overview, multi-MR summaries, post-push CI waits, explicit GitLab merge, diff, discussions, replies, resolves, inline comments, GitHub review comment transfer, create-mr, set-draft/ready, close-mr, append-image, approve, rebase, CI job logs, and failed job retries, including Russian requests («сводка по нескольким MR», «дождись CI после push», «смёржи MR», «открой/создай MR», «сделай MR Ready», «убери Draft», «переведи в Draft», «посмотри diff/комментарии/треды», «ответь/зарезолвь тред», «оставь inline-комментарий», «перенеси согласованные комментарии из GitHub в GitLab», «апрувни MR», «сделай rebase MR», «прикрепи картинку в MR», «проверь CI/пайплайн», «посмотри лог джобы», «перезапусти/ретрай упавшую джобу», «закрой MR», «дочитай/продолжи по op-id»).
 ---
 
 # t-gitlab
@@ -43,12 +43,13 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - «открой/создай MR», «закрой MR», «добавь/прикрепи картинку в MR», «сделай ребейз/rebase MR» -> `create-mr`, `close-mr`, `append-image`, `rebase`
 - «посмотри diff / комментарии / обсуждения / треды» -> `diff`, `discussions [--unresolved] [--include-non-resolvable]`
 - «ответь в тред», «резолвь/закрой/открой тред», «inline-комментарий», «апрувни MR» -> `reply`, `resolve`, `comment-line`, `approve`
+- «перенеси согласованные комментарии из GitHub PR в GitLab MR» -> `transfer-review --repo <owner/name> --pr <N> --plan`, then after explicit approval `transfer-review --repo <owner/name> --pr <N> --apply` (never auto-apply; `--plan` never posts but still reads live GitLab `/user` and discussions; `--input-file` supports an offline GitHub snapshot `t-gitlab/transfer-review-input/1` and replaces only GitHub reads)
 - «лог упавшей джобы», «перезапусти/ретрай упавшую джобу» -> `job-log`, `job-retry`
 - «проверь статус / продолжи / дочитай по op-id» -> `status --op-id <OP_ID>`, `resume --op-id <OP_ID>`
 
 ## Discovery & recovery pointers
 
-- Machine schema & workflows (offline): `& $py -X utf8 $cli --help --json`, `& $py -X utf8 $cli workflows`, `& $py -X utf8 $cli search --query "<intent>" [--limit <1-50>]`, `& $py -X utf8 $cli validate --target-command <cmd> ...`, plus `--plan`/`--dry-run` on read/write commands only.
+- Machine schema & workflows (offline): `& $py -X utf8 $cli --help --json`, `& $py -X utf8 $cli workflows`, `& $py -X utf8 $cli search --query "<intent>" [--limit <1-50>]`, `& $py -X utf8 $cli validate --target-command <cmd> ...`, plus `--plan`/`--dry-run` on read/write commands only. `--plan` itself is not always offline: commands that read live GitLab data (such as `transfer-review`) still need live GitLab reads, and auto/bridge mode still requires bridge config and shared staging (even with `--input-file`).
 - Live `--mode auto` fails closed on Dell when bridge config is absent (`bridge_config_missing`, exit `2`). On writes pass `--op-id <OP_ID>`; on exit `3`/`5` inspect `status --op-id <OP_ID>` and recover via `resume --op-id <OP_ID>`. See [docs/t-gitlab.md](../../docs/t-gitlab.md).
 
 ## Route boundaries
@@ -59,5 +60,6 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - Automated merges and exclusions -> `auto-merge` positional actions (`enable`, `disable`, `status`, `list`, `history`, `exclude`, `include`, `sync`) through the signed Dell-to-Lenovo bridge; `--plan`/`validate` stay offline, writes use `--op-id` recovery without duplicate control calls. Manual MR locks remain owned by the runtime storage layer and are acquired by real CLI MR writes. See [docs/t-gitlab-auto-merge.md](../../docs/t-gitlab-auto-merge.md).
 - Offline intent lookup -> `search --query <INTENT>`; discover schema with `--help --json` / `workflows` / `validate`.
 - Dell-to-Lenovo branch transfer / publish -> [docs/dell-lan.md](../../docs/dell-lan.md) or [docs/dell-lan-standalone.md](../../docs/dell-lan-standalone.md); explicit private GitHub mirroring -> [skills/mirror-mr/SKILL.md](../mirror-mr/SKILL.md).
+- Approved GitHub PR review comments -> GitLab MR transfer -> `transfer-review --repo <owner/name> --pr <N> --plan|--apply`; apply enforces SHA/line freshness, GitHub-link and agent-service filtering, duplicate prevention, verbatim user edits, readback confirmation, and idempotent retry of only missing comments (exit `5` on partial with retry action). `--plan` never posts but reads live GitLab; `--input-file` replaces only GitHub reads. See [docs/t-gitlab.md](../../docs/t-gitlab.md).
 
 - Branch-only push through the signed Dell transport -> [docs/dell-lan-branch.md](../../docs/dell-lan-branch.md).

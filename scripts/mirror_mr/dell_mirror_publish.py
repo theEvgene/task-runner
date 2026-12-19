@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dell_lan"))
 
 from mirror_mr_common import DETAIL_MAX, Stop  # noqa: E402
+from mirror_mr_remote import verify_mirror_remote  # noqa: E402
 from dell_lan_common import git_ok  # noqa: E402
 
 ZERO_OID = "0" * 40
@@ -72,11 +73,14 @@ def branch_checked_out(mirror: Path, branch: str) -> bool | None:
     return False
 
 
-def reconcile_refs(mirror: Path, exported: dict) -> dict:
+def reconcile_refs(mirror: Path, exported: dict,
+                   allow_source_ff: bool = False) -> dict:
     """Move the two mirror refs to the observed SHAs; never force-push.
 
     Target: create or fast-forward only. Source: create or confirm equal;
-    any other existing source ref is a conflict that stops the run.
+    any other existing source ref is a conflict that stops the run, except
+    on the explicit refresh route where a fast-forward source ref is moved
+    by compare-and-swap.  A non-descendant source ref is always refused.
     """
 
     moved = {}
@@ -117,6 +121,16 @@ def reconcile_refs(mirror: Path, exported: dict) -> dict:
             if not ok:
                 raise Stop("ref-owned", detail=failure[:DETAIL_MAX])
             moved[role] = {"updated": True, "previous": current}
+        elif allow_source_ff:
+            ok, _ = git_ok(mirror, "merge-base", "--is-ancestor", current, want)
+            if not ok:
+                raise Stop("source-ref-conflict", detail=(
+                    f"mirror {branch} is at {current[:12]}, observed {want[:12]} "
+                    "is not its descendant; refusing to overwrite"))
+            ok, failure = git_ok(mirror, "update-ref", ref, want, current)
+            if not ok:
+                raise Stop("ref-owned", detail=failure[:DETAIL_MAX])
+            moved[role] = {"updated": True, "previous": current}
         else:
             raise Stop("source-ref-conflict", detail=(
                 f"mirror {branch} is at {current[:12]}, observed {want[:12]}; "
@@ -124,7 +138,12 @@ def reconcile_refs(mirror: Path, exported: dict) -> dict:
     return moved
 
 
-def read_remote_refs(mirror: Path, branches: set[str]) -> dict:
+def read_remote_refs(mirror: Path, branches: set[str], *,
+                     mirror_repo: str | None = None,
+                     allow_local_fixture: bool = False) -> dict:
+    if mirror_repo is not None:
+        verify_mirror_remote(mirror, mirror_repo,
+                             allow_local_fixture=allow_local_fixture)
     ok, output = git_ok(mirror, "ls-remote", "--heads", "origin")
     if not ok:
         raise Stop("remote-unreadable", detail=output[:DETAIL_MAX])
@@ -138,10 +157,17 @@ def read_remote_refs(mirror: Path, branches: set[str]) -> dict:
     return refs
 
 
-def push_refs(mirror: Path, exported: dict) -> dict:
+def push_refs(mirror: Path, exported: dict, *,
+              mirror_repo: str | None = None,
+              allow_local_fixture: bool = False) -> dict:
+    if mirror_repo is not None:
+        verify_mirror_remote(mirror, mirror_repo,
+                             allow_local_fixture=allow_local_fixture)
     branches = [exported["targetBranch"], exported["sourceBranch"]]
     ok, failure = git_ok(mirror, "push", "origin", *branches)
-    observed = read_remote_refs(mirror, set(branches))
+    observed = read_remote_refs(
+        mirror, set(branches), mirror_repo=mirror_repo,
+        allow_local_fixture=allow_local_fixture)
     if not ok:
         raise Stop("push-failed", detail=(
             f"{failure[:DETAIL_MAX]}; remote now {observed}"))

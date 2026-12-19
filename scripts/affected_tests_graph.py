@@ -8,6 +8,13 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
+from affected_tests_graph_helpers import (
+    JS_CHILD_PROCESS_PREFIX_RE,
+    JS_FIXTURE_COPY_RE,
+    _fixture_copy_spans,
+    _match_repo_path,
+)
+
 JS_IMPORT_RE = re.compile(
     r"""(?:import|export)\s+[^'"]*?from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|import\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s*['"]([^'"]+)['"]"""
 )
@@ -31,8 +38,11 @@ REPO_ANCHOR_NAMES = {
 # values are excluded: help=Path(...).read_text() remains a real input.
 DISPLAY_FIELDS = frozenset({"guide", "help", "hint", "summary", "description", "message"})
 COMMAND_LITERAL_RE = re.compile(
-    r"^(?:&\s|(?:python[\d.]*|node|powershell(?:\.exe)?|pwsh|cmd(?:\.exe)?|"
-    r"bash|sh|cat|type|Get-Content)\s|(?:scripts|skills)/[\w./-]+\.(?:py|mjs|js|ps1|sh)(?:\s|$))"
+    r"^(?:&\s|"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
+    r"(?:env\s+(?:-\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?"
+    r"(?:(?:python[\d.]*(?:\.exe)?|py(?:\.exe)?|node(?:\.exe)?|powershell(?:\.exe)?|pwsh|cmd(?:\.exe)?|"
+    r"bash|sh|cat|type|Get-Content)\s|(?:scripts|skills)/[\w./-]+\.(?:py|mjs|js|ps1|sh)(?:\s|$)))"
 )
 
 
@@ -204,6 +214,14 @@ def _eval_repo_path(node: ast.AST, anchors: dict[str, str], dir_parts: list[str]
     return None
 
 
+_ADVISORY_ASSIGNMENTS = {
+    # Serialized help/workflow metadata names other tools without reading them.
+    "scripts/t_lan/workflows.py": frozenset({"BOUNDARY_RULES", "INVOCATION_SPEC"}),
+    "scripts/t_git/spec.py": frozenset({"INVOCATION_SPEC"}),
+    "scripts/t_gitlab/workflows.py": frozenset({"INVOCATION_SPEC", "BRANCH_PUSH_COMMAND"}),
+}
+
+
 def _advisory_string_ids(rel: str, tree: ast.Module) -> set[int]:
     """Literal routing guidance is output metadata, not a runtime file input.
 
@@ -211,9 +229,8 @@ def _advisory_string_ids(rel: str, tree: ast.Module) -> set[int]:
     subprocess argument elsewhere in the same source remains a dependency.
     """
     ignored: set[int] = set()
-    if rel == "scripts/t_lan/workflows.py":
-        # BOUNDARY_RULES is serialized into help/workflows; its literal values
-        # name other tools precisely because t-lan does not execute them.
+    advisory_names = _ADVISORY_ASSIGNMENTS.get(rel)
+    if advisory_names:
         for stmt in tree.body:
             if isinstance(stmt, ast.Assign):
                 targets, value = stmt.targets, stmt.value
@@ -221,13 +238,10 @@ def _advisory_string_ids(rel: str, tree: ast.Module) -> set[int]:
                 targets, value = [stmt.target], stmt.value
             else:
                 continue
-            if (
-                any(isinstance(target, ast.Name) and target.id == "BOUNDARY_RULES"
-                    for target in targets)
-                and isinstance(value, ast.Dict)
-            ):
-                ignored.update(id(item) for item in value.values
-                               if _const_str(item) is not None)
+            if any(isinstance(target, ast.Name) and target.id in advisory_names
+                   for target in targets):
+                ignored.update(id(node) for node in ast.walk(value)
+                               if _const_str(node) is not None)
     elif rel == "scripts/t_lan/packing.py":
         # TLanError.hint is redacted and serialized, not dispatched.
         for node in ast.walk(tree):
@@ -236,6 +250,83 @@ def _advisory_string_ids(rel: str, tree: ast.Module) -> set[int]:
                 ignored.update(id(keyword.value) for keyword in node.keywords
                                if keyword.arg == "hint" and _const_str(keyword.value) is not None)
     return ignored
+
+
+def _strip_js_comments(src: str) -> str:
+    """Blank comments; keep strings/regex."""
+    s = src; o,i,n,ok = [], 0, len(s), True
+    k = " await case default delete do else extends in instanceof new of return throw typeof void yield "
+    while i < n:
+        ch = s[i]
+        if ch in "'\"`":
+            q = ch; o.append(ch); i += 1
+            while i < n:
+                c = s[i]; o.append(c)
+                if c == "\\" and i+1 < n:
+                    o.append(s[i+1]); i += 2; continue
+                i += 1
+                if c == q: break
+            ok = False; continue
+        if s[i:i+2] == "//":
+            while i < n and s[i] not in "\r\n":
+                o.append(" "); i += 1
+            continue
+        if s[i:i+2] == "/*":
+            o.append("  "); i += 2
+            while i < n:
+                if s[i] == "*" and s[i+1:i+2] == "/":
+                    o.append("  "); i += 2; break
+                o.append("\n" if s[i] in "\r\n" else " "); i += 1
+            continue
+        if ch == "/" and ok and (m := re.match(r"/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\\r\n])+/", s[i:])):
+            # Blank the regex body while preserving offsets so the literal
+            # lexer cannot mistake quotes inside it for string delimiters.
+            o.append(" " * len(m[0])); i += len(m[0]); ok = False; continue
+        if ch.isalpha() or ch in "_$":
+            w = re.match(r"[\w$]+", s[i:])[0]
+            o.append(w); i += len(w)
+            ok = f" {w} " in k; continue
+        o.append(ch); i += 1
+        if ch.isspace(): continue
+        ok = not (ch in ")]." or ch.isdigit())
+        if ch in "+-" and s[i:i+1] == ch:
+            o.append(ch); i += 1; ok = False
+    return "".join(o)
+
+
+def _js_string_literals(code: str) -> list[tuple[int, str, bool]]:
+    """Return (start, value, is_template) for each literal in comment-free code."""
+    literals: list[tuple[int, str, bool]] = []
+    i, n = 0, len(code)
+    while i < n:
+        ch = code[i]
+        if ch not in "'\"`":
+            i += 1
+            continue
+        start, quote = i, ch
+        i += 1
+        buf: list[str] = []
+        while i < n:
+            cur = code[i]
+            if cur == "\\" and i + 1 < n:
+                buf.append(cur)
+                buf.append(code[i + 1])
+                i += 2
+                continue
+            if cur == quote:
+                i += 1
+                break
+            buf.append(cur)
+            i += 1
+        value = "".join(buf).replace("\\/", "/")
+        literals.append((start, value, quote == "`"))
+    return literals
+
+
+_JS_DISPLAY_PREFIX_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_])(?:guide|help|hint|summary|description|message)\s*:\s*$"
+)
+
 
 
 def _resolve_py_imports(
@@ -330,14 +421,9 @@ def _resolve_py_imports(
                     if COMMAND_LITERAL_RE.match(value.lstrip()):
                         candidates.extend(PLAIN_REPO_PATH_RE.findall(value))
                     for raw in candidates:
-                        token = _normalize_rel(raw)
-                        if "/" not in token:
-                            continue
-                        for candidate in (token, f"scripts/{token}", f"docs/{token}"):
-                            if candidate in all_set:
-                                if candidate != rel:
-                                    deps.add(candidate)
-                                break
+                        match = _match_repo_path(raw, all_set, rel)
+                        if match:
+                            deps.add(match)
     return deps
 
 
@@ -348,12 +434,14 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
         src = p.read_text(encoding="utf-8-sig")
     except OSError:
         return deps
+    code = _strip_js_comments(src)
+    fixture_lists = _fixture_copy_spans(code)
     parent_posix = Path(rel).parent.as_posix()
 
     # Resolve simple URL helper calls such as script("t-jira.mjs") where
     # the helper constructs a repository-relative template URL.
-    for helper, base in re.findall(r'const\s+(\w+)\s*=\s*\(\w+\)\s*=>\s*new\s+URL\(`([^`$]+)\$\{\w+\}`', src):
-        for value in re.findall(r'\b' + re.escape(helper) + r'\(["\']([^"\']+)["\']\)', src):
+    for helper, base in re.findall(r'const\s+(\w+)\s*=\s*\(\w+\)\s*=>\s*new\s+URL\(`([^`$]+)\$\{\w+\}`', code):
+        for value in re.findall(r'\b' + re.escape(helper) + r'\(["\']([^"\']+)["\']\)', code):
             candidate = _normalize_rel(base + value)
             if candidate in all_set and candidate != rel:
                 deps.add(candidate)
@@ -365,7 +453,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
             if target in all_set and target != rel:
                 deps.add(target)
 
-    for m in JS_IMPORT_RE.finditer(src):
+    for m in JS_IMPORT_RE.finditer(code):
         spec = next((value for value in m.groups() if value is not None), "")
         if not spec.startswith("."):
             continue
@@ -373,7 +461,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
         _add_candidate(joined)
 
     url_bases: list[str] = [""]
-    for m in JS_URL_RE.finditer(src):
+    for m in JS_URL_RE.finditer(code):
         url_spec = m.group(1).strip()
         if url_spec.startswith("."):
             joined = url_spec if parent_posix in ("", ".") else f"{parent_posix}/{url_spec}"
@@ -385,7 +473,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
         elif norm and not norm.startswith(".."):
             url_bases.append(norm.rstrip("/"))
 
-    for m in JS_JOIN_RE.finditer(src):
+    for m in JS_JOIN_RE.finditer(code):
         segs = re.findall(r"""['"]([^'"]+)['"]""", m.group(1))
         cleaned_segs = [s.strip("/\\") for s in segs if s.strip("/\\")]
         if len(cleaned_segs) >= 2:
@@ -394,18 +482,30 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
             if parent_posix not in ("", "."):
                 _add_candidate(f"{parent_posix}/{joined}")
 
-    for m in PATH_MENTION_RE.finditer(src):
-        token = _normalize_rel(m.group(1))
+    for start, value, is_template in _js_string_literals(code):
+        if any(lo <= start < hi for lo, hi in fixture_lists):
+            continue
+        prefix = code[max(0, start - 96):start]
+        if _JS_DISPLAY_PREFIX_RE.search(prefix):
+            continue
+        token = _normalize_rel(value)
+        match = _match_repo_path(value, all_set, rel)
+        if match:
+            deps.add(match)
+        is_command = bool(
+            COMMAND_LITERAL_RE.match(value.lstrip())
+            or JS_CHILD_PROCESS_PREFIX_RE.search(prefix)
+        )
+        if is_command or (is_template and "${" in value):
+            for found in PLAIN_REPO_PATH_RE.findall(value):
+                plain = _normalize_rel(found.replace("\\/", "/"))
+                if plain in all_set and plain != rel:
+                    deps.add(plain)
         for base in url_bases:
-            cand = f"{base}/{token}" if base else token
-            if "/" not in cand:
+            if not base or not token:
                 continue
-            if cand in all_set and cand != rel:
+            cand = f"{base}/{token}"
+            if "/" in cand and cand in all_set and cand != rel:
                 deps.add(cand)
-
-    for m in PLAIN_REPO_PATH_RE.finditer(src):
-        token = _normalize_rel(m.group(1).replace("\\/", "/"))
-        if token in all_set and token != rel:
-            deps.add(token)
 
     return deps

@@ -211,7 +211,9 @@ def create_mr(
             requested_sha=clean_sha,
             branch_sha=branch_sha,
         )
-        mr_url = str(actual.get("url") or f"https://{clean_host}/{clean_project}/-/merge_requests/{existing_iid}")
+        mr_url = parse_mr_url(
+            str(actual.get("url") or f"https://{clean_host}/{clean_project}/-/merge_requests/{existing_iid}")
+        )["url"]
         next_candidates = [
             {"kind": "overview", "command": f"t-gitlab overview --url {mr_url}", "reason": "Inspect existing MR status", "args": {"url": mr_url}}
         ]
@@ -230,6 +232,7 @@ def create_mr(
             "ok": True,
             "command": "create-mr",
             "already_exists": True,
+            "mr_url": mr_url,
             "mr": actual,
             "differences": diffs,
             "next_actions": build_next_actions(next_candidates),
@@ -276,13 +279,16 @@ def create_mr(
                 },
             },
         )
-    mr_url = str(snap["url"])
+    mr_url = parse_mr_url(
+        str(snap.get("url") or f"https://{clean_host}/{clean_project}/-/merge_requests/{created_iid}")
+    )["url"]
     return {
         "schema": SCHEMA_VERSION,
         "ok": True,
         "verified": True,
         "already_exists": False,
         "command": "create-mr",
+        "mr_url": mr_url,
         "mr": snap,
         "differences": [],
         "next_actions": build_next_actions(

@@ -235,18 +235,24 @@ def request_digest(payload: dict[str, Any]) -> str:
 
 
 PROFILE_IDENTITY_MARKER = "<profile:sha256>"
+TRANSFER_INPUT_IDENTITY_MARKER = "<transfer-input:sha256>"
 
 
 def canonical_request_params(params: dict[str, Any] | None) -> dict[str, Any]:
-    """Bind verified-profile requests to their bytes, not a host-local staging path.
+    """Bind verified bytes to requests, not host-local paths or transport fields.
 
-    Dell stages an identical profile at a different absolute path for the Lenovo
-    worker. Request identity must therefore use the verified ``profile_sha256``
-    bytes, so same-op read-only recovery still matches after staging.
+    Dell stages identical profiles and transfer-review snapshots at different
+    absolute paths for the Lenovo worker. Request identity must therefore use
+    the verified digests, so same-op recovery still matches after staging.
     """
-    clean = {k: v for k, v in (params or {}).items() if k != "op_id"}
+    clean = {
+        k: v for k, v in (params or {}).items()
+        if k != "op_id" and k not in ("input_file_dell", "input_file_prestaged")
+    }
     if isinstance(clean.get("profile_sha256"), str) and clean.get("profile_file"):
         clean["profile_file"] = PROFILE_IDENTITY_MARKER
+    if isinstance(clean.get("input_sha256"), str) and clean.get("input_file"):
+        clean["input_file"] = TRANSFER_INPUT_IDENTITY_MARKER
     return clean
 
 

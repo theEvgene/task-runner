@@ -182,6 +182,7 @@ class MRAndReviewFlowTests(unittest.TestCase):
             )
             self.assertEqual(code, 0)
             self.assertFalse(out["already_exists"])
+            self.assertEqual(out["mr_url"], MR_URL)
             self.assertTrue(out["mr"]["draft"])
             self.assertTrue(out["mr"]["squash"])
             self.assertTrue(out["mr"]["remove_source_branch"])
@@ -209,9 +210,36 @@ class MRAndReviewFlowTests(unittest.TestCase):
             )
             self.assertEqual(code2, 0)
             self.assertTrue(out2["already_exists"])
+            self.assertEqual(out2["mr_url"], MR_URL)
             diff_fields = {d["field"] for d in out2["differences"]}
             self.assertIn("draft", diff_fields)
             self.assertIn("title", diff_fields)
+
+    def test_create_mr_emits_canonical_mr_url_on_new_and_existing_paths(self) -> None:
+        api = FakeLifecycleAPI()
+        api.mr["web_url"] = "https://GitLab.Corp.Internal/org/svc/-/merge_requests/15/"
+        client = GitLabClient(runner=api)
+        with tempfile.TemporaryDirectory() as tmp:
+            common = ["--state-dir", str(Path(tmp) / "s"), "--log-file", str(Path(tmp) / "l.jsonl")]
+            base_args = [
+                "create-mr",
+                "--host", "gitlab.corp.internal",
+                "--project", "org/svc",
+                "--source-branch", "feat/ep",
+                "--expected-sha", SHA_A,
+                "--title", "feat: add endpoint",
+                *common,
+            ]
+            code, created = _cli(base_args, client)
+            self.assertEqual(code, 0)
+            self.assertFalse(created["already_exists"])
+            self.assertEqual(created["mr_url"], MR_URL)
+
+            api.existing_mrs = [api.mr]
+            code, existing = _cli(base_args, client)
+            self.assertEqual(code, 0)
+            self.assertTrue(existing["already_exists"])
+            self.assertEqual(existing["mr_url"], MR_URL)
 
     def test_set_draft_append_image_and_immediate_close(self) -> None:
         api = FakeLifecycleAPI()

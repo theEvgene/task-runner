@@ -51,9 +51,14 @@ def parse(argv=None):
                         help="UTF-8 command file for the bridge")
     parser.add_argument("--repo", default=None,
                         help="Dell checkout that must not contain the shared dir")
-    parser.add_argument("--mode", default="open", choices=("open", "merged"),
+    parser.add_argument("--mode", default="open",
+                        choices=("open", "merged", "refresh"),
                         help="open: current revisions (issue #142); "
-                             "merged: historical comparison (issue #143)")
+                             "merged: historical comparison (issue #143); "
+                             "refresh: metadata/branch/discussion sync")
+    parser.add_argument("--discussions", default=None,
+                        choices=("open", "review", "none"),
+                        help="refresh discussion scope (default open)")
     return parser.parse_args(argv)
 
 
@@ -101,6 +106,11 @@ def validated(args) -> tuple[dict, Path, Path]:
     }
     if mode == "merged":
         request["mode"] = "merged"
+    if mode == "refresh":
+        discussions = args.discussions or "open"
+        request["mode"] = "refresh"
+        request["discussions"] = discussions
+        request["includeDiscussions"] = discussions != "none"
     # Canonical PowerShell wrapper the Lenovo worker executes through its
     # platform shell (cmd.exe): a direct python invocation refuses there
     # with "powershell launcher refused". The wrapper carries the same
@@ -151,4 +161,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    from mirror_mr_utf8 import configure_stdio
+    configure_stdio()
     raise SystemExit(main())

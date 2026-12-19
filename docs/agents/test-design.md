@@ -35,6 +35,14 @@ static graph cannot see (such as computed child programs), declare a narrow
 `RUNTIME_INPUTS` entry with its consuming test and add a selection regression.
 Do not exclude real consumers merely to reduce the selected count.
 
+Command-guarded lazy CLI dispatch edges that the import graph cannot narrow are
+listed in `GITLAB_COMMAND_DISPATCH` (`scripts/affected_tests_dispatch.py`) with the exact
+command that reaches them. Reverse traversal keeps that command guard across the
+edge and selects a test only when its source or tests-local helper actually uses
+the command literal (not a docstring, comment or schema identifier). Direct
+changes to a dispatcher, shared dependencies, unconditional imports and unlisted
+dynamic dispatch keep the ordinary broad traversal.
+
 ### Check tiers and uncovered-risk justifications
 
 The selector runs the affected unit suites. Use `--include-heavy` to list additional checks and their reasons. Run a listed command separately when the change carries that risk.

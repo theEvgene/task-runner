@@ -33,6 +33,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dell_lan"))
 
 from mirror_mr_common import (DETAIL_MAX, EXPORT_SCHEMA, REQUEST_SCHEMA, SHA_RE,
                               Stop, check_branch, parse_mr_url)
+from mirror_mr_utf8 import configure_stdio
+from lenovo_mr_discussions import read_discussions  # noqa: E402
+from lenovo_mr_export_anchors import anchored_file_lines  # noqa: E402
+from mirror_mr_refresh_guards import (refresh_request_scope,
+                                      require_same_snapshot)  # noqa: E402
 from dell_lan_common import (git, git_ok, load_json, manifest_digest, now_iso,
                              safe_name, sha256_bytes, sha256_file,
                              write_json_atomic)  # noqa: E402
@@ -62,6 +67,7 @@ def validated(request_path: Path, expected_digest: str) -> dict:
             raise Stop("request-malformed", detail=f"{name} must be one contained file")
     if not str(request.get("mrUrl") or "").startswith("https://"):
         raise Stop("request-malformed", detail="mrUrl must be https")
+    refresh_request_scope(request)
     shared = Path(str(request.get("shared") or ""))
     if not shared.is_dir():
         raise Stop("shared-unavailable", detail=str(shared)[:DETAIL_MAX])
@@ -86,8 +92,20 @@ def _fixture_transport(path: str):
         raise Stop("mr-unreadable", detail="fixture stub liveTips is not an object")
 
     def get(host: str, api_path: str):
-        if "/merge_requests/" in api_path and api_path.rstrip("/").rsplit("/", 1)[-1].isdigit():
-            iid = api_path.rstrip("/").rsplit("/", 1)[-1]
+        clean = api_path.split("?", 1)[0].rstrip("/")
+        if clean.endswith("/discussions") and "/merge_requests/" in clean:
+            middle = clean.split("/merge_requests/", 1)[1]
+            iid = middle.split("/", 1)[0]
+            record = records.get(iid) or records.get(int(iid))
+            if not isinstance(record, dict):
+                raise Stop("discussions-unreadable",
+                           detail=f"fixture stub has no MR !{iid}")
+            value = record.get("discussions")
+            if value is None:
+                value = (state.get("discussions") or {}).get(str(iid), [])
+            return value
+        if "/merge_requests/" in api_path and clean.rsplit("/", 1)[-1].isdigit():
+            iid = clean.rsplit("/", 1)[-1]
             record = records.get(iid) or records.get(int(iid))
             if not isinstance(record, dict):
                 raise Stop("mr-unreadable",
@@ -187,11 +205,19 @@ def normalise(record: dict, request: dict | None = None,
         # target tip; refusing is correct until the live tip is known.
         raise Stop("mr-unreadable", detail=(
             "live target tip is unknown; diff_refs base is not the target"))
-    return {"status": "opened",
-            "title": str(record.get("title") or ""),
-            "description": str(record.get("description") or ""),
-            "sourceBranch": source, "targetBranch": target,
-            "sourceSha": source_sha, "targetSha": target_sha}
+    title = str(record.get("title") or "")
+    draft = bool(record.get("draft") or record.get("work_in_progress")
+                 or title.lower().startswith(("draft:", "wip:")))
+    observed = {"status": "opened",
+                "title": title,
+                "description": str(record.get("description") or ""),
+                "draft": draft,
+                "sourceBranch": source, "targetBranch": target,
+                "sourceSha": source_sha, "targetSha": target_sha}
+    file_lines = record.get("file_lines", record.get("fileLines"))
+    if isinstance(file_lines, dict):
+        observed["fileLines"] = file_lines
+    return observed
 
 
 def _check_identity(record: dict, request: dict) -> None:
@@ -315,20 +341,22 @@ def main(argv=None, transport=None) -> int:
                 "(GitLabClient over dp glab api)"))
         get = transport if transport is not None else load_transport()
         request = validated(Path(args.request), args.request_sha256)
+        scope = refresh_request_scope(request)
         observed = read_mr(request, get)
         resolve(request, observed)
         exported = export(request, observed)
         staged = [exported["bundle"], exported["manifestPath"]]
+        discussions = None
+        if scope in ("open", "review"):
+            discussions = read_discussions(request, get)
         rechecked = read_mr(request, get)
-        if rechecked["sourceSha"] != observed["sourceSha"] \
-                or rechecked["targetSha"] != observed["targetSha"]:
-            raise Stop("mr-moved", detail=(
-                "MR moved between observation and export; "
-                "re-read before any retry"))
+        require_same_snapshot(observed, rechecked)
+        resolve(request, rechecked)
         result = {"schema": EXPORT_SCHEMA, "token": request["token"],
                   "mrUrl": request["mrUrl"], "mrIid": request["mrIid"],
                   "status": "opened", "title": observed["title"],
                   "description": observed["description"],
+                  "draft": bool(observed.get("draft")),
                   "sourceBranch": observed["sourceBranch"],
                   "targetBranch": observed["targetBranch"],
                   "sourceSha": observed["sourceSha"],
@@ -340,6 +368,17 @@ def main(argv=None, transport=None) -> int:
                   "sha256": exported["sha256"], "bytes": exported["bytes"],
                   "manifestDigest": exported["manifestDigest"],
                   "observedAt": now_iso()}
+        if observed.get("fileLines"):
+            result["fileLines"] = observed["fileLines"]
+        if scope is not None:
+            result["discussionsMode"] = scope
+            if scope in ("open", "review"):
+                result["discussions"] = discussions
+                if not isinstance(observed.get("fileLines"), dict) \
+                        or not observed.get("fileLines"):
+                    result["fileLines"] = anchored_file_lines(
+                        Path(request["lenovoCheckout"]),
+                        observed["sourceSha"], discussions)
     except Stop as stop:
         for path in staged:
             try:
@@ -362,4 +401,5 @@ def main(argv=None, transport=None) -> int:
 
 
 if __name__ == "__main__":
+    configure_stdio()
     raise SystemExit(main())

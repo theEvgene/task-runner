@@ -203,6 +203,46 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:
                     raise TGitError("missing_artifact_dir", "stack-prepare requires --artifact-dir")
                 payload = stack.prepare(config, args.artifact_dir)
             code = EXIT_OK if payload.get("ok") else EXIT_BLOCKED
+        elif command == "mirror-pr":
+            from t_gitlab.models import TGitlabError, validate_op_id
+
+            from . import mirror_pr, mirror_pr_adapter
+            from .mirror_pr_model import MODE_DRAFT, MODE_READY_IF_CLEAN
+            pr_value = getattr(args, "pr", None)
+            config_path = getattr(args, "config", None)
+            if not pr_value:
+                raise TGitError("mirror-pr-pr-required",
+                                "mirror-pr requires --pr <number|URL>",
+                                exit_code=EXIT_INVALID)
+            if not config_path:
+                raise TGitError("mirror-pr-config-required",
+                                "mirror-pr requires --config <ABS_CONFIG>",
+                                exit_code=EXIT_INVALID)
+            draft = bool(getattr(args, "draft", False))
+            ready_if_clean = bool(getattr(args, "ready_if_clean", False))
+            if draft and ready_if_clean:
+                raise TGitError(
+                    "mirror-pr-mode-conflict",
+                    "--draft and --ready-if-clean are mutually exclusive",
+                    exit_code=EXIT_INVALID)
+            mode = MODE_READY_IF_CLEAN if ready_if_clean else MODE_DRAFT
+            squash = bool(getattr(args, "squash", False))
+            try:
+                if validate_op_id(op_id) != op_id:
+                    raise TGitError(
+                        "invalid_op_id",
+                        "--op-id must be exact, without surrounding whitespace",
+                        exit_code=EXIT_INVALID)
+            except TGitlabError as error:
+                raise TGitError(error.code, error.message,
+                                exit_code=EXIT_INVALID) from error
+            adapter = mirror_pr_adapter.build_adapter(
+                config_path, pr_value, active_runner)
+            base_branch = getattr(adapter, "base_branch", None) or "master"
+            payload, code = mirror_pr.run_mirror_pr(
+                adapter, op_id=op_id, mode=mode, squash=squash,
+                state_dir=getattr(args, "state_dir", None),
+                base_branch=base_branch, plan_only=bool(args.plan))
         elif command == "eval":
             payload, code = run_evals(
                 baseline_path=getattr(args, "baseline", None),

@@ -57,6 +57,13 @@ def push(request: dict, worktree: Path, result: dict) -> str:
     require(request, "push")
     branch = request["branch"]
     remote = request.get("expectedRemoteSha")
+    create_only = request.get("createOnly") is True
+    if create_only:
+        if remote is not None:
+            raise Stop("request-malformed",
+                       detail="create-only push conflicts with expectedRemoteSha")
+        if request.get("state") != "branch":
+            raise Stop("request-malformed", detail="create-only push requires branch state")
     rewritten = request.get("history") == "rewritten"
     if remote:
         if request.get("state") != "branch":
@@ -69,8 +76,14 @@ def push(request: dict, worktree: Path, result: dict) -> str:
             if not ok:
                 raise Stop("remote-not-ancestor", detail="expected remote SHA is not an ancestor of selected commit")
     if request.get("state") == "branch":
+        if create_only:
+            lease = f"--force-with-lease=refs/heads/{branch}:"
+        elif remote:
+            lease = f"--force-with-lease=refs/heads/{branch}:{remote}"
+        else:
+            lease = None
         args = ["-c", "push.pushOption=", "push", "--no-follow-tags", "--recurse-submodules=no",
-                *([f"--force-with-lease=refs/heads/{branch}:{remote}"] if remote else []),
+                *([lease] if lease is not None else []),
                 "origin", f"{request['expectedCommit']}:refs/heads/{branch}"]
     else:
         args = ["push", "origin", branch]

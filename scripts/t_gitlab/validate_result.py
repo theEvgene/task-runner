@@ -46,6 +46,8 @@ def build_validate_result(
         ("handle", "--handle"),
         ("op_id", "--op-id"),
         ("path", "--path"),
+        ("pr", "--pr"),
+        ("repo", "--repo"),
         ("expected_sha", "--expected-sha"),
         ("discussion_sha256", "--discussion-sha256"),
         ("decisions_file", "--decisions-file"),
@@ -53,6 +55,7 @@ def build_validate_result(
         ("expected_pipeline_id", "--expected-pipeline-id"),
         ("profile_file", "--profile-file"),
         ("profile_sha256", "--profile-sha256"),
+        ("input_sha256", "--input-sha256"),
         ("reconcile_b64", "--reconcile-b64"),
     ):
         val = out_vp.get(key)
@@ -92,6 +95,12 @@ def build_validate_result(
         out_vp["reconcile_file"] = abs_rec
         parts.extend(["--reconcile-file", ps_quote(abs_rec)])
         compact_args["reconcile_file"] = abs_rec
+
+    if out_vp.get("input_file"):
+        abs_in = str(Path(str(out_vp["input_file"])).resolve())
+        out_vp["input_file"] = abs_in
+        parts.extend(["--input-file", ps_quote(abs_in)])
+        compact_args["input_file"] = abs_in
 
     if target == "set-draft":
         parts.append("--draft" if out_vp.get("draft") else "--ready")
@@ -172,6 +181,9 @@ def build_validate_result(
 
     if out_vp.get("plan"):
         parts.append("--plan")
+    elif target == "transfer-review" and out_vp.get("apply"):
+        parts.append("--apply")
+        compact_args["apply"] = True
 
     return out_vp, {
         "kind": target,

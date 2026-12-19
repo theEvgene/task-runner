@@ -35,7 +35,7 @@ class CliTests(unittest.TestCase):
         code, payload = call(["--help", "--json"])
         self.assertEqual(code, 0)
         self.assertEqual(payload["schema"], "t-git/1")
-        self.assertEqual(payload["command_count"], 13)
+        self.assertEqual(payload["command_count"], 14)
         self.assertIn("log_file", payload)
 
     def test_command_help_reports_options(self) -> None:
@@ -118,6 +118,39 @@ class CliTests(unittest.TestCase):
                             self.assertEqual(payload["input"]["reason_code"], "pair_config_invalid")
                             self.assertEqual([a["kind"] for a in payload["next_actions"]], ["input"])
                             self.assertFalse(state.exists())
+
+    def test_mirror_pr_help_and_invalid_arguments_do_not_dispatch(self) -> None:
+        code, payload = call(["mirror-pr", "--help", "--json"])
+        self.assertEqual(code, 0)
+        names = {opt["name"] for opt in payload["command"]["options"]}
+        self.assertTrue({"--pr", "--config", "--op-id", "--state-dir",
+                         "--draft", "--ready-if-clean", "--squash"} <= names)
+        state = self.root / "mirror-state"
+
+        def forbidden_runner(argv):
+            self.fail(f"Invalid mirror-pr must not invoke a runner: {argv}")
+
+        cases = [
+            (["mirror-pr", "--config", str(self.root / "missing.json"),
+              "--op-id", "mirror-bad", "--state-dir", str(state)],
+             "mirror-pr-pr-required"),
+            (["mirror-pr", "--pr", "29", "--op-id", "mirror-bad",
+              "--state-dir", str(state)],
+             "mirror-pr-config-required"),
+            (["mirror-pr", "--pr", "29", "--config", str(self.root / "missing.json"),
+              "--draft", "--ready-if-clean", "--op-id", "mirror-bad",
+              "--state-dir", str(state)], "mirror-pr-mode-conflict"),
+            (["mirror-pr", "--pr", "29", "--config", str(self.root / "missing.json"),
+              "--op-id", "mirror-bad", "--state-dir", str(state)],
+             "mirror-pr-config-invalid"),
+        ]
+        for argv, error_code in cases:
+            with self.subTest(error_code=error_code, argv=argv):
+                code, payload = call(argv, forbidden_runner)
+                self.assertEqual(code, 2, payload)
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["error"]["code"], error_code)
+                self.assertFalse(state.exists())
 
     def test_unknown_command_is_structured(self) -> None:
         code, payload = call(["no-such-command"])

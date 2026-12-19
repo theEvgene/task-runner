@@ -33,6 +33,12 @@ def _norm(text: str) -> str:
     return " ".join((text or "").split())
 
 
+def _verified(op_id: str | None, cmd: str, mr_url: str, **fields: Any) -> dict[str, Any]:
+    actions = fields.pop("next_actions", [])
+    return {"schema": SCHEMA_VERSION, "ok": True, "verified": True, "reconciled": True,
+            "op_id": op_id, "command": cmd, "mr_url": mr_url, **fields, "next_actions": actions}
+
+
 def reconcile_mutation_readback(
     client: GitLabClient,
     op_record: dict[str, Any],
@@ -95,30 +101,12 @@ def reconcile_mutation_readback(
             )
         if len(candidates) == 1:
             note_id = candidates[0]["id"]
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "reply",
-                "mr_url": canonical,
-                "discussion_id": disc_id,
-                "note_id": note_id,
-                "acknowledged_note_id": acknowledged,
-                "note_url": f"{canonical}#note_{note_id}",
-                "author": actor,
-                "next_actions": build_next_actions(
-                    [
-                        {
-                            "kind": "resolve",
-                            "command": f"t-gitlab resolve --url {canonical} --discussion-id {disc_id} --resolved",
-                            "reason": "Mark discussion resolved if fixed",
-                            "args": {"url": canonical, "discussion_id": disc_id, "resolved": True},
-                        }
-                    ]
-                ),
-            }, EXIT_OK
+            return _verified(op_id, "reply", canonical, discussion_id=disc_id, note_id=note_id, acknowledged_note_id=acknowledged,
+                             note_url=f"{canonical}#note_{note_id}", author=actor, next_actions=build_next_actions([
+                                 {"kind": "resolve",
+                                  "command": f"t-gitlab resolve --url {canonical} --discussion-id {disc_id} --resolved",
+                                  "reason": "Mark discussion resolved if fixed",
+                                  "args": {"url": canonical, "discussion_id": disc_id, "resolved": True}}])), EXIT_OK
         return unconfirmed("reply_reconcile_unconfirmed", "Reply identity could not be verified")
 
     if cmd == "resolve":
@@ -128,34 +116,14 @@ def reconcile_mutation_readback(
         want = bool(params.get("resolved", True))
         from .remediation_guard import resolution_matches
         if resolution_matches(client, params):
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "resolve",
-                "mr_url": canonical,
-                "discussion_id": disc_id,
-                "resolved": want,
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "resolve", canonical, discussion_id=disc_id, resolved=want), EXIT_OK
         return _not_observed(op_id, cmd, canonical)
 
     if cmd == "close-mr":
         ident = parse_mr_url(str(params.get("url") or ""))
         mr = client.get(ident["host"], f"/projects/{ident['project_encoded']}/merge_requests/{ident['iid']}")
         if isinstance(mr, dict) and mr.get("state") == "closed":
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "close-mr",
-                "mr_url": ident["url"],
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "close-mr", ident["url"]), EXIT_OK
         return _not_observed(op_id, cmd, ident["url"])
 
     if cmd == "set-draft":
@@ -163,17 +131,7 @@ def reconcile_mutation_readback(
         want = bool(params.get("draft"))
         mr = client.get(ident["host"], f"/projects/{ident['project_encoded']}/merge_requests/{ident['iid']}")
         if isinstance(mr, dict) and bool(mr.get("draft")) == want:
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "set-draft",
-                "mr_url": ident["url"],
-                "draft": want,
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "set-draft", ident["url"], draft=want), EXIT_OK
         return _not_observed(op_id, cmd, ident["url"])
 
     if cmd == "append-image":
@@ -199,19 +157,8 @@ def reconcile_mutation_readback(
         md_ok = bool(want_md) and desc.endswith(want_md) and grew
         url_ok = (not want_md) and bool(want_url and m and m.group("url") == want_url and grew)
         if md_ok or url_ok:
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "append-image",
-                "mr_url": canonical,
-                "markdown": want_md or (m.group(0).strip() if m else ""),
-                "upload_url": want_url or (m.group("url") if m else ""),
-                "description_length": len(desc),
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "append-image", canonical, markdown=want_md or (m.group(0).strip() if m else ""),
+                             upload_url=want_url or (m.group("url") if m else ""), description_length=len(desc)), EXIT_OK
         if pre_desc is not None and desc != str(pre_desc).rstrip():
             return _unknown_reconcile(
                 op_id,
@@ -249,17 +196,7 @@ def reconcile_mutation_readback(
                     exit_code=EXIT_UNKNOWN_MUTATION,
                     details={"mr_url": mr.get("web_url"), "mismatches": mismatches},
                 )
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "create-mr",
-                "mr_url": mr.get("web_url"),
-                "iid": iid,
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "create-mr", mr.get("web_url"), iid=iid), EXIT_OK
         return _not_observed(op_id, cmd, str(params.get("project") or ""))
 
     if cmd == "comment-line":
@@ -341,18 +278,7 @@ def reconcile_mutation_readback(
             )
         if len(matches) == 1:
             disc_id, note = matches[0]
-            return {
-                "schema": SCHEMA_VERSION,
-                "ok": True,
-                "verified": True,
-                "reconciled": True,
-                "op_id": op_id,
-                "command": "comment-line",
-                "mr_url": canonical,
-                "discussion_id": disc_id,
-                "note_id": note.get("id"),
-                "next_actions": [],
-            }, EXIT_OK
+            return _verified(op_id, "comment-line", canonical, discussion_id=disc_id, note_id=note.get("id")), EXIT_OK
         return _unknown_reconcile(op_id, cmd, canonical, "comment_line_reconcile_unproven", "No exact position match is visible; the original POST may still have landed")
 
     if cmd == "merge-mr":
@@ -365,6 +291,11 @@ def reconcile_mutation_readback(
 
     if cmd == "rebase":
         return reconcile_rebase_readback(client, op_record)
+
+    if cmd == "transfer-review":
+        from .transfer_review_reconcile import reconcile_transfer_review
+
+        return reconcile_transfer_review(client, op_record, pre_write)
 
     raise TGitlabError(
         "reconcile_unsupported",

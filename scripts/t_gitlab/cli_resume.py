@@ -86,7 +86,11 @@ def _execute_resume(
                 if exc.code != "reply_identity_unconfirmed":
                     raise
         merged_pre = {**remote_pre, **local_pre}
-        merged = {**remote_snap, "op_id": op_id, "pre_write": merged_pre}
+        merged = {k: v for k, v in remote_snap.items() if k != "result"}
+        merged.update({"op_id": op_id, "pre_write": merged_pre})
+        local_result = local_rec.get("result")
+        if isinstance(local_result, dict):
+            merged["result"] = local_result
         result_payload, exit_code = reconcile_mutation_readback(active_client, merged)
         if exit_code == EXIT_OK:
             result_payload["resumed"] = True

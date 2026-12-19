@@ -85,6 +85,9 @@ def _execute_via_bridge_once(
         from .job_artifacts import require_shared_dirs
         require_shared_dirs(params, cfg)
     clean_op_id = op_id or generate_op_id(command)
+    if command == "transfer-review":
+        from .transfer_review_evidence import prepare_bridge_transfer_params
+        params = prepare_bridge_transfer_params(params, cfg=cfg, op_id=clean_op_id)
     digest = compute_op_request_digest(command, params)
     queue_dir = Path(str(cfg["queue_dir"]))
     jobs_dir = queue_dir / "jobs"
@@ -320,6 +323,9 @@ def fetch_and_reconcile_job(
     if existing.get("command") == "job-artifacts":
         from .job_artifacts import verify_fetched
         receipt, exit_code = verify_fetched(receipt, existing["params"], cfg, exit_code)
+    if existing.get("command") == "transfer-review" or receipt.get("command") == "transfer-review":
+        from .transfer_review_retry import rewrite_bridge_retry_actions
+        receipt = rewrite_bridge_retry_actions(receipt, op_id=op_id, record=existing)
     receipt.setdefault("op_id", op_id)
     receipt = public_result(receipt, cfg)
     _cleanup_staged_files(staged_files)

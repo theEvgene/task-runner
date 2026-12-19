@@ -320,7 +320,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     "validated_params": params, "next_actions": [],
                 }
                 exit_code = EXIT_OK
-            elif args.plan:
+            elif args.plan and not (command == "transfer-review" and mode == "bridge" and client is None):
                 if command in ("overview", "diff", "discussions", "job-log", "job-artifacts", "source-identity", "mr-summary", "ci-wait", "remediation-overview"):
                     result_payload = {
                         "schema": SCHEMA_VERSION, "ok": True, "planned": True, "command": command,
@@ -331,8 +331,13 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                     result_payload, exit_code = execute_local(command, params, active_client, args, store, op_id, mode)
                     result_payload["op_id"] = op_id
             elif mode == "bridge" and client is None:
+                bridge_cfg = named_cfg or bridge_cfg_from_args(args)
+                if command == "transfer-review" and not params.get("input_file"):
+                    from .transfer_review_evidence import prepare_bridge_transfer_params
+                    params = prepare_bridge_transfer_params(params, cfg=bridge_cfg, op_id=op_id)
+                    logged_args = dict(params)
                 result_payload, exit_code = execute_via_bridge(
-                    command=command, params=params, cfg=(named_cfg or bridge_cfg_from_args(args)), store=store, op_id=op_id
+                    command=command, params=params, cfg=bridge_cfg, store=store, op_id=op_id
                 )
                 job_id_logged = result_payload.get("job_id")
             else:
