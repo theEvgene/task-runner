@@ -110,6 +110,12 @@ FIXTURE_INPUTS = {
         "docs/lan-bridge.md", "docs/dell-lan.md", "docs/dell-lan-standalone.md",
         "docs/mirror-mr.md", "skills/mirror-mr/SKILL.md",
     },
+    # These paths are staged into throwaway repositories as inert fixture data,
+    # not read from this checkout. The hook and guard files themselves are the
+    # real inputs copied and executed by the integration test.
+    "tests/lenovo_guard/test_hook.py": {
+        "docs/runbook.md", "tests/lenovo_guard/test_guard.py",
+    },
 }
 
 # The operator-page tests verify linked paths exist and inspect these sources

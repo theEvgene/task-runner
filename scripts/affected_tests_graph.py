@@ -94,7 +94,7 @@ def _index_repo_files(root: Path, virtual_files: list[str] | None = None) -> tup
             if any(part in ("__pycache__", "node_modules", ".git") for part in p.parts):
                 continue
             disk_files.add(_posix(p, root))
-    for top in ("package.json", "AGENTS.md"):
+    for top in (".husky/pre-commit", "package.json", "AGENTS.md"):
         if (root / top).is_file():
             disk_files.add(top)
 
