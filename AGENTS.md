@@ -4,6 +4,10 @@ Agent tooling plus the owned runtime: `scripts/` (signed LAN bridge,
 Dell/ Lenovo LAN drivers, Jira/GitLab protocol CLIs, installer helpers),
 `tests/` (fast offline fixtures per area), and installable `skills/`.
 
+## Lenovo operations
+
+For Lenovo (t-lan, t-worker), ban all persistence: registry writes, scheduled task creation, service installs, autostart, and `cmd.exe /c` log redirection to `%TEMP%`, including diagnostics, deployment, recovery, and one-offs. Restart only manually: Stop Worker then Start Worker.
+
 ## Agent entry
 
 Externally invoked agents start here explicitly; this repo assumes no global auto-discovery. Use only the script your intent needs:
