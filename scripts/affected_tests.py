@@ -168,16 +168,35 @@ def _runbook_inputs(root: Path, deleted: set[str]) -> set[str]:
     return inputs
 
 
+def _is_t_jira_code_module(path: str) -> bool:
+    return bool(_T_JIRA_ROOT_MODULE.fullmatch(path) or _T_JIRA_PROTOCOL_MODULE.fullmatch(path))
+
+
+# Some tests read a runtime source as text only instead of importing or
+# executing it. A direct change still selects them, while transitive changes
+# imported by that source must not propagate through the text-read edge.
+DIRECT_READ_INPUTS = {
+    "tests/lenovo_hosted_scripts/bridge-route.test.mjs": {
+        "scripts/jira_protocol/operations.mjs",
+    },
+}
+
+
 def _consumed_path(test: str, chain: list[str], forward: dict[str, set[str]], disk: set[str]) -> list[str]:
     start = chain[0]
     if start == test:
         return chain
     if test in {RUNBOOK_TEST, _T_JIRA_TLS_TEXT_TEST}:
         return [start, test] if start in forward[test] else []
-    if test in _T_JIRA_COPY_FIXTURES and _T_JIRA_ROOT_MODULE.fullmatch(start):
+    if test in _T_JIRA_COPY_FIXTURES and _is_t_jira_code_module(start):
         if start in FIXTURE_INPUTS.get(test, set()):
             return []
         return [start, test] if start in forward[test] else []
+    direct_reads = DIRECT_READ_INPUTS.get(test)
+    if direct_reads and start not in direct_reads and any(
+        dependency in direct_reads for dependency in chain[1:-1]
+    ):
+        return []
     if test in TEXT_INPUTS:
         if start in TEXT_INPUTS[test] or (start in forward[test] and start not in disk):
             return [start, test]
