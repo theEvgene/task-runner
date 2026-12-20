@@ -1,8 +1,8 @@
 // Local Windows integration. Only an explicitly trusted, pinned provider may log in.
 import { createHash } from "node:crypto";
 import { fork, spawn, spawnSync } from "node:child_process";
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 export { clearBoth, legacySessionCheck } from "./t-jira-auth-otp.mjs";
 import { runProvider } from "./t-jira-auth-provider.mjs";
@@ -18,7 +18,41 @@ import {
 } from "./t-jira-auth-otp.mjs";
 import { ManagedAuthError, createSessionManager } from "./t-jira-auth-core.mjs";
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
-import { callSync, helperEnv, startBroker } from "./t-jira-auth-broker.mjs";
+import {
+  AUTH_STATES,
+  callSync,
+  helperEnv,
+  startBroker,
+  validAuthState,
+} from "./t-jira-auth-broker.mjs";
+export { AUTH_STATES };
+export {
+  classifyLocalAuthError,
+  inspectSessionFile,
+  localBrokerState,
+  localReadiness,
+} from "./t-jira-auth-readiness.mjs";
+import {
+  classifyLocalAuthError,
+  localReadiness,
+} from "./t-jira-auth-readiness.mjs";
+export {
+  checkProfileInput,
+  decodeEnrollment,
+} from "./t-jira-auth-profile-input.mjs";
+import {
+  checkProfileInput,
+  decodeEnrollment,
+} from "./t-jira-auth-profile-input.mjs";
+import {
+  bounded,
+  configFail,
+  fail,
+  hasBlockedRuntime,
+  inside,
+  localPath,
+} from "./t-jira-auth-local-util.mjs";
+export { hasBlockedRuntime };
 
 import { fileVault } from "./t-jira-auth-file.mjs";
 import {
@@ -27,46 +61,7 @@ import {
   sessionRootFrom,
 } from "./t-jira-auth-storage.mjs";
 
-const fail = (code, message) => {
-  throw new ManagedAuthError(code, message);
-};
-// A process that inherited diagnostic TLS key logging (NODE_OPTIONS=
-// --tls-keylog=..., SSLKEYLOGFILE=..., --inspect, --require, a legacy token
-// variable) must never hold PSK key material, so the broker refuses to start.
-export function hasBlockedRuntime(
-  env = process.env,
-  execArgv = process.execArgv
-) {
-  return (
-    execArgv.length > 0 ||
-    Object.keys(helperEnv(env)).length !== Object.keys(env).length
-  );
-}
-const configFail = () =>
-  fail(
-    "JIRA_AUTH_CONFIG",
-    "Configure the approved local Lenovo authentication profile"
-  );
 const digest = (data) => createHash("sha256").update(data).digest("hex");
-const inside = (root, path) => {
-  const r = relative(root, path);
-  return (
-    r === "" || (!isAbsolute(r) && r !== ".." && !r.startsWith(".." + sep))
-  );
-};
-const localPath = (value) => {
-  if (typeof value !== "string" || !/^[A-Za-z]:[\\/]/.test(value)) configFail();
-  const real = realpathSync(value);
-  if (!/^[A-Za-z]:[\\/]/.test(real)) configFail();
-  return real;
-};
-function bounded(path, limit) {
-  const stat = statSync(path);
-  if (!stat.isFile() || stat.size > limit) configFail();
-  const bytes = readFileSync(path);
-  if (bytes.length > limit) configFail();
-  return bytes;
-}
 // All request data travels on stdin. The script is fixed, never interpolated.
 const NATIVE = String.raw`${privateAclScript}if ($x.action -eq 'private') {
   Assert-Private ([string]$x.path)
@@ -135,38 +130,6 @@ const BASE_KEYS = [
   "schema",
   "workerPidFile",
 ];
-export function decodeEnrollment(bytes) {
-  try {
-    return new TextDecoder("utf-8", { fatal: true })
-      .decode(bytes)
-      .replace(/\r?\n$/, "");
-  } catch {
-    configFail();
-  }
-}
-export function checkProfileInput(path) {
-  const check = (name) => {
-    const base = basename(name)
-      .split(":")[0]
-      .replace(/[. ]+$/, "");
-    if (
-      /^(session\.aesgcm|session\.txt|session-valid-[a-f0-9]{64}|login\.lock|otp-state\.json|legacy-pause\.json)$/i.test(
-        base
-      ) ||
-      /^\.git$/i.test(base)
-    )
-      configFail();
-  };
-  for (const part of String(path ?? "").split(/[\\/]/)) {
-    if (/^\.git$/i.test(part)) configFail();
-  }
-  check(path);
-  try {
-    check(realpathSync.native(path));
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-}
 function readConfig(env) {
   if (
     process.platform !== "win32" ||
@@ -325,10 +288,11 @@ export function localPreflight(check) {
     fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Local validation unavailable");
   }
 }
+const fileEpoch = (binding) => digest(`t-jira-auth-file-epoch/1\0${binding}`);
 export function durableEpoch(profile, validate = workerEpoch) {
   localPreflight(() => validate(profile));
   if (!/^[0-9a-f]{64}$/.test(profile?.binding ?? "")) configFail();
-  return digest(`t-jira-auth-file-epoch/1\0${profile.binding}`);
+  return fileEpoch(profile.binding);
 }
 function launchBroker(profile, record) {
   return new Promise((resolve, reject) => {
@@ -680,7 +644,13 @@ export function managedManager(env = process.env) {
       },
     });
     const safe = (error) => {
-      if (error instanceof ManagedAuthError) throw error;
+      if (error instanceof ManagedAuthError) {
+        if (!validAuthState(error.state)) {
+          const state = classifyLocalAuthError(error, { profile });
+          if (state) error.state = state;
+        }
+        throw error;
+      }
       fail("JIRA_AUTH_LOCAL_UNAVAILABLE", "Local managed session unavailable");
     };
     return {
@@ -702,7 +672,8 @@ export function managedManager(env = process.env) {
       },
       async check() {
         try {
-          return await manager.check();
+          const receipt = await manager.check();
+          return localReadiness(receipt, profile);
         } catch (e) {
           return safe(e);
         }
