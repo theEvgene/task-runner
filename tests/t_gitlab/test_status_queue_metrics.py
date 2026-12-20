@@ -204,8 +204,9 @@ class GitlabStatusQueueMetricsTests(unittest.TestCase):
         self.assertEqual(out["queue_depth"], 2)
         self.assertEqual(out["pending_count"], 1)
         self.assertEqual(out["active_count"], 1)
-        self.assertGreaterEqual(out["retained_count"], 1)
-        self.assertLessEqual(out["retained_count"], 2)
+        # Only the orphan claim is retained; the active job's claim is active
+        # ownership and must never be added to retained_count (which would be 2).
+        self.assertEqual(out["retained_count"], 1)
         self.assertIsInstance(out["active_job_age_sec"], float)
         self.assertGreaterEqual(out["active_job_age_sec"], 120.0)
         self.assertLess(out["active_job_age_sec"], 1_000.0)
