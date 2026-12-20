@@ -27,6 +27,8 @@ export const DIAGNOSTIC_MESSAGES = Object.freeze({
   TIMEOUT: "The operation or wait timed out; stdout is not success",
   AUTH_CONFIG: "Managed Jira authentication configuration is invalid",
   ROUTE_UNAVAILABLE: "The configured managed Jira route is unavailable",
+  LOCAL_UNAVAILABLE:
+    "Local Lenovo worker identity or protected session profile directory is unavailable; check them locally on Lenovo",
   INCOMPLETE_RESULT: "The safe read did not complete comprehensively",
   UNKNOWN: "The Jira diagnostic state is unknown",
 });
@@ -34,6 +36,18 @@ export const DIAGNOSTIC_MESSAGES = Object.freeze({
 const RETRYABLE = new Set(["NETWORK_UNAVAILABLE", "AUTH_BUSY", "TIMEOUT"]);
 const LOGIN_CODES = new Set(["AUTH_EXPIRED", "AUTH_INTERACTION_REQUIRED"]);
 const RECOVERY_CODES = new Set(["BROKER_NOT_RUNNING", "WORKER_EPOCH_CHANGED"]);
+const FAILURE_STATES = new Set([
+  "NETWORK_UNAVAILABLE",
+  "BROKER_NOT_RUNNING",
+  "WORKER_EPOCH_CHANGED",
+  "AUTH_EXPIRED",
+  "AUTH_BUSY",
+  "AUTH_INTERACTION_REQUIRED",
+]);
+const LOCAL_UNAVAILABLE_CODES = new Set([
+  "JIRA_AUTH_LOCAL_UNAVAILABLE",
+  "LOCAL_UNAVAILABLE",
+]);
 
 function boundedText(value, limit = 2048) {
   return typeof value === "string" ? value.slice(0, limit) : "";
@@ -47,6 +61,12 @@ function allowStage(value) {
 
 function allowReason(value) {
   return typeof value === "string" && AUTH_REASONS.includes(value)
+    ? value
+    : undefined;
+}
+
+function allowFailureState(value) {
+  return typeof value === "string" && FAILURE_STATES.has(value)
     ? value
     : undefined;
 }
@@ -83,6 +103,9 @@ export function classifyDiagnostic(input = {}) {
   const reason = allowReason(
     input?.reason ?? detail.reason ?? sourceError.reason
   );
+  const state = allowFailureState(
+    input?.state ?? detail.state ?? sourceError.state
+  );
   const httpStatus = allowHttpStatus(
     input?.httpStatus ??
       input?.http_status ??
@@ -114,6 +137,14 @@ export function classifyDiagnostic(input = {}) {
     transportError === "timeout"
   ) {
     code = "TIMEOUT";
+  } else if (
+    ["BROKER_NOT_RUNNING", "JIRA_AUTH_BROKER_NOT_RUNNING"].includes(upper) ||
+    (LOCAL_UNAVAILABLE_CODES.has(upper) &&
+      /broker|econnrefused|connect/.test(message))
+  ) {
+    code = "BROKER_NOT_RUNNING";
+  } else if (state) {
+    code = state;
   } else if (["AUTH_BUSY", "JIRA_AUTH_BUSY"].includes(upper)) {
     code = "AUTH_BUSY";
   } else if (
@@ -134,12 +165,8 @@ export function classifyDiagnostic(input = {}) {
         ["otp", "enrollment"].includes(reason)))
   ) {
     code = "AUTH_INTERACTION_REQUIRED";
-  } else if (
-    ["BROKER_NOT_RUNNING", "JIRA_AUTH_BROKER_NOT_RUNNING"].includes(upper) ||
-    (upper === "JIRA_AUTH_LOCAL_UNAVAILABLE" &&
-      /broker|econnrefused|connect/.test(message))
-  ) {
-    code = "BROKER_NOT_RUNNING";
+  } else if (LOCAL_UNAVAILABLE_CODES.has(upper)) {
+    code = "LOCAL_UNAVAILABLE";
   } else if (
     ["AUTH_EXPIRED", "JIRA_AUTH_EXPIRED"].includes(upper) ||
     (upper === "JIRA_AUTH_REQUIRED" &&
@@ -445,6 +472,15 @@ export function nextActionsFor(code, context = {}) {
       reason:
         "Configure or repair the signed bridge route settings, then rerun the diagnostic.",
     });
+  } else if (code === "LOCAL_UNAVAILABLE") {
+    addOperator({
+      action: "check_local_profile",
+      where: "lenovo",
+      reason:
+        "On Lenovo, check the local worker identity and protected session directory, then retry after any login cooldown; never send profile or login data through the queue.",
+    });
+    addAuthCheck();
+    addSafeRead();
   } else if (code === "AUTH_CONFIG") {
     addOperator({
       action: "configure_auth",
