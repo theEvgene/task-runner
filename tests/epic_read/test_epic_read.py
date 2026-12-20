@@ -150,6 +150,63 @@ class EpicReadTransportTests(unittest.TestCase):
         self.assertEqual(self.jobs_count(), 0)
         self.assertEqual(self.results_count(), 0)
 
+    def test_max_output_1024_forwards_worker_max_bytes_and_1023_is_refused(self) -> None:
+        def assert_worker_max_bytes(argv: list[str]) -> None:
+            self.assertIn("--max-bytes", argv)
+            idx = argv.index("--max-bytes")
+            self.assertEqual(argv[idx + 1], "1024")
+
+        rc, planned, _ = self.call_main(
+            [
+                "--config", str(self.cfg_path), "--epic", "LEL-42",
+                "--max-output", "1024", "--plan",
+            ]
+        )
+        self.assertEqual(rc, 0, planned)
+        self.assertTrue(planned["planned"])
+        self.assertEqual(planned["max_output_bytes"], 1024)
+        assert_worker_max_bytes(planned["argv"])
+        self.assertIn("'--max-bytes' '1024'", planned["transport_command"])
+        self.assertEqual(self.jobs_count(), 0)
+
+        self.publish_result(JOB_ID, self.worker_json())
+        with patch.object(epic_read.bridge, "generate_job_id", return_value=JOB_ID):
+            rc, submitted, _ = self.call_main(
+                [
+                    "--config", str(self.cfg_path), "--epic", "LEL-42",
+                    "--max-output", "1024",
+                ]
+            )
+        self.assertEqual(rc, 0, submitted)
+        self.assertEqual(self.jobs_count(), 1)
+        job_payload = bridge.open_envelope(
+            bridge.read(str(self.queue / "jobs"), JOB_ID), self.key, "job", JOB_ID
+        )
+        self.assertEqual(job_payload["max_output_bytes"], 1024)
+        self.assertIn("'--max-bytes' '1024'", job_payload["command"])
+
+        rc, refused_plan, _ = self.call_main(
+            [
+                "--config", str(self.cfg_path), "--epic", "LEL-42",
+                "--max-output", "1023", "--plan",
+            ]
+        )
+        self.assertEqual(rc, 2)
+        self.assertFalse(refused_plan["ok"])
+        self.assertEqual(self.jobs_count(), 1)
+
+        with patch.object(epic_read.bridge, "publish", side_effect=AssertionError("publish must not be called")):
+            rc, refused_submit, _ = self.call_main(
+                [
+                    "--config", str(self.cfg_path), "--epic", "LEL-42",
+                    "--max-output", "1023",
+                ]
+            )
+        self.assertEqual(rc, 2)
+        self.assertFalse(refused_submit["ok"])
+        self.assertEqual(self.jobs_count(), 1)
+        self.assertEqual(self.results_count(), 1)
+
     def test_plan_alias_dry_run_and_invalid_cli_arguments(self) -> None:
         rc, body, _ = self.call_main(
             ["--config", str(self.cfg_path), "--epic", "LEL-42", "--dry-run"]
