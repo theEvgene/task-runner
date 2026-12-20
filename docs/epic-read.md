@@ -108,16 +108,16 @@ python scripts/epic_batch.py --epic <LEL-N> [--max-bytes N] [--max-subtasks N]
   [--max-jira-result-bytes N] [--timeout SECONDS] [--chunk-dir <dir>]
 ```
 
-| Worker option | Bounds / default | Effect |
-| --- | --- | --- |
-| `--max-bytes` | 1024..262144, default 60000 | Hard cap on the final one-line JSON including newline |
-| `--max-subtasks` | 1..500, default 50 | Maximum subtasks read |
-| `--max-mrs` | 1..100, default 20 | Maximum linked MRs read |
-| `--max-diff-chunks` | 1..500, default 20 | Maximum MR diff chunks read |
-| `--max-files` | 1..500, default 50 | Maximum OpenAPI/DTO file entries kept |
-| `--max-jira-result-bytes` | 4096..2000000, default 128000 | Cap when hydrating stored Jira extracts |
-| `--timeout` | >0..600, default 60 | Per local `t-jira`/`t-gitlab` adapter call timeout |
-| `--chunk-dir` | optional | Forwarded to `t-gitlab` chunk operations |
+| Worker option             | Bounds / default              | Effect                                                |
+| ------------------------- | ----------------------------- | ----------------------------------------------------- |
+| `--max-bytes`             | 1024..262144, default 60000   | Hard cap on the final one-line JSON including newline |
+| `--max-subtasks`          | 1..500, default 50            | Maximum subtasks read                                 |
+| `--max-mrs`               | 1..100, default 20            | Maximum linked MRs read                               |
+| `--max-diff-chunks`       | 1..500, default 20            | Maximum MR diff chunks read                           |
+| `--max-files`             | 1..500, default 50            | Maximum OpenAPI/DTO file entries kept                 |
+| `--max-jira-result-bytes` | 4096..2000000, default 128000 | Cap when hydrating stored Jira extracts               |
+| `--timeout`               | >0..600, default 60           | Per local `t-jira`/`t-gitlab` adapter call timeout    |
+| `--chunk-dir`             | optional                      | Forwarded to `t-gitlab` chunk operations              |
 
 ## Worker result and exit codes
 
@@ -131,18 +131,18 @@ within `--max-bytes`:
 - `failures` and `truncations`: structured stage/target/code records;
 - `recovery` (`same_job_id_only: true`, `resubmit: false`, and any original
   recovery `job_id`) and `next_actions` (including addressable `t-jira
-  read-chunk` / `t-gitlab read-chunk` commands);
+read-chunk` / `t-gitlab read-chunk` commands);
 - addressable details such as Jira `extract_address` and MR `diff_address`
   (`handle`, `read_chunks`, `total_chunks`) stay in `details` instead of
   expanding the receipt.
 
-| Worker exit | Meaning |
-| --- | --- |
-| `0` | Success: `ok: true`, no failures or truncations. |
-| `1` | Blocked: primary epic unavailable (non-timeout) or internal failure. |
-| `2` | Invalid arguments; no adapter calls were made. |
-| `3` | Unknown: at least one nested adapter failure was `bridge_fetch_timeout`; no automatic retry or resubmission. |
-| `6` | Incomplete: partial failure or limit/truncation, with primary data still present. |
+| Worker exit | Meaning                                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------------------ |
+| `0`         | Success: `ok: true`, no failures or truncations.                                                             |
+| `1`         | Blocked: primary epic unavailable (non-timeout) or internal failure.                                         |
+| `2`         | Invalid arguments; no adapter calls were made.                                                               |
+| `3`         | Unknown: at least one nested adapter failure was `bridge_fetch_timeout`; no automatic retry or resubmission. |
+| `6`         | Incomplete: partial failure or limit/truncation, with primary data still present.                            |
 
 Nonzero incomplete results still carry bounded data. On exit 6 `ok` is
 `false`, `summary.complete` is `false`, and successful sections stay in
@@ -187,13 +187,13 @@ non-object worker stdout is `unknown_receipt` / `epic_invalid_result`, never
 success. Use `worker_meta.truncations` (not only the transport boolean) to
 distinguish worker byte/section limits from partial reads.
 
-| Transport exit | Meaning |
-| --- | --- |
-| `0` | Verified success with usable worker JSON. |
-| `1` | Verified terminal non-success: worker failure/timeout/partial/limit, invalid/non-object worker JSON (`epic_invalid_result`), or unparsable receipt. |
-| `2` | Invalid CLI/config/queue/checkout or unusable key; nothing was submitted. |
-| `3` | No verified result within `--wait` (`bridge_fetch_timeout`; resume SAME `job_id`), or verified envelope classified `unknown_status` (`worker_status_unknown` on e.g. a non-success worker envelope; inspect preserved output). |
-| `5` | Tampered or unverifiable signed envelope (`bridge_result_unverifiable` / `bridge_job_refused`); `mac_verified: false`; never trust the file or resubmit. |
+| Transport exit | Meaning                                                                                                                                                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`            | Verified success with usable worker JSON.                                                                                                                                                                                      |
+| `1`            | Verified terminal non-success: worker failure/timeout/partial/limit, invalid/non-object worker JSON (`epic_invalid_result`), or unparsable receipt.                                                                            |
+| `2`            | Invalid CLI/config/queue/checkout or unusable key; nothing was submitted.                                                                                                                                                      |
+| `3`            | No verified result within `--wait` (`bridge_fetch_timeout`; resume SAME `job_id`), or verified envelope classified `unknown_status` (`worker_status_unknown` on e.g. a non-success worker envelope; inspect preserved output). |
+| `5`            | Tampered or unverifiable signed envelope (`bridge_result_unverifiable` / `bridge_job_refused`); `mac_verified: false`; never trust the file or resubmit.                                                                       |
 
 The worker's nonzero exit is not the transport exit. For the common worker
 partial/limit output (`ok: false` with `summary`/`details`), preserve and
