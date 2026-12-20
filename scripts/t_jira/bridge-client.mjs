@@ -32,6 +32,7 @@ function parseHelperOutput(result) {
       {
         details: {
           exit_code: result.status,
+          stage: "output",
           ...(result.signal ? { signal: result.signal } : {}),
         },
       }
@@ -61,24 +62,33 @@ export function callBridgeHelper({
       { details: { dell_python: cfg.dell_python } }
     );
   }
-  if (result.error) {
-    throw new BridgeRouteError(
-      "bridge_helper_failed",
-      "Signed bridge helper did not start"
-    );
-  }
-  if (result.signal) {
+  // A spawn timeout means the helper may already have published the signed
+  // job. Report the wait as unknown; the caller keeps the original job id.
+  if (result.error?.code === "ETIMEDOUT" || result.signal) {
+    const jobId =
+      typeof request?.job_id === "string" &&
+      /^[0-9a-f]{32}$/.test(request.job_id)
+        ? request.job_id
+        : null;
     return {
       status: 3,
       body: {
         ok: false,
         outcome: "timeout",
+        ...(jobId ? { job_id: jobId } : {}),
         error: {
           code: "bridge_wait_timeout",
           message: "Signed bridge wait expired; the job outcome stays unknown",
         },
       },
     };
+  }
+  if (result.error) {
+    throw new BridgeRouteError(
+      "bridge_helper_failed",
+      "Signed bridge helper did not start",
+      { details: { exit_code: null, stage: "start" } }
+    );
   }
   return { status: result.status, body: parseHelperOutput(result) };
 }

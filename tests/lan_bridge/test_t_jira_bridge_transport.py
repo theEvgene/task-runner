@@ -186,6 +186,21 @@ class BridgeTransportTests(unittest.TestCase):
         self.assertFalse(body["ok"])
         self.assertEqual(body["outcome"], "timeout")
         self.assertEqual(body["error"]["code"], "bridge_wait_timeout")
+        self.assertEqual(body["job_id"], self.job_id)
+
+    def test_expired_fetch_wait_keeps_the_original_job_id(self):
+        self.queue.mkdir(parents=True, exist_ok=True)
+        code, body, err = self.finish(
+            self.start(self.request(
+                [], action="fetch", job_id=self.job_id, wait_seconds=0.2
+            ))
+        )
+        self.assertEqual(code, 3, err)
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["outcome"], "timeout")
+        self.assertEqual(body["error"]["code"], "bridge_wait_timeout")
+        self.assertEqual(body["job_id"], self.job_id)
+        self.assertFalse((self.queue / "jobs" / f"{self.job_id}.json").exists())
 
     def test_transport_unsafe_quote_refuses_before_publish(self):
         request = self.request([LAUNCHER, "read-fields", "--issue", 'LEL-"1'])

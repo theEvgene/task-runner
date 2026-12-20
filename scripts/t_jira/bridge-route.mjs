@@ -33,6 +33,7 @@ import {
 
 const OK_STATES = new Set(["Completed", "AwaitingConfirmation"]);
 const TERMINAL_FAILURES = new Set(["MissingRequiredFields", "Stale", "Failed"]);
+const AUTH_COMMANDS = new Set(["auth-check", "auth-login", "auth-close"]);
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
 
 function failure(error) {
@@ -82,7 +83,13 @@ function linksFor(options, receipt, cfg) {
 }
 
 function classify(command, receipt, payload) {
-  if (payload?.timed_out)
+  // A worker timeout seals exit 124 / timed_out=true even if the partial
+  // stdout looks like a successful receipt. It is never success.
+  if (
+    payload?.timed_out === true ||
+    payload?.exit_code === 124 ||
+    payload?.termination === "timeout"
+  )
     return {
       exitCode: 1,
       state: "Unknown",
@@ -97,6 +104,31 @@ function classify(command, receipt, payload) {
       errorCode: "BRIDGE_INVALID_RECEIPT",
       errorReason: "Lenovo receipt is not a JSON object",
     };
+  // Auth receipts carry auth evidence (outcome/verified/expiresAt or a typed
+  // JIRA_AUTH_* error), not a Jira operation state. A top-level state such as
+  // "Ready" is readiness evidence and must not turn a success into a state
+  // failure or bury the typed auth error.
+  if (AUTH_COMMANDS.has(command)) {
+    if (receipt.ok === false)
+      return {
+        exitCode: 1,
+        state: null,
+        errorCode:
+          typeof receipt.error?.code === "string"
+            ? receipt.error.code
+            : "RUNTIME_ERROR",
+        errorReason:
+          receipt.error?.message ?? "Managed auth command did not succeed",
+      };
+    if (Number.isInteger(payload?.exit_code) && payload.exit_code !== 0)
+      return {
+        exitCode: 1,
+        state: null,
+        errorCode: "RUNTIME_ERROR",
+        errorReason: "Lenovo auth command exited non-zero without a typed receipt",
+      };
+    return { exitCode: 0, state: null, errorCode: null, errorReason: null };
+  }
   const state = typeof receipt.state === "string" ? receipt.state : null;
   if (receipt.error?.code === "JIRA_AUTH_REQUIRED")
     return {
@@ -174,8 +206,33 @@ function cleanStaged(files) {
   }
 }
 
-function timeoutResult({ opId, jobId, args }) {
+function recoveryActions({ opId, jobId, args }) {
+  if (opId)
+    return [
+      { kind: "status", argv: ["status", "--op-id", opId] },
+      { kind: "resume", argv: ["resume", "--op-id", opId] },
+    ];
+  if (jobId)
+    return [
+      {
+        kind: "fetch",
+        job_id: jobId,
+        argv: [...args, "--mode", "bridge", "--job-id", jobId],
+      },
+    ];
+  return [];
+}
+
+function timeoutResult({
+  opId,
+  jobId,
+  args,
+  code = "BRIDGE_WAIT_TIMEOUT",
+  reason = null,
+  details = {},
+}) {
   const message =
+    reason ??
     "Signed bridge wait expired; the job outcome stays unknown and same-id recovery is required";
   return {
     body: {
@@ -185,29 +242,34 @@ function timeoutResult({ opId, jobId, args }) {
       ...(opId ? { op_id: opId } : {}),
       job_id: jobId,
       error: {
-        code: "BRIDGE_WAIT_TIMEOUT",
+        code,
         message,
         mutation: opId ? "unknown" : "not_attempted",
-        details: { job_id: jobId },
+        details: { job_id: jobId, ...details },
       },
-      next_actions: opId
-        ? [
-            { kind: "status", argv: ["status", "--op-id", opId] },
-            { kind: "resume", argv: ["resume", "--op-id", opId] },
-          ]
-        : [
-            {
-              kind: "fetch",
-              job_id: jobId,
-              argv: [...args, "--mode", "bridge", "--job-id", jobId],
-            },
-          ],
+      next_actions: recoveryActions({ opId, jobId, args }),
     },
     exitCode: 1,
     state: "Unknown",
-    errorCode: "BRIDGE_WAIT_TIMEOUT",
+    errorCode: code,
     errorReason: message,
   };
+}
+
+function isTimeoutResponse(response) {
+  return (
+    response?.status === 3 ||
+    response?.body?.outcome === "timeout" ||
+    response?.body?.error?.code === "bridge_wait_timeout"
+  );
+}
+
+function isLostOutputError(error) {
+  return (
+    error instanceof BridgeRouteError &&
+    error.code === "bridge_helper_failed" &&
+    error.details?.stage === "output"
+  );
 }
 
 function receiptMismatch(message, details, hint) {
@@ -277,6 +339,7 @@ function assertReceiptBinding({ command, options, opId, binding, receipt }) {
 function shapeResult({
   command,
   options,
+  args,
   receipt,
   payload,
   jobId,
@@ -287,6 +350,21 @@ function shapeResult({
 }) {
   assertReceiptBinding({ command, options, opId, binding, receipt });
   const outcome = classify(command, receipt, payload);
+  if (outcome.errorCode === "BRIDGE_JOB_TIMEOUT")
+    return timeoutResult({
+      opId,
+      jobId,
+      args,
+      code: "BRIDGE_JOB_TIMEOUT",
+      reason: outcome.errorReason,
+      details: {
+        exit_code: payload?.exit_code ?? null,
+        timed_out: payload?.timed_out === true,
+        ...(typeof payload?.termination === "string"
+          ? { termination: payload.termination }
+          : {}),
+      },
+    });
   const links = linksFor(options, receipt, cfg);
   const body = {
     ...receipt,
@@ -540,7 +618,32 @@ async function execute({
     const effectiveChunkDir = dellChunkDir(cfg);
     if (effectiveChunkDir && !env.T_JIRA_CHUNK_DIR)
       process.env.T_JIRA_CHUNK_DIR = effectiveChunkDir;
-    const { status, body } = fetchBridgeJob({ cfg, jobId, spawn });
+    const fetchNextActions = [
+      {
+        kind: "fetch",
+        job_id: jobId,
+        argv: [...args, "--mode", "bridge", "--job-id", jobId],
+      },
+    ];
+    let fetched;
+    try {
+      fetched = fetchBridgeJob({ cfg, jobId, spawn });
+    } catch (error) {
+      if (isLostOutputError(error))
+        return timeoutResult({
+          opId,
+          jobId,
+          args,
+          code: "BRIDGE_RESPONSE_LOST",
+          reason:
+            "Signed bridge response was lost while reading the original job; the outcome stays unknown and same-id recovery is required",
+          details: { stage: "output" },
+        });
+      throw error;
+    }
+    const { status, body } = fetched;
+    if (isTimeoutResponse(fetched))
+      return timeoutResult({ opId, jobId, args, details: { stage: "wait" } });
     if (body?.ok !== true)
       throw new BridgeRouteError(
         body?.error?.code === "bridge_wait_timeout"
@@ -552,19 +655,14 @@ async function execute({
         {
           exitCode: status === 3 ? 1 : 2,
           details: { job_id: jobId },
-          nextActions: [
-            {
-              kind: "fetch",
-              job_id: jobId,
-              argv: [...args, "--mode", "bridge", "--job-id", jobId],
-            },
-          ],
+          nextActions: fetchNextActions,
         }
       );
     const receipt = receiptFromPayload(body.payload, jobId, binding.command);
     const shaped = shapeResult({
       command: binding.command,
       options,
+      args,
       receipt,
       payload: body.payload,
       jobId,
@@ -587,25 +685,48 @@ async function execute({
       return confirmed.result;
     const pending = pendingJobId(record, ["confirm"]);
     if (pending) {
-      const { status, body } = fetchBridgeJob({
-        cfg,
-        jobId: pending.entry.job_id,
-        waitSeconds:
-          command === "status"
-            ? Math.min(cfg.status_probe_seconds, cfg.wait_seconds)
-            : cfg.wait_seconds,
-        spawn,
-      });
-      if (body?.ok === true) {
+      let fetched;
+      try {
+        fetched = fetchBridgeJob({
+          cfg,
+          jobId: pending.entry.job_id,
+          waitSeconds:
+            command === "status"
+              ? Math.min(cfg.status_probe_seconds, cfg.wait_seconds)
+              : cfg.wait_seconds,
+          spawn,
+        });
+      } catch (error) {
+        if (isLostOutputError(error))
+          return timeoutResult({
+            opId,
+            jobId: pending.entry.job_id,
+            args,
+            code: "BRIDGE_RESPONSE_LOST",
+            reason:
+              "Signed bridge response was lost while reading the pending job; the outcome stays unknown and same-id recovery is required",
+            details: { stage: "output" },
+          });
+        throw error;
+      }
+      if (isTimeoutResponse(fetched))
+        return timeoutResult({
+          opId,
+          jobId: pending.entry.job_id,
+          args,
+          details: { stage: "wait" },
+        });
+      if (fetched.body?.ok === true) {
         const shaped = shapeResult({
           command,
           options,
+          args,
           receipt: receiptFromPayload(
-            body.payload,
+            fetched.body.payload,
             pending.entry.job_id,
             command
           ),
-          payload: body.payload,
+          payload: fetched.body.payload,
           jobId: pending.entry.job_id,
           opId,
           cfg,
@@ -620,6 +741,21 @@ async function execute({
             cacheResult(record, pending.entry, shaped, env, effectiveRoute);
           return shaped;
         }
+      } else {
+        throw new BridgeRouteError(
+          "bridge_fetch_failed",
+          fetched.body?.error?.message ??
+            "Cannot read the pending signed job; same-id recovery is required",
+          {
+            exitCode: fetched.status === 3 ? 1 : 2,
+            details: { job_id: pending.entry.job_id },
+            nextActions: recoveryActions({
+              opId,
+              jobId: pending.entry.job_id,
+              args,
+            }),
+          }
+        );
       }
     }
   }
@@ -678,22 +814,52 @@ async function execute({
   }
   if (opId) record = markEntry(record, command, entry, env, effectiveRoute);
 
-  let response = runBridgeJob({
-    cfg:
-      batch && cfg.use_default_job_timeout
-        ? { ...cfg, job_timeout_seconds: 600 }
-        : cfg,
-    jobId: newJobId,
-    parts: request.parts,
-    env: request.env,
-    spawn,
-  });
-
-  if (response.body?.error?.code === "job_exists") {
-    response = fetchBridgeJob({ cfg, jobId: newJobId, spawn });
+  const runNext = () => {
+    if (opId)
+      record = markEntry(
+        record,
+        command,
+        { ...entry, status: "unknown" },
+        env,
+        effectiveRoute
+      );
+    return timeoutResult({
+      opId,
+      jobId: newJobId,
+      args,
+      code: "BRIDGE_RESPONSE_LOST",
+      reason:
+        "Signed bridge response was lost after submission; the job outcome stays unknown and same-id recovery is required",
+      details: { stage: "output" },
+    });
+  };
+  let response;
+  try {
+    response = runBridgeJob({
+      cfg:
+        batch && cfg.use_default_job_timeout
+          ? { ...cfg, job_timeout_seconds: 600 }
+          : cfg,
+      jobId: newJobId,
+      parts: request.parts,
+      env: request.env,
+      spawn,
+    });
+  } catch (error) {
+    if (isLostOutputError(error)) return runNext();
+    throw error;
   }
 
-  if (response.status === 3 || response.body?.outcome === "timeout") {
+  if (response.body?.error?.code === "job_exists") {
+    try {
+      response = fetchBridgeJob({ cfg, jobId: newJobId, spawn });
+    } catch (error) {
+      if (isLostOutputError(error)) return runNext();
+      throw error;
+    }
+  }
+
+  if (isTimeoutResponse(response)) {
     if (opId)
       record = markEntry(
         record,
@@ -716,6 +882,7 @@ async function execute({
   const shaped = shapeResult({
     command,
     options,
+    args,
     receipt: receiptFromPayload(response.body.payload, newJobId, command),
     payload: response.body.payload,
     jobId: newJobId,

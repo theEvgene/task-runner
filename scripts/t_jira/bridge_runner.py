@@ -129,13 +129,19 @@ def _wait(request: dict, name: str, default: float) -> float:
 
 
 def _fetch(request: dict, key: bytes, job_id: str) -> dict:
-    return bridge.fetch_result(
-        _absolute(request, "queue_dir"),
-        key,
-        job_id,
-        timeout_seconds=_wait(request, "wait_seconds", 600.0),
-        poll_seconds=_wait(request, "poll_seconds", 30.0),
-    )
+    try:
+        return bridge.fetch_result(
+            _absolute(request, "queue_dir"),
+            key,
+            job_id,
+            timeout_seconds=_wait(request, "wait_seconds", 600.0),
+            poll_seconds=_wait(request, "poll_seconds", 30.0),
+        )
+    except bridge.FetchTimeout as exc:
+        # Keep the original signed id in the timeout envelope so the caller
+        # re-reads the same job instead of publishing another one.
+        exc.job_id = job_id
+        raise
 
 
 def run(request: dict) -> tuple[dict, int]:
@@ -184,7 +190,10 @@ def main() -> int:
         if not isinstance(request, dict):
             raise RequestError("request must be a JSON object")
         body, code = run(request)
-    except bridge.FetchTimeout:
+    except bridge.FetchTimeout as exc:
+        original = getattr(exc, "job_id", None)
+        if not isinstance(original, str) and isinstance(request, dict):
+            original = request.get("job_id")
         body = {
             "ok": False,
             "outcome": "timeout",
@@ -193,6 +202,8 @@ def main() -> int:
                 "message": "bounded wait expired; outcome unknown, re-read the SAME id",
             },
         }
+        if isinstance(original, str) and JOB_ID.fullmatch(original):
+            body["job_id"] = original
         code = 3
     except bridge.JobExistsError:
         body = {
