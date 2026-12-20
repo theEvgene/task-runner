@@ -59,11 +59,9 @@ HEAVY_CHECKS: list[dict[str, str]] = [
 
 _JIRA_LAUNCHER = "scripts/t-jira.mjs"
 
-# The isolated child imports these files dynamically; static AST traversal cannot
-# see imports inside its program string or the exporter paths passed as argv.
+# Dynamic imports and argv exporter paths static AST traversal cannot see.
 RUNTIME_INPUTS = {
-    # The signed fixture proves the launcher/transport mode boundary. It
-    # does not need the session loader or any Jira credential.
+    # Signed fixture tests the transport mode boundary only.
     "tests/lan_bridge/test_t_jira_bridge_transport.py": {
         "skills/t-jira/scripts/resolve.ps1",
         "scripts/t-jira-bridge.mjs",
@@ -73,24 +71,23 @@ RUNTIME_INPUTS = {
         "scripts/mirror_mr/lenovo_mr_history_export.py",
         "scripts/t_gitlab/gitlab_client.py",
     },
-    # Symlinks the installed skill and executes its PowerShell/cmd launchers.
+    # Symlinks the installed skill and runs its launchers.
     "tests/t_gitlab/test_three_axis_discover.py": {
         "skills/t-gitlab/scripts/resolve.ps1",
         "skills/t-gitlab/t-gitlab.cmd",
     },
-    # Direct copies only. _T_JIRA_COPY_FIXTURES excludes transitive imports.
+    # Direct copies only; no transitive imports.
     "tests/two_host_rollout/lenovo-revision-marker.test.mjs": {
         _JIRA_LAUNCHER, "scripts/t-jira-otpauth-vendor.mjs",
     },
 }
 
-# These paths occur in fixture checkouts or quoted commands. Their repository
-# contents are not consumed by these particular tests. Other consumers and
-# changes to the test itself still follow the ordinary graph.
+# Fixture-only paths: contents are not consumed, but other consumers and test
+# changes still follow the ordinary graph.
 _HOST_APPLIER = "scripts/two_host_rollout/apply-host.mjs"
 _OBSERVER_LIVE_IMPORTS = {"scripts/t_gitlab/gitlab_client.py", "scripts/t_gitlab/models.py"}
 FIXTURE_INPUTS = {
-    # #222: these tests consume a fake launcher path/argv, not the file bytes.
+    # #222: tests consume a fake launcher path/argv, not file bytes.
     "tests/two_host_rollout/worker-handoff.test.mjs": {"scripts/lenovo_worker/rollout_handoff.py"},
     "tests/lenovo_worker/test_desktop_worker.py": {
         "scripts/lenovo_worker/Start-Worker.bat", "scripts/lenovo_worker/Launch-Worker.bat",
@@ -110,16 +107,13 @@ FIXTURE_INPUTS = {
         "docs/lan-bridge.md", "docs/dell-lan.md", "docs/dell-lan-standalone.md",
         "docs/mirror-mr.md", "skills/mirror-mr/SKILL.md",
     },
-    # These paths are staged into throwaway repositories as inert fixture data,
-    # not read from this checkout. The hook and guard files themselves are the
-    # real inputs copied and executed by the integration test.
+    # Staged as inert fixture data; hook/guard files are the real inputs.
     "tests/lenovo_guard/test_hook.py": {
         "docs/runbook.md", "tests/lenovo_guard/test_guard.py",
     },
 }
 
-# The operator-page tests verify linked paths exist and inspect these sources
-# as text. They never import or execute the linked scripts.
+# Operator-page tests inspect these as text only, never import or execute.
 TEXT_INPUTS = {
     "tests/start_here/test_start_here.py": {
         "AGENTS.md", "docs/start-here.md", "scripts/readiness/check.py",
@@ -127,14 +121,11 @@ TEXT_INPUTS = {
     },
 }
 
-# The installed-package tests enumerate real runtime files at execution time.
-# Mirror the existing t-jira*.mjs and jira_protocol/*.mjs package membership
-# predicates here, not a broad tests/jira* or rollout-suite wildcard. Virtual
-# (deleted) paths count too: package membership can change on deletion.
+# Installed-package tests enumerate real runtime files; mirror package
+# membership, not a broad wildcard. Deleted paths count too.
 _T_JIRA_ROOT_MODULE = re.compile(r"scripts/t-jira[^/]*\.mjs\Z")
 _T_JIRA_PROTOCOL_MODULE = re.compile(r"scripts/jira_protocol/[^/]+\.mjs\Z")
-# Direct bridge runtime modules. Copy-only rollout fixtures may depend on the
-# root CLI or assessor without inheriting these modules transitively.
+# Direct bridge runtime modules; copy fixtures need not inherit them.
 _T_JIRA_BRIDGE_MODULE = re.compile(r"scripts/t_jira/[^/]+\.(?:mjs|py)\Z")
 _T_JIRA_PACKAGE_TESTS = frozenset({
     "tests/jira_protocol_skills/skill-contract.test.mjs",
@@ -145,9 +136,8 @@ _T_JIRA_PACKAGE_FIXED = frozenset({
     "skills/t-jira/SKILL.md",
     "skills/t-jira/scripts/resolve.ps1",
 })
-# These tests build fixture checkouts from explicit files or stub contents.
-# For root t-jira modules, their inputs are the copied bytes, not the import
-# closure of the copied CLI. Real changes to fixture drivers still propagate.
+# Fixture checkouts from explicit files or stubs: inputs are copied bytes, not
+# the copied CLI's import closure. Fixture driver changes still propagate.
 _T_JIRA_COPY_FIXTURES = frozenset({
     "tests/two_host_rollout/apply-host.test.mjs",
     "tests/two_host_rollout/apply-host-skills.test.mjs",
@@ -162,8 +152,7 @@ RUNBOOK_TEST = "tests/runbook/test_runbook.py"
 
 
 def _runbook_inputs(root: Path, deleted: set[str]) -> set[str]:
-    # The fixture map names test methods whose source the runbook test opens.
-    # Other links in the document are checked only for existence.
+    # Fixture map names test methods whose source the runbook test opens.
     inputs = {"docs/runbook.md", "AGENTS.md", "scripts/lenovo_worker/launch.py",
               "scripts/lenovo_worker/reasons.py", "scripts/readiness/check.py",
               "scripts/readiness/selected_model.py", "scripts/dell_lan/lenovo_remote.py",
@@ -185,9 +174,8 @@ def _is_t_jira_code_module(path: str) -> bool:
     )
 
 
-# Some tests read a runtime source as text only instead of importing or
-# executing it. A direct change still selects them, while transitive changes
-# imported by that source must not propagate through the text-read edge.
+# Tests reading a source as text: direct changes select them, but transitive
+# imports must not propagate through the text-read edge.
 DIRECT_READ_INPUTS = {
     "tests/lenovo_hosted_scripts/bridge-route.test.mjs": {
         "scripts/jira_protocol/operations.mjs",
@@ -217,8 +205,7 @@ def _consumed_path(test: str, chain: list[str], forward: dict[str, set[str]], di
     substitutes = FIXTURE_INPUTS.get(test)
     if not substitutes or substitutes.isdisjoint(chain):
         return chain
-    # The first reason found may cross the fixture while another real import
-    # reaches the same change. Retain the shortest real reason, if one exists.
+    # First found reason may cross the fixture; retain shortest real reason.
     pending = deque([[test]])
     seen = {test, *substitutes}
     while pending:
@@ -268,7 +255,7 @@ def build_dependency_graph(
         for d in deps:
             reverse[d].add(rel)
 
-    # Wire selector metadata files cleanly
+    # Wire selector metadata files
     for meta in ("scripts/affected_tests.py", "scripts/affected_tests_graph.py", "scripts/affected-tests.mjs", "package.json"):
         if meta in all_set:
             for t in files:
@@ -276,8 +263,8 @@ def build_dependency_graph(
                     forward[t].add(meta)
                     reverse[meta].add(t)
 
-    # Pair each area module with a focused same-stem test when present, so a
-    # newly added module is selected even if its test reaches it indirectly.
+    # Pair an area module with a same-stem test so new modules are selected
+    # even when reached indirectly.
     for rel in files:
         parts = rel.split("/")
         if len(parts) != 3 or parts[0] != "scripts" or not rel.endswith((".py", ".mjs", ".js")):
