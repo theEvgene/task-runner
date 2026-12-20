@@ -27,12 +27,39 @@ GITLAB_COMMAND_DISPATCH: dict[tuple[str, str], str] = {
     for dispatcher, dependency in (entry.split(":", 1),)
 }
 
+# Status-only module wiring. queue_metrics_view loads queue_metrics only on
+# status metric calls, so only status invocations consume its bytes;
+# unconditional imports keep the ordinary broad traversal via the guard check.
+_STATUS_DISPATCH_GUARDS = (
+    "t_lan/queue_metrics_view:lan_bridge/queue_metrics",
+)
+STATUS_COMMAND_DISPATCH: dict[tuple[str, str], str] = {
+    (f"scripts/{dispatcher}.py", f"scripts/{dependency}.py"): "status"
+    for entry in _STATUS_DISPATCH_GUARDS
+    for dispatcher, dependency in (entry.split(":", 1),)
+}
+COMMAND_DISPATCH: dict[tuple[str, str], str] = {
+    **GITLAB_COMMAND_DISPATCH,
+    **STATUS_COMMAND_DISPATCH,
+}
+
+# Commands whose words are too common as data literals; require an actual
+# argv/CLI invocation instead of any standalone "status" string constant.
+_CONTEXTUAL_COMMANDS = frozenset({"status"})
+_CLI_CALL_NAMES = frozenset({
+    "main", "cli", "call_cli", "run_cli", "_run_cli", "cli_main",
+})
+_PROCESS_CALL_NAMES = frozenset({
+    "run", "popen", "check_output", "check_call", "call",
+})
+_SCRIPT_SUFFIXES = (".py", ".mjs", ".js", ".ps1", ".sh", ".cmd", ".bat", ".exe")
+
 _TOKEN_RE = re.compile(r"""(?:[^\s"'`]+|"[^"]*"|'[^']*'|`[^`]*`)""")
 _EXECUTABLE_TOKENS = frozenset({
     "bash", "cmd", "env", "node", "npm", "npx", "pwsh", "py", "python",
     "powershell", "sh", "t-gitlab", "t-gitlab.mjs", "t-gitlab.py",
+    "t-lan", "t-lan.mjs", "t-lan.py",
 })
-_SCRIPT_SUFFIXES = (".py", ".mjs", ".js", ".ps1", ".sh", ".cmd", ".bat", ".exe")
 
 
 def _module_name(rel: str) -> str:
@@ -72,15 +99,19 @@ def _unconditional_imports(rel: str, root: Path) -> set[str]:
 
 def active_command_dispatch(
     root: Path,
-    dispatch: dict[tuple[str, str], str] = GITLAB_COMMAND_DISPATCH,
+    dispatch: dict[tuple[str, str], str] = COMMAND_DISPATCH,
 ) -> dict[tuple[str, str], str]:
     """Drop guards whose dispatcher imports the dependency unconditionally."""
     active: dict[tuple[str, str], str] = {}
     for (dispatcher, dependency), command in dispatch.items():
         dependency_module = _module_name(dependency)
+        dependency_leaf = dependency_module.rsplit(".", 1)[-1]
         imported = _unconditional_imports(dispatcher, root)
         conditional = not any(
-            name == dependency_module or name.startswith(f"{dependency_module}.")
+            name == dependency_module
+            or name.startswith(f"{dependency_module}.")
+            or name == dependency_leaf
+            or name.startswith(f"{dependency_leaf}.")
             for name in imported
         )
         if conditional:
@@ -141,12 +172,246 @@ def _literal_uses_command(value: str, command: str) -> bool:
     return False
 
 
+def _shell_script_args(tokens: list[str], *, module_flag: bool) -> list[str]:
+    """Drop interpreter options and the invoked script/module name."""
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in {"-c", "/c", "-Command"}:
+            return []
+        if module_flag and token == "-m":
+            return tokens[index + 2 :]
+        if token.startswith("-"):
+            if token in {"-X", "-W", "--require", "--loader", "--import"}:
+                index += 2
+            else:
+                index += 1
+            continue
+        return tokens[index + 1 :]
+    return []
+
+
+def _shell_uses_command(value: str, command: str) -> bool:
+    """Match a real shell invocation with command at the subcommand position."""
+    stripped = value.strip()
+    if not stripped or stripped == command:
+        return False
+    for line in stripped.splitlines():
+        tokens = [_token_value(match.group(0)) for match in _TOKEN_RE.finditer(line)]
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+            if token in {"&", "&&"} or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", token):
+                index += 1
+                continue
+            break
+        if index < len(tokens) and tokens[index] == "env":
+            index += 1
+            while index < len(tokens) and (tokens[index].startswith("-") or "=" in tokens[index]):
+                index += 1
+        if index >= len(tokens):
+            continue
+        exe = tokens[index]
+        rest = tokens[index + 1 :]
+        if exe == command:
+            if rest and any(token.startswith("-") for token in rest):
+                return True
+            continue
+        if not _is_executable(exe):
+            continue
+        base = exe.lower().replace("\\", "/").rsplit("/", 1)[-1]
+        if base.startswith("python") or base in {"py", "py.exe"} or base.startswith("py"):
+            rest = _shell_script_args(rest, module_flag=True)
+        elif base.startswith("node"):
+            rest = _shell_script_args(rest, module_flag=False)
+        elif base in {"powershell", "powershell.exe", "pwsh", "pwsh.exe", "cmd", "cmd.exe", "bash", "sh"}:
+            for token in rest:
+                if token.startswith("-") or token.lower() in {"/c", "/k"}:
+                    continue
+                if _shell_uses_command(token, command):
+                    return True
+            continue
+        for token in rest:
+            if token.startswith("-"):
+                continue
+            if token == command:
+                return True
+            break
+    return False
+
+
+def _argv_head_values(node: ast.AST, bindings: dict[str, set[str]]) -> set[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, ast.Name):
+        return set(bindings.get(node.id, set()))
+    if isinstance(node, ast.Starred):
+        return _argv_head_values(node.value, bindings)
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return _argv_head_values(node.elts[0], bindings) if node.elts else set()
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _argv_head_values(node.left, bindings)
+        return left or _argv_head_values(node.right, bindings)
+    return set()
+
+
+def _iterable_constants(node: ast.AST) -> set[str]:
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return {
+            item.value for item in node.elts
+            if isinstance(item, ast.Constant) and isinstance(item.value, str)
+        }
+    return set()
+
+
+def _is_script_path(value: str) -> bool:
+    return value.lower().replace("\\", "/").endswith(_SCRIPT_SUFFIXES)
+
+
+def _mentions_script_path(node: ast.AST, path_names: set[str]) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in path_names
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return _is_script_path(node.value)
+    return any(_mentions_script_path(child, path_names) for child in ast.iter_child_nodes(node))
+
+
+def _argv_script_command_tokens(
+    node: ast.AST,
+    bindings: dict[str, set[str]],
+    path_names: set[str],
+) -> set[str]:
+    """Extract the command token immediately after a script path in argv."""
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return set()
+    elements = node.elts
+    for index, item in enumerate(elements):
+        if not _mentions_script_path(item, path_names):
+            continue
+        for candidate in elements[index + 1 :]:
+            if isinstance(candidate, ast.Starred):
+                continue
+            if isinstance(candidate, ast.Constant) and isinstance(candidate.value, str):
+                values = {candidate.value}
+            elif isinstance(candidate, ast.Name):
+                values = set(bindings.get(candidate.id, set()))
+            else:
+                continue
+            non_options = {value for value in values if not value.startswith("-")}
+            if non_options:
+                return non_options
+        return set()
+    return set()
+
+
+def _argv_command_tokens(
+    node: ast.AST,
+    bindings: dict[str, set[str]],
+    path_names: set[str],
+) -> set[str]:
+    if isinstance(node, ast.Starred):
+        return _argv_command_tokens(node.value, bindings, path_names)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, ast.Name):
+        return set(bindings.get(node.id, set()))
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return _argv_head_values(node, bindings) | _argv_script_command_tokens(
+            node, bindings, path_names
+        )
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return (
+            _argv_head_values(node, bindings)
+            | _argv_command_tokens(node.left, bindings, path_names)
+            | _argv_command_tokens(node.right, bindings, path_names)
+        )
+    return set()
+
+
+def _python_argv_tokens(tree: ast.Module) -> set[str]:
+    """Return command tokens that appear in real CLI/process argv contexts."""
+    bindings: dict[str, set[str]] = {}
+    path_names: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        next_bindings = {name: set(values) for name, values in bindings.items()}
+        next_path_names = set(path_names)
+        for node in ast.walk(tree):
+            assignments: list[tuple[ast.AST, ast.AST]] = []
+            if isinstance(node, ast.Assign):
+                assignments = [(target, node.value) for target in node.targets]
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                assignments = [(node.target, node.value)]
+            elif isinstance(node, ast.NamedExpr):
+                assignments = [(node.target, node.value)]
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                values = _iterable_constants(node.iter)
+                if isinstance(node.target, ast.Name) and values:
+                    assignments = [(node.target, None)]
+                    next_bindings.setdefault(node.target.id, set()).update(values)
+            for target, value in assignments:
+                if not isinstance(target, ast.Name):
+                    continue
+                if value is None:
+                    continue
+                values = _argv_command_tokens(value, bindings, path_names)
+                if values:
+                    next_bindings.setdefault(target.id, set()).update(values)
+                if not isinstance(value, (ast.List, ast.Tuple, ast.Set)) and _mentions_script_path(
+                    value, path_names
+                ):
+                    next_path_names.add(target.id)
+        for name, values in next_bindings.items():
+            if bindings.get(name) != values:
+                bindings[name] = values
+                changed = True
+        if next_path_names != path_names:
+            path_names = next_path_names
+            changed = True
+
+    tokens: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = (
+            func.id if isinstance(func, ast.Name)
+            else func.attr if isinstance(func, ast.Attribute)
+            else ""
+        )
+        lowered = name.lower()
+        is_cli = lowered in _CLI_CALL_NAMES or lowered.endswith("cli") or lowered.startswith("cli")
+        is_process = lowered in _PROCESS_CALL_NAMES
+        if not is_cli and not is_process:
+            continue
+        if is_cli and node.args:
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                tokens.add(first.value)
+        for arg in node.args:
+            if isinstance(arg, (ast.List, ast.Tuple, ast.BinOp, ast.Name)):
+                tokens.update(_argv_command_tokens(arg, bindings, path_names))
+    return tokens
+
+
+def _js_command_tokens(code: str) -> set[str]:
+    """Return only array-head command strings, not every JS string literal."""
+    tokens: set[str] = set()
+    for start, value, _ in _js_string_literals(code):
+        before = code[:start].rstrip()
+        if before.endswith("["):
+            tokens.add(value)
+    return tokens
+
+
 def _source_used_commands(rel: str, root: Path, commands: set[str]) -> set[str]:
     try:
         src = (root / rel).read_text(encoding="utf-8-sig")
     except OSError:
         return set()
     literals: list[str] = []
+    argv_tokens: set[str] = set()
     if rel.endswith(".py"):
         try:
             tree = ast.parse(src, filename=rel)
@@ -168,20 +433,29 @@ def _source_used_commands(rel: str, root: Path, commands: set[str]) -> set[str]:
                 if isinstance(node, ast.Constant) and isinstance(node.value, str)
                 and id(node) not in docstrings
             ]
+            argv_tokens = _python_argv_tokens(tree)
     elif rel.endswith((".js", ".mjs")):
-        literals = [value for _, value, _ in _js_string_literals(_strip_js_comments(src))]
+        code = _strip_js_comments(src)
+        literals = [value for _, value, _ in _js_string_literals(code)]
+        argv_tokens = _js_command_tokens(code)
     else:
         return set()
-    return {
-        command for command in commands
-        if any(_literal_uses_command(value, command) for value in literals)
-    }
+    used: set[str] = set()
+    for command in commands:
+        if command in _CONTEXTUAL_COMMANDS:
+            if command in argv_tokens or any(
+                _shell_uses_command(value, command) for value in literals
+            ):
+                used.add(command)
+        elif any(_literal_uses_command(value, command) for value in literals):
+            used.add(command)
+    return used
 
 
 def make_command_filter(
     root: Path,
     forward: dict[str, set[str]],
-    dispatch: dict[tuple[str, str], str] = GITLAB_COMMAND_DISPATCH,
+    dispatch: dict[tuple[str, str], str] = COMMAND_DISPATCH,
 ) -> Callable[[str], set[str]]:
     """Return a cached test -> commands-used lookup across tests-local deps."""
     commands = set(dispatch.values())

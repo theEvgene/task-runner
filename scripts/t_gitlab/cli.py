@@ -37,6 +37,7 @@ from .bridge_route import ROUTE_ERRORS, prepare_cli_route, public_cli_result, re
 from .state import StateStore, completed_result, discussion_request_intact, generate_op_id
 from .validate import extract_and_validate_params
 from .validate_result import build_validate_result
+from .status_metrics import gitlab_status_metrics
 
 _STATUS_FIELDS = (
     "op_id",
@@ -169,7 +170,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
         print(_dump_json({"schema": SCHEMA_VERSION, "op_id": op_id, "command": command, **op_err.to_dict()}))
         return op_err.exit_code
 
-    active_client = client or (None if command == "search" else GitLabClient())
+    active_client = client or (None if command in ("search", "status") else GitLabClient())
     result_payload: dict[str, Any] = {}
     exit_code = EXIT_OK
     error_code: str | None = None
@@ -282,6 +283,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
                         ]
                     ),
                 }
+                result_payload.update(gitlab_status_metrics(args, named_cfg, rec))
                 if st == "completed":
                     exit_code = EXIT_OK
                 elif is_refused:

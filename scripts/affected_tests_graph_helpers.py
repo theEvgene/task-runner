@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from pathlib import Path
 
 JS_FIXTURE_COPY_RE = re.compile(
     r"""\bfor\s*\(\s*const\s+(\w+)\s+of\s*\[([^\]]*)\]\s*\)\s*\{[\s\S]{0,400}?\bcpSync\s*\(\s*join\s*\(\s*repoRoot\s*,\s*\1\s*\)""",
@@ -90,3 +91,34 @@ def _match_repo_path(raw: str, all_set: set[str], rel: str) -> str | None:
             if candidate in all_set:
                 return None if candidate == rel else candidate
     return None
+
+
+def _pair_same_stem(
+    files: list[str],
+    all_set: set[str],
+    forward: dict[str, set[str]],
+    reverse: dict[str, set[str]],
+) -> None:
+    """Pair each module with a focused same-stem test when present.
+
+    A newly added module is selected even if its test reaches it indirectly.
+    """
+    for rel in files:
+        parts = rel.split("/")
+        if parts[0] != "scripts" or not rel.endswith((".py", ".mjs", ".js")):
+            continue
+        if len(parts) == 3:
+            area, stem = parts[1], Path(parts[2]).stem
+            candidates = [(f"tests/{area}", stem)]
+        elif len(parts) == 2:
+            stem = Path(parts[1]).stem
+            # Root scripts pair only with an identically named test area.
+            candidates = [(f"tests/{stem}", stem)]
+        else:
+            continue
+        for test_area, stem in candidates:
+            for variant in {stem, stem.replace("_", "-")}:
+                for test in (f"{test_area}/test_{variant}.py", f"{test_area}/{variant}.test.mjs"):
+                    if test in all_set and rel not in forward.get(test, set()):
+                        forward.setdefault(test, set()).add(rel)
+                        reverse[rel].add(test)
