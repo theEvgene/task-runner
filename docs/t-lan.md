@@ -56,14 +56,14 @@ for the exact selection and recovery contract.
 
 `t-lan status` and `t-gitlab status` both read queue metrics through the single sibling calculation `scripts/lan_bridge/queue_metrics.py` (`queue_metrics(queue_root: Path) -> dict`) for the concrete selected queue (`target.queue_dir`, `--queue`, or the configured GitLab queue). Both status JSON payloads expose the result as top-level flattened keys:
 
-- `queue_depth` — count of unfinished jobs in this concrete queue; jobs with a terminal result are excluded from depth.
-- `pending_count` — count of waiting jobs not yet claimed.
-- `active_count` — count of active claimed jobs.
-- `retained_count` — count of retained claims (including stale/expired leases) shown separately from pending and active counts.
-- `active_job_age_sec` — age in seconds of the oldest active job at the measurement instant, measured from its claim/start timestamp; `null` when there is no active job or age is unknown.
-- `measured_at` — UTC ISO-8601 timestamp of the single read-only observation.
+- `queue_depth` — integer count of unfinished published jobs in this concrete queue, whether pending, active, or an expired retained claim. Jobs with a completed `results/` record are excluded even though their immutable job/claim history remains on disk; auxiliary claim files without a matching published job do not add to depth.
+- `pending_count` — integer count of published jobs with no `claims/` record and no completed `results/` record.
+- `active_count` — integer count of job-bound unfinished claims that are still unexpired at `measured_at`.
+- `retained_count` — integer count of unfinished claims not counted as active, including expired/stale claims and orphan claims without a published job. Active and retained are disjoint sets. "Expired" and "retained" are read-only metric classifications only: existing lease semantics still apply, so claim age or a wait timeout never releases ownership, and the metrics calculation never mutates, renews, expires, or recovers a lease.
+- `active_job_age_sec` — non-negative float seconds for the oldest active job at the single measurement instant `measured_at`, derived from its claim file's mtime because this keyless calculation never opens envelope contents. `null` means there is no active job or the age is unknown; `0.0` is a real age, not an empty-queue sentinel.
+- `measured_at` — UTC ISO-8601 timestamp with microsecond precision (`+00:00`) at which the read-only observation completed; all ages are relative to this instant (`null` only when no observation timestamp was available).
 
-Unknown values are JSON `null`, never `0`: an unavailable queue, missing/failed metrics calculation, or unknown age yields `null` for the affected fields. `0` means an observed empty queue only; unknown queue state is never reported as empty. Reading metrics is read-only: it does not change locks, run recovery, or scan the whole history for a short status response. A metrics failure does not alter the normal status exit code or operation readback. `t-gitlab status` resolves its queue from the saved named route, `--queue`, or legacy config; without any concrete queue it reports `null` metrics.
+Unknown values are JSON `null`, never `0`: an unavailable, non-directory, incomplete, or unreadable queue, a metrics-calculation failure, or a scan that would exceed the bounded metadata scan budget yields `null` for the affected numeric fields instead of partial counts. Only a successfully observed empty queue reports `0` counts, `queue_depth: 0`, and `active_job_age_sec: null`. The bounded scan reads no envelope contents, never walks `results/` history (it probes result existence only for ids discovered under `jobs/`/`claims/`), skips non-job/temporary files, and does not enumerate history to answer status. Reading metrics is read-only: it never changes keys, locks, claims, starts, releases, or results, never runs recovery, and its failure never alters the normal status exit code or operation readback. Each primary or secondary queue is measured independently through its own root, so one queue's state or failure never changes the other's metrics. `t-gitlab status` resolves its queue from the saved named route, `--queue`, or legacy config; without any concrete queue it reports `null` metrics.
 
 ## Discovery, Invocation & Secret-Safe Call Logging
 
