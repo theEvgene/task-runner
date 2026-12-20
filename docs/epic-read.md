@@ -1,55 +1,54 @@
 # Signed one-job epic read over the LAN bridge
 
-Agent entry. Use this route when one Dell-side call must read one Jira epic,
-its subtasks, and the diffs of related MRs (OpenAPI/DTO) through one signed
-Lenovo job. `scripts/epic_read.py` is the transport CLI: it renders the
-command, submits exactly one signed job, fetches the MAC-verified bounded
-JSON result, and continues an existing job by its original `job_id`.
+Use this route when one Dell-side call must read one Jira epic, its subtasks,
+and the OpenAPI/DTO diffs of linked MRs through one signed Lenovo job. The
+existing `t-jira` and `t-gitlab` read CLIs do the reads on Lenovo;
+`scripts/epic_read.py` renders the command, submits exactly one signed job,
+fetches the MAC-verified bounded JSON result, and continues an existing job
+only by its original `job_id`.
 
-The Lenovo worker `scripts/epic_batch.py` is supplied separately and is not
-edited or replaced by this route. The worker performs the epic read using
-the existing `t-jira` and `t-gitlab` tooling and prints one bounded JSON
-object with `summary` and `details`.
-
-Do NOT use it for: live queue/host tests, worker implementation, Jira/GitLab
-writes, multiple jobs per request, or bypassing the existing queue/key/MAC
-protocol.
+This is read-only. Do not use it for live queue/host tests, Jira/GitLab
+writes, multiple jobs per request, or bypassing the queue/key/MAC protocol.
 
 ## Files
 
-- `scripts/epic_read.py` — CLI, command builder, signed submit/fetch, and
-  bounded result classifier.
+- `scripts/epic_read.py` — Dell-side transport CLI, command builder, signed
+  submit/fetch, and bounded result classifier.
+- `scripts/epic_batch.py` and `scripts/epic_batch_lib/` — Lenovo-side worker
+  CLI that reads the epic through local `t-jira`/`t-gitlab` adapters and fits
+  the output to a byte budget.
 - `tests/epic_read/test_epic_read.py` — offline signed-queue transport tests.
+- `tests/epic_batch/test_epic_batch.py` — offline worker fixture tests.
 - `docs/epic-read.md` — this route.
 
-## Inputs and exact commands
+## Operator commands
 
-Placeholders only; never commit real queue, key, or host paths.
-
-Submit one new signed job and wait for its terminal result:
-
-```text
-python scripts/epic_read.py --epic <KEY> --config <targets.json> --target <name>
-```
+Use placeholders only; never commit real queue, key, or host paths. Pass an
+epic key in `LEL-<digits>` form.
 
 Preview the exact rendered command without touching the queue or key:
 
 ```text
-python scripts/epic_read.py --epic <KEY> --config <targets.json> --plan
+python scripts/epic_read.py --epic <LEL-N> --config <targets.json> --plan
 ```
 
-Continue the SAME job after a bounded wait or any interruption:
+Submit one new signed job and wait for its terminal result:
+
+```text
+python scripts/epic_read.py --epic <LEL-N> --config <targets.json> --target <name>
+```
+
+Fetch/continue the SAME job after a bounded wait or any interruption:
 
 ```text
 python scripts/epic_read.py --job-id <JOBID> --config <targets.json> --target <name>
 ```
 
-`--epic` may also be passed with `--job-id` so the returned receipt labels
-the epic; it does not rebuild or resubmit the command. The resume path never
-calls `publish`, never requires a Lenovo checkout path, and cannot create a
-second job.
+`--job-id` may also be paired with `--epic` to label the returned receipt; it
+does not rebuild or resubmit the command. Resume never calls `publish`, never
+requires a Lenovo checkout path, and cannot create a second job.
 
-Common overrides (config is optional when these are supplied):
+Common overrides (config may be omitted when queue/key overrides are supplied):
 
 ```text
 --queue <queue-dir> --key-file <key-path> --key-format raw|base64
@@ -60,124 +59,162 @@ Common overrides (config is optional when these are supplied):
 If you used direct `--queue`/`--key-file` overrides instead of a config file,
 pass the same overrides again when resuming by `--job-id`.
 
-## Command construction
+## Submitted command and limits
 
-For a new job the CLI builds the exact Lenovo argv:
+For a new job `epic_read.py` builds this exact Lenovo argv:
 
 ```text
 [<lenovo_python or "python">, "scripts/epic_batch.py", "--epic", <KEY>]
 ```
 
-It renders that argv through the canonical short-command gate in the
-`powershell` dialect, then seals one job with:
+It renders the argv through the canonical short-command gate in the
+`powershell` dialect and seals one job with:
 
 - `working_directory` and `expected_working_directory`: configured/overridden
-  absolute Lenovo checkout root (the repo root where `scripts/epic_batch.py`
-  lives);
-- `timeout_seconds`: `--job-timeout` / target `job_timeout_seconds`;
-- `max_output_bytes`: `--max-output` / target `max_output_bytes`;
+  absolute Lenovo checkout root (the repo root containing `scripts/epic_batch.py`);
+- `timeout_seconds`: `--job-timeout` or target `job_timeout_seconds` (1..600);
+- `max_output_bytes`: `--max-output` or target `max_output_bytes` (1..262144),
+  the signed job's stdout/stderr capture limit;
 - `return_files`: empty (the worker returns bounded JSON on stdout).
 
-`--epic` accepts only a safe Jira issue key token (letters, digits, `.`, `_`,
-`-`). Invalid keys, missing checkout on submit, missing queue directories,
-and bad config fail as exit 2 before any job is published.
+Invalid CLI/config/queue/key/checkout options fail as exit 2 before any job is
+published. The transport only checks a safe key token; the worker enforces
+`LEL-<digits>` and returns its own `invalid_arguments` JSON for other keys.
 
-## Result schema
+`epic_read.py` does not forward worker tuning flags, so a submitted job uses
+the worker defaults. The worker CLI itself is:
 
-Success stdout is one JSON object, schema `epic-read/1`, with:
+```text
+python scripts/epic_batch.py --epic <LEL-N> [--max-bytes N] [--max-subtasks N]
+  [--max-mrs N] [--max-diff-chunks N] [--max-files N]
+  [--max-jira-result-bytes N] [--timeout SECONDS] [--chunk-dir <dir>]
+```
 
-- `ok`, `exit_code`, `epic`, `target`, `job_id`, `resumed`, `mac_verified`;
-- `summary` and `details`: copied from the verified worker JSON object;
-- `partial_failure` and `limit_exceeded`: booleans for the two bounded
-  failure classes below;
-- `classification`: canonical `wait.classify_result` outcome, including the
-  refined outcome (`success`, `partial_failure`, `limit_exceeded`,
-  `worker_failure`, `unknown_receipt`, `truncated`, `worker_timeout`,
-  `unknown_status`);
-- `lan_job_status`: canonical `lan-job-status/1` proof for the verified
-  result;
-- `stdout_bytes`, `max_output_bytes`, optional `worker_meta` (remaining
-  worker JSON fields such as schema/addressable references), and
-  `next_actions`;
-- on failure, `error` with `code`, `message`, `hint`, and structured
-  `details`.
+| Worker option | Bounds / default | Effect |
+| --- | --- | --- |
+| `--max-bytes` | 1024..262144, default 60000 | Hard cap on the final one-line JSON including newline |
+| `--max-subtasks` | 1..500, default 50 | Maximum subtasks read |
+| `--max-mrs` | 1..100, default 20 | Maximum linked MRs read |
+| `--max-diff-chunks` | 1..500, default 20 | Maximum MR diff chunks read |
+| `--max-files` | 1..500, default 50 | Maximum OpenAPI/DTO file entries kept |
+| `--max-jira-result-bytes` | 4096..2000000, default 128000 | Cap when hydrating stored Jira extracts |
+| `--timeout` | >0..600, default 60 | Per local `t-jira`/`t-gitlab` adapter call timeout |
+| `--chunk-dir` | optional | Forwarded to `t-gitlab` chunk operations |
 
-The result stays bounded: worker stdout is rejected when it exceeds the
-configured `max_output_bytes`, and the transport envelope itself obeys the
-existing signed bridge size limits. Addressable detail references produced
-by the worker stay in `details`/`worker_meta` instead of expanding the
-receipt.
+## Worker result and exit codes
 
-## Partial failure and limit handling
+`epic_batch.py` emits one secret-redacted JSON line, schema `epic-batch/1`,
+within `--max-bytes`:
 
-Partial failure (worker exits zero but reports incomplete work):
+- `summary`: epic identity/status, subtask/MR/file counts, `complete`,
+  `truncated`, `partial_failures`, `max_bytes`, and active `limits`;
+- `details`: `epic`, `subtasks`, `mrs`, and relevant OpenAPI/DTO `files`
+  (path, classification, address, and bounded excerpt);
+- `failures` and `truncations`: structured stage/target/code records;
+- `recovery` (`same_job_id_only: true`, `resubmit: false`, and any original
+  recovery `job_id`) and `next_actions` (including addressable `t-jira
+  read-chunk` / `t-gitlab read-chunk` commands);
+- addressable details such as Jira `extract_address` and MR `diff_address`
+  (`handle`, `read_chunks`, `total_chunks`) stay in `details` instead of
+  expanding the receipt.
 
-- Worker JSON marks it with any of `ok: false`, `partial_failure: true`,
-  `partial_failures`/`failed_sections` non-empty, `partial`/`incomplete`/
-  `degraded` true, `complete: false`, or `status` `partial`/`partial_failure`/
-  `incomplete`.
-- Receipt: exit 1, `ok: false`, `partial_failure: true`,
-  `error.code = "epic_partial_failure"`, `classification.outcome =
-  "partial_failure"`. Bounded `summary` and `details` are still preserved
-  for inspection.
-- `next_actions` offers `read_result` for the same job and `new_job` only
-  after addressing the failed section.
+| Worker exit | Meaning |
+| --- | --- |
+| `0` | Success: `ok: true`, no failures or truncations. |
+| `1` | Blocked: primary epic unavailable (non-timeout) or internal failure. |
+| `2` | Invalid arguments; no adapter calls were made. |
+| `3` | Unknown: at least one nested adapter failure was `bridge_fetch_timeout`; no automatic retry or resubmission. |
+| `6` | Incomplete: partial failure or limit/truncation, with primary data still present. |
 
-Limit exceeded (bounded result or archive was cut off):
+Nonzero incomplete results still carry bounded data. On exit 6 `ok` is
+`false`, `summary.complete` is `false`, and successful sections stay in
+`details`/`failures`/`truncations` as far as `--max-bytes` allows. When the
+byte budget is tight, fitting progressively strips excerpts, then reduces
+details to addresses/minimal summaries, records `byte_budget_exceeded`, and
+never exceeds `--max-bytes`; inspect `summary.truncated`, `truncations`, and
+`next_actions` before using the result. Limit reasons include
+`max_subtasks_exceeded`, `max_mrs_exceeded`, `max_diff_chunks_exceeded`,
+`max_files_exceeded`, `jira_result_limit_exceeded`, and
+`byte_budget_exceeded`. A limited or partial result is not success.
 
-- Detected from the transport `output_truncated` flag, worker JSON
-  `limit_exceeded`/`limits_exceeded`/`truncated`/`details_truncated`/
-  `output_truncated`/`archive_truncated`, `status` `limit_exceeded`/
-  `truncated`/`too_large`, error token, or stdout larger than
-  `max_output_bytes`.
-- Receipt: exit 1, `ok: false`, `limit_exceeded: true`,
-  `error.code = "epic_limit_exceeded"`, `classification.outcome =
-  "limit_exceeded"` or `"truncated"`. Oversized stdout is not parsed, so
-  `summary`/`details` are absent rather than partially trusted.
-- Next action: use the worker's bounded summary/addressable details or a
-  larger archive with a NEW job id; never treat a truncated result as
-  success.
+A nested `bridge_fetch_timeout` failure keeps successful sections and records
+`recovery.same_job_id_only: true`, `recovery.resubmit: false`, and the
+original `job_id` when the adapter supplied it. Continue that recorded
+original job through its owning `t-jira`/`t-gitlab` path; do not submit a new
+job.
 
-## Timeout and same-`job_id` resume
+## Transport receipt and exit codes
 
-If `--wait` expires with no verified result:
+On a verified result `epic_read.py` prints one JSON object, schema
+`epic-read/1`, with `ok`, `exit_code`, `epic`, `target`, `job_id`,
+`resumed`, `mac_verified`, `summary`, `details`, `partial_failure`,
+`limit_exceeded`, `stdout_bytes`, `max_output_bytes`, `classification`
+(`success`, `partial_failure`, `limit_exceeded`, `worker_failure`,
+`worker_timeout`, `unknown_receipt`, `truncated`, or `unknown_status`),
+`lan_job_status`, `next_actions`, and optional `worker_meta`. `worker_meta`
+holds the remaining worker fields (`schema`, `failures`, `truncations`,
+`recovery`, worker `next_actions`, etc.). On failure `error` carries `code`,
+`message`, `hint`, and structured `details`.
 
-- Exit 3, `ok: false`, `mac_verified: false`, `resubmit_performed: false`,
-  `error.code = "bridge_fetch_timeout"`, original `job_id`, and the verified
+Verified worker JSON whose `summary`/`details` fit within `max_output_bytes`
+is preserved even when the result is partial, limited, or otherwise
+non-success: inspect `summary`, `details`, `worker_meta.failures`,
+`worker_meta.truncations`, and `worker_meta.recovery` instead of assuming
+empty output. The transport flags `partial_failure` when worker JSON reports
+`ok: false` with preserved data, and `limit_exceeded` for transport
+`output_truncated`, explicit worker limit flags, or stdout over
+`max_output_bytes`. Oversized stdout is never parsed: `summary` and `details`
+are `null`, exit is `1`, and `error.code` is `epic_limit_exceeded`. Invalid or
+non-object worker stdout is `unknown_receipt` / `epic_invalid_result`, never
+success. Use `worker_meta.truncations` (not only the transport boolean) to
+distinguish worker byte/section limits from partial reads.
+
+| Transport exit | Meaning |
+| --- | --- |
+| `0` | Verified success with usable worker JSON. |
+| `1` | Verified terminal non-success: worker failure/timeout/partial/limit, invalid/non-object worker JSON (`epic_invalid_result`), or unparsable receipt. |
+| `2` | Invalid CLI/config/queue/checkout or unusable key; nothing was submitted. |
+| `3` | No verified result within `--wait` (`bridge_fetch_timeout`; resume SAME `job_id`), or verified envelope classified `unknown_status` (`worker_status_unknown` on e.g. a non-success worker envelope; inspect preserved output). |
+| `5` | Tampered or unverifiable signed envelope (`bridge_result_unverifiable` / `bridge_job_refused`); `mac_verified: false`; never trust the file or resubmit. |
+
+The worker's nonzero exit is not the transport exit. For the common worker
+partial/limit output (`ok: false` with `summary`/`details`), preserve and
+inspect those fields plus `worker_meta.truncations`/`failures`; the transport
+reports the verified non-success with its own exit/classification. To relieve
+a worker `--max-bytes`/section limit, use preserved addresses/read-chunk
+actions or run the worker with larger limits on a new job after confirming
+the cause; to relieve a signed capture limit, raise `--max-output` on a new
+job. Never treat a truncated or partial result as success.
+
+## Timeout and safe same-job retry
+
+If `--wait` expires with no verified outer result:
+
+- Exit `3`, `ok: false`, `mac_verified: false`, `resubmit_performed: false`,
+  `error.code: "bridge_fetch_timeout"`, the original outer `job_id`, and
   `lan_job_status` (`unknown` or `waiting`, never `running`).
 - `next_actions[0]` has `kind: "resume"` and the exact
   `python scripts/epic_read.py --job-id <JOBID> ...` command.
-- Continue with that SAME `job_id`. The resume path only calls `fetch_result`
-  (read/verify result) and `job_status` (readback on timeout); it never
-  publishes, overwrites the signed job, or submits a duplicate. The signed
-  job file bytes remain unchanged.
+- Continue with that SAME outer `job_id`. Resume only calls `fetch_result`
+  (read/verify result) and `job_status`/`peek_result` on timeout; it never
+  publishes, overwrites the signed job, or submits a duplicate. The signed job
+  file bytes remain unchanged, and no Lenovo checkout is needed.
 
-## Exit codes and refusals
-
-| Exit | Meaning |
-| --- | --- |
-| `0` | Verified success with usable JSON `summary`/`details`. |
-| `1` | Verified terminal failure: worker failure/timeout, partial failure, limit exceeded, invalid/non-object worker JSON (`epic_invalid_result`), or unknown worker status. |
-| `2` | Invalid CLI/config/queue/checkout or key unusable; nothing was submitted. |
-| `3` | No verified result within the wait; `bridge_fetch_timeout` — resume SAME `job_id`. |
-| `5` | Tampered or unverifiable signed queue envelope (`bridge_result_unverifiable` / `bridge_job_refused`); `mac_verified: false`, never trust the file and never resubmit. |
-
-A worker failure (`ok: false` without partial data, nonzero exit, or worker
-timeout) keeps `mac_verified: true` but is never success. An unparsable or
-foreign stdout on a verified success envelope is `unknown_receipt` exit 1,
-never success.
+For a nested `bridge_fetch_timeout` reported inside a verified worker result,
+keep the preserved partial sections and inspect `worker_meta.failures` /
+`worker_meta.recovery`; do not resubmit and use the recorded original
+`job_id` with its owning read/resume path. Resuming the outer job only
+re-fetches that same terminal outer result; it does not rerun the worker.
+`read_result` is safe on the same job; `new_job` is only for a new request
+after the failure or limit cause is addressed.
 
 ## Local verification
 
 ```text
 python -m unittest discover -s tests/epic_read -p "test_*.py" -v
+python -m unittest discover -s tests/epic_batch -p "test_*.py" -v
 node scripts/check-file-tokens.mjs
 ```
 
-The suite uses temporary signed queues, an ephemeral key, and sealed result
-fixtures only. It verifies command/plan rendering, exactly one signed job
-submission, bounded success parsing, partial failure, limit excess
-(transport flag, worker flag, oversized stdout), invalid worker JSON,
-tamper refusal, and timeout→same-`job_id` resume with the job count and job
-envelope bytes unchanged. No live queue, Lenovo host, Jira/GitLab session,
-or worker process is touched.
+The suites use temporary signed queues and offline fixture adapters only: no
+live queue, Lenovo host, Jira/GitLab session, or secrets are touched.
