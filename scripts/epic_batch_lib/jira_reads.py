@@ -10,10 +10,16 @@ from .adapters import AdapterClient, failure_from_result
 from .budget import clip_text, encoded_json
 
 
-def value_of(fields: dict[str, Any], name: str) -> Any:
+def value_of(
+    fields: dict[str, Any], name: str, *, allow_partial_unobserved: bool = False
+) -> Any:
     entry = fields.get(name) if isinstance(fields, dict) else None
-    if isinstance(entry, dict) and entry.get("state") in ("value", "empty"):
-        return entry.get("value")
+    if isinstance(entry, dict):
+        state = entry.get("state")
+        if state in ("value", "empty") or (
+            allow_partial_unobserved and state == "unobserved"
+        ):
+            return entry.get("value")
     return None
 
 
@@ -50,7 +56,11 @@ def epic_fields(payload: dict[str, Any] | None) -> dict[str, Any]:
 def subtask_entries_from_fields(payload: dict[str, Any] | None) -> list[dict[str, Any]]:
     if not isinstance(payload, dict) or not isinstance(payload.get("fields"), dict):
         return []
-    raw = value_of(payload["fields"], "subtasks")
+    # t-jira read-fields keeps valid children in fields.subtasks.value with
+    # state "unobserved" when sibling child entries are malformed.
+    raw = value_of(
+        payload["fields"], "subtasks", allow_partial_unobserved=True
+    )
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
@@ -191,6 +201,15 @@ def hydrate_stored_jira(
         total += len(text.encode("utf-8"))
         next_offset = payload.get("next_offset")
         if next_offset is None:
+            if total > max_result_bytes:
+                truncations.append(
+                    {
+                        "reason": "jira_result_limit_exceeded",
+                        "target": target,
+                        "limit_bytes": max_result_bytes,
+                    }
+                )
+                break
             complete = True
             break
         if isinstance(next_offset, bool) or not isinstance(next_offset, int) or next_offset < 0:
@@ -215,6 +234,12 @@ def hydrate_stored_jira(
             break
         offset = next_offset
     raw_text = "".join(chunks)
+    if total > max_result_bytes:
+        raw_text = (
+            raw_text.encode("utf-8")[:max_result_bytes].decode(
+                "utf-8", errors="ignore"
+            )
+        )
     if not complete:
         return None, raw_text, False
     try:
