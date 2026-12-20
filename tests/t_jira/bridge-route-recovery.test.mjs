@@ -413,3 +413,40 @@ process.stdout.write("not-json\\n");
   );
   assert.equal(ctx.requests()[0].job_id, jobId);
 });
+
+test("managed auth receipt claiming success with a non-zero non-timeout exit fails with an explanatory reason", (t) => {
+  const ctx = setup(t);
+  const receipt = {
+    ok: true,
+    outcome: "authenticated",
+    verified: true,
+    expiresAt: 1893456000000,
+    epoch: "worker-epoch-2",
+    binding: "profile-binding-digest",
+    state: "Ready",
+    next_actions: [],
+  };
+  const env = ctx.env(found(receipt, 5));
+  const res = run(["--mode", "bridge", "auth-check"], env);
+  assert.equal(res.status, 1, res.stdout);
+  assert.equal(res.json.mode, "bridge");
+  assert.match(res.json.job_id, /^[0-9a-f]{32}$/);
+  assert.equal(
+    res.json.error,
+    undefined,
+    "a non-timeout exit is not a timeout"
+  );
+  assert.deepEqual(
+    ctx.requests().map((request) => request.action),
+    ["run"],
+    "a non-zero auth exit is not retried"
+  );
+  const log = JSON.parse(readFileSync(env.T_JIRA_LOG_FILE, "utf8").trim());
+  assert.equal(log.status, "error");
+  assert.equal(log.exit_code, 1);
+  assert.equal(log.error_code, "RUNTIME_ERROR");
+  assert.equal(
+    log.error_reason,
+    "Lenovo auth command exited non-zero despite a successful receipt"
+  );
+});
