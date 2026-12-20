@@ -25,6 +25,7 @@ Externally invoked agents start here explicitly; this repo assumes no global aut
 - Corporate Jira reads, writes, and recovery -> `skills/t-jira/SKILL.md` + `docs/t-jira.md`. Use the installed `t-jira` launcher from Dell via the signed queue or directly on Lenovo. For managed HTTP login, optional local TOTP binding and recovery -> `docs/t-jira-auth.md`.
 - Run Lenovo-hosted DCO scripts or diagnose raw Jira queue results -> `docs/lenovo-hosted-scripts.md` (`lan_bridge` submit/fetch/observe; credentials and DCO state stay on Lenovo).
 - Mute or read the default Windows playback mute state on Lenovo through the signed queue -> `docs/lenovo-audio.md`.
+- Read one Jira epic batch (epic, subtasks, linked MR OpenAPI/DTO diffs) through one signed Lenovo job with same-`job_id` resume -> `docs/epic-read.md` + `scripts/epic_read.py`.
 - Diagnose a generic stuck/failed signed LAN queue job -> `skills/t-lan/SKILL.md`; raw transport diagnosis remains in `docs/lan-queue-diagnosis.md`.
 - Admit an explicit managed-write footprint or a shared `capacity:<name>` quota (reservation referee, queue-local quota file, release proof) -> `docs/queue-reservations.md`.
 - Check readiness for one selected Dell-to-Lenovo scenario -> `docs/readiness.md` + `scripts/readiness/check.py`.
