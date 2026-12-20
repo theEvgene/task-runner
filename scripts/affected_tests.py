@@ -28,6 +28,7 @@ from affected_tests_graph import (  # noqa: E402
     _resolve_js_imports,
     _resolve_py_imports,
 )
+from affected_tests_graph_helpers import _pair_same_stem  # noqa: E402
 from affected_tests_git import changed_files as _git_changed_files  # noqa: E402
 
 HEAVY_CHECKS: list[dict[str, str]] = [
@@ -280,27 +281,7 @@ def build_dependency_graph(
                     forward[t].add(meta)
                     reverse[meta].add(t)
 
-    # Pair each module with a focused same-stem test when present, so a
-    # newly added module is selected even if its test reaches it indirectly.
-    for rel in files:
-        parts = rel.split("/")
-        if parts[0] != "scripts" or not rel.endswith((".py", ".mjs", ".js")):
-            continue
-        if len(parts) == 3:
-            area, stem = parts[1], Path(parts[2]).stem
-            candidates = [(f"tests/{area}", stem)]
-        elif len(parts) == 2:
-            stem = Path(parts[1]).stem
-            # Root scripts pair only with an identically named test area.
-            candidates = [(f"tests/{stem}", stem)]
-        else:
-            continue
-        for test_area, stem in candidates:
-            for variant in {stem, stem.replace("_", "-")}:
-                for test in (f"{test_area}/test_{variant}.py", f"{test_area}/{variant}.test.mjs"):
-                    if test in all_set and rel not in forward.get(test, set()):
-                        forward.setdefault(test, set()).add(rel)
-                        reverse[rel].add(test)
+    _pair_same_stem(files, all_set, forward, reverse)
 
     return forward, reverse, files, disk_files
 
