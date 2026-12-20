@@ -133,6 +133,9 @@ TEXT_INPUTS = {
 # (deleted) paths count too: package membership can change on deletion.
 _T_JIRA_ROOT_MODULE = re.compile(r"scripts/t-jira[^/]*\.mjs\Z")
 _T_JIRA_PROTOCOL_MODULE = re.compile(r"scripts/jira_protocol/[^/]+\.mjs\Z")
+# Direct bridge runtime modules. Copy-only rollout fixtures may depend on the
+# root CLI or assessor without inheriting these modules transitively.
+_T_JIRA_BRIDGE_MODULE = re.compile(r"scripts/t_jira/[^/]+\.(?:mjs|py)\Z")
 _T_JIRA_PACKAGE_TESTS = frozenset({
     "tests/jira_protocol_skills/skill-contract.test.mjs",
     "tests/jira_protocol_skills/legacy-migration.test.mjs",
@@ -175,7 +178,11 @@ def _runbook_inputs(root: Path, deleted: set[str]) -> set[str]:
 
 
 def _is_t_jira_code_module(path: str) -> bool:
-    return bool(_T_JIRA_ROOT_MODULE.fullmatch(path) or _T_JIRA_PROTOCOL_MODULE.fullmatch(path))
+    return bool(
+        _T_JIRA_ROOT_MODULE.fullmatch(path)
+        or _T_JIRA_PROTOCOL_MODULE.fullmatch(path)
+        or _T_JIRA_BRIDGE_MODULE.fullmatch(path)
+    )
 
 
 # Some tests read a runtime source as text only instead of importing or
