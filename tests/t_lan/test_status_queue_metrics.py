@@ -90,7 +90,7 @@ class StatusQueueMetricsTests(unittest.TestCase):
 
     def _snapshot_queue(self, queue: Path) -> dict[str, tuple[int, int, bytes]]:
         snap: dict[str, tuple[int, int, bytes]] = {}
-        for folder in ("jobs", "results", "claims"):
+        for folder in ("jobs", "results", "claims", "starts"):
             directory = queue / folder
             if not directory.is_dir():
                 continue
@@ -133,6 +133,32 @@ class StatusQueueMetricsTests(unittest.TestCase):
         for key in METRIC_KEYS:
             self.assertIn(key, out)
         self.assertNotIn("queue_metrics", out)
+        self.assertEqual(after, before)
+
+    def test_canonical_plant_retained_claim_with_start_is_retained_not_active(self) -> None:
+        primary = self.env["queues"]["primary"]
+        jid = helpers.plant_retained_claim(
+            primary,
+            self.env["keys"]["primary"],
+            self.env["workdir"],
+            owner_pid=helpers.find_dead_pid(),
+            child_pid=helpers.find_dead_pid(),
+        )
+        claim_path = primary / "claims" / f"{jid}.json"
+        self.assertTrue(claim_path.is_file())
+        self.assertTrue((primary / "starts" / f"{jid}.json").is_file())
+        old = time.time() - 7200.0
+        os.utime(claim_path, (old, old))
+
+        before = self._snapshot_queue(primary)
+        rc, out = self.run_status_subprocess("primary", "--job-id", _job_id(16))
+        after = self._snapshot_queue(primary)
+
+        self.assertEqual(rc, 3)
+        self.assertEqual(out["retained_count"], 1)
+        self.assertEqual(out["active_count"], 0)
+        self.assertIsNone(out["active_job_age_sec"])
+        self.assertEqual(out["queue_depth"], 1)
         self.assertEqual(after, before)
 
     def test_subprocess_status_keeps_primary_and_secondary_queues_independent(self) -> None:
