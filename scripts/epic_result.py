@@ -207,17 +207,21 @@ def _worker_error_text(parsed: dict[str, Any] | None) -> str | None:
 
 
 def _is_verified_incomplete_batch_error(
-    payload: dict[str, Any], parsed: dict[str, Any] | None
+    payload: dict[str, Any],
+    parsed: dict[str, Any] | None,
+    *,
+    oversize: bool = False,
 ) -> bool:
     """Narrowly recognize the real Lenovo worker's incomplete epic-batch result.
 
     The worker seals nonzero exits as ``status=error``; the ``epic-batch/1``
     CLI uses exit 6 when its bounded result is incomplete (partial failures or
     truncation). Only that verified, typed envelope is eligible; it can never
-    be classified as success.
+    be classified as success. When the local read budget is smaller than the
+    worker output (for example a resume with a lower ``--max-output``), the
+    verified envelope still proves the incomplete exit while the oversized
+    stdout must not be parsed or trusted as content.
     """
-    if not isinstance(parsed, dict) or parsed.get("schema") != "epic-batch/1":
-        return False
     if payload.get("status") != "error" or payload.get("timed_out"):
         return False
     if payload.get("output_truncated"):
@@ -229,6 +233,10 @@ def _is_verified_incomplete_batch_error(
         return False
     process_code = payload.get("process_exit_code")
     if process_code is not None and (isinstance(process_code, bool) or process_code != 6):
+        return False
+    if not isinstance(parsed, dict):
+        return oversize
+    if parsed.get("schema") != "epic-batch/1":
         return False
     return parsed.get("ok") is False and isinstance(parsed.get("summary"), dict)
 
@@ -340,13 +348,19 @@ def build_result(
                 if worker_error:
                     detail = f"{detail} ({worker_error})"
                 hint = "Inspect the verified failure before any NEW job id"
-        elif outcome == "unknown_status" and _is_verified_incomplete_batch_error(payload, parsed):
+        elif outcome == "unknown_status" and _is_verified_incomplete_batch_error(
+            payload, parsed, oversize=parsed_info["oversize"]
+        ):
             if worker_limit or parsed_info["oversize"]:
                 outcome = "limit_exceeded"
                 limit_exceeded = True
                 error_code = "epic_limit_exceeded"
-                detail = "Verified incomplete epic-batch result exceeded a size/detail limit; bounded summary/details are preserved"
-                hint = "Use addressable detail references or request a larger/archive output with a NEW job id"
+                if parsed_info["oversize"]:
+                    detail = "Verified incomplete epic-batch result exceeded configured max_output_bytes; oversized output was not parsed or trusted"
+                    hint = "Request a bounded archive/summary from the worker or raise --max-output (<= 262144), then use a NEW job id"
+                else:
+                    detail = "Verified incomplete epic-batch result exceeded a size/detail limit; bounded summary/details are preserved"
+                    hint = "Use addressable detail references or request a larger/archive output with a NEW job id"
             elif worker_failed or partial_failure:
                 partial_failure = bool(partial)
                 if partial_failure:
