@@ -110,7 +110,6 @@ publishes a replacement job for a timed-out or lost response.
   stays authoritative even after route changes; restore the original route if
   recovery reports `bridge_route_changed`.
 
-
 ## Workflows
 
 1. **Read**: `read-fields --issue LEL-1 --fields summary,status` (also

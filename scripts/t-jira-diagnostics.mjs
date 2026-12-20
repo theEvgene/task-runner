@@ -15,7 +15,8 @@ export const CANONICAL_DIAGNOSTIC_CODES = Object.freeze([
 export const DIAGNOSTIC_MESSAGES = Object.freeze({
   NETWORK_UNAVAILABLE: "Jira network or signed bridge transport is unavailable",
   BROKER_NOT_RUNNING: "The local Lenovo authentication broker is not running",
-  WORKER_EPOCH_CHANGED: "The Lenovo worker epoch changed; verify the binding again",
+  WORKER_EPOCH_CHANGED:
+    "The Lenovo worker epoch changed; verify the binding again",
   AUTH_EXPIRED: "The managed Jira session expired or requires login",
   AUTH_BUSY: "Another local authentication operation holds the session lock",
   AUTH_INTERACTION_REQUIRED:
@@ -78,9 +79,7 @@ export function classifyDiagnostic(input = {}) {
     " " +
     boundedText(input?.hint ?? sourceError.hint)
   ).toLowerCase();
-  const stage = allowStage(
-    input?.stage ?? detail.stage ?? sourceError.stage
-  );
+  const stage = allowStage(input?.stage ?? detail.stage ?? sourceError.stage);
   const reason = allowReason(
     input?.reason ?? detail.reason ?? sourceError.reason
   );
@@ -106,9 +105,12 @@ export function classifyDiagnostic(input = {}) {
   let code;
   if (
     timedOut ||
-    ["TIMEOUT", "BRIDGE_WAIT_TIMEOUT", "BRIDGE_JOB_TIMEOUT", "ETIMEDOUT"].includes(
-      upper
-    ) ||
+    [
+      "TIMEOUT",
+      "BRIDGE_WAIT_TIMEOUT",
+      "BRIDGE_JOB_TIMEOUT",
+      "ETIMEDOUT",
+    ].includes(upper) ||
     transportError === "timeout"
   ) {
     code = "TIMEOUT";
@@ -170,9 +172,9 @@ export function classifyDiagnostic(input = {}) {
       "BRIDGE_PYTHON_MISSING",
     ].includes(upper) ||
     transportError === "network" ||
-    (["JIRA_SPIRIT_TIMEOUT", "JIRA_SPIRIT_SPAWN", "JIRA_SPIRIT_FAILED"].includes(
+    ["JIRA_SPIRIT_TIMEOUT", "JIRA_SPIRIT_SPAWN", "JIRA_SPIRIT_FAILED"].includes(
       upper
-    ))
+    )
   ) {
     code = "NETWORK_UNAVAILABLE";
   } else if (
@@ -187,21 +189,24 @@ export function classifyDiagnostic(input = {}) {
   ) {
     code = "ROUTE_UNAVAILABLE";
   } else if (
-    ["AUTH_CONFIG", "JIRA_AUTH_CONFIG", "JIRA_SPIRIT_CONFIG", "JIRA_SPIRIT_MISSING"].includes(
-      upper
-    )
+    [
+      "AUTH_CONFIG",
+      "JIRA_AUTH_CONFIG",
+      "JIRA_SPIRIT_CONFIG",
+      "JIRA_SPIRIT_MISSING",
+    ].includes(upper)
   ) {
     code = "AUTH_CONFIG";
   } else if (
     upper === "JIRA_SPIRIT_AUTH" ||
-    ((httpStatus === 401 || httpStatus === 403) && upper === "JIRA_AUTH_REQUIRED")
+    ((httpStatus === 401 || httpStatus === 403) &&
+      upper === "JIRA_AUTH_REQUIRED")
   ) {
     code = "AUTH_EXPIRED";
   } else if (upper === "INCOMPLETE_RESULT") {
     code = "INCOMPLETE_RESULT";
   } else {
-    code =
-      upper === "JIRA_AUTH_REQUIRED" ? "AUTH_EXPIRED" : "UNKNOWN";
+    code = upper === "JIRA_AUTH_REQUIRED" ? "AUTH_EXPIRED" : "UNKNOWN";
   }
 
   const result = {
@@ -426,9 +431,7 @@ export function nextActionsFor(code, context = {}) {
       addOperator({
         action: "inspect_timeout",
         where: mode === "bridge" ? "dell" : "lenovo",
-        ...(context.jobId
-          ? { job_id: context.jobId, resubmit: false }
-          : {}),
+        ...(context.jobId ? { job_id: context.jobId, resubmit: false } : {}),
         reason:
           "The operation timed out; inspect the original operation without resubmitting it.",
       });

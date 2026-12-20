@@ -6,7 +6,13 @@ export const LOCAL_DIAGNOSTIC_COMMANDS = new Set([
   "recover-session",
 ]);
 
-export async function runLocalDiagnostic(command, mode, validated, jobId, emit) {
+export async function runLocalDiagnostic(
+  command,
+  mode,
+  validated,
+  jobId,
+  emit
+) {
   const result = await runDiagnosticCommand({
     command,
     mode,
