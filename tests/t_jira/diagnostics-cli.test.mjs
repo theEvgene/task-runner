@@ -23,10 +23,9 @@ test("help, registry, and offline validation expose the diagnostic commands", (t
   assert.ok(
     help.body.workflows.some((w) => w.name === "managed-session-diagnostics")
   );
-  assert.deepEqual(
-    help.body.commands["recover-session"].required_options,
-    ["plan"]
-  );
+  assert.deepEqual(help.body.commands["recover-session"].required_options, [
+    "plan",
+  ]);
 
   const cmdHelp = f.call(["doctor", "--help", "--json"]);
   assert.equal(cmdHelp.code, 0);
@@ -98,9 +97,7 @@ test("AC1: Dell doctor uses the configured managed route and returns one safe Le
     "lenovo-local",
   ]);
   assert.equal(
-    result.requests.some((request) =>
-      request.logical.includes("auth-login")
-    ),
+    result.requests.some((request) => request.logical.includes("auth-login")),
     false
   );
 
@@ -194,7 +191,8 @@ test("AC5: fixtures distinguish all six canonical managed-session failures", (t)
       expected: "AUTH_BUSY",
       error: {
         code: "JIRA_AUTH_BUSY",
-        message: "Local authentication operation is locked; inspect before retrying",
+        message:
+          "Local authentication operation is locked; inspect before retrying",
       },
       kind: "wait",
       action: "let_current_operation_finish",
@@ -226,7 +224,11 @@ test("AC5: fixtures distinguish all six canonical managed-session failures", (t)
       item.expected
     );
     assert.equal(result.body.next_actions[0].kind, item.kind, item.expected);
-    assert.equal(result.body.next_actions[0].action, item.action, item.expected);
+    assert.equal(
+      result.body.next_actions[0].action,
+      item.action,
+      item.expected
+    );
     assert.equal(
       result.requests.some((request) =>
         request.logical.some((arg) =>
@@ -319,7 +321,10 @@ test("AC5/AC7: readiness reports definition-only Ready without a process and nev
     "NO_AUTHORIZED_LOCAL_RECOVERY_MECHANISM"
   );
   assert.equal(readiness.body.next_actions[0].where, "lenovo");
-  assert.equal(JSON.stringify(readiness.body).includes("Start-ScheduledTask"), false);
+  assert.equal(
+    JSON.stringify(readiness.body).includes("Start-ScheduledTask"),
+    false
+  );
 });
 
 test("AC5: recover-session --plan changes no state and keeps login/read/status/resume actions safe", (t) => {
@@ -425,15 +430,12 @@ test("AC5: recover-session --plan changes no state and keeps login/read/status/r
 
 test("AC2/AC7: after login doctor verifies the session and repeats the interrupted safe read in order", (t) => {
   const f = bridgeFixture(t);
-  const result = f.call(
-    ["doctor", "--mode", "bridge", "--issue", "LEL-42"],
-    {
-      routes: routesFor({
-        auth: authSuccess(),
-        read: readSuccess("LEL-42"),
-      }),
-    }
-  );
+  const result = f.call(["doctor", "--mode", "bridge", "--issue", "LEL-42"], {
+    routes: routesFor({
+      auth: authSuccess(),
+      read: readSuccess("LEL-42"),
+    }),
+  });
   assert.equal(result.code, 0);
   assert.equal(result.body.ok, true);
   assert.equal(result.body.classification, "OK");
@@ -469,14 +471,7 @@ test("AC6: recovery plan stays local-only, blocks without a pre-authorized mecha
     message: "Local memory broker unavailable",
   });
   const blocked = f.call(
-    [
-      "recover-session",
-      "--plan",
-      "--mode",
-      "bridge",
-      "--issue",
-      "LEL-3",
-    ],
+    ["recover-session", "--plan", "--mode", "bridge", "--issue", "LEL-3"],
     {
       routes: routesFor({ auth: brokerDown }),
       stubLog: join(f.dir, "stub-blocked.jsonl"),
@@ -537,14 +532,7 @@ test("AC6: recovery plan stays local-only, blocks without a pre-authorized mecha
     })
   );
   const authorized = f.call(
-    [
-      "recover-session",
-      "--plan",
-      "--mode",
-      "bridge",
-      "--issue",
-      "LEL-3",
-    ],
+    ["recover-session", "--plan", "--mode", "bridge", "--issue", "LEL-3"],
     {
       routes: routesFor({ auth: brokerDown }),
       env: { T_JIRA_STANDBY_PROBE_FILE: standbyPath },

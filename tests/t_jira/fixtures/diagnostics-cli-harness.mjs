@@ -11,7 +11,9 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
-export const CLI = fileURLToPath(new URL("../../../scripts/t-jira.mjs", import.meta.url));
+export const CLI = fileURLToPath(
+  new URL("../../../scripts/t-jira.mjs", import.meta.url)
+);
 export const STUB = fileURLToPath(
   new URL("./stub-bridge-sequence.mjs", import.meta.url)
 );

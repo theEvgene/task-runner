@@ -32,12 +32,9 @@ if (process.env.STUB_LOG) {
   );
 }
 
-const routes = JSON.parse(
-  readFileSync(process.env.STUB_ROUTES_FILE, "utf8")
-);
+const routes = JSON.parse(readFileSync(process.env.STUB_ROUTES_FILE, "utf8"));
 const actionKey = request.action === "fetch" ? "fetch" : "run";
-const selected =
-  routes?.[actionKey]?.[command] ??
+const selected = routes?.[actionKey]?.[command] ??
   routes?.[actionKey]?.default ??
   routes?.default ?? {
     exit: 2,

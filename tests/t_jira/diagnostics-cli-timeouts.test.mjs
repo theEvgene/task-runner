@@ -21,10 +21,13 @@ test("AC7: payload exit 124 stdout is never success and a wait timeout preserves
     { ok: true, outcome: "authenticated", verified: true, expiresAt: EXPIRES },
     { exit_code: 124 }
   );
-  const timedOutReceipt = f.call(["doctor", "--mode", "bridge", "--issue", "LEL-9"], {
-    routes: routesFor({ auth: exit124 }),
-    stubLog: join(f.dir, "stub-124.jsonl"),
-  });
+  const timedOutReceipt = f.call(
+    ["doctor", "--mode", "bridge", "--issue", "LEL-9"],
+    {
+      routes: routesFor({ auth: exit124 }),
+      stubLog: join(f.dir, "stub-124.jsonl"),
+    }
+  );
   assert.equal(timedOutReceipt.code, 1);
   assert.equal(timedOutReceipt.body.ok, false);
   assert.equal(timedOutReceipt.body.classification, "TIMEOUT");
@@ -35,14 +38,8 @@ test("AC7: payload exit 124 stdout is never success and a wait timeout preserves
   assert.equal(timedOutReceipt.body.probes[1].verified, undefined);
   assert.equal(timedOutReceipt.requests.length, 1);
   assert.equal(timedOutReceipt.requests[0].logical[1], "auth-check");
-  assert.equal(
-    timedOutReceipt.body.job_id,
-    timedOutReceipt.requests[0].job_id
-  );
-  assert.equal(
-    timedOutReceipt.body.next_actions[0].action,
-    "inspect_timeout"
-  );
+  assert.equal(timedOutReceipt.body.job_id, timedOutReceipt.requests[0].job_id);
+  assert.equal(timedOutReceipt.body.next_actions[0].action, "inspect_timeout");
   assert.equal(
     timedOutReceipt.body.next_actions[0].job_id,
     timedOutReceipt.requests[0].job_id
@@ -144,7 +141,9 @@ test("AC7: payload exit 124 stdout is never success and a wait timeout preserves
     1
   );
   assert.equal(
-    recovered.requests.some((request) => request.logical.includes("read-fields")),
+    recovered.requests.some((request) =>
+      request.logical.includes("read-fields")
+    ),
     false
   );
 });
