@@ -59,13 +59,30 @@ Common overrides (config may be omitted when queue/key overrides are supplied):
 If you used direct `--queue`/`--key-file` overrides instead of a config file,
 pass the same overrides again when resuming by `--job-id`.
 
+`--max-output` is the signed transport stdout/stderr capture limit (default
+65536). On `--plan`/submit it also bounds the worker JSON: a value lower than
+the worker default 60000 is forwarded as `--max-bytes N`. Because the worker
+minimum `--max-bytes` is 1024, `--plan` and submit refuse `--max-output` below
+1024 as exit 2 before anything is published. Resume by `--job-id` does not
+rebuild or resubmit the command, so it accepts the full 1..262144 transport
+range, including values below 1024, for verifying the existing result.
+
 ## Submitted command and limits
 
-For a new job `epic_read.py` builds this exact Lenovo argv:
+For a new job `epic_read.py` builds this Lenovo argv:
 
 ```text
 [<lenovo_python or "python">, "scripts/epic_batch.py", "--epic", <KEY>]
 ```
+
+When the effective `--max-output` (CLI override or target
+`max_output_bytes`) is lower than 60000 and at least 1024, the argv also
+carries `["--max-bytes", <N>]` with `N` equal to that `--max-output`. At 60000
+or higher the flag is omitted and the worker default 60000 applies, so the
+60000 worker cap still fits inside the transport budget. Defaults are 60000
+worker bytes and 65536 transport bytes. A `--max-output` below 1024 is
+refused on `--plan`/submit with exit 2; on resume it is allowed because resume
+never rebuilds the worker command and only verifies the existing job output.
 
 It renders the argv through the canonical short-command gate in the
 `powershell` dialect and seals one job with:
@@ -73,16 +90,17 @@ It renders the argv through the canonical short-command gate in the
 - `working_directory` and `expected_working_directory`: configured/overridden
   absolute Lenovo checkout root (the repo root containing `scripts/epic_batch.py`);
 - `timeout_seconds`: `--job-timeout` or target `job_timeout_seconds` (1..600);
-- `max_output_bytes`: `--max-output` or target `max_output_bytes` (1..262144),
-  the signed job's stdout/stderr capture limit;
+- `max_output_bytes`: `--max-output` or target `max_output_bytes` (default
+  65536, range 1..262144), the signed job's stdout/stderr capture limit;
 - `return_files`: empty (the worker returns bounded JSON on stdout).
 
 Invalid CLI/config/queue/key/checkout options fail as exit 2 before any job is
 published. The transport only checks a safe key token; the worker enforces
 `LEL-<digits>` and returns its own `invalid_arguments` JSON for other keys.
 
-`epic_read.py` does not forward worker tuning flags, so a submitted job uses
-the worker defaults. The worker CLI itself is:
+`epic_read.py` forwards only the `--max-bytes` value derived from a
+`--max-output` lower than 60000; other worker tuning flags are not forwarded
+and use worker defaults. The worker CLI itself is:
 
 ```text
 python scripts/epic_batch.py --epic <LEL-N> [--max-bytes N] [--max-subtasks N]
