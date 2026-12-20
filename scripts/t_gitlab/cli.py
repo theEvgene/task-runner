@@ -170,7 +170,7 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
         print(_dump_json({"schema": SCHEMA_VERSION, "op_id": op_id, "command": command, **op_err.to_dict()}))
         return op_err.exit_code
 
-    active_client = client or (None if command == "search" else GitLabClient())
+    active_client = client or (None if command in ("search", "status") else GitLabClient())
     result_payload: dict[str, Any] = {}
     exit_code = EXIT_OK
     error_code: str | None = None

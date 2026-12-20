@@ -4,21 +4,35 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
-from t_lan.queue_metrics_view import queue_metrics_fields
+# Normal CLI and direct module imports must both be able to locate the shared
+# t_lan adapter and the sibling lan_bridge queue_metrics module without relying
+# on a caller having prepared sys.path first.
+_SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+_LAN_BRIDGE_DIR = _SCRIPTS_DIR / "lan_bridge"
+for _dep in (_SCRIPTS_DIR, _LAN_BRIDGE_DIR):
+    if str(_dep) not in sys.path:
+        sys.path.insert(0, str(_dep))
 
-from .bridge_stage import default_config_path
+from t_lan.queue_metrics_view import queue_metrics_fields  # noqa: E402
+
+from .bridge_stage import default_config_path  # noqa: E402
 
 
 def status_queue_root(args: Any, named_cfg: dict[str, Any] | None, record: dict[str, Any]) -> Path | None:
-    """Best-effort concrete queue for read-only status metrics, never live I/O."""
-    if named_cfg and named_cfg.get("queue_dir"):
-        return Path(str(named_cfg["queue_dir"]))
+    """Best-effort concrete queue for read-only status metrics, never live I/O.
+
+    The operation's saved named route is authoritative so status keeps reading
+    the original queue after config files, defaults or environment change.
+    """
     route = record.get("bridge_route")
     if isinstance(route, dict) and route.get("queue_dir"):
         return Path(str(route["queue_dir"]))
+    if named_cfg and named_cfg.get("queue_dir"):
+        return Path(str(named_cfg["queue_dir"]))
     explicit = getattr(args, "queue", None)
     if explicit:
         return Path(str(explicit))
