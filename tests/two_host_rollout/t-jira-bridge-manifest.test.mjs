@@ -78,9 +78,13 @@ test("the durable session module is packaged with the Jira runtime", () => {
     "scripts/t-jira.mjs",
     "scripts/t-jira-auth-local.mjs",
     "scripts/t-jira-auth-file.mjs",
+    "scripts/t-jira-diagnostics.mjs",
+    "scripts/t-jira-probes.mjs",
     "scripts/unrelated.py",
   ]);
   assert.ok(sources["scripts/t-jira-auth-local.mjs"]);
   assert.ok(sources["scripts/t-jira-auth-file.mjs"]);
+  assert.ok(sources["scripts/t-jira-diagnostics.mjs"]);
+  assert.ok(sources["scripts/t-jira-probes.mjs"]);
   assert.equal(sources["scripts/unrelated.py"], undefined);
 });

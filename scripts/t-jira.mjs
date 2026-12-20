@@ -33,6 +33,13 @@ import {
 } from "./t-jira-bridge.mjs";
 import { buildHelp, formatHumanHelp } from "./t-jira-help.mjs";
 import { classifyStateOutcome, sanitizeLogReason } from "./t-jira-outcome.mjs";
+import { runDiagnosticCommand } from "./t-jira-probes.mjs";
+
+const LOCAL_DIAGNOSTIC_COMMANDS = new Set([
+  "doctor",
+  "readiness",
+  "recover-session",
+]);
 
 async function makeTransport(readOnly = false) {
   if (process.env.T_JIRA_HTTP_AUTH === "managed")
@@ -174,7 +181,7 @@ let loggedJobId = null;
 let errorCode = null;
 let errorReason = null;
 let loggedState = null;
-let skipLog = false;
+let skipLog = rawArgs[0] === "recover-session";
 
 try {
   const transport = parseTransportFlags(rawArgs);
@@ -186,11 +193,14 @@ try {
     );
   const { command, options } = parse([...transport.args], parseState);
   loggedCommand = command ?? null;
+  if (command === "recover-session") skipLog = true;
   if (options.help || !command) {
     if (!command && !options.help) throw new Error("Command required");
     skipLog = true;
     const h = buildHelp(command);
-    if (options.json) emit(h);
+    // Help is static registry metadata and includes command names such as
+    // "recover-session" that the generic secret-key redactor would mask.
+    if (options.json) console.log(JSON.stringify(h));
     else console.log(formatHumanHelp(h));
   } else {
     const validated = await validateCommandRequest(command, options);
@@ -209,7 +219,9 @@ try {
         }
       );
     const relay =
-      activeMode === "bridge" && !["workflows", "validate"].includes(command);
+      activeMode === "bridge" &&
+      !LOCAL_DIAGNOSTIC_COMMANDS.has(command) &&
+      !["workflows", "validate"].includes(command);
     let bridgeCfg = null;
     let bridge = null;
     if (relay) {
@@ -257,6 +269,27 @@ try {
           : await manager[action]();
       loggedState = receipt.outcome;
       emit(receipt);
+    } else if (LOCAL_DIAGNOSTIC_COMMANDS.has(command)) {
+      requestValidated = true;
+      const result = await runDiagnosticCommand({
+        command,
+        mode: activeMode,
+        issueKey: validated.issueKey,
+        opId: validated.opId,
+        jobId: transport.jobId,
+        env: process.env,
+      });
+      emit(result);
+      loggedState = result.classification ?? null;
+      loggedJobId = result.job_id ?? null;
+      const failed =
+        (command === "doctor" && result.ok !== true) ||
+        (command === "readiness" && result.ready !== true);
+      if (failed) {
+        process.exitCode = 1;
+        errorCode = result.classification ?? "RUNTIME_ERROR";
+        errorReason = result.message ?? "Diagnostic did not reach the ready state";
+      }
     } else if (command === "read-chunk") {
       requestValidated = true;
       const chunkDir =
@@ -565,7 +598,7 @@ try {
   });
   process.exitCode = exitCode;
 } finally {
-  if (!skipLog)
+  if (!skipLog && parseState.command !== "recover-session")
     try {
       const known = new Set([
         "help",
