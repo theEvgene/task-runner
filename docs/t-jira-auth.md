@@ -311,6 +311,9 @@ form/origin/status cases. Run node scripts/t-jira-auth-eval.mjs [prior-eval.json
 explicitly for a synthetic five-step lifecycle/recovery comparison; it counts
 calls, verified steps and writes without contacting corporate endpoints.
 
+Before requesting an interactive 2FA code, follow
+[the 2FA preflight](t-jira-auth-otp.md#before-requesting-an-interactive-2fa-code).
+
 Required Lenovo acceptance before enabling the mode as default:
 
 1. With the operator, confirm the sanctioned ID Hub flow and record only the

@@ -1,4 +1,8 @@
 export { validateCommandRequest } from "./t-jira-registry-normalize.mjs";
+import {
+  MANAGED_SESSION_WORKFLOW,
+  managedSessionCommands,
+} from "./t-jira-registry-managed-session.mjs";
 
 export const EXIT_CODES = Object.freeze({
   0: "Success (read, validate, plan, or completed write)",
@@ -121,6 +125,7 @@ export const WORKFLOWS = Object.freeze([
     recovery:
       "On Stale (exit 1), plan with a new --op-id; on OPERATION_NOT_FOUND (exit 1), plan first",
   },
+  MANAGED_SESSION_WORKFLOW,
 ]);
 
 const opt = (description, type, { required = false, ...rest } = {}) => ({
@@ -548,4 +553,5 @@ export const REGISTRY = Object.freeze({
     {},
     { workflows: ["discover-and-validate"] }
   ),
+  ...managedSessionCommands({ cmd, opt }),
 });

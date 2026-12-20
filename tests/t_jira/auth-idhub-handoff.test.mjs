@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { runLogin } from "../../scripts/t-jira-auth-idhub.mjs";
+import { authDiagnostic } from "../../scripts/t-jira-auth-core.mjs";
 import {
   AUTHORIZE,
   AUTHORIZE2,
@@ -319,6 +320,25 @@ test("the observed re-entry is single-use, exact and same-origin", async () => {
     assert.ok(refused(error), item.name);
     assert.equal(error.detail?.stage, "reentry", item.name);
     assert.equal(error.detail?.reason, item.reason, item.name);
+    assert.deepEqual(
+      authDiagnostic(error.detail),
+      { stage: "reentry", reason: item.reason },
+      item.name
+    );
+    const diagnosticText = JSON.stringify({
+      detail: error.detail,
+      fields: authDiagnostic(error.detail),
+      message: error.message,
+    });
+    for (const marker of [
+      "state-9",
+      "returnUrl",
+      "nonce",
+      "synthetic-password",
+      "654321",
+      "idhub.example.test",
+    ])
+      assert.ok(!diagnosticText.includes(marker), `${item.name}: ${marker}`);
     assert.equal(fx.counts.password, 1, item.name);
     assert.equal(fx.counts.callback, 0, item.name);
     assert.equal(prompts, item.prompts, item.name);

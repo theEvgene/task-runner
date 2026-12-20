@@ -191,7 +191,9 @@ export function handoffTarget(response, base, origin, callbacks) {
       fail("redirect");
     seen.add(key);
   }
-  if (!seen.has("state") || !seen.has("redirect_uri")) fail("redirect");
+  for (const key of CALLBACK_PARAMS) {
+    if (!seen.has(key)) fail("redirect");
+  }
   let callback;
   try {
     callback = new URL(next.searchParams.get("redirect_uri"));
@@ -256,7 +258,9 @@ export function secondHandoffTarget(response, origin, expected, callbacks) {
       fail("handoff-query");
     seen.set(key, item);
   }
-  if (!seen.has("state") || !seen.has("redirect_uri")) fail("handoff-query");
+  for (const key of CALLBACK_PARAMS) {
+    if (!seen.has(key)) fail("handoff-query");
+  }
   for (const key of ["state", "nonce", "client_id", "redirect_uri"]) {
     if (seen.get(key) !== (expected.searchParams.get(key) ?? undefined))
       fail("handoff-context");
@@ -312,6 +316,9 @@ export function authorizeReturn(value, base, origin, expected) {
     if (!RETURN_PARAMS.has(key) || seen.has(key) || !item || item.length > 2048)
       fail("page");
     seen.set(key, item);
+  }
+  for (const key of CALLBACK_PARAMS) {
+    if (!seen.has(key)) fail("page");
   }
   for (const key of ["state", "nonce", "redirect_uri", "client_id"]) {
     if (seen.get(key) !== (expected.searchParams.get(key) ?? undefined))

@@ -188,6 +188,33 @@ Focused offline coverage: `node --test tests/t_jira/auth-legacy-pause.test.mjs`
 in `tests/t_jira/auth-cli.test.mjs`. Live Lenovo acceptance still requires the
 real binding and an actual pre-upgrade state file.
 
+## Before requesting an interactive 2FA code
+
+Before an agent asks the operator to enter an interactive TOTP/2FA code, it
+must confirm both facts on the exact Lenovo revision being checked:
+
+1. That revision reaches the real TOTP request on the approved flow: a local
+   `auth-login` reaches the `Totp`/`EnterTotp` prompt on Lenovo, the operator
+   sees the prompt in the Lenovo terminal only, and no code was requested or
+   relayed beforehand. Record only the revision, outcome and sanitized
+   `error.stage`/`error.reason` if it stops earlier.
+2. The same revision passes the offline post-2FA transition fixtures:
+
+   ```powershell
+   node --test tests/t_jira/auth-idhub.test.mjs `
+     tests/t_jira/auth-idhub-handoff.test.mjs `
+     tests/t_jira/auth-idhub-handoff-refusal.test.mjs `
+     tests/t_jira/auth-diagnostic.test.mjs
+   ```
+
+   These cover the root-relative re-entry `returnUrl`, the second handoff
+   after the re-entry TOTP, and the fixed stage/reason diagnostics.
+
+If either proof fails, or the login stops before the TOTP request, do not ask
+for a code: update the reviewed provider copies and pin the new digest first.
+The interactive code is entered only in the Lenovo terminal, never through
+Dell, a queue job, a chat message or a file.
+
 ## Verification
 
 Run the exact affected test plan. Focused offline contract:

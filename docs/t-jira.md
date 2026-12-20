@@ -66,6 +66,50 @@ issue, or a read under `confirm` refuses with `bridge_job_mismatch` /
 `bridge_job_unbound` before any result is exposed and before any new
 submission.
 
+### Exact wait, timeout, and response-loss recovery
+
+A signed job keeps its original id through every transport failure; Dell never
+publishes a replacement job for a timed-out or lost response.
+
+- **Wait expiry** (`BRIDGE_WAIT_TIMEOUT`, exit `1`): the Dell helper wait (or a
+  spawn timeout/signal) expired while the Lenovo job may still be running or
+  finished. The result is `ok: false`, `state: "Unknown"`, top-level original
+  `job_id` (and `op_id` when the operation has one), `error.mutation` `unknown`
+  for an `--op-id` operation or `not_attempted` for a read, and machine-readable
+  `next_actions`: `status --op-id <id>` + `resume --op-id <id>` for an
+  operation, or `fetch` with `--mode bridge --job-id <original-job-id>` for a
+  read/auth check. Do not repeat the write or start a new job id.
+- **Worker timeout** (`BRIDGE_JOB_TIMEOUT`, exit `1`): a Lenovo payload with
+  `exit_code: 124`, `timed_out: true`, or `termination: "timeout"` is never
+  success, even when its partial stdout looks like a successful receipt. The
+  bridge normalizes it to `ok: false`, `state: "Unknown"`, top-level original
+  `job_id`, `error.mutation` `unknown`/`not_attempted`, and the same
+  `status`/`resume` or `fetch` actions, and strips all partial receipt fields
+  (no `Completed`, readback, issue fields, or success state).
+- **Pending `status`/`resume` fetch timeout**: re-reading the pending original
+  job keeps that original `job_id` in the timeout result. It never falls
+  through to build or publish another signed job; a non-timeout pending fetch
+  failure returns a typed `bridge_fetch_failed` error that still names the
+  original `job_id`.
+- **`--job-id` fetch timeout**: returns the same top-level original `job_id`,
+  `state: "Unknown"`, `BRIDGE_WAIT_TIMEOUT`, and a `fetch` action for that same
+  id; it performs no second submission.
+- **Response loss after publish** (`BRIDGE_RESPONSE_LOST`, exit `1`): if the
+  helper response is lost or unreadable after it may have published the job,
+  the result stays `ok: false`, `state: "Unknown"` with the original `job_id`
+  and same-id recovery actions; the operation record is marked `unknown`.
+  Repeating the same plan/confirm with the same `--op-id` reuses the
+  deterministic job id, observes `job_exists`, and fetches that original job
+  instead of replaying the write. A helper that failed to start is reported
+  separately as `bridge_helper_failed` with `stage: "start"`; unreadable output
+  is `stage: "output"`.
+- **Operator recovery order**: run `status --op-id <id>` (or the returned
+  `fetch` action for a read/auth check), then `resume --op-id <id>` only when
+  reconciliation is needed. Never issue a second `confirm`, a second login
+  command, or a new `--op-id`/job id for an unknown write. The original job id
+  stays authoritative even after route changes; restore the original route if
+  recovery reports `bridge_route_changed`.
+
 ## Workflows
 
 1. **Read**: `read-fields --issue LEL-1 --fields summary,status` (also
@@ -181,8 +225,11 @@ cookie, or secret in argv, a staged file, a receipt, or the queue.
 
 Exit codes are unchanged: `0` success, `1` operational failure/unknown, `2`
 invalid request or bridge configuration, `6` incomplete result. A bridge wait
-expiry is `state: "Unknown"` with exit `1` and same-id `status`/`resume`
-actions; it is never completion.
+expiry is `state: "Unknown"` with exit `1` and same-id `status`/`resume` (or
+`fetch`) actions; it is never completion. Worker stdout with exit `124` or
+`timed_out: true` is never success. See
+[exact wait, timeout, and response-loss recovery](#exact-wait-timeout-and-response-loss-recovery)
+for the original-`job_id` recovery contract.
 
 Set `NODE_USE_SYSTEM_CA=1` in the Node environment that executes the CLI
 (the launcher does this) so the corporate CA resolves from the host store; TLS verification stays enabled.
@@ -204,6 +251,37 @@ No test reaches Jira or a second host.
 ## Managed HTTP authentication (opt-in)
 
 See [managed HTTP login](t-jira-auth.md) for the local Lenovo provider contract, secure session storage and same-operation recovery. This route is experimental until operator-backed ID Hub acceptance; the current manual/Spirit selection remains unchanged by default. A pause recorded before the OTP slice can be resumed once with `t-jira auth-login --mode bridge --confirm-legacy-pause` (see [single-use recovery](t-jira-auth-otp.md#single-use-recovery-of-a-pre-upgrade-pause)); unconfirmed bridge login and every bridge `auth-close` stay refused.
+
+The managed `auth-check` is available on the configured signed route:
+`t-jira auth-check --mode bridge` (from Dell) relays one `auth-check --mode
+lenovo-local` job to Lenovo and returns only its auth evidence. Success keeps
+`ok: true`, `outcome: "authenticated"`, `verified: true`, `expiresAt`, and any
+additional receipt evidence fields (for example worker epoch/binding evidence)
+plus the bridge `mode` and original `job_id`; no session cookie, password, OTP
+or enrollment URI travels through the job or receipt. A receipt top-level
+`state` (such as readiness `"Ready"`) is evidence only and is never treated as
+a Jira operation state that turns auth success into a failure.
+
+Typed auth failures (`JIRA_AUTH_REQUIRED`, `JIRA_AUTH_BUSY`,
+`JIRA_AUTH_WORKER_CHANGED`, and the other `JIRA_AUTH_*` codes) preserve their
+machine-readable `error` (including allowlisted diagnostic `stage`/`reason`),
+`hint`, and `next_actions`; they exit `1` and are never retried automatically.
+For `JIRA_AUTH_REQUIRED` with no operation, the single next action is the
+operator action `auth-login --mode lenovo-local`; the 2FA code is entered only
+in the Lenovo terminal. When the managed session is busy, `JIRA_AUTH_BUSY` means
+the operator's active auth command is still running: wait for it to finish and
+do not start a parallel login or retry loop. Only one operator login request is
+issued while concurrent agents wait for that session.
+
+After an operator login, verify rather than assume: run `t-jira auth-check`
+(`--mode lenovo-local` on Lenovo or `--mode bridge` from Dell) and keep only
+the returned `verified`/`expiresAt` (or typed error), then repeat the
+interrupted safe read. For an unknown write, use `status` then `resume` with
+the original `--op-id` (and original `job_id` if one was assigned); never send
+a second `confirm` or replay the write. If session binding/epoch changed,
+`JIRA_AUTH_WORKER_CHANGED` is a typed refusal from the local provider: verify
+the worker binding is stable and run the local login again, then repeat
+`auth-check` and the safe read.
 
 ## Standby broker recovery after a worker epoch
 
@@ -234,8 +312,12 @@ standby or a parallel broker.
 After the start, verify both readiness and authentication instead of assuming
 them: repeat the selected readiness check and run `t-jira auth-check`
 (`--mode lenovo-local` on Lenovo or `--mode bridge` from Dell), keeping only
-the returned `verified`/`expiresAt` or typed outcome. A started task, a `Ready`
-report, or a present session file alone is not auth evidence.
+the returned `verified`/`expiresAt` (and any epoch/binding evidence) or typed
+outcome. A started task, a `Ready` report, or a present session file alone is
+not auth evidence. Then repeat one safe read and require a successful receipt;
+on timeout/loss keep the original job id and use the same-id recovery above,
+and on `JIRA_AUTH_REQUIRED`/`JIRA_AUTH_BUSY`/`JIRA_AUTH_WORKER_CHANGED` follow
+the returned machine-readable next action instead of retrying a write.
 
 The managed transport queues requests in call order within one client.
 Avoid concurrent commands against the same session. If you see

@@ -474,7 +474,9 @@ test("provider timeout preserves the current login stage or OTP wait", async (t)
   });
   const timedOut = async (body, requestOtp) => {
     writeFileSync(adapter, body);
-    return refused(runProvider(config(), requestOtp, { timeoutMs: 600 }));
+    // Allow cold child startup and module import under a loaded suite; the
+    // timeout must fire only after the adapter has begun login.
+    return refused(runProvider(config(), requestOtp, { timeoutMs: 2500 }));
   };
   const staged = await timedOut(
     `export async function login({ reportStage }) {

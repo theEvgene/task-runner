@@ -128,6 +128,8 @@ TEXT_INPUTS = {
 # membership predicates (not broad wildcards). Deleted paths count too.
 _T_JIRA_ROOT_MODULE = re.compile(r"scripts/t-jira[^/]*\.mjs\Z")
 _T_JIRA_PROTOCOL_MODULE = re.compile(r"scripts/jira_protocol/[^/]+\.mjs\Z")
+# Direct bridge runtime modules; copy fixtures need not inherit them.
+_T_JIRA_BRIDGE_MODULE = re.compile(r"scripts/t_jira/[^/]+\.(?:mjs|py)\Z")
 _T_JIRA_PACKAGE_TESTS = frozenset({
     "tests/jira_protocol_skills/skill-contract.test.mjs",
     "tests/jira_protocol_skills/legacy-migration.test.mjs",
@@ -168,7 +170,11 @@ def _runbook_inputs(root: Path, deleted: set[str]) -> set[str]:
 
 
 def _is_t_jira_code_module(path: str) -> bool:
-    return bool(_T_JIRA_ROOT_MODULE.fullmatch(path) or _T_JIRA_PROTOCOL_MODULE.fullmatch(path))
+    return bool(
+        _T_JIRA_ROOT_MODULE.fullmatch(path)
+        or _T_JIRA_PROTOCOL_MODULE.fullmatch(path)
+        or _T_JIRA_BRIDGE_MODULE.fullmatch(path)
+    )
 
 
 # Text-read tests: direct changes select them, but transitive imports do not propagate.

@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { runLogin } from "../../scripts/t-jira-auth-idhub.mjs";
+import { authDiagnostic } from "../../scripts/t-jira-auth-core.mjs";
 import {
   AUTHORIZE,
   AUTHORIZE_PATH,
@@ -173,6 +174,47 @@ test("only the observed bridge response may continue the flow", async () => {
   }
 });
 
+test("the first bridge answer requires the full observed OIDC key set", async () => {
+  const query = (keys) =>
+    AUTHORIZE.slice(AUTHORIZE.indexOf("?") + 1)
+      .split("&")
+      .filter((pair) => keys.includes(pair.split("=")[0]))
+      .join("&");
+  const required = [
+    "response_type",
+    "scope",
+    "client_id",
+    "state",
+    "redirect_uri",
+    "response_mode",
+    "nonce",
+  ];
+  for (const missing of required) {
+    const fx = fixture({
+      legacy: () =>
+        redirect(
+          `${IDP}/auth/connect/authorize/callback?` +
+            query(required.filter((key) => key !== missing)),
+          LEGACY_COOKIES
+        ),
+    });
+    const error = await call(fx).then(
+      () => assert.fail(`expected refusal without ${missing}`),
+      (failure) => failure
+    );
+    assert.ok(refused(error), missing);
+    assert.equal(error.detail?.stage, "handoff", missing);
+    assert.equal(error.detail?.reason, "redirect", missing);
+    assert.deepEqual(authDiagnostic(error.detail), {
+      stage: "handoff",
+      reason: "redirect",
+    });
+    assert.equal(fx.counts.legacy, 1, missing);
+    assert.equal(fx.counts.authorize, 0, missing);
+    leakProof(error);
+  }
+});
+
 test("a third bridge page refuses instead of looping", async () => {
   const fx = fixture({ authorize: () => page(HANDOFF_FORM) });
   const error = await call(fx).then(
@@ -304,6 +346,33 @@ test("the post-reentry second handoff refuses absent, boundary, query and contex
       reason: "handoff-query",
     },
     {
+      name: "missing nonce",
+      second: () => redirect(replace("&nonce=nonce-1", ""), LEGACY_COOKIES),
+      reason: "handoff-query",
+    },
+    {
+      name: "missing scope",
+      second: () => redirect(replace("&scope=openid", ""), LEGACY_COOKIES),
+      reason: "handoff-query",
+    },
+    {
+      name: "missing client_id",
+      second: () => redirect(replace("&client_id=jira", ""), LEGACY_COOKIES),
+      reason: "handoff-query",
+    },
+    {
+      name: "missing response_type",
+      second: () =>
+        redirect(replace("response_type=code&", ""), LEGACY_COOKIES),
+      reason: "handoff-query",
+    },
+    {
+      name: "missing response_mode",
+      second: () =>
+        redirect(replace("&response_mode=query", ""), LEGACY_COOKIES),
+      reason: "handoff-query",
+    },
+    {
       name: "altered state",
       second: () =>
         redirect(replace("state=state-1", "state=state-9"), LEGACY_COOKIES),
@@ -397,6 +466,17 @@ test("the post-reentry second handoff refuses absent, boundary, query and contex
     assert.equal(error.detail?.stage, "handoff-reentry", item.name);
     assert.equal(error.detail?.reason, item.reason, item.name);
     assert.equal(error.detail?.status, item.status, item.name);
+    assert.deepEqual(
+      authDiagnostic(error.detail),
+      item.status === undefined
+        ? { stage: "handoff-reentry", reason: item.reason }
+        : {
+            stage: "handoff-reentry",
+            reason: item.reason,
+            status: item.status,
+          },
+      item.name
+    );
     assert.equal(prompts, 1, item.name);
     assert.equal(fx.counts.password, 1, item.name);
     assert.equal(fx.counts.legacy, 2, item.name);

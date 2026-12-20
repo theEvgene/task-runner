@@ -179,6 +179,26 @@ export async function validateCommandRequest(command, options) {
   }
   if (["workflows", "auth-login", "auth-check", "auth-close"].includes(command))
     return {};
+  if (command === "doctor" || command === "readiness") {
+    return {
+      issueKey:
+        options.issue !== undefined ? assertIssueKey(options.issue) : "LEL-1",
+    };
+  }
+  if (command === "recover-session") {
+    if (options.plan !== true) throw new Error("--plan is required");
+    const issueKey =
+      options.issue !== undefined ? assertIssueKey(options.issue) : "LEL-1";
+    const opId =
+      options["op-id"] !== undefined
+        ? validateOpId(options["op-id"])
+        : undefined;
+    return {
+      plan: true,
+      issueKey,
+      ...(opId !== undefined ? { opId } : {}),
+    };
+  }
   if (command === "read-fields")
     return {
       issueKey: assertIssueKey(options.issue),

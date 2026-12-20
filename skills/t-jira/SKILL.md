@@ -81,18 +81,45 @@ if (-not $valid) {
 }
 ```
 
-## Standby broker after a worker epoch
+## Local broker, readiness and safe recovery after a worker epoch
 
 Only the legacy memory broker needs this recovery. With the installed owner-only
 readable session file (`Documents\performance\task-runner\jira-auth\session.txt`,
 JSON authenticated by the profile key), an unexpired session survives a normal
-worker restart and no standby task is needed.
+worker restart. Readiness and `auth-check` do not require a live broker process:
+with no broker listening, `auth-check` still reports `state: "READY"` with
+`brokerState: "BROKER_NOT_RUNNING"` once the session is verified. Never start a
+standby broker from Dell, from the signed queue, from a worker job, or through
+Task Scheduler, registry or COM; do not create a second broker, change the
+profile, or pass login data through the queue.
 
-After a worker epoch changes, the existing Lenovo task `task-runner-jira-standby`
-can be `Ready` while the broker is offline. If the broker is absent, an authorized
-operator on Lenovo can run `Start-ScheduledTask -TaskName task-runner-jira-standby`.
-Do not launch a second broker or start it from a worker job. Verify that the
-task is running and repeat `auth-check`. Managed requests run serially per
-client. The default batch worker budget is 600 s. On timeout, use `status`
-then `resume` with the original `--op-id`. Never resubmit an uncertain write.
-See `docs/t-jira.md#standby-broker-recovery-after-a-worker-epoch`.
+Machine-readable states on `auth-check` and managed-auth failures:
+
+- `READY` — the session is verified; repeat the interrupted read. A
+  `BROKER_NOT_RUNNING` broker state does not change this verdict.
+- `BROKER_NOT_RUNNING` — no loopback broker is listening; readiness still uses
+  the readable session file. Legacy broker recovery is optional and local only.
+- `AUTH_INTERACTION_REQUIRED` — run the single Lenovo `auth-login` step above.
+- `AUTH_EXPIRED` — the readable session expired or failed Jira proof; run the
+  single Lenovo `auth-login` step above.
+- `AUTH_BUSY` — another agent holds the local login lock and owns the one
+  interactive prompt. Wait and repeat `auth-check`; do not start a parallel
+  login, a second prompt, or another broker. The 2FA code is entered only in
+  the interactive Lenovo terminal.
+- `WORKER_EPOCH_CHANGED` — verify the worker binding/epoch and repeat
+  `auth-check`; a changed epoch during an in-flight login is not accepted.
+- `NETWORK_UNAVAILABLE` — check Lenovo/Jira connectivity and retry
+  `auth-check`; do not loop interactive prompts or re-submit uncertain writes.
+
+If the legacy memory broker must be recovered after a worker epoch change, use
+only a pre-authorized local mechanism on Lenovo, started by the operator in an
+interactive Lenovo terminal with the existing `T_JIRA_AUTH_CONFIG` profile. The
+only local entrypoint is the existing script with `--broker-standby` (for
+example `node <lenovo-checkout>\scripts\t-jira-auth-local.mjs --broker-standby`).
+Verify it is running and repeat `auth-check`. If no pre-authorized local
+mechanism or checkout is available, show this local step to the operator and
+stop; do not substitute a scheduler, remote launch, queue job or profile edit.
+Managed requests run serially per client. The default batch worker budget is
+600 s. On timeout, use `status` then `resume` with the original `--op-id`. Never
+resubmit an uncertain write. See
+`docs/t-jira.md#standby-broker-recovery-after-a-worker-epoch`.

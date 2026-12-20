@@ -33,6 +33,7 @@ export function buildHelp(command) {
       "4. Recovery: never replay blindly; on interruption/Unknown/Stale run `status --op-id <id>` then `resume`.",
       "5. From Dell use `--mode bridge` (the installed launcher selects it). Keep the original `--op-id`; original JOBID recovery uses `--job-id <32hex>`.",
       "6. Managed HTTP: on Lenovo use `auth-login` for initial proof; an optional approved otp binding enables on-demand login. `auth-check` checks; `auth-close` pauses. `auth-login --confirm-legacy-pause` is the one-time confirmed recovery of a pre-upgrade pause (bridge or local); unconfirmed bridge login stays refused. See managed-http-login; no credentials through the bridge.",
+      "7. Diagnostics: `doctor` checks binding, auth-check and a safe read; `readiness` adds definition-level standby readiness; `recover-session --plan` returns ordered safe actions without changing state. Recover BROKER_NOT_RUNNING/WORKER_EPOCH_CHANGED only on Lenovo through a pre-authorized local operator step, never from Dell, a queue job, a worker job or a scheduler.",
     ].join("\n"),
     exit_codes: EXIT_CODES,
     modes: MODES,

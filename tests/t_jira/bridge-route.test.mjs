@@ -1,146 +1,17 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
 import { readRecord } from "../../scripts/t_jira/bridge-state.mjs";
 import { requestDigest } from "../../scripts/t_jira/bridge-argv.mjs";
-
-const cli = "scripts/t-jira.mjs";
-const stub = join(
-  process.cwd(),
-  "tests",
-  "t_jira",
-  "fixtures",
-  "stub-bridge.mjs"
-);
-
-const READ_RECEIPT = {
-  schema: "jira-protocol-result/2",
-  operation: "read-fields",
-  key: "LEL-9",
-  requested: ["summary"],
-  fields: { summary: { state: "value", value: "Fixture" } },
-  completeness: { comprehensive: true, truncated: false },
-};
-
-function payload(receipt, exitCode = 0) {
-  return {
-    id: "__JOB_ID__",
-    status: "completed",
-    exit_code: exitCode,
-    stdout: JSON.stringify(receipt),
-    stderr: "",
-    timed_out: false,
-    output_truncated: false,
-  };
-}
-
-function found(receipt, exitCode = 0) {
-  return {
-    exit: 0,
-    body: {
-      ok: true,
-      job_id: "__JOB_ID__",
-      payload: payload(receipt, exitCode),
-    },
-  };
-}
-
-const TIMEOUT = {
-  exit: 3,
-  body: {
-    ok: false,
-    outcome: "timeout",
-    error: { code: "bridge_wait_timeout", message: "expired" },
-  },
-};
-
-function setup(t, { shared = false, config = {} } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "t-jira-bridge-route-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const sharedDell = join(dir, "shared-dell");
-  const sharedLenovo = "\\\\lenovo\\share";
-  if (shared) mkdirSync(sharedDell, { recursive: true });
-  const configPath = join(dir, "lan-bridge.json");
-  writeFileSync(
-    configPath,
-    JSON.stringify({
-      schema: "task-runner/lan-bridge-config/1",
-      queue_dir: join(dir, "queue"),
-      key_file: join(dir, "key.bin"),
-      key_format: "raw",
-      dell_python: process.execPath,
-      lenovo_jira_working_dir: "C:\\lenovo\\skills\\t-jira",
-      jira_instance: "jira3.tcsbank.ru",
-      wait_seconds: 1,
-      poll_seconds: 0.1,
-      ...(shared
-        ? { shared_dell_dir: sharedDell, shared_lenovo_dir: sharedLenovo }
-        : {}),
-      ...config,
-    })
-  );
-  return {
-    dir,
-    config: configPath,
-    sharedDell,
-    writeConfig(patch) {
-      const current = JSON.parse(readFileSync(configPath, "utf8"));
-      writeFileSync(configPath, JSON.stringify({ ...current, ...patch }));
-    },
-    env(response, extra = {}) {
-      return {
-        ...process.env,
-        JIRA_SESSION_COOKIE: "",
-        T_JIRA_BRIDGE_CONFIG: configPath,
-        T_JIRA_BRIDGE_HELPER: stub,
-        T_JIRA_BRIDGE_STATE_DIR: join(dir, "bridge-state"),
-        T_JIRA_STATE_DIR: join(dir, "jira-state"),
-        T_JIRA_LOG_FILE: join(dir, "logs", "t-jira.jsonl"),
-        STUB_LOG: join(dir, "stub.jsonl"),
-        STUB_RESPONSE: JSON.stringify(response),
-        ...extra,
-      };
-    },
-    requests() {
-      const path = join(dir, "stub.jsonl");
-      if (!existsSync(path)) return [];
-      return readFileSync(path, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-    },
-  };
-}
-
-function run(args, env) {
-  const result = spawnSync(process.execPath, [cli, ...args], {
-    encoding: "utf8",
-    env,
-  });
-  let json = null;
-  try {
-    json = JSON.parse(result.stdout);
-  } catch {}
-  return {
-    status: result.status,
-    stdout: result.stdout,
-    stderr: result.stderr,
-    json,
-  };
-}
+import {
+  READ_RECEIPT,
+  TIMEOUT,
+  found,
+  run,
+  setup,
+} from "./fixtures/bridge-route-harness.mjs";
 
 test("bridge read returns the Lenovo receipt, canonical link, and signed job id", (t) => {
   const ctx = setup(t);
@@ -208,8 +79,15 @@ test("auto mode ignores an inherited stale cookie", (t) => {
   assert.equal(res.status, 0, res.stdout);
   assert.equal(res.json.mode, "bridge");
   assert.equal(ctx.requests().length, 1);
-  assert.deepEqual(ctx.requests()[0].logical.slice(-2), ["--mode", "lenovo-local"]);
-  assert.ok(!JSON.stringify({ requests: ctx.requests(), stdout: res.stdout }).includes("synthetic-stale"));
+  assert.deepEqual(ctx.requests()[0].logical.slice(-2), [
+    "--mode",
+    "lenovo-local",
+  ]);
+  assert.ok(
+    !JSON.stringify({ requests: ctx.requests(), stdout: res.stdout }).includes(
+      "synthetic-stale"
+    )
+  );
 });
 
 test("session blocker survives signed receipt", (t) => {
@@ -221,7 +99,15 @@ test("session blocker survives signed receipt", (t) => {
     next_actions: [],
   };
   const res = run(
-    ["--mode", "bridge", "read-fields", "--issue", "LEL-9", "--fields", "summary"],
+    [
+      "--mode",
+      "bridge",
+      "read-fields",
+      "--issue",
+      "LEL-9",
+      "--fields",
+      "summary",
+    ],
     ctx.env(found(receipt, 1))
   );
   assert.equal(res.status, 1, res.stdout);
@@ -269,7 +155,15 @@ test("plan and confirm keep the original Jira op-id and cache the terminal recei
     issue: { key: "LEL-30", id: 30 },
     readback: { issueTypeId: "10101" },
   };
-  const confirmArgs = ["--mode", "bridge", "confirm", "--op-id", "op1", "--digest", "digest-1"];
+  const confirmArgs = [
+    "--mode",
+    "bridge",
+    "confirm",
+    "--op-id",
+    "op1",
+    "--digest",
+    "digest-1",
+  ];
   const second = run(confirmArgs, ctx.env(found(done)));
   assert.equal(second.status, 0, second.stdout);
 
@@ -298,7 +192,10 @@ test("plan and confirm keep the original Jira op-id and cache the terminal recei
     [2, "bridge_job_mismatch", "Completed", second.json.job_id]
   );
   assert.equal(record.commands["create-subtask"].status, "completed");
-  assert.equal(status.json.links?.issue?.url, "https://jira3.tcsbank.ru/browse/LEL-30");
+  assert.equal(
+    status.json.links?.issue?.url,
+    "https://jira3.tcsbank.ru/browse/LEL-30"
+  );
 
   const replay = run(confirmArgs, ctx.env(found(done)));
   assert.equal(replay.status, 0);
@@ -473,7 +370,15 @@ test("status without a pending write relays to Lenovo; job-id recovery is bound 
   );
 
   const read = run(
-    ["--mode", "bridge", "read-fields", "--issue", "LEL-9", "--fields", "summary"],
+    [
+      "--mode",
+      "bridge",
+      "read-fields",
+      "--issue",
+      "LEL-9",
+      "--fields",
+      "summary",
+    ],
     ctx.env(found(READ_RECEIPT))
   );
   assert.equal(read.status, 0, read.stdout);
@@ -504,7 +409,15 @@ test("status without a pending write relays to Lenovo; job-id recovery is bound 
 test("a stored result is never reused for a different issue, command, or op-id", (t) => {
   const ctx = setup(t);
   const read = run(
-    ["--mode", "bridge", "read-fields", "--issue", "LEL-9", "--fields", "summary"],
+    [
+      "--mode",
+      "bridge",
+      "read-fields",
+      "--issue",
+      "LEL-9",
+      "--fields",
+      "summary",
+    ],
     ctx.env(found(READ_RECEIPT))
   );
   assert.equal(read.status, 0, read.stdout);
@@ -583,7 +496,9 @@ test("an unknown confirm is never resubmitted after the route changes", (t) => {
 
   const resumed = run(
     ["--mode", "bridge", "resume", "--op-id", "route-case"],
-    ctx.env(found({ op_id: "route-case", state: "Completed", next_actions: [] }))
+    ctx.env(
+      found({ op_id: "route-case", state: "Completed", next_actions: [] })
+    )
   );
   assert.equal(resumed.status, 0, resumed.stdout);
   assert.equal(resumed.json.recovered, true);
@@ -601,7 +516,15 @@ test("an unknown confirm is never resubmitted after the route changes", (t) => {
 test("a named Jira instance yields the canonical host link in a signed readback", (t) => {
   const ctx = setup(t, { config: { jira_instance: "jira3" } });
   const res = run(
-    ["--mode", "bridge", "read-fields", "--issue", "LEL-9", "--fields", "summary"],
+    [
+      "--mode",
+      "bridge",
+      "read-fields",
+      "--issue",
+      "LEL-9",
+      "--fields",
+      "summary",
+    ],
     ctx.env(found(READ_RECEIPT))
   );
   assert.equal(res.status, 0, res.stderr || res.stdout);
@@ -647,7 +570,11 @@ test("a record written before route binding replays its receipt but never resubm
   );
   assert.equal(refused.status, 2, refused.stdout);
   assert.equal(refused.json.error.code, "bridge_route_unverified");
-  assert.equal(ctx.requests().length, 0, "no new submission on an unverified route");
+  assert.equal(
+    ctx.requests().length,
+    0,
+    "no new submission on an unverified route"
+  );
 
   const status = run(
     ["--mode", "bridge", "status", "--op-id", "legacy"],
@@ -678,7 +605,11 @@ test("a record written before route binding replays its receipt but never resubm
   );
   assert.equal(replayed.status, 0, replayed.stdout);
   assert.equal(replayed.json.resumed, true);
-  assert.equal(ctx.requests().length, 1, "a cached receipt replays without a job");
+  assert.equal(
+    ctx.requests().length,
+    1,
+    "a cached receipt replays without a job"
+  );
 });
 
 test("unsafe values are carried, file inputs are staged, and staging needs both shared dirs", (t) => {

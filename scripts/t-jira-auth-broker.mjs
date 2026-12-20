@@ -14,6 +14,19 @@ const ID = "task-runner-jira-auth/1";
 const CIPHER = "PSK-AES256-GCM-SHA384";
 const LIMIT = 128 * 1024;
 const TIMEOUT = 30000;
+// Shared machine-readable vocabulary for local session readiness. Every value
+// is fixed; no path, credential or server text is ever part of a state.
+export const AUTH_STATES = Object.freeze([
+  "READY",
+  "NETWORK_UNAVAILABLE",
+  "BROKER_NOT_RUNNING",
+  "WORKER_EPOCH_CHANGED",
+  "AUTH_EXPIRED",
+  "AUTH_BUSY",
+  "AUTH_INTERACTION_REQUIRED",
+]);
+export const validAuthState = (value) =>
+  typeof value === "string" && AUTH_STATES.includes(value);
 const TLS = {
   minVersion: "TLSv1.2",
   maxVersion: "TLSv1.2",
@@ -25,7 +38,11 @@ const unavailable = () =>
     "JIRA_AUTH_LOCAL_UNAVAILABLE",
     "Local memory broker unavailable"
   );
-const missing = () => new ManagedAuthError();
+const missing = (state) => {
+  const error = new ManagedAuthError();
+  if (validAuthState(state)) error.state = state;
+  return error;
+};
 const validKey = (key) => Buffer.isBuffer(key) && key.length === 32;
 const validPort = (port) => Number.isInteger(port) && port > 0 && port <= 65535;
 const validCipher = (socket) =>
@@ -122,18 +139,19 @@ export async function startBroker({
     (standby && (typeof binding !== "string" || binding.length === 0))
   )
     throw unavailable();
-  let expected = null;
+  let expected;
+  try {
+    expected = epoch();
+  } catch {
+    throw unavailable();
+  }
+  if (typeof expected !== "string" || expected.length === 0)
+    throw unavailable();
   if (standby) {
-    try {
-      expected = epoch();
-    } catch {
-      throw unavailable();
-    }
-    if (typeof expected !== "string" || expected.length === 0)
-      throw unavailable();
     if (record !== null && !validRecord(record, binding, expected, now()))
       throw unavailable();
-  } else if (!validRecord(record, binding, epoch(), now())) throw unavailable();
+  } else if (!validRecord(record, binding, expected, now()))
+    throw unavailable();
   let saved = record,
     timer;
   const sockets = new Set();
@@ -155,11 +173,64 @@ export async function startBroker({
   }
   function live() {
     if (standby) return epochAlive() && sessionLive();
+    return (
+      epochAlive() &&
+      saved !== null &&
+      validRecord(saved, binding, expected, now())
+    );
+  }
+  // Read-only diagnosis. It never replaces, clears or closes the broker; the
+  // caller can distinguish readiness states without mutating session state.
+  function diagnoseReply() {
+    let current;
     try {
-      return validRecord(saved, binding, epoch(), now());
+      current = epoch();
     } catch {
-      return false;
+      current = null;
     }
+    if (typeof current !== "string" || current !== expected)
+      return {
+        ok: true,
+        state: "WORKER_EPOCH_CHANGED",
+        standby,
+        authenticated: false,
+      };
+    if (saved === null)
+      return {
+        ok: true,
+        state: "AUTH_INTERACTION_REQUIRED",
+        standby,
+        authenticated: false,
+      };
+    if (saved.binding !== binding)
+      return {
+        ok: true,
+        state: "AUTH_INTERACTION_REQUIRED",
+        standby,
+        authenticated: false,
+      };
+    if (saved.epoch !== expected)
+      return {
+        ok: true,
+        state: "WORKER_EPOCH_CHANGED",
+        standby,
+        authenticated: false,
+      };
+    if (!Number.isSafeInteger(saved.expiresAt) || saved.expiresAt <= now())
+      return {
+        ok: true,
+        state: "AUTH_EXPIRED",
+        standby,
+        authenticated: false,
+      };
+    if (!validRecord(saved, binding, expected, now()))
+      return {
+        ok: true,
+        state: "AUTH_INTERACTION_REQUIRED",
+        standby,
+        authenticated: false,
+      };
+    return { ok: true, state: "READY", standby, authenticated: true };
   }
   function standbyReply(request) {
     let reply = { ok: false, code: "JIRA_AUTH_LOCAL_UNAVAILABLE" },
@@ -210,7 +281,8 @@ export async function startBroker({
         (request) => {
           let reply = { ok: false, code: "JIRA_AUTH_LOCAL_UNAVAILABLE" },
             close = false;
-          if (standby) ({ reply, close } = standbyReply(request));
+          if (request?.action === "diagnose") reply = diagnoseReply();
+          else if (standby) ({ reply, close } = standbyReply(request));
           else if (!live()) {
             reply = { ok: false, code: "JIRA_AUTH_REQUIRED" };
             close = true;
@@ -307,7 +379,9 @@ export function brokerCall({ key, port, request }) {
     socket.setTimeout(TIMEOUT, () => finish(unavailable()));
     socket.once("error", (error) =>
       finish(
-        !connected && error.code === "ECONNREFUSED" ? missing() : unavailable()
+        !connected && error.code === "ECONNREFUSED"
+          ? missing("BROKER_NOT_RUNNING")
+          : unavailable()
       )
     );
     socket.once("close", () => finish(unavailable()));
@@ -337,7 +411,8 @@ export function callSync(key, port, request) {
     throw unavailable();
   }
   if (reply?.ok === true) return reply;
-  if (reply?.code === "JIRA_AUTH_REQUIRED") throw missing();
+  if (reply?.code === "JIRA_AUTH_REQUIRED")
+    throw missing(validAuthState(reply.state) ? reply.state : undefined);
   throw unavailable();
 }
 if (
@@ -360,16 +435,15 @@ if (
     writeSync(3, encode(reply));
   } catch (error) {
     try {
-      writeSync(
-        3,
-        encode({
-          ok: false,
-          code:
-            error instanceof ManagedAuthError
-              ? error.code
-              : "JIRA_AUTH_LOCAL_UNAVAILABLE",
-        })
-      );
+      const failure = {
+        ok: false,
+        code:
+          error instanceof ManagedAuthError
+            ? error.code
+            : "JIRA_AUTH_LOCAL_UNAVAILABLE",
+      };
+      if (validAuthState(error?.state)) failure.state = error.state;
+      writeSync(3, encode(failure));
     } catch {
       process.exitCode = 1;
     }
