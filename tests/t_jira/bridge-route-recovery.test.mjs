@@ -133,15 +133,7 @@ test("worker timeout exit 124 or timed_out is never success even with success-lo
       next_actions: [],
     };
     const res = run(
-      [
-        "--mode",
-        "bridge",
-        "confirm",
-        "--op-id",
-        opId,
-        "--digest",
-        "d124",
-      ],
+      ["--mode", "bridge", "confirm", "--op-id", opId, "--digest", "d124"],
       ctx.env(found(receipt, extra.exit_code, extra))
     );
     assert.equal(res.status, 1, res.stdout);
