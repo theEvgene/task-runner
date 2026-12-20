@@ -180,11 +180,13 @@ class GitlabStatusQueueMetricsTests(unittest.TestCase):
         f.config_path.unlink()
 
         secondary, primary = f.queues["secondary"], f.queues["primary"]
-        pending, active, orphan, completed = (_job_id(i) for i in (1, 2, 3, 4))
+        pending, active, orphan, completed, stale = (_job_id(i) for i in (1, 2, 3, 4, 5))
         self._write_file(secondary, "jobs", pending)
         self._write_file(secondary, "jobs", active)
         self._write_file(secondary, "claims", active, age_s=150.0)
         self._write_file(secondary, "claims", orphan, age_s=20.0)
+        self._write_file(secondary, "jobs", stale)
+        self._write_file(secondary, "claims", stale, age_s=7_200.0)
         self._write_file(secondary, "jobs", completed)
         self._write_file(secondary, "claims", completed, age_s=9_000.0)
         self._write_file(secondary, "results", completed)
@@ -201,12 +203,13 @@ class GitlabStatusQueueMetricsTests(unittest.TestCase):
         self.assertEqual(rc, 3)
         self.assertEqual(out["command"], "status")
         self.assertEqual(out["target"], "secondary")
-        self.assertEqual(out["queue_depth"], 2)
+        # Depth includes the unfinished stale job but excludes the orphan claim.
+        self.assertEqual(out["queue_depth"], 3)
         self.assertEqual(out["pending_count"], 1)
         self.assertEqual(out["active_count"], 1)
-        # Only the orphan claim is retained; the active job's claim is active
-        # ownership and must never be added to retained_count (which would be 2).
-        self.assertEqual(out["retained_count"], 1)
+        # Orphan and stale job-bound claims are retained separately from active
+        # ownership; the fresh active claim must never be added to retained_count.
+        self.assertEqual(out["retained_count"], 2)
         self.assertIsInstance(out["active_job_age_sec"], float)
         self.assertGreaterEqual(out["active_job_age_sec"], 120.0)
         self.assertLess(out["active_job_age_sec"], 1_000.0)
