@@ -206,6 +206,33 @@ def _worker_error_text(parsed: dict[str, Any] | None) -> str | None:
     return None
 
 
+def _is_verified_incomplete_batch_error(
+    payload: dict[str, Any], parsed: dict[str, Any] | None
+) -> bool:
+    """Narrowly recognize the real Lenovo worker's incomplete epic-batch result.
+
+    The worker seals nonzero exits as ``status=error``; the ``epic-batch/1``
+    CLI uses exit 6 when its bounded result is incomplete (partial failures or
+    truncation). Only that verified, typed envelope is eligible; it can never
+    be classified as success.
+    """
+    if not isinstance(parsed, dict) or parsed.get("schema") != "epic-batch/1":
+        return False
+    if payload.get("status") != "error" or payload.get("timed_out"):
+        return False
+    if payload.get("output_truncated"):
+        return False
+    code = payload.get("exit_code")
+    if isinstance(code, bool) or code != 6:
+        return False
+    if payload.get("termination") != "exit":
+        return False
+    process_code = payload.get("process_exit_code")
+    if process_code is not None and (isinstance(process_code, bool) or process_code != 6):
+        return False
+    return parsed.get("ok") is False and isinstance(parsed.get("summary"), dict)
+
+
 def _exit_for_classification(classification: dict[str, Any], payload: dict[str, Any]) -> int:
     outcome = classification.get("outcome")
     if outcome == "success":
@@ -312,6 +339,30 @@ def build_result(
                 worker_error = _worker_error_text(parsed)
                 if worker_error:
                     detail = f"{detail} ({worker_error})"
+                hint = "Inspect the verified failure before any NEW job id"
+        elif outcome == "unknown_status" and _is_verified_incomplete_batch_error(payload, parsed):
+            if worker_limit or parsed_info["oversize"]:
+                outcome = "limit_exceeded"
+                limit_exceeded = True
+                error_code = "epic_limit_exceeded"
+                detail = "Verified incomplete epic-batch result exceeded a size/detail limit; bounded summary/details are preserved"
+                hint = "Use addressable detail references or request a larger/archive output with a NEW job id"
+            elif worker_failed or partial_failure:
+                partial_failure = bool(partial)
+                if partial_failure:
+                    outcome = "partial_failure"
+                    error_code = "epic_partial_failure"
+                    detail = "Verified incomplete epic-batch result reported partial failure; bounded summary/details are preserved"
+                    hint = "Inspect summary/details and the failed section, then use a NEW job id after correcting the cause"
+                else:
+                    outcome = "worker_failure"
+                    error_code = "epic_worker_failure"
+                    detail = "Verified incomplete epic-batch result reported failure; bounded summary/details are preserved"
+                    hint = "Inspect the verified failure before any NEW job id"
+            else:
+                outcome = "worker_failure"
+                error_code = "epic_worker_failure"
+                detail = "Verified incomplete epic-batch result reported failure; bounded summary/details are preserved"
                 hint = "Inspect the verified failure before any NEW job id"
         elif outcome == "unknown_status":
             error_code = "worker_status_unknown"
