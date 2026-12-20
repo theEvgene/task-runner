@@ -50,6 +50,8 @@ from epic_result import (  # noqa: E402
 )
 
 WORKER_SCRIPT = "scripts/epic_batch.py"
+WORKER_DEFAULT_MAX_BYTES = 60000
+WORKER_MIN_MAX_BYTES = 1024
 EPIC_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
@@ -76,9 +78,26 @@ def validate_epic_key(raw: str) -> str:
 
 
 def build_run_argv(epic: str, cfg: dict[str, Any]) -> list[str]:
-    """Exact Lenovo argv: configured python (or ``python``) runs the worker at repo root."""
+    """Exact Lenovo argv: configured python (or ``python``) runs the worker at repo root.
+
+    New jobs whose capture limit is below the worker default pass the same
+    byte budget as ``--max-bytes`` so the worker output fits the signed job
+    limit. Limits below the worker minimum are rejected before submission.
+    """
     python_bin = str(cfg.get("lenovo_python") or "python")
-    return [python_bin, WORKER_SCRIPT, "--epic", epic]
+    max_output = int(cfg.get("max_output", 65536))
+    if max_output < WORKER_MIN_MAX_BYTES:
+        raise TLanError(
+            "invalid_max_output",
+            f"--max-output for a new epic read job must be at least {WORKER_MIN_MAX_BYTES} bytes (got {max_output})",
+            exit_code=EXIT_INVALID,
+            hint="Raise --max-output (or target max_output_bytes) to at least 1024; resume --job-id still accepts lower read limits",
+            details={"max_output_bytes": max_output, "min_max_output_bytes": WORKER_MIN_MAX_BYTES},
+        )
+    argv = [python_bin, WORKER_SCRIPT, "--epic", epic]
+    if max_output < WORKER_DEFAULT_MAX_BYTES:
+        argv.extend(["--max-bytes", str(max_output)])
+    return argv
 
 
 def _checkout(cfg: dict[str, Any]) -> str:
