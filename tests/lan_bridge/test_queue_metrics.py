@@ -1,8 +1,7 @@
 """Offline contract tests for shared queue-depth metrics (stdlib only).
 
-Fixtures are disposable canonical queue directories (real sealed job, claim,
-start, result and release envelopes with ephemeral keys) under a temp root.
-No live queue, key, network, Lenovo host, lock, recovery or CLI is touched.
+Disposable canonical queue fixtures with ephemeral keys under a temp root;
+no live queue, key, network, Lenovo host, lock, recovery or CLI is touched.
 """
 
 from __future__ import annotations
@@ -181,8 +180,9 @@ class QueueMetricsCase(unittest.TestCase):
                 value = result[key]
                 self.assertIs(type(value), int, (key, result))
                 self.assertGreaterEqual(value, 0)
-            self.assertEqual(result["queue_depth"],
-                             result["pending_count"] + result["active_count"])
+            base = result["pending_count"] + result["active_count"]
+            depth = result["queue_depth"]
+            self.assertTrue(base <= depth <= base + result["retained_count"])
             age = result["active_job_age_sec"]
             if age is not None:
                 self.assertIsInstance(age, (int, float))
@@ -326,18 +326,22 @@ class QueueClassificationTests(QueueMetricsCase):
         self.assertEqual(result["queue_depth"], 0)
         self.assertIsNone(result["active_job_age_sec"])
 
-    def test_stale_lease_is_reported_by_age_and_left_untouched(self) -> None:
-        job_id = self.new_id()
-        self.add_active(job_id, age_s=7_200)
+    def test_stale_lease_is_retained_in_depth_and_left_untouched(self) -> None:
+        now, limit = 1_800_000_000.0, metrics.STALE_CLAIM_AGE_SECONDS
+        self.assertEqual(limit, bridge.MAX_EXECUTION_TIMEOUT_SECONDS)
+        self.assertEqual(metrics.MAX_SCAN_ENTRIES, 4096)
+        fresh = self.add_active(self.new_id())
+        stale = self.add_active(self.new_id())
+        os.utime(fresh, (now - limit, now - limit))
+        os.utime(stale, (now - limit - 0.25, now - limit - 0.25))
         before = self.snapshot(self.queue)
-
-        result = metrics.queue_metrics(self.queue)
+        with mock.patch.object(metrics.time, "time", return_value=now):
+            result = metrics.queue_metrics(self.queue)
         self.assert_shape(result)
-        self.assertEqual(result["pending_count"], 0)
-        self.assertEqual(result["active_count"], 1)
-        self.assertEqual(result["retained_count"], 0)
-        self.assertEqual(result["queue_depth"], 1)
-        self.assertGreaterEqual(result["active_job_age_sec"], 7_200)
+        self.assertEqual(
+            (result["active_count"], result["retained_count"],
+             result["queue_depth"], result["active_job_age_sec"]),
+            (1, 1, 2, 600.0))
         self.assertEqual(self.snapshot(self.queue), before)
 
     def test_oldest_active_claim_sets_age_relative_to_measured_at(self) -> None:
@@ -395,7 +399,7 @@ class BoundedHistoryAndIdsTests(QueueMetricsCase):
 
     def test_hard_cap_counts_every_entry_and_overflow_returns_unknown(self) -> None:
         self.add_pending(self.new_id())
-        # Three irrelevant entries still consume the shared per-call budget.
+        # Three irrelevant entries consume the shared per-call budget.
         (self.queue / "jobs" / f".{self.new_id()}.tmp").write_bytes(b"tmp")
         (self.queue / "jobs" / "notes.txt").write_bytes(b"not a job")
         (self.queue / "jobs" / f"{self.new_id().upper()}.json").write_bytes(
@@ -451,11 +455,11 @@ class QueueIndependenceTests(QueueMetricsCase):
         p1 = metrics.queue_metrics(primary)
         s1 = metrics.queue_metrics(secondary)
         self.assertEqual((p1["pending_count"], p1["active_count"],
-                          p1["retained_count"]), (1, 1, 1))
+                          p1["retained_count"]), (1, 0, 2))
         self.assertEqual(p1["queue_depth"], 2)
         self.assertEqual((s1["pending_count"], s1["active_count"],
                           s1["retained_count"]), (1, 0, 0))
-        self.assertGreaterEqual(p1["active_job_age_sec"], 900)
+        self.assertIsNone(p1["active_job_age_sec"])
         self.assertIsNone(s1["active_job_age_sec"])
         self.assertEqual(s1["queue_depth"], 1)
 
