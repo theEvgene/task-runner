@@ -116,6 +116,9 @@ FIXTURE_INPUTS = {
     "tests/lenovo_guard/test_hook.py": {
         "docs/runbook.md", "tests/lenovo_guard/test_guard.py",
     },
+    # #231: epic_read tests assert the remote worker command path string; they
+    # consume epic_read.py, not epic_batch.py bytes.
+    "tests/epic_read/test_epic_read.py": {"scripts/epic_batch.py"},
 }
 
 # The operator-page tests verify linked paths exist and inspect these sources
@@ -262,25 +265,42 @@ def build_dependency_graph(
             reverse[d].add(rel)
 
     # Wire selector metadata files cleanly
-    for meta in ("scripts/affected_tests.py", "scripts/affected_tests_graph.py", "scripts/affected-tests.mjs", "package.json"):
+    for meta in (
+        "scripts/affected_tests.py",
+        "scripts/affected_tests_dispatch.py",
+        "scripts/affected_tests_git.py",
+        "scripts/affected_tests_graph.py",
+        "scripts/affected_tests_graph_helpers.py",
+        "scripts/affected-tests.mjs",
+        "package.json",
+    ):
         if meta in all_set:
             for t in files:
                 if t.startswith("tests/affected_tests/") and t.endswith(".py"):
                     forward[t].add(meta)
                     reverse[meta].add(t)
 
-    # Pair each area module with a focused same-stem test when present, so a
+    # Pair each module with a focused same-stem test when present, so a
     # newly added module is selected even if its test reaches it indirectly.
     for rel in files:
         parts = rel.split("/")
-        if len(parts) != 3 or parts[0] != "scripts" or not rel.endswith((".py", ".mjs", ".js")):
+        if parts[0] != "scripts" or not rel.endswith((".py", ".mjs", ".js")):
             continue
-        area, stem = parts[1], Path(parts[2]).stem
-        for variant in {stem, stem.replace("_", "-")}:
-            for test in (f"tests/{area}/test_{variant}.py", f"tests/{area}/{variant}.test.mjs"):
-                if test in all_set and rel not in forward.get(test, set()):
-                    forward.setdefault(test, set()).add(rel)
-                    reverse[rel].add(test)
+        if len(parts) == 3:
+            area, stem = parts[1], Path(parts[2]).stem
+            candidates = [(f"tests/{area}", stem)]
+        elif len(parts) == 2:
+            stem = Path(parts[1]).stem
+            # Root scripts pair only with an identically named test area.
+            candidates = [(f"tests/{stem}", stem)]
+        else:
+            continue
+        for test_area, stem in candidates:
+            for variant in {stem, stem.replace("_", "-")}:
+                for test in (f"{test_area}/test_{variant}.py", f"{test_area}/{variant}.test.mjs"):
+                    if test in all_set and rel not in forward.get(test, set()):
+                        forward.setdefault(test, set()).add(rel)
+                        reverse[rel].add(test)
 
     return forward, reverse, files, disk_files
 
