@@ -365,9 +365,15 @@ def build_result(
                 detail = "Verified incomplete epic-batch result reported failure; bounded summary/details are preserved"
                 hint = "Inspect the verified failure before any NEW job id"
         elif outcome == "unknown_status":
+            # The signed envelope is verified, but an unrecognized status means
+            # its worker body cannot be trusted to assert partial/limit flags
+            # or expose summary/details as trusted result data.
             error_code = "worker_status_unknown"
             detail = "Verified envelope carries an unrecognized worker status"
             hint = "Inspect the original worker result; do not treat as success"
+            partial_failure = False
+            limit_exceeded = False
+            parsed_info.update({"summary": None, "details": None, "meta": None})
         else:
             error_code = "epic_worker_failure"
             detail = str(base_classification.get("detail") or "Worker result is not a success")
