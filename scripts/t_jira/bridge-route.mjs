@@ -106,7 +106,8 @@ const MESSAGES = {
   timeout: "Lenovo worker timed out; the application outcome stays unknown",
   invalidReceipt: "Lenovo receipt is not a JSON object",
   authFailed: "Managed auth command did not succeed",
-  authNonZero: "Lenovo auth command exited non-zero without a typed receipt",
+  authNonZero:
+    "Lenovo auth command exited non-zero despite a successful receipt",
   authRequired: "Managed Jira login required",
   callFailed: "Lenovo call did not succeed",
   searchIncomplete: "One or more search terms returned incomplete results",
