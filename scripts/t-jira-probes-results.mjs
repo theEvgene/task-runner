@@ -155,18 +155,17 @@ export function readSuccessProbe(step, issueKey, jobId) {
   });
 }
 
-function evaluatePayload({
-  step,
-  jobId,
-  payload,
-  expect,
-  issueKey,
-}) {
+function evaluatePayload({ step, jobId, payload, expect, issueKey }) {
   const common = jobId ? { job_id: jobId } : {};
   if (!payload || typeof payload !== "object") {
-    return failureProbe(step, "payload", {
-      ...classifyDiagnostic({ code: "INCOMPLETE_RESULT" }),
-    }, common);
+    return failureProbe(
+      step,
+      "payload",
+      {
+        ...classifyDiagnostic({ code: "INCOMPLETE_RESULT" }),
+      },
+      common
+    );
   }
   if (payload.id && payload.id !== jobId) {
     return failureProbe(
@@ -178,9 +177,7 @@ function evaluatePayload({
   }
   if (timedOutPayload(payload)) {
     return timeoutProbe(step, "payload", jobId, {
-      exit_code: Number.isInteger(payload.exit_code)
-        ? payload.exit_code
-        : null,
+      exit_code: Number.isInteger(payload.exit_code) ? payload.exit_code : null,
       timed_out: payload.timed_out === true,
       stdout_ignored: true,
       fetchable: false,
@@ -227,7 +224,8 @@ function evaluatePayload({
     }
     if (expect === "auto" && receipt.completeness?.comprehensive === true) {
       const key =
-        typeof receipt.key === "string" && /^[A-Z][A-Z0-9_]+-\d+$/.test(receipt.key)
+        typeof receipt.key === "string" &&
+        /^[A-Z][A-Z0-9_]+-\d+$/.test(receipt.key)
           ? receipt.key
           : issueKey;
       return readSuccessProbe("safe_read", key, jobId);
@@ -262,13 +260,7 @@ function evaluatePayload({
   );
 }
 
-function evaluateBridgeResponse({
-  step,
-  jobId,
-  response,
-  expect,
-  issueKey,
-}) {
+function evaluateBridgeResponse({ step, jobId, response, expect, issueKey }) {
   const error = response?.body?.error;
   if (
     response?.status === 3 ||

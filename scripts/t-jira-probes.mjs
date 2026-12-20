@@ -120,14 +120,7 @@ function normalizeStandby(raw, source) {
 function readOnlyStandbyTaskProbe() {
   const result = spawnSync(
     "schtasks.exe",
-    [
-      "/Query",
-      "/TN",
-      "task-runner-jira-standby",
-      "/FO",
-      "LIST",
-      "/V",
-    ],
+    ["/Query", "/TN", "task-runner-jira-standby", "/FO", "LIST", "/V"],
     {
       encoding: "utf8",
       timeout: 5000,
@@ -195,9 +188,7 @@ async function collectProbes({ mode, issueKey, jobId, env }) {
       route: "bridge",
     });
     if (jobId) {
-      probes.push(
-        fetchBridgeProbe({ cfg, env, jobId, issueKey, mods })
-      );
+      probes.push(fetchBridgeProbe({ cfg, env, jobId, issueKey, mods }));
       return probes;
     }
     const auth = submitBridgeProbe({
@@ -378,7 +369,11 @@ async function runDiagnosticBase({
     }
   }
 
-  const { context, jobId: activeJobId, jobIds } = nextActionContext({
+  const {
+    context,
+    jobId: activeJobId,
+    jobIds,
+  } = nextActionContext({
     command,
     mode,
     issueKey: issueKey || DEFAULT_ISSUE_KEY,
@@ -400,7 +395,7 @@ async function runDiagnosticBase({
     classification,
     message:
       classification === "OK" || failure?.classification === classification
-        ? DIAGNOSTIC_MESSAGES[classification] ?? DIAGNOSTIC_MESSAGES.UNKNOWN
+        ? (DIAGNOSTIC_MESSAGES[classification] ?? DIAGNOSTIC_MESSAGES.UNKNOWN)
         : summary.message,
     failure,
     standbyStatus,
