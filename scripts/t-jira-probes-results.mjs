@@ -19,6 +19,7 @@ function safeCode(value) {
 function diagnosticFromError(error) {
   return classifyDiagnostic({
     code: error?.code ?? "UNKNOWN",
+    state: error?.state,
     message: error?.message,
     hint: error?.hint,
     stage: error?.stage ?? error?.detail?.stage,
