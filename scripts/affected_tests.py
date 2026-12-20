@@ -60,11 +60,9 @@ HEAVY_CHECKS: list[dict[str, str]] = [
 
 _JIRA_LAUNCHER = "scripts/t-jira.mjs"
 
-# The isolated child imports these files dynamically; static AST traversal cannot
-# see imports inside its program string or the exporter paths passed as argv.
+# Dynamic imports in the isolated child are invisible to static AST traversal.
 RUNTIME_INPUTS = {
-    # The signed fixture proves the launcher/transport mode boundary. It
-    # does not need the session loader or any Jira credential.
+    # Launcher/transport boundary fixture; no session loader or Jira credential.
     "tests/lan_bridge/test_t_jira_bridge_transport.py": {
         "skills/t-jira/scripts/resolve.ps1",
         "scripts/t-jira-bridge.mjs",
@@ -85,13 +83,11 @@ RUNTIME_INPUTS = {
     },
 }
 
-# These paths occur in fixture checkouts or quoted commands. Their repository
-# contents are not consumed by these particular tests. Other consumers and
-# changes to the test itself still follow the ordinary graph.
+# Paths appear in fixtures/quoted commands, not consumed; other edges still apply.
 _HOST_APPLIER = "scripts/two_host_rollout/apply-host.mjs"
 _OBSERVER_LIVE_IMPORTS = {"scripts/t_gitlab/gitlab_client.py", "scripts/t_gitlab/models.py"}
 FIXTURE_INPUTS = {
-    # #222: these tests consume a fake launcher path/argv, not the file bytes.
+    # #222: fake launcher path/argv only, not file bytes.
     "tests/two_host_rollout/worker-handoff.test.mjs": {"scripts/lenovo_worker/rollout_handoff.py"},
     "tests/lenovo_worker/test_desktop_worker.py": {
         "scripts/lenovo_worker/Start-Worker.bat", "scripts/lenovo_worker/Launch-Worker.bat",
@@ -111,9 +107,7 @@ FIXTURE_INPUTS = {
         "docs/lan-bridge.md", "docs/dell-lan.md", "docs/dell-lan-standalone.md",
         "docs/mirror-mr.md", "skills/mirror-mr/SKILL.md",
     },
-    # These paths are staged into throwaway repositories as inert fixture data,
-    # not read from this checkout. The hook and guard files themselves are the
-    # real inputs copied and executed by the integration test.
+    # Inert fixture data, not read from checkout; hook and guard files are real inputs copied/executed.
     "tests/lenovo_guard/test_hook.py": {
         "docs/runbook.md", "tests/lenovo_guard/test_guard.py",
     },
@@ -122,8 +116,7 @@ FIXTURE_INPUTS = {
     "tests/epic_read/test_epic_read.py": {"scripts/epic_batch.py"},
 }
 
-# The operator-page tests verify linked paths exist and inspect these sources
-# as text. They never import or execute the linked scripts.
+# Operator-page tests check linked paths exist and read these as text only.
 TEXT_INPUTS = {
     "tests/start_here/test_start_here.py": {
         "AGENTS.md", "docs/start-here.md", "scripts/readiness/check.py",
@@ -131,10 +124,8 @@ TEXT_INPUTS = {
     },
 }
 
-# The installed-package tests enumerate real runtime files at execution time.
-# Mirror the existing t-jira*.mjs and jira_protocol/*.mjs package membership
-# predicates here, not a broad tests/jira* or rollout-suite wildcard. Virtual
-# (deleted) paths count too: package membership can change on deletion.
+# Package tests enumerate real runtime files at runtime; mirror package
+# membership predicates (not broad wildcards). Deleted paths count too.
 _T_JIRA_ROOT_MODULE = re.compile(r"scripts/t-jira[^/]*\.mjs\Z")
 _T_JIRA_PROTOCOL_MODULE = re.compile(r"scripts/jira_protocol/[^/]+\.mjs\Z")
 _T_JIRA_PACKAGE_TESTS = frozenset({
@@ -146,9 +137,7 @@ _T_JIRA_PACKAGE_FIXED = frozenset({
     "skills/t-jira/SKILL.md",
     "skills/t-jira/scripts/resolve.ps1",
 })
-# These tests build fixture checkouts from explicit files or stub contents.
-# For root t-jira modules, their inputs are the copied bytes, not the import
-# closure of the copied CLI. Real changes to fixture drivers still propagate.
+# Fixture checkouts from explicit/stub files: inputs are copied bytes, not CLI import closure.
 _T_JIRA_COPY_FIXTURES = frozenset({
     "tests/two_host_rollout/apply-host.test.mjs",
     "tests/two_host_rollout/apply-host-skills.test.mjs",
@@ -182,9 +171,7 @@ def _is_t_jira_code_module(path: str) -> bool:
     return bool(_T_JIRA_ROOT_MODULE.fullmatch(path) or _T_JIRA_PROTOCOL_MODULE.fullmatch(path))
 
 
-# Some tests read a runtime source as text only instead of importing or
-# executing it. A direct change still selects them, while transitive changes
-# imported by that source must not propagate through the text-read edge.
+# Text-read tests: direct changes select them, but transitive imports do not propagate.
 DIRECT_READ_INPUTS = {
     "tests/lenovo_hosted_scripts/bridge-route.test.mjs": {
         "scripts/jira_protocol/operations.mjs",
