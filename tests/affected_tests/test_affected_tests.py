@@ -183,8 +183,12 @@ class AffectedTestsSelectorTests(unittest.TestCase):
         out = json.loads(proc.stdout)
         suites = {suite["id"]: suite for suite in out["selected_suites"]}
         # scripts/t_gitlab/diff_parser.py also reaches tests/t_git through
-        # scripts/t_git/pair_adapter.py, so both suites are selected.
-        self.assertEqual(sorted(suites), ["tests/t_git", "tests/t_gitlab"])
+        # scripts/t_git/pair_adapter.py, and tests/epic_batch through
+        # tests/epic_batch/test_mr_contract.py importing core_read.read_diff.
+        self.assertEqual(sorted(suites), ["tests/epic_batch", "tests/t_git", "tests/t_gitlab"])
+        self.assertIn(
+            "tests/epic_batch/test_mr_contract.py", suites["tests/epic_batch"]["test_files"]
+        )
         self.assertIn(
             "tests/t_gitlab/test_followup_inline_diff.py", suites["tests/t_gitlab"]["test_files"]
         )
