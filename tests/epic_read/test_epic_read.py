@@ -367,6 +367,37 @@ class EpicReadTransportTests(unittest.TestCase):
         self.assertEqual(body["classification"]["outcome"], "limit_exceeded")
         self.assertEqual(self.jobs_count(), 0)
 
+    def test_unrelated_unknown_status_with_partial_looking_body_is_never_trusted(self) -> None:
+        cases = [
+            (
+                "mystery",
+                6,
+                {"partial_failures": [{"section": "mr_diffs", "error": "gitlab timeout"}]},
+            ),
+            ("mystery", 0, {"ok": True}),
+        ]
+        for idx, (status, exit_code, overrides) in enumerate(cases):
+            with self.subTest(status=status, exit_code=exit_code, overrides=overrides):
+                job_id = _new_job_id(40 + idx)
+                self.publish_result(
+                    job_id,
+                    self.worker_json(**overrides),
+                    status=status,
+                    exit_code=exit_code,
+                )
+                rc, body, _ = self.call_main(
+                    ["--config", str(self.cfg_path), "--job-id", job_id, "--epic", "LEL-42"]
+                )
+                self.assertEqual(rc, 3)
+                self.assertFalse(body["ok"])
+                self.assertTrue(body["mac_verified"])
+                self.assertEqual(body["job_id"], job_id)
+                self.assertFalse(body["partial_failure"])
+                self.assertFalse(body["limit_exceeded"])
+                self.assertEqual(body["classification"]["outcome"], "unknown_status")
+                self.assertEqual(body["error"]["code"], "worker_status_unknown")
+                self.assertEqual(self.jobs_count(), 0)
+
     def test_invalid_worker_json_is_not_success(self) -> None:
         job_id = _new_job_id(20)
         self.publish_result(job_id, "not-json")
