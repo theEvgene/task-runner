@@ -438,6 +438,44 @@ class EpicBatchSignedResultContractTests(unittest.TestCase):
         )
         self.assertEqual(self.jobs_count(), 0)
 
+    # -- tiny resume read limit on the same signed exit 6 overflow fixture ----
+
+    def test_real_overflow_exit6_resume_tiny_max_output_is_limit_without_details(self) -> None:
+        fixture = _base_fixture()
+        fixture["gitlab"]["read-chunk:diff-abc12345:1"]["stdout"]["data"][0]["diff"] = (
+            "+" + ("long-line-" * 600)
+        )
+        batch_code, batch_raw, batch_payload = self.run_real_batch(
+            fixture, ["--epic", "LEL-100", "--max-bytes", "1800"]
+        )
+        self.assertEqual(batch_code, 6, batch_payload)
+        job_id = self._job_id("overflow-resume-tiny")
+        self.publish_worker_result(
+            job_id, batch_raw, exit_code=batch_code, status="error"
+        )
+        rc, body, raw = self.call_main(
+            [
+                "--config", str(self.cfg_path), "--job-id", job_id,
+                "--epic", "LEL-100", "--max-output", "128",
+            ]
+        )
+
+        self.assertEqual(rc, 1, body)
+        self.assertFalse(body["ok"])
+        self.assertTrue(body["mac_verified"])
+        self.assertTrue(body["resumed"])
+        self.assertEqual(body["classification"]["outcome"], "limit_exceeded")
+        self.assertEqual(body["error"]["code"], "epic_limit_exceeded")
+        self.assertTrue(body["limit_exceeded"])
+        self.assertFalse(body["partial_failure"])
+        self.assertIsNone(body["summary"])
+        self.assertIsNone(body["details"])
+        self.assertIsNone(body.get("worker_meta"))
+        self.assertNotIn("long-line-", raw)
+        self.assertGreater(body["stdout_bytes"], 128)
+        self.assertEqual(body["max_output_bytes"], 128)
+        self.assertEqual(self.jobs_count(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
