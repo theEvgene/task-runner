@@ -31,6 +31,8 @@ Corporate approvers are read from DevPlatform and pinned to HEAD; see [approval 
 
 Use `--target` to select a named signed bridge profile and retain its route for recovery. See [named bridge target selection](t-gitlab-bridge-targets.md) for configuration, conflict rules, and route recovery.
 
+`t-gitlab status` shares its queue-metric calculation with `t-lan status` through `scripts/lan_bridge/queue_metrics.py` and flattens the same six top-level JSON keys for the concrete selected queue (`queue_depth`, `active_job_age_sec`, `pending_count`, `active_count`, `retained_count`, `measured_at`). Units, measurement time, separate pending/active/retained counts, exclusion of completed jobs from `queue_depth`, and `null`-means-unknown (never empty-queue `0`) semantics are documented in [t-lan queue status metrics](t-lan.md#queue-status-metrics-ac2). Status remains offline and read-only; metrics failure never changes its normal exit code or operation readback.
+
 ## Auto-merge control
 
 `t-gitlab auto-merge <action>` controls Lenovo auto-merge (`enable`, `disable`, `status`, `list`, `history`, `exclude --url`, `include --url`, `sync`) through one signed bridge `control(action, params)` call with offline `--plan`/`validate` and `--op-id` recovery. See [auto-merge control](t-gitlab-auto-merge.md) for options, validation errors, examples, and manual lock ownership.

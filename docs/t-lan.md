@@ -52,6 +52,19 @@ for the exact selection and recovery contract.
 - `t-lan canary --target <T>` derives its marker deterministically from `(target, op_id)` (when `--op-id` is supplied) so interrupted/repeated canary calls resume cleanly, and verifies both MAC validity and exact stdout marker observation before setting `queue_verified: true`.
 - `t-lan worker-verify --target <T> --via <secondary>` performs the relayed out-of-Job-Object launch and then submits the bound signed canary on `<T>`, keeping `process_started` and `queue_verified` distinct.
 
+### Queue Status Metrics (AC2)
+
+`t-lan status` and `t-gitlab status` both read queue metrics through the single sibling calculation `scripts/lan_bridge/queue_metrics.py` (`queue_metrics(queue_root: Path) -> dict`) for the concrete selected queue (`target.queue_dir`, `--queue`, or the configured GitLab queue). Both status JSON payloads expose the result as top-level flattened keys:
+
+- `queue_depth` — count of unfinished jobs in this concrete queue; jobs with a terminal result are excluded from depth.
+- `pending_count` — count of waiting jobs not yet claimed.
+- `active_count` — count of active claimed jobs.
+- `retained_count` — count of retained claims (including stale/expired leases) shown separately from pending and active counts.
+- `active_job_age_sec` — age in seconds of the oldest active job at the measurement instant, measured from its claim/start timestamp; `null` when there is no active job or age is unknown.
+- `measured_at` — UTC ISO-8601 timestamp of the single read-only observation.
+
+Unknown values are JSON `null`, never `0`: an unavailable queue, missing/failed metrics calculation, or unknown age yields `null` for the affected fields. `0` means an observed empty queue only; unknown queue state is never reported as empty. Reading metrics is read-only: it does not change locks, run recovery, or scan the whole history for a short status response. A metrics failure does not alter the normal status exit code or operation readback. `t-gitlab status` resolves its queue from the saved named route, `--queue`, or legacy config; without any concrete queue it reports `null` metrics.
+
 ## Discovery, Invocation & Secret-Safe Call Logging
 
 For Dell skill discovery, installed CLI resolution, and the separate pinned installer step, see [t-lan skill](../skills/t-lan/SKILL.md). The two-host rollout does not install Dell skills in `t-jira` mode.

@@ -18,6 +18,7 @@ from .models import (
     redact_secrets,
     validate_job_id,
 )
+from .queue_metrics_view import queue_metrics_fields
 from .state import StateStore, find_op_other_targets
 
 
@@ -209,6 +210,7 @@ def inspect_status(
             "target": target,
             "op_id": op_id,
             "job_id": clean_job_id,
+            **queue_metrics_fields(str(cfg["queue_dir"])),
             "mac_verified": bool(verified_payload is not None),
             "operation": compact_rec,
             "lan_job_status": lan_status,
