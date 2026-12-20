@@ -33,13 +33,10 @@ import {
 } from "./t-jira-bridge.mjs";
 import { buildHelp, formatHumanHelp } from "./t-jira-help.mjs";
 import { classifyStateOutcome, sanitizeLogReason } from "./t-jira-outcome.mjs";
-import { runDiagnosticCommand } from "./t-jira-probes.mjs";
-
-const LOCAL_DIAGNOSTIC_COMMANDS = new Set([
-  "doctor",
-  "readiness",
-  "recover-session",
-]);
+import {
+  LOCAL_DIAGNOSTIC_COMMANDS,
+  runLocalDiagnostic,
+} from "./t-jira-cli-diagnostics.mjs";
 
 async function makeTransport(readOnly = false) {
   if (process.env.T_JIRA_HTTP_AUTH === "managed")
@@ -198,8 +195,6 @@ try {
     if (!command && !options.help) throw new Error("Command required");
     skipLog = true;
     const h = buildHelp(command);
-    // Help is static registry metadata and includes command names such as
-    // "recover-session" that the generic secret-key redactor would mask.
     if (options.json) console.log(JSON.stringify(h));
     else console.log(formatHumanHelp(h));
   } else {
@@ -271,24 +266,19 @@ try {
       emit(receipt);
     } else if (LOCAL_DIAGNOSTIC_COMMANDS.has(command)) {
       requestValidated = true;
-      const result = await runDiagnosticCommand({
+      const d = await runLocalDiagnostic(
         command,
-        mode: activeMode,
-        issueKey: validated.issueKey,
-        opId: validated.opId,
-        jobId: transport.jobId,
-        env: process.env,
-      });
-      emit(result);
-      loggedState = result.classification ?? null;
-      loggedJobId = result.job_id ?? null;
-      const failed =
-        (command === "doctor" && result.ok !== true) ||
-        (command === "readiness" && result.ready !== true);
-      if (failed) {
-        process.exitCode = 1;
-        errorCode = result.classification ?? "RUNTIME_ERROR";
-        errorReason = result.message ?? "Diagnostic did not reach the ready state";
+        activeMode,
+        validated,
+        transport.jobId,
+        emit
+      );
+      loggedState = d.state;
+      loggedJobId = d.jobId;
+      if (d.exitCode) {
+        process.exitCode = d.exitCode;
+        errorCode = d.errorCode;
+        errorReason = d.errorReason;
       }
     } else if (command === "read-chunk") {
       requestValidated = true;
