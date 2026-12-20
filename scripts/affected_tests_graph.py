@@ -219,6 +219,9 @@ _ADVISORY_ASSIGNMENTS = {
     "scripts/t_lan/workflows.py": frozenset({"BOUNDARY_RULES", "INVOCATION_SPEC"}),
     "scripts/t_git/spec.py": frozenset({"INVOCATION_SPEC"}),
     "scripts/t_gitlab/workflows.py": frozenset({"INVOCATION_SPEC", "BRANCH_PUSH_COMMAND"}),
+    # epic_read sends WORKER_SCRIPT as a remote command argument; it does not
+    # read the local epic_batch.py bytes.
+    "scripts/epic_read.py": frozenset({"WORKER_SCRIPT"}),
 }
 
 
