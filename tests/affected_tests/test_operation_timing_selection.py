@@ -98,6 +98,29 @@ class OperationTimingSelectionTests(unittest.TestCase):
         ids = {s["id"] for s in _plan(root, "--base", mixed, "--head", bad)["selected_suites"]}
         self.assertIn("tests/wide", ids)
 
+        # An unrelated edit in the same hunk as timing code must not qualify,
+        # even if the timing block contains a generic token such as "resumed".
+        hook.write_text(
+            hook.read_text(encoding="utf-8")
+            + "\n# operation-timings: passive hook\ntry:\n"
+              "    from operation_timings import record_from_log\n"
+              "    record_from_log('z', {})\nexcept Exception:\n    pass\n"
+              "resumed = True\nUNRELATED = 7\n",
+            encoding="utf-8",
+        )
+        same_hunk = _commit(root, "mixed single hunk")
+        ids = {s["id"] for s in _plan(root, "--base", bad, "--head", same_hunk)["selected_suites"]}
+        self.assertIn("tests/wide", ids)
+
+        # A hunk that only has a generic token and no timing instrumentation
+        # must not qualify either.
+        (root / "scripts" / "t_lan" / "logging_jsonl.py").write_text(
+            "def log_event():\n    return 'ok'\n\nresumed = True\n"
+            "return_logging = resumed\n", encoding="utf-8")
+        generic = _commit(root, "generic token only")
+        ids = {s["id"] for s in _plan(root, "--base", same_hunk, "--head", generic)["selected_suites"]}
+        self.assertIn("tests/wide", ids)
+
     def test_root_python_test_executes_via_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

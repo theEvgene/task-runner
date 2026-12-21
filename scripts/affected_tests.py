@@ -91,28 +91,80 @@ _TIMING_HOOKS = frozenset({
     "scripts/t_lan/logging_jsonl.py",
 })
 _TIMING_SUITE_FILE = "tests/test_operation_timings.py"
-_TIMING_HUNK_MARKER = re.compile(
+_TIMING_STRONG_MARKER = re.compile(
     r"operation_timings|operation-timings|record_event|record_from_log|"
     r"recordTimingEvent|_record_timing|stage_timings|_same_clock_mark|"
     r"timingStarted|timingOutcome|timed_kind|fetch_started|submit_started|"
-    r"retry_started|attempt_started|post_started|attempt_outcome|post_outcome|"
-    r"result_job_id|recovered_from|resumed|jira:auth|jira:retry|result = run_fn|"
-    r"reuseStarted|started = time\.monotonic"
+    r"retry_started|attempt_started|attempt_outcome|post_started|post_outcome|"
+    r"reuseStarted|result_job_id|started = time\.monotonic|"
+    r"result\s*=\s*run_fn|resumed\s*=\s*bool\(existing\.get\([\"']job_id[\"']\)\)"
+)
+_TIMING_LINE_MARKER = re.compile(
+    r"operation_timings|operation-timings|record_event|record_from_log|"
+    r"recordTimingEvent|_record_timing|stage_timings|_same_clock_mark|"
+    r"timingStarted|timingOutcome|timingMethod|pathDigest|timed_kind|"
+    r"fetch_started|submit_started|retry_started|attempt_started|"
+    r"attempt_outcome|post_started|post_outcome|reuseStarted|result_job_id|"
+    r"\b(?:op_id|action_type|stage|tool|host|started_at|duration_ms|outcome|"
+    r"resource_key|job_id|recovered|recovered_from)\s*[:=]|"
+    r"[\"']?(?:resumed|recovered_from)[\"']?\s*[:=]|"
+    r"resumed\s*=\s*bool\(existing\.get\([\"']job_id[\"']\)\)|"
+    r"result\s*=\s*run_fn|return result|return run_fn\(|"
+    r"return await this\._requestImpl|async request\(|async _requestImpl|"
+    r"T_OPERATION_HOST|run_fn\(|throw error;|"
+    r"exec_s|queue_s|delivery_s|finished_at|UNKNOWN|worker marks|"
+    r"same-clock|queue/exec/delivery|queue/delivery|epoch seconds|"
+    r"numeric mark|ISO-8601|started\s*=|finished\s*=|finished >= started|"
+    r"and finished >= started|isinstance\(.*(?:started|finished|value)|float\(|"
+    r"value\.strip|text\.replace|\.isdigit\(\)|from datetime|"
+    r"parsed =|parsed\.|\.timestamp\(\)|except ValueError|"
+    r"if started is not None|note.*(?:worker marks|same-clock)|"
+    r"Split queue/exec/delivery|Worker marks|protocol; unless both|"
+    r"are reported as|strings from the Lenovo|on the same clock|"
+    r"Lenovo exec|queue_wait remains unknown|"
+    r"method_idx|argv\[:3\]|--method|dp-glab|"
+    r"path = next\(|a\.startswith\(\"/\"\)|result\.returncode|"
+    r"time\.monotonic|time\.time\(\)|Date\.now\(\)|new Date\(|"
+    r"createHash\(\"sha256\"\)|\.update\(String\(args\.path|"
+    r"\.digest\(\"hex\"\)|\.slice\(0, 16\)|"
+    r"error\?\.transportError|TimeoutError|\"timeout\"|\"error\";|"
+    r"if isinstance\(payload, dict\)|for holder_name in|holder = payload|"
+    r"if not result_job_id|\.get\(\"jobId\"\)|\.get\(\"job_id\"\)|"
+    r"job_id=result_job_id|_log_args|log_path=log_path"
+)
+_TIMING_STRUCTURAL_LINE = re.compile(
+    r"^(?:try:?\s*\{?|finally:?\s*\{?|pass|return(?: None| result)?;?|"
+    r"\}?\)?;?|\} finally \{|\} catch \(error\) \{|catch \(error\) \{|"
+    r"except (?:Exception|ValueError|\([^)]*\)):|"
+    r"def _same_clock_mark\(value\):$|\"\"\".*\"\"\"|"
+    r"from datetime import datetime, timezone)$"
 )
 
 
 def _timing_patch_is_pure(patch: str) -> bool:
-    hunks: list[list[str]] = []
-    current: list[str] | None = None
+    changed_lines: list[str] = []
+    has_strong = False
     for line in patch.splitlines():
         if line.startswith("@@"):
-            current = [line]
-            hunks.append(current)
-        elif current is not None and line.startswith("+") and not line.startswith("+++"):
-            current.append(line[1:])
-    return bool(hunks) and all(
-        any(_TIMING_HUNK_MARKER.search(part) for part in hunk) for hunk in hunks
-    )
+            has_strong = has_strong or bool(_TIMING_STRONG_MARKER.search(line))
+        elif line.startswith("+") and not line.startswith("+++"):
+            body = line[1:]
+            changed_lines.append(body)
+            has_strong = has_strong or bool(_TIMING_STRONG_MARKER.search(body))
+        elif line.startswith("-") and not line.startswith("---"):
+            body = line[1:]
+            changed_lines.append(body)
+            has_strong = has_strong or bool(_TIMING_STRONG_MARKER.search(body))
+    if not changed_lines or not has_strong:
+        return False
+    for part in changed_lines:
+        body = part.strip()
+        if not body:
+            continue
+        if not (_TIMING_LINE_MARKER.search(body)
+                or _TIMING_STRUCTURAL_LINE.match(body)):
+            return False
+    return True
 
 
 def _timing_only_paths(

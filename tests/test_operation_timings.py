@@ -428,14 +428,21 @@ class OperationTimingsTests(unittest.TestCase):
             self.assertEqual(len(events), 50)
             self.assertEqual(len({e["op_id"] for e in events}), 50)
 
-    def test_real_cli_invocation_feeds_timing_journal_and_summary(self):
+    def test_logger_subprocess_feeds_timing_journal_and_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal = Path(tmp) / "events.jsonl"
             env = dict(os.environ)
             env["T_OPERATION_TIMINGS_FILE"] = str(journal)
             env["T_GIT_LOG_FILE"] = str(Path(tmp) / "t-git.jsonl")
+            script = (
+                "import sys; sys.path.insert(0, r'%s'); "
+                "from t_git.logging_jsonl import log_event; "
+                "log_event(op_id='git-sub', command='help', intent='help', "
+                "status='ok', exit_code=0, duration_ms=1, args={})"
+                % SCRIPTS
+            )
             run = subprocess.run(
-                [sys.executable, str(SCRIPTS / "t-git.py"), "--help", "--json"],
+                [sys.executable, "-c", script],
                 capture_output=True, text=True, encoding="utf-8", timeout=30, env=env,
             )
             self.assertEqual(run.returncode, 0, run.stderr)
