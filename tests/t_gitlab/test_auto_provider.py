@@ -61,7 +61,7 @@ class FakeProviderGitLab:
         self.pipelines = [{"id": 7, "sha": SHA1, "status": "success"}]
         self.pipeline_completeness = dict(COMPLETE)
         self.details = {7: {"id": 7, "sha": SHA1, "status": "success"}}
-        self.approvals = {"approved_by": [{"user": {"username": "reviewer"}}]}
+        self.approvals = {"approved_by": [{"user": {"id": "44444444-4444-4444-8444-444444444444", "username": "reviewer"}}]}
         self.approval_state_calls = 0
         self.devplatform_error: TGitlabError | None = None
         self.branches = {"main": {"commit": {"id": TARGET_TIP}}, "feat/1": {"commit": {"id": SHA1}}}
@@ -233,11 +233,11 @@ class ProviderTests(unittest.TestCase):
 
     def test_inspect_external_approval_no_state(self) -> None:
         self.assertTrue(self.inspect_f()["approved"])
-        for approvals in ({}, {"approved_by": []}, {"approved_by": [{"user": {"username": "bot"}}]},
-                          {"approved_by": [{"user": {"username": "reviewer"}}], "approvals_left": 1}):
+        for approvals in ({}, {"approved_by": []}, {"approved_by": [{"user": {"id": "55555555-5555-4555-8555-555555555555", "username": "bot"}}]},
+                          {"approved_by": [{"user": {"id": "44444444-4444-4444-8444-444444444444", "username": "reviewer"}}], "approvals_left": 1}):
             self.fake.approvals = approvals
             self.assertFalse(self.inspect_f()["approved"])
-        self.fake.approvals = {"approved_by": [{"user": {"username": "reviewer"}}]}
+        self.fake.approvals = {"approved_by": [{"user": {"id": "44444444-4444-4444-8444-444444444444", "username": "reviewer"}}]}
         self.fake.devplatform_error = TGitlabError("devplatform_head_mismatch", "head differs")
         self.assertFalse(self.inspect_f()["approved"])
         self.assertEqual(self.fake.approval_state_calls, 0)
@@ -292,7 +292,7 @@ class ProviderTests(unittest.TestCase):
         self.fake.mr["detailed_merge_status"] = "need_rebase"
         self.fake.discussions = {"d1": thread("d1", resolved=False)}
         snapshot = self.provider.inspect(URL, self.config())
-        self.fake.approvals = {"approved_by": [{"user": {"username": "bot"}}]}
+        self.fake.approvals = {"approved_by": [{"user": {"id": "55555555-5555-4555-8555-555555555555", "username": "bot"}}]}
         rebase = self.expect_error("auto_not_ready", self.provider.perform, "rebase", URL, self.config(), snapshot)
         self.assertEqual(rebase.details["failed"], ["approved"])
         self.expect_error("auto_not_ready", self.provider.perform, "resolve", URL, self.config(), snapshot, "d1")
@@ -348,10 +348,10 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.fake.merge_calls, [])
         self.fake.discussions = {"d1": thread("d1", resolved=True)}
         snapshot = self.provider.inspect(URL, self.config())
-        self.fake.approvals = {"approved_by": [{"user": {"username": "bot"}}]}
+        self.fake.approvals = {"approved_by": [{"user": {"id": "55555555-5555-4555-8555-555555555555", "username": "bot"}}]}
         err = self.expect_error("auto_not_ready", self.provider.perform, "merge", URL, self.config(), snapshot)
         self.assertIn("approved", err.details["failed"])
-        self.fake.approvals = {"approved_by": [{"user": {"username": "reviewer"}}]}
+        self.fake.approvals = {"approved_by": [{"user": {"id": "44444444-4444-4444-8444-444444444444", "username": "reviewer"}}]}
         self.fake.details[7]["status"] = "running"
         err = self.expect_error("auto_not_ready", self.provider.perform, "merge", URL, self.config(), snapshot)
         self.assertIn("ci_passed", err.details["failed"])

@@ -109,7 +109,7 @@ class DevplatformPairedGuardTests(unittest.TestCase):
 
     def test_devplatform_approvers_satisfy_the_paired_guard(self):
         error, devplatform, observed, client = self.guard(
-            lambda *args: {"approved_by": [{"user": {"username": "reviewer"}}],
+            lambda *args: {"approved_by": [{"user": {"id": "44444444-4444-4444-8444-444444444444", "username": "reviewer"}}],
                            "source": "devplatform", "sha": self.HEAD, "request_id": "req-1"})
         self.assertIsNone(error)
         devplatform.assert_called_once()

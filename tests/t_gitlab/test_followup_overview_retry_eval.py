@@ -18,6 +18,8 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from t_gitlab.cli import main  # noqa: E402
+from t_gitlab.eval_approval import EVAL_ACTOR_ID  # noqa: E402
+from t_gitlab.evals import EVAL_HEAD_SHA, EvalGitLabHarness  # noqa: E402
 from t_gitlab.gitlab_client import GitLabClient  # noqa: E402
 from t_gitlab.models import EXIT_BLOCKED, EXIT_INCOMPLETE, EXIT_INVALID, EXIT_UNKNOWN_MUTATION  # noqa: E402
 from t_gitlab.state import StateStore, compute_op_request_digest  # noqa: E402
@@ -218,6 +220,20 @@ class FollowupOverviewRetryEvalTests(unittest.TestCase):
             self.assertIsNone(o_ra["applied"])
             self.assertEqual(o_ra["error"]["code"], "retry_reconcile_ambiguous")
 
+    def test_offline_eval_approve_uses_devplatform_uuid(self) -> None:
+        h = EvalGitLabHarness()
+        c = GitLabClient(runner=h)
+        args = ("eval-agent", "team%2Fapp", 12, EVAL_HEAD_SHA)
+        self.assertEqual(h.resolve_actor_id(c, *args), EVAL_ACTOR_ID)
+        h.devplatform_user["attributes"] = {}
+        self.assertEqual(h.resolve_actor_id(c, *args), EVAL_ACTOR_ID)
+        h.post_approval(c, "team%2Fapp", 12, EVAL_HEAD_SHA, EVAL_ACTOR_ID)
+        snap = h.read_devplatform(c, "team%2Fapp", 12, EVAL_HEAD_SHA)
+        self.assertEqual(snap["approved_by"], [{"user": {"id": EVAL_ACTOR_ID, "username": "eval-agent"}}])
+        native = h(["--method", "POST", "/projects/team%2Fapp/merge_requests/12/approve"], stdin=subprocess.DEVNULL)
+        self.assertNotEqual(native.returncode, 0)
+        self.assertEqual(len(h.native_approve_posts), 1)
+
     def test_ac5_eval_baseline_jsonl_last_run_legacy_and_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -225,8 +241,11 @@ class FollowupOverviewRetryEvalTests(unittest.TestCase):
             log = ["--log-file", str(root / "l.jsonl")]
 
             # Run actual eval twice -> JSONL with 2 lines + trailing blank line
-            c1, _ = _cli(["eval", "--metrics-out", str(metrics), *log])
+            c1, o1 = _cli(["eval", "--metrics-out", str(metrics), *log])
             self.assertEqual(c1, 0)
+            approve_eval = next(s for s in o1["scenarios"] if s["name"] == "approve_sha_pin_and_drift")
+            self.assertTrue(approve_eval["passed"])
+            self.assertTrue(next(s for s in o1["scenarios"] if s["name"] == "approve_noncorporate_blocked")["passed"])
             c2, _ = _cli(["eval", "--metrics-out", str(metrics), *log])
             self.assertEqual(c2, 0)
             lines = [ln for ln in metrics.read_text(encoding="utf-8").splitlines() if ln.strip()]

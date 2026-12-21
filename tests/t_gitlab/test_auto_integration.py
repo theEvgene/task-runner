@@ -52,7 +52,7 @@ class AutoIntegrationTests(unittest.TestCase):
         return self.store.get(URL)
 
     def test_no_approval_makes_zero_writes_even_with_rebase_threads_and_opt_in(self) -> None:
-        self.fake.approvals = {"approved_by": [{"user": {"username": "bot"}}]}
+        self.fake.approvals = {"approved_by": [{"user": {"id": "55555555-5555-4555-8555-555555555555", "username": "bot"}}]}
         self.fake.mr["detailed_merge_status"] = "need_rebase"
         self.fake.ancestors.discard(("e" * 40, SHA1))
         self.fake.discussions = {"d1": thread("d1", resolved=False)}
@@ -73,7 +73,7 @@ class AutoIntegrationTests(unittest.TestCase):
 
         def revoke(disc_id, disc):
             if not revoked["done"]:
-                self.fake.approvals = {"approved_by": [{"user": {"username": "bot"}}]}
+                self.fake.approvals = {"approved_by": [{"user": {"id": "55555555-5555-4555-8555-555555555555", "username": "bot"}}]}
                 revoked["done"] = True
 
         self.fake.on_put_resolve = revoke

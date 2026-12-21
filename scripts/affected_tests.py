@@ -20,6 +20,7 @@ if _HERE not in sys.path:
 
 from affected_tests_dispatch import (  # noqa: E402
     active_command_dispatch,
+    command_alternatives,
     make_command_filter,
 )
 from affected_tests_graph import (  # noqa: E402
@@ -336,8 +337,8 @@ def select_affected(
         dispatch = active_command_dispatch(root)
         commands_for_test = make_command_filter(root, forward, dispatch=dispatch)
         for start in normalized_changed:
-            queue: deque[tuple[str, list[str], tuple[str, ...]]] = deque([(start, [start], ())])
-            visited: set[tuple[str, tuple[str, ...]]] = {(start, ())}
+            queue: deque[tuple[str, list[str], tuple[tuple[str, ...], ...]]] = deque([(start, [start], ())])
+            visited: set[tuple[str, tuple[tuple[str, ...], ...]]] = {(start, ())}
             while queue:
                 cur, chain, required_commands = queue.popleft()
                 suite = _suite_for_test_file(cur)
@@ -346,7 +347,10 @@ def select_affected(
                     reason_path and suite and cur in disk_files and suite["id"] in suites_catalog
                     and (
                         not required_commands
-                        or set(required_commands) <= commands_for_test(cur)
+                        or all(
+                            any(command in commands_for_test(cur) for command in alternatives)
+                            for alternatives in required_commands
+                        )
                     )
                 ):
                     base = suites_catalog[suite["id"]]
@@ -369,8 +373,10 @@ def select_affected(
                 for nxt in sorted(reverse.get(cur, set())):
                     edge_command = dispatch.get((nxt, cur))
                     next_required = required_commands
-                    if edge_command and edge_command not in next_required:
-                        next_required = tuple(sorted((*required_commands, edge_command)))
+                    if edge_command:
+                        requirement = tuple(sorted(set(command_alternatives(edge_command))))
+                        if requirement not in next_required:
+                            next_required = tuple(sorted((*required_commands, requirement)))
                     state = (nxt, next_required)
                     if state not in visited:
                         visited.add(state)

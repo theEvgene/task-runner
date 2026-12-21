@@ -30,7 +30,7 @@ from t_gitlab.state import StateStore, compute_op_request_digest  # noqa: E402
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 SHA_C = "c" * 40
-MR_URL = "https://gitlab.corp.internal/org/svc/-/merge_requests/15"
+MR_URL = "https://gitlab.tcsbank.ru/org/svc/-/merge_requests/15"
 
 
 def _cli(argv: list[str], client: GitLabClient | None = None) -> tuple[int, dict[str, Any]]:

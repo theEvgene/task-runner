@@ -38,14 +38,47 @@ STATUS_COMMAND_DISPATCH: dict[tuple[str, str], str] = {
     for entry in _STATUS_DISPATCH_GUARDS
     for dispatcher, dependency in (entry.split(":", 1),)
 }
-COMMAND_DISPATCH: dict[tuple[str, str], str] = {
+COMMAND_DISPATCH: dict[tuple[str, str], str | tuple[str, ...]] = {
     **GITLAB_COMMAND_DISPATCH,
     **STATUS_COMMAND_DISPATCH,
 }
 
+# These imports are unconditional, but only the listed commands use them.
+_UNCONDITIONAL_COMMAND_GUARDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("cli:evals", ("eval",)),
+    ("core_ci:devplatform", ("overview", "mr-summary")),
+    ("core_gate:devplatform", (
+        "pipeline-verify", "mr-summary", "merge-mr", "remediation-overview", "remediate-mr",
+    )),
+    ("core_merge:devplatform", ("merge-mr", "remediation-overview", "remediate-mr")),
+    ("core_write:core_approval", ("approve",)),
+    ("core_reconcile:core_approval", ("approve",)),
+    ("cli_exec:cli_resume", ("resume",)),
+    ("cli_exec:auto_merge_cli", ("auto-merge",)),
+    ("validate:auto_merge_cli", ("auto-merge",)),
+    ("cli_exec:core_write", ("reply", "resolve", "comment-line", "approve")),
+    ("cli_resume:core_write", ("reply", "resolve", "comment-line", "approve")),
+    ("cli_exec:core_reconcile", (
+        "reply", "resolve", "comment-line", "set-draft", "close-mr", "append-image",
+        "approve", "rebase", "merge-mr", "create-mr", "job-retry", "remediate-mr",
+        "transfer-review",
+    )),
+    ("cli_resume:core_reconcile", (
+        "reply", "resolve", "comment-line", "set-draft", "close-mr", "append-image",
+        "approve", "rebase", "merge-mr", "create-mr", "job-retry", "remediate-mr",
+        "transfer-review",
+    )),
+)
+COMMAND_SCOPED_DISPATCH: dict[tuple[str, str], tuple[str, ...]] = {
+    (f"scripts/t_gitlab/{dispatcher}.py", f"scripts/t_gitlab/{dependency}.py"): commands
+    for entry, commands in _UNCONDITIONAL_COMMAND_GUARDS
+    for dispatcher, dependency in (entry.split(":", 1),)
+}
+
 # Commands whose words are too common as data literals; require an actual
-# argv/CLI invocation instead of any standalone "status" string constant.
-_CONTEXTUAL_COMMANDS = frozenset({"status"})
+# argv/CLI invocation (or an explicit operation record command) instead of any
+# standalone string constant.
+_CONTEXTUAL_COMMANDS = frozenset({"status", "eval", "resume", "approve"})
 _CLI_CALL_NAMES = frozenset({
     "main", "cli", "call_cli", "run_cli", "_run_cli", "cli_main",
 })
@@ -97,13 +130,20 @@ def _unconditional_imports(rel: str, root: Path) -> set[str]:
     return imported
 
 
+def command_alternatives(spec: str | tuple[str, ...]) -> tuple[str, ...]:
+    """Normalize one dispatch value to the commands that satisfy the edge."""
+    return (spec,) if isinstance(spec, str) else tuple(spec)
+
+
 def active_command_dispatch(
     root: Path,
-    dispatch: dict[tuple[str, str], str] = COMMAND_DISPATCH,
-) -> dict[tuple[str, str], str]:
-    """Drop guards whose dispatcher imports the dependency unconditionally."""
-    active: dict[tuple[str, str], str] = {}
+    dispatch: dict[tuple[str, str], str | tuple[str, ...]] = COMMAND_DISPATCH,
+) -> dict[tuple[str, str], str | tuple[str, ...]]:
+    """Keep explicit scoped guards and drop implicit guards on unconditional imports."""
+    active: dict[tuple[str, str], str | tuple[str, ...]] = dict(COMMAND_SCOPED_DISPATCH)
     for (dispatcher, dependency), command in dispatch.items():
+        if (dispatcher, dependency) in active:
+            continue
         dependency_module = _module_name(dependency)
         dependency_leaf = dependency_module.rsplit(".", 1)[-1]
         imported = _unconditional_imports(dispatcher, root)
@@ -372,8 +412,24 @@ def _python_argv_tokens(tree: ast.Module) -> set[str]:
 
     tokens: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Return) and isinstance(node.value, (ast.List, ast.Tuple)):
+            tokens.update(_argv_head_values(node.value, bindings))
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if (
+                    isinstance(key, ast.Constant) and key.value == "command"
+                    and isinstance(value, ast.Constant) and isinstance(value.value, str)
+                ):
+                    tokens.add(value.value)
         if not isinstance(node, ast.Call):
             continue
+        for keyword in node.keywords:
+            if (
+                keyword.arg == "command"
+                and isinstance(keyword.value, ast.Constant)
+                and isinstance(keyword.value.value, str)
+            ):
+                tokens.add(keyword.value.value)
         func = node.func
         name = (
             func.id if isinstance(func, ast.Name)
@@ -455,10 +511,14 @@ def _source_used_commands(rel: str, root: Path, commands: set[str]) -> set[str]:
 def make_command_filter(
     root: Path,
     forward: dict[str, set[str]],
-    dispatch: dict[tuple[str, str], str] = COMMAND_DISPATCH,
+    dispatch: dict[tuple[str, str], str | tuple[str, ...]] = COMMAND_DISPATCH,
 ) -> Callable[[str], set[str]]:
     """Return a cached test -> commands-used lookup across tests-local deps."""
-    commands = set(dispatch.values())
+    commands = {
+        command
+        for spec in dispatch.values()
+        for command in command_alternatives(spec)
+    }
     source_commands: dict[str, set[str]] = {}
     test_commands: dict[str, set[str]] = {}
 
