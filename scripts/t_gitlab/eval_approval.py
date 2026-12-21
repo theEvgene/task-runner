@@ -126,12 +126,11 @@ class EvalApprovalDouble:
 @contextlib.contextmanager
 def isolated_devplatform(harness: EvalApprovalDouble) -> Iterator[None]:
     """Patch DevPlatform integration points with offline doubles and block real openers."""
-    from . import core_approval, devplatform
+    from . import devplatform
 
     names = "resolve_actor_id post_approval read_devplatform".split()
     patches = [
-        mock.patch.object(module, name, getattr(harness, name), create=True)
-        for module in (devplatform, core_approval)
+        mock.patch.object(devplatform, name, getattr(harness, name))
         for name in names
     ]
     if hasattr(devplatform, "build_opener"):
