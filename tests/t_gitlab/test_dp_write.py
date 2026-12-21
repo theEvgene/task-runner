@@ -49,6 +49,10 @@ def pinned(*users, head=HEAD):
     return {"kind": "MergeRequest", "attributes": {"lastCommitSha": head, "related": list(users)}}
 
 
+def verify(client, actor, uid=None, host=HOST):
+    return dp.verify_corporate_approval(client, host, "team%2Fapp", 12, HEAD, actor, uid)
+
+
 class Spirit:
     def __init__(self):
         self.calls = []
@@ -91,7 +95,7 @@ def http_error(code):
     return HTTPError("https://example.invalid", code, "synthetic-token-1", Message(), io.BytesIO())
 
 
-class DevPlatformReadIdentityTests(unittest.TestCase):
+class Base(unittest.TestCase):
     def assert_code(self, code, fn, *, exit_code=None):
         with self.assertRaises(TGitlabError) as caught:
             fn()
@@ -101,6 +105,8 @@ class DevPlatformReadIdentityTests(unittest.TestCase):
         self.assertNotIn("synthetic-token", str(caught.exception))
         return caught.exception
 
+
+class DevPlatformReadIdentityTests(Base):
     def test_read_projects_ids_for_current_sha_only_and_tolerates_unrelated_missing_id(self):
         opener = Opener(Response(snapshot(
             entry("old", OTHER_ID, OLD), entry("alice"),
@@ -175,42 +181,44 @@ class DevPlatformReadIdentityTests(unittest.TestCase):
                 self.paths.append((host, path))
                 return {"sha": self.sha}
 
-        nested = snapshot(
-            {"kind": "Approval", "attributes": {"sha": HEAD, "user": user_node("alice")}},
-            extra=[user_node("alice", self_url=f"https://devplatform.tcsbank.ru/api/v2/users/{ACTOR_ID}"),
-                   user_node("bob", uid=OTHER_ID)],
-        )
+        nested = snapshot({"kind": "Approval", "attributes": {"sha": HEAD, "user": user_node(
+            "alice", self_url=f"https://devplatform.tcsbank.ru/api/v2/users/{ACTOR_ID}")}},
+            extra=[user_node("bob", uid=OTHER_ID)])
         client = Client()
         with patch("t_gitlab.devplatform._get_json", return_value=(nested, "rid")):
-            self.assertTrue(dp.verify_corporate_approval(client, HOST, "team%2Fapp", 12, HEAD, "alice", ACTOR_ID))
-            self.assertFalse(dp.verify_corporate_approval(client, HOST, "team%2Fapp", 12, HEAD, "alice", OTHER_ID))
-            self.assertFalse(dp.verify_corporate_approval(client, HOST, "team%2Fapp", 12, HEAD, "bob", OTHER_ID))
-            self.assert_code("approve_identity_unavailable",
-                             lambda: dp.verify_corporate_approval(client, HOST, "team%2Fapp", 12, HEAD, "alice"))
+            self.assertTrue(verify(client, "alice", ACTOR_ID))
+            self.assertFalse(verify(client, "alice", OTHER_ID))
+            self.assertFalse(verify(client, "bob", OTHER_ID))
+            self.assert_code("approve_identity_unavailable", lambda: verify(client, "alice"))
         self.assertEqual(client.paths, [(HOST, MR)] * 3)
-        missing = snapshot({"kind": "Approval", "attributes": {"sha": HEAD, "user": user_node("alice")}})
-        with patch("t_gitlab.devplatform._get_json", return_value=(missing, "rid")):
-            self.assertFalse(dp.verify_corporate_approval(Client(), HOST, "team%2Fapp", 12, HEAD, "alice", ACTOR_ID))
+        for extra in (None, [user_node("alice", uid=ACTOR_ID)]):
+            payload = snapshot({"kind": "Approval", "attributes": {"sha": HEAD, "user": user_node("alice")}}, extra=extra)
+            with patch("t_gitlab.devplatform._get_json", return_value=(payload, "rid")):
+                self.assertFalse(verify(Client(), "alice", ACTOR_ID))
         for sha in (OLD, None):
             with patch("t_gitlab.devplatform.read_devplatform", return_value={"approved_by": [{"user": {"id": ACTOR_ID, "username": "alice"}}]}):
-                self.assert_code("devplatform_head_mismatch",
-                                 lambda s=sha: dp.verify_corporate_approval(Client(s), HOST, "team%2Fapp", 12, HEAD, "alice", ACTOR_ID))
+                self.assert_code("devplatform_head_mismatch", lambda s=sha: verify(Client(s), "alice", ACTOR_ID))
         with patch("t_gitlab.devplatform._get_json") as get:
-            self.assert_code("devplatform_host_unsupported",
-                             lambda: dp.verify_corporate_approval(Client(), "gitlab.example", "team%2Fapp", 12, HEAD, "alice", ACTOR_ID))
+            self.assert_code("devplatform_host_unsupported", lambda: verify(Client(), "alice", ACTOR_ID, "gitlab.example"))
         get.assert_not_called()
 
+    def test_old_sha_uuid_does_not_verify_current_approval(self):
+        class C:
+            def get(self, host, path):
+                return {"id": 8, "username": "alice"} if path == "/user" else {"sha": HEAD}
+            def post(self, *a): raise AssertionError("native POST")
+        p = snapshot(entry("alice", uid=None), entry("alice", sha=OLD))
+        with patch("t_gitlab.devplatform._get_json", return_value=(p, "rid")):
+            try: self.assertFalse(verify(C(), "alice", ACTOR_ID))
+            except TGitlabError: pass
+            posted = []
+            with patch("t_gitlab.devplatform.post_approval", side_effect=lambda *a, **k: posted.append(a) or {}):
+                try: r, _ = approve_mr(C(), mr_url=URL, expected_sha=HEAD)
+                except TGitlabError: r = None
+                self.assertTrue(r is None or posted)
 
-class DevPlatformWriteTests(unittest.TestCase):
-    def assert_code(self, code, fn, *, exit_code=None):
-        with self.assertRaises(TGitlabError) as caught:
-            fn()
-        self.assertEqual(caught.exception.code, code)
-        if exit_code is not None:
-            self.assertEqual(caught.exception.exit_code, exit_code)
-        self.assertNotIn("synthetic-token", str(caught.exception))
-        return caught.exception
 
+class DevPlatformWriteTests(Base):
     def test_post_approval_uses_exact_spirit_request(self):
         cli = Spirit()
         opener = Opener(Response({}, status=201))
@@ -265,8 +273,6 @@ class DevPlatformWriteTests(unittest.TestCase):
             cli, opener = Spirit(), Opener()
             self.assert_code(code, lambda: dp.post_approval(cli, p, iid, sha, aid, opener=opener))
             self.assertEqual(cli.calls + opener.requests, [])
-
-
 
 
 class CorporateApprovalFlowTests(unittest.TestCase):
