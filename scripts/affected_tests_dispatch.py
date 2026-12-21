@@ -43,34 +43,21 @@ COMMAND_DISPATCH: dict[tuple[str, str], str | tuple[str, ...]] = {
     **STATUS_COMMAND_DISPATCH,
 }
 
-# Verified top-level imports whose dependency is still command-scoped: the
-# dispatcher imports the module unconditionally, but only these commands call
-# the imported functions. active_command_dispatch keeps these guards even when
-# the import is unconditional.
-_UNCONDITIONAL_COMMAND_GUARDS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    # cli imports run_evals at module load; only `eval` invokes it.
+# These imports are unconditional, but only the listed commands use them.
+_UNCONDITIONAL_COMMAND_GUARDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cli:evals", ("eval",)),
-    # core_ci/core_gate/core_merge import devplatform at module load; only the
-    # commands that read approval evidence call the DevPlatform helpers.
     ("core_ci:devplatform", ("overview", "mr-summary")),
     ("core_gate:devplatform", (
         "pipeline-verify", "mr-summary", "merge-mr", "remediation-overview", "remediate-mr",
     )),
     ("core_merge:devplatform", ("merge-mr", "remediation-overview", "remediate-mr")),
-    # core_write re-exports approve_mr and core_reconcile calls
-    # reconcile_approval; only approve-command consumers need core_approval.
     ("core_write:core_approval", ("approve",)),
     ("core_reconcile:core_approval", ("approve",)),
-    # cli_exec re-exports cli_resume.execute_resume for the resume command.
     ("cli_exec:cli_resume", ("resume",)),
-    # cli_exec and validate import auto_merge_cli at module load; only the
-    # auto-merge command dispatches through it.
     ("cli_exec:auto_merge_cli", ("auto-merge",)),
     ("validate:auto_merge_cli", ("auto-merge",)),
-    # core_write exposes write helpers re-exported by the exec/resume dispatchers.
     ("cli_exec:core_write", ("reply", "resolve", "comment-line", "approve")),
     ("cli_resume:core_write", ("reply", "resolve", "comment-line", "approve")),
-    # cli_exec/cli_resume reconcile a saved operation only for mutating commands.
     ("cli_exec:core_reconcile", (
         "reply", "resolve", "comment-line", "set-draft", "close-mr", "append-image",
         "approve", "rebase", "merge-mr", "create-mr", "job-retry", "remediate-mr",
