@@ -9,14 +9,13 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .models import EXIT_BLOCKED, EXIT_UNKNOWN_MUTATION, SHA_RE, TGitlabError
 
 CORPORATE_HOST = "gitlab.tcsbank.ru"
 ORIGIN = "https://devplatform.tcsbank.ru/api/v2"
-USERS_ME_URL = f"{ORIGIN}/users/me"
 MAX_BYTES = 8 * 1024 * 1024
 HINT = "Restore Spirit authorization on Lenovo; retry the read, not the mutation."
 WRITE_HINT = "Use `t-gitlab resume --op-id <op_id>` to verify whether the approval applied; never repeat it blindly."
@@ -25,6 +24,11 @@ UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 
 def corporate_approvals(host):
     return host.lower() in (CORPORATE_HOST, CORPORATE_HOST + ":443")
+
+
+def require_corporate_host(host):
+    if not corporate_approvals(host):
+        raise error("devplatform_host_unsupported", "Approval operations require the corporate DevPlatform mapping")
 
 
 def error(code, message, *, exit_code=EXIT_BLOCKED, hint=HINT, **details):
@@ -53,51 +57,99 @@ def _attributes(value, kind):
     return value["attributes"]
 
 
-def _user_identity(value, *, label="approval user"):
-    attrs = _attributes(value, "User")
-    name = attrs.get("preferredUsername")
-    raw_id = attrs.get("id")
-    if raw_id is None and isinstance(value, dict) and "id" in value:
-        raw_id = value.get("id")
-    if not isinstance(name, str) or not name.strip():
-        raise error("devplatform_contract", f"Invalid {label} preferredUsername")
-    if not isinstance(raw_id, str) or not UUID_RE.fullmatch(raw_id):
-        raise error("devplatform_contract", f"Invalid {label} UUID")
-    return {"id": raw_id.lower(), "username": name}
-
-
-def _parse_snapshot_users(payload, expected_sha):
-    """Validate the whole snapshot before returning current-HEAD user identities."""
+def _pinned_mr(payload, expected_sha):
     mr = _attributes(payload, "MergeRequest")
     head = mr.get("lastCommitSha")
+    if not isinstance(head, str) or not SHA_RE.fullmatch(head):
+        raise error("devplatform_contract", "Invalid DevPlatform MR head")
+    if head != expected_sha:
+        raise error("devplatform_head_mismatch", "DevPlatform snapshot does not match expected HEAD",
+                    expected_sha=expected_sha, observed_sha=head)
+    return mr
+
+
+def _iter_user_nodes(value):
+    if isinstance(value, dict):
+        if value.get("kind") == "User" and isinstance(value.get("attributes"), dict):
+            yield value
+        for child in value.values():
+            yield from _iter_user_nodes(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _iter_user_nodes(child)
+
+
+def _uuid_token(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        raise error("devplatform_contract", "Invalid DevPlatform user UUID")
+    text = raw.strip()
+    if UUID_RE.fullmatch(text):
+        return text.lower()
+    path = urlparse(text).path.rstrip("/")
+    token = unquote(path.rsplit("/", 1)[-1]) if path else ""
+    if not UUID_RE.fullmatch(token):
+        raise error("devplatform_contract", "Invalid DevPlatform user UUID from self link or id")
+    return token.lower()
+
+
+def _user_node_uuid(user):
+    attrs = user["attributes"]
+    tokens = []
+    if user.get("self") is not None:
+        tokens.append(_uuid_token(user["self"]))
+    if attrs.get("id") is not None:
+        tokens.append(_uuid_token(attrs["id"]))
+    if not tokens:
+        return None
+    unique = set(tokens)
+    if len(unique) != 1:
+        raise error("devplatform_contract", "Conflicting DevPlatform user UUIDs")
+    return unique.pop()
+
+
+def _extract_actor_uuid(payload, actor):
+    matched = 0
+    matches = []
+    for node in _iter_user_nodes(payload):
+        if node["attributes"].get("preferredUsername") == actor:
+            matched += 1
+            uid = _user_node_uuid(node)
+            if uid is not None:
+                matches.append(uid)
+    if not matched:
+        raise error("approve_identity_unavailable", "Actor is not present in the pinned DevPlatform MR")
+    if not matches:
+        raise error("devplatform_contract", "DevPlatform user UUID is missing")
+    unique = set(matches)
+    if len(unique) != 1:
+        raise error("devplatform_contract", "Conflicting DevPlatform UUIDs for actor")
+    return unique.pop()
+
+
+def _approval_names(payload, expected_sha):
+    mr = _pinned_mr(payload, expected_sha)
     collection = mr.get("approvals")
-    if not isinstance(head, str) or not SHA_RE.fullmatch(head) or not isinstance(collection, dict) or collection.get("kind") != "Collection" or not isinstance(collection.get("contents"), list):
-        raise error("devplatform_contract", "Invalid MR head or approvals collection")
-    users = []
-    seen = set()
+    if not isinstance(collection, dict) or collection.get("kind") != "Collection" or not isinstance(collection.get("contents"), list):
+        raise error("devplatform_contract", "Invalid approvals collection")
+    head = mr["lastCommitSha"]
+    names = []
     for entry in collection["contents"]:
         approval = _attributes(entry, "Approval")
         sha = approval.get("sha")
         if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
             raise error("devplatform_contract", "Invalid approval SHA")
-        user = _user_identity(approval.get("user"))
-        key = (user["id"], user["username"])
-        if sha == head and key not in seen:
-            seen.add(key)
-            users.append(user)
-    if head != expected_sha:
-        raise error("devplatform_head_mismatch", "DevPlatform snapshot does not match expected HEAD", expected_sha=expected_sha, observed_sha=head)
-    return users
+        attrs = _attributes(approval.get("user"), "User")
+        name = attrs.get("preferredUsername")
+        if not isinstance(name, str) or not name.strip():
+            raise error("devplatform_contract", "Invalid approval user preferredUsername")
+        if sha == head and name not in names:
+            names.append(name)
+    return names
 
 
 def parse_snapshot(payload, expected_sha):
-    """Return validated current-HEAD usernames (identities are used by read_devplatform)."""
-    users = _parse_snapshot_users(payload, expected_sha)
-    names = []
-    for user in users:
-        if user["username"] not in names:
-            names.append(user["username"])
-    return names
+    """Return validated current-HEAD usernames without requiring unrelated UUIDs."""
+    return _approval_names(payload, expected_sha)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -187,11 +239,16 @@ def _get_json(client, url, *, opener=None, clock=time.monotonic, sleep=time.slee
 def read_devplatform(client, project, iid, expected_sha, *, opener=None, clock=time.monotonic, sleep=time.sleep):
     if not isinstance(expected_sha, str) or not SHA_RE.fullmatch(expected_sha):
         raise error("devplatform_head_missing", "A full expected MR HEAD is required")
-    url = approval_url(project, iid)
-    payload, request_id = _get_json(client, url, opener=opener, clock=clock, sleep=sleep)
-    users = _parse_snapshot_users(payload, expected_sha)
-    return {"approved_by": [{"user": user} for user in users],
-            "source": "devplatform", "sha": expected_sha, "request_id": request_id}
+    payload, request_id = _get_json(client, approval_url(project, iid), opener=opener, clock=clock, sleep=sleep)
+    approved_by = []
+    for name in _approval_names(payload, expected_sha):
+        user = {"username": name}
+        try:
+            user["id"] = _extract_actor_uuid(payload, name)
+        except TGitlabError:
+            pass
+        approved_by.append({"user": user})
+    return {"approved_by": approved_by, "source": "devplatform", "sha": expected_sha, "request_id": request_id}
 
 
 def read_approvals(client, host, project, iid, expected_sha):
@@ -200,23 +257,20 @@ def read_approvals(client, host, project, iid, expected_sha):
     return client.get(host, f"/projects/{project}/merge_requests/{iid}/approvals")
 
 
-def resolve_actor_id(client, actor, *, opener=None, clock=time.monotonic, sleep=time.sleep):
-    """Resolve the active Spirit/DevPlatform account and confirm it matches actor."""
+def resolve_actor_id(client, actor, project, iid, expected_sha, *, opener=None, clock=time.monotonic, sleep=time.sleep):
+    """Resolve the actor UUID from the pinned current DevPlatform MR only."""
     if not isinstance(actor, str) or not actor.strip():
         raise error("approve_identity_unavailable", "Active actor username is unavailable")
-    payload, _ = _get_json(client, USERS_ME_URL, opener=opener, clock=clock, sleep=sleep)
-    attrs = _attributes(payload, "User")
-    name = attrs.get("preferredUsername")
-    raw_id = attrs.get("id")
-    if raw_id is None and isinstance(payload, dict) and "id" in payload:
-        raw_id = payload.get("id")
-    if not isinstance(name, str) or name != actor.strip():
-        raise error("approve_identity_unavailable", "Active DevPlatform account does not match the GitLab actor")
-    return _uuid(raw_id)
+    if not isinstance(expected_sha, str) or not SHA_RE.fullmatch(expected_sha):
+        raise error("devplatform_head_missing", "A full expected MR HEAD is required")
+    url = approval_url(project, iid)
+    payload, _ = _get_json(client, url, opener=opener, clock=clock, sleep=sleep)
+    _pinned_mr(payload, expected_sha)
+    return _extract_actor_uuid(payload, actor.strip())
 
 
 def post_approval(client, project, iid, expected_sha, actor_id, *, opener=None, clock=time.monotonic):
-    """POST one DevPlatform Approval; uncertain transport outcomes are never retried."""
+    """POST one DevPlatform Approval; no failure or auth refresh retries the POST."""
     if not isinstance(expected_sha, str) or not SHA_RE.fullmatch(expected_sha):
         raise error("devplatform_head_missing", "A full expected MR HEAD is required")
     actor_id = _uuid(actor_id, code="approve_identity_unavailable", message="A confirmed DevPlatform actor UUID is required")
@@ -229,42 +283,35 @@ def post_approval(client, project, iid, expected_sha, actor_id, *, opener=None, 
     opener = opener or build_opener(NoRedirect())
     deadline = clock() + 45
     token = _auth(client, "print-token", deadline, clock)
-    refreshed = False
-    while True:
-        remaining = deadline - clock()
-        if remaining <= 0:
-            raise error("devplatform_timeout", "DevPlatform approval request deadline exceeded", hint=WRITE_HINT)
-        request = Request(url, data=data, headers={
-            "Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json",
-        }, method="POST")
-        status = None
-        headers = None
-        try:
-            with opener.open(request, timeout=min(15, remaining)) as response:
-                status, headers = response.status, response.headers
-                if status == 201:
-                    return {"created": True, "http_status": status, "request_id": headers.get("X-Request-ID")}
-                raise error("devplatform_mutation_unknown", "DevPlatform returned an unexpected approval status",
-                            exit_code=EXIT_UNKNOWN_MUTATION, hint=WRITE_HINT, http_status=status)
-        except HTTPError as exc:
-            status, headers = exc.code, exc.headers
-            exc.close()
-        except (URLError, TimeoutError, OSError, HTTPException):
-            raise error("devplatform_mutation_unknown", "DevPlatform approval request outcome is uncertain",
-                        exit_code=EXIT_UNKNOWN_MUTATION, hint=WRITE_HINT) from None
-        if status == 401 and not refreshed:
-            refreshed = True
-            _auth(client, "refresh-token", deadline, clock)
-            token = _auth(client, "print-token", deadline, clock)
-            continue
-        if status == 401:
-            raise error("devplatform_auth", "DevPlatform denied the approval", http_status=401)
-        if status == 403:
-            raise error("devplatform_forbidden", "DevPlatform denied the approval", http_status=403)
-        if status == 429 or status == 409 or (status is not None and (300 <= status < 400 or status >= 500)):
-            raise error("devplatform_mutation_unknown", "DevPlatform approval outcome is uncertain",
+    remaining = deadline - clock()
+    if remaining <= 0:
+        raise error("devplatform_timeout", "DevPlatform approval request deadline exceeded", hint=WRITE_HINT)
+    request = Request(url, data=data, headers={
+        "Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json",
+    }, method="POST")
+    status = None
+    headers = None
+    try:
+        with opener.open(request, timeout=min(15, remaining)) as response:
+            status, headers = response.status, response.headers
+            if status == 201:
+                return {"created": True, "http_status": status, "request_id": headers.get("X-Request-ID")}
+            raise error("devplatform_mutation_unknown", "DevPlatform returned an unexpected approval status",
                         exit_code=EXIT_UNKNOWN_MUTATION, hint=WRITE_HINT, http_status=status)
-        raise error("devplatform_http", "DevPlatform rejected the approval", http_status=status)
+    except HTTPError as exc:
+        status, headers = exc.code, exc.headers
+        exc.close()
+    except (URLError, TimeoutError, OSError, HTTPException):
+        raise error("devplatform_mutation_unknown", "DevPlatform approval request outcome is uncertain",
+                    exit_code=EXIT_UNKNOWN_MUTATION, hint=WRITE_HINT) from None
+    if status == 401:
+        raise error("devplatform_auth", "DevPlatform denied the approval", http_status=401)
+    if status == 403:
+        raise error("devplatform_forbidden", "DevPlatform denied the approval", http_status=403)
+    if status == 429 or status == 409 or (status is not None and (300 <= status < 400 or status >= 500)):
+        raise error("devplatform_mutation_unknown", "DevPlatform approval outcome is uncertain",
+                    exit_code=EXIT_UNKNOWN_MUTATION, hint=WRITE_HINT, http_status=status)
+    raise error("devplatform_http", "DevPlatform rejected the approval", http_status=status)
 
 
 def original_approval_actor(pre_write, expected_sha):
@@ -287,10 +334,12 @@ def original_approval_identity(pre_write, expected_sha):
 
 
 def verify_corporate_approval(client, host, project, iid, expected_sha, actor, actor_id=None):
-    """Confirm the exact original username and UUID on a pinned DevPlatform and GitLab HEAD."""
-    if not corporate_approvals(host) or not isinstance(actor, str) or not actor.strip():
-        raise error("approve_identity_unavailable", "Original approval username or host is unavailable")
-    wanted_id = _uuid(actor_id, code="approve_identity_unavailable", message="Original DevPlatform approval actor UUID is unavailable") if actor_id is not None else None
+    """Confirm the exact bound username and UUID on a pinned DevPlatform and GitLab HEAD."""
+    require_corporate_host(host)
+    if not isinstance(actor, str) or not actor.strip():
+        raise error("approve_identity_unavailable", "Original approval username is unavailable")
+    wanted_id = _uuid(actor_id, code="approve_identity_unavailable",
+                      message="Original DevPlatform approval actor UUID is unavailable")
     approvals = read_devplatform(client, project, iid, expected_sha)
     after = client.get(host, f"/projects/{project}/merge_requests/{iid}")
     observed = str(after.get("sha") or "").lower() if isinstance(after, dict) else ""
@@ -298,6 +347,7 @@ def verify_corporate_approval(client, host, project, iid, expected_sha, actor, a
         raise error("devplatform_head_mismatch", "GitLab HEAD changed or is unavailable after approval readback",
                     expected_sha=expected_sha, observed_sha=observed or None)
     return any(
-        entry["user"]["username"] == actor and (wanted_id is None or entry["user"]["id"] == wanted_id)
-        for entry in approvals["approved_by"]
+        isinstance(entry, dict) and isinstance(entry.get("user"), dict)
+        and entry["user"].get("username") == actor and entry["user"].get("id") == wanted_id
+        for entry in approvals.get("approved_by", [])
     )
