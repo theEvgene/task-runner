@@ -25,7 +25,7 @@ import lan_bridge as bridge
 from t_gitlab.cli import main
 from t_gitlab.state import StateStore
 
-URL = "https://gitlab.example/group/project/-/merge_requests/19"
+URL = "https://gitlab.tcsbank.ru/group/project/-/merge_requests/19"
 SHA = "a" * 40
 
 

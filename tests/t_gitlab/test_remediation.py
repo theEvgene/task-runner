@@ -76,7 +76,7 @@ class RemediationTests(unittest.TestCase):
         url = URL1.replace("gitlab.corp.internal", "gitlab.tcsbank.ru")
         selected = self.fake.jobs[8][0]
         with patch("t_gitlab.devplatform.read_devplatform", return_value={
-            "approved_by": [{"user": {"username": "reviewer"}}],
+            "approved_by": [{"user": {"id": "44444444-4444-4444-8444-444444444444", "username": "reviewer"}}],
         }) as read:
             guard_retry(self.fake, url, SHA1, selected, 8)
             read.assert_called_once_with(self.fake, KEY1[0], int(KEY1[1]), SHA1)

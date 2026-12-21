@@ -9,14 +9,35 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from t_gitlab.devplatform import (NoRedirect, approval_url, original_approval_actor, parse_snapshot, read_approvals, read_devplatform, verify_corporate_approval)
+from t_gitlab.devplatform import (
+    NoRedirect,
+    approval_url,
+    original_approval_actor,
+    original_approval_identity,
+    parse_snapshot,
+    read_approvals,
+    read_devplatform,
+    require_corporate_host,
+    verify_corporate_approval,
+)
 from t_gitlab.models import TGitlabError
 
 HEAD, OLD = "a" * 40, "b" * 40
+ALICE_ID = "11111111-1111-4111-8111-111111111111"
+BOB_ID = "22222222-2222-4222-8222-222222222222"
 
 
-def entry(name, sha=HEAD):
-    return {"kind": "Approval", "attributes": {"sha": sha, "user": {"kind": "User", "attributes": {"preferredUsername": name}}}}
+def entry(name, user_id, sha=HEAD):
+    return {
+        "kind": "Approval",
+        "attributes": {
+            "sha": sha,
+            "user": {
+                "kind": "User",
+                "attributes": {"preferredUsername": name, "id": user_id},
+            },
+        },
+    }
 
 
 def snapshot(*entries, head=HEAD):
@@ -72,14 +93,59 @@ class DevPlatformTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, code)
         self.assertNotIn("synthetic-token", str(caught.exception))
 
+    def read(self, payload, expected=HEAD):
+        return read_devplatform(Spirit(), "team%2Fapp", 12, expected,
+                                opener=Opener(Response(payload)), sleep=lambda _: None)
+
     def test_only_current_sha_and_deduplicate(self):
-        self.assertEqual(parse_snapshot(snapshot(entry("old", OLD), entry("alice"), entry("alice"), entry("bob")), HEAD), ["alice", "bob"])
+        self.assertEqual(parse_snapshot(snapshot(entry("old", ALICE_ID, OLD), entry("alice", ALICE_ID),
+                                                 entry("alice", ALICE_ID), entry("bob", BOB_ID)), HEAD),
+                         ["alice", "bob"])
         self.assertEqual(parse_snapshot(snapshot(), HEAD), [])
+        self.assertEqual(
+            self.read(snapshot(entry("alice", ALICE_ID), entry("alice", ALICE_ID), entry("bob", BOB_ID)))["approved_by"],
+            [{"user": {"id": ALICE_ID, "username": "alice"}},
+             {"user": {"id": BOB_ID, "username": "bob"}}],
+        )
+        self.assertEqual(self.read(snapshot())["approved_by"], [])
+        for bad_id in ("", "not-a-uuid"):
+            self.assertEqual(self.read(snapshot(entry("alice", bad_id)))["approved_by"],
+                             [{"user": {"username": "alice"}}])
+
+    def test_uuid_from_user_self_or_attributes_id_and_conflict_omits_id(self):
+        node = {
+            "kind": "User",
+            "attributes": {"preferredUsername": "alice"},
+            "self": f"https://devplatform.tcsbank.ru/api/v2/users/{ALICE_ID.upper()}",
+        }
+        approval = {"kind": "Approval", "attributes": {"sha": HEAD, "user": node}}
+        self.assertEqual(self.read(snapshot(approval))["approved_by"],
+                         [{"user": {"id": ALICE_ID, "username": "alice"}}])
+        conflicting = {
+            "kind": "User",
+            "attributes": {"preferredUsername": "alice", "id": BOB_ID},
+            "self": f"https://devplatform.tcsbank.ru/api/v2/users/{ALICE_ID}",
+        }
+        approval_conflict = {"kind": "Approval", "attributes": {"sha": HEAD, "user": conflicting}}
+        self.assertEqual(self.read(snapshot(approval_conflict))["approved_by"],
+                         [{"user": {"username": "alice"}}])
 
     def test_wrong_head_and_malformed_are_not_empty_approvals(self):
-        self.assert_code("devplatform_head_mismatch", lambda: parse_snapshot(snapshot(head=OLD), HEAD))
-        for malformed in ({}, snapshot({}), snapshot(entry("")), snapshot(entry("alice", "invalid"))):
-            self.assert_code("devplatform_contract", lambda: parse_snapshot(malformed, HEAD))
+        self.assert_code("devplatform_head_mismatch", lambda: self.read(snapshot(head=OLD)))
+        malformed = (
+            {},
+            snapshot({}),
+            snapshot(entry("", ALICE_ID)),
+            snapshot(entry("alice", ALICE_ID, "invalid")),
+        )
+        for payload in malformed:
+            self.assert_code("devplatform_contract", lambda payload=payload: self.read(payload))
+
+    def test_corporate_host_required_for_approval_operations(self):
+        for host in ("gitlab.tcsbank.ru", "GitLab.TCSBank.ru:443"):
+            require_corporate_host(host)
+        for host in ("gitlab.example", "gitlab.tcsbank.ru:8443", "GitLab.TCSBank.ru.evil.example"):
+            self.assert_code("devplatform_host_unsupported", lambda h=host: require_corporate_host(h))
 
     def test_exact_url_and_unsupported_nested_project(self):
         self.assertTrue(approval_url("team%2Fapp", 12).endswith("/tenants/team/repositories/app/merge-requests/12"))
@@ -89,9 +155,9 @@ class DevPlatformTests(unittest.TestCase):
 
     def test_refresh_exactly_once_and_bearer_only_in_header(self):
         cli = Spirit()
-        opener = Opener(http_error(401), Response(snapshot(entry("alice"))))
+        opener = Opener(http_error(401), Response(snapshot(entry("alice", ALICE_ID))))
         result = read_devplatform(cli, "team%2Fapp", 12, HEAD, opener=opener)
-        self.assertEqual(result["approved_by"], [{"user": {"username": "alice"}}])
+        self.assertEqual(result["approved_by"], [{"user": {"id": ALICE_ID, "username": "alice"}}])
         self.assertEqual(result["request_id"], "fixture-id")
         self.assertEqual([x[-1] for x in cli.calls], ["print-token", "refresh-token", "print-token"])
         self.assertEqual([r.get_header("Authorization") for r in opener.requests], ["Bearer synthetic-token-1", "Bearer synthetic-token-3"])
@@ -128,8 +194,24 @@ class DevPlatformTests(unittest.TestCase):
 
     def test_recovery_requires_original_actor_and_sha(self):
         self.assertEqual(original_approval_actor({"approval_actor": "alice", "approval_sha": HEAD}, HEAD), "alice")
+        self.assertEqual(
+            original_approval_identity(
+                {"approval_actor": "alice", "approval_actor_id": ALICE_ID.upper(), "approval_sha": HEAD},
+                HEAD,
+            ),
+            ("alice", ALICE_ID),
+        )
         for record in ({}, {"approval_actor": "alice", "approval_sha": OLD}, {"approval_actor": "", "approval_sha": HEAD}, None):
             self.assert_code("approve_identity_unavailable", lambda: original_approval_actor(record, HEAD))
+        for record in (
+            {"approval_actor": "alice", "approval_sha": HEAD},
+            {"approval_actor": "alice", "approval_actor_id": "", "approval_sha": HEAD},
+            {"approval_actor": "alice", "approval_actor_id": "not-a-uuid", "approval_sha": HEAD},
+        ):
+            self.assert_code(
+                "approve_identity_unavailable",
+                lambda record=record: original_approval_identity(record, HEAD),
+            )
 
     def test_readback_uses_bound_actor_and_rechecks_gitlab_head(self):
         cli = Spirit()
@@ -138,13 +220,17 @@ class DevPlatformTests(unittest.TestCase):
             reads.append((host, path))
             return {"sha": HEAD}
         cli.get = get
-        with patch("t_gitlab.devplatform.read_devplatform", return_value={"approved_by": [{"user": {"username": "alice"}}]}):
-            self.assertTrue(verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice"))
-            self.assertFalse(verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "bob"))
-            self.assertEqual(reads, [("gitlab.tcsbank.ru", "/projects/team%2Fapp/merge_requests/12")] * 2)
+        approvals = {"approved_by": [{"user": {"id": ALICE_ID, "username": "alice"}}]}
+        with patch("t_gitlab.devplatform.read_devplatform", return_value=approvals):
+            self.assertTrue(verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice", ALICE_ID))
+            self.assertFalse(verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "bob", ALICE_ID))
+            self.assertFalse(verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice", BOB_ID))
+            self.assertEqual(reads, [("gitlab.tcsbank.ru", "/projects/team%2Fapp/merge_requests/12")] * 3)
             for head in (OLD, None):
                 cli.get = lambda *_: {"sha": head}
-                self.assert_code("devplatform_head_mismatch", lambda: verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice"))
+                self.assert_code("devplatform_head_mismatch", lambda: verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice", ALICE_ID))
+        self.assert_code("approve_identity_unavailable", lambda: verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice"))
+        self.assert_code("devplatform_host_unsupported", lambda: verify_corporate_approval(cli, "gitlab.example", "team%2Fapp", 12, HEAD, "alice", ALICE_ID))
 
 
 if __name__ == "__main__":

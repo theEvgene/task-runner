@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -301,45 +301,79 @@ class MRAndReviewFlowTests(unittest.TestCase):
             self.assertEqual(o_out["error"]["code"], "invalid_diff_position")
             self.assertEqual(o_out["error"]["details"]["requested_new_line"], 20)
 
-    def test_approve_verifies_account_and_returns_both_shas_on_change(self) -> None:
+    def test_approve_blocks_unsupported_host_and_returns_both_shas_on_corporate_change(self) -> None:
         api = FakeLifecycleAPI()
         client = GitLabClient(runner=api)
+        corporate_url = MR_URL.replace("gitlab.corp.internal", "gitlab.tcsbank.ru")
         with tempfile.TemporaryDirectory() as tmp:
             common = ["--state-dir", str(Path(tmp) / "s"), "--log-file", str(Path(tmp) / "l.jsonl")]
-            # MR moved to SHA_A while caller reviewed SHA_B
-            c_drift, o_drift = _cli(["approve", "--url", MR_URL, "--expected-sha", SHA_B, *common], client)
+            # Approval exists only on the corporate host; unsupported hosts are blocked
+            for extra in ([], ["--plan"]):
+                code, out = _cli(["approve", "--url", MR_URL, "--expected-sha", SHA_A, *extra, *common], client)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out["error"]["code"], "devplatform_host_unsupported")
+            self.assertFalse(any(method == "POST" and path.endswith("/approve") for method, path, _ in api.calls))
+            self.assertFalse(any(path.endswith("/approvals") for _, path, _ in api.calls))
+
+            # MR moved to SHA_A while caller reviewed SHA_B on corporate host
+            c_drift, o_drift = _cli(["approve", "--url", corporate_url, "--expected-sha", SHA_B, *common], client)
             self.assertEqual(c_drift, 1)
             self.assertEqual(o_drift["error"]["details"]["expected_sha"], SHA_B)
             self.assertEqual(o_drift["error"]["details"]["observed_sha"], SHA_A)
             self.assertEqual(o_drift["next_actions"][0]["kind"], "diff")
 
-            # Matching SHA approves with readback account verification
-            c_ok, o_ok = _cli(["approve", "--url", MR_URL, "--expected-sha", SHA_A, *common], client)
-            self.assertEqual(c_ok, 0)
-            self.assertTrue(o_ok["verified"])
-            self.assertEqual(o_ok["account"], "reviewer-dev")
+            # Plan on corporate host stays offline and targets Spirit only
+            c_plan, o_plan = _cli(["approve", "--url", corporate_url, "--expected-sha", SHA_A, "--plan", *common], client)
+            self.assertEqual(c_plan, 0, o_plan)
+            self.assertTrue(o_plan["planned"])
+            self.assertTrue(o_plan["endpoint"].endswith("/approvals"))
 
-    def test_corporate_approve_resume_uses_original_actor_without_reposting(self) -> None:
+    def test_corporate_approve_uses_devplatform_post_and_resumes_original_uuid_without_reposting(self) -> None:
+        from t_gitlab import core_approval
         api = FakeLifecycleAPI()
         client = GitLabClient(runner=api)
         corporate_url = MR_URL.replace("gitlab.corp.internal", "gitlab.tcsbank.ru")
-        api.drop_next_approve = True
         op_id = "corp-approve-identity"
-        with tempfile.TemporaryDirectory() as tmp, patch("t_gitlab.devplatform.read_devplatform") as read:
+        actor_uuid = "11111111-1111-4111-8111-111111111111"
+        other_uuid = "22222222-2222-4222-8222-222222222222"
+        posted = []
+
+        resolved = []
+
+        def resolve(_client, actor, project, iid, sha):
+            resolved.append((actor, project, iid, sha))
+            return actor_uuid
+
+        def post(_client, project, iid, sha, actor_id):
+            posted.append((project, iid, sha, actor_id))
+            return {"created": True, "http_status": 201}
+
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            stack.enter_context(patch("t_gitlab.devplatform.resolve_actor_id", side_effect=resolve))
+            stack.enter_context(patch("t_gitlab.devplatform.post_approval", side_effect=post))
+            if hasattr(core_approval, "resolve_actor_id"):
+                stack.enter_context(patch.object(core_approval, "resolve_actor_id", side_effect=resolve))
+            if hasattr(core_approval, "post_approval"):
+                stack.enter_context(patch.object(core_approval, "post_approval", side_effect=post))
+            read = stack.enter_context(patch("t_gitlab.devplatform.read_devplatform"))
+            read.return_value = {"approved_by": [{"user": {"id": other_uuid, "username": "other-reviewer"}}]}
             common = ["--state-dir", str(Path(tmp) / "s"), "--log-file", str(Path(tmp) / "l.jsonl")]
             code, out = _cli(["approve", "--url", corporate_url, "--expected-sha", SHA_A, "--op-id", op_id, *common], client)
             self.assertEqual(code, 5, out)
+            self.assertEqual(posted, [("org%2Fsvc", 15, SHA_A, actor_uuid)])
             api.user = {"id": 10, "username": "other-reviewer"}
-            read.return_value = {"approved_by": [{"user": {"username": "other-reviewer"}}]}
+            read.return_value = {"approved_by": [{"user": {"id": other_uuid, "username": "other-reviewer"}}]}
             code, out = _cli(["resume", "--op-id", op_id, *common], client)
             self.assertEqual(code, 5, out)
             self.assertIsNone(out["applied"])
-            read.return_value = {"approved_by": [{"user": {"username": "reviewer-dev"}}]}
+            read.return_value = {"approved_by": [{"user": {"id": actor_uuid, "username": "reviewer-dev"}}]}
             code, out = _cli(["resume", "--op-id", op_id, *common], client)
             self.assertEqual(code, 0, out)
             self.assertEqual(out["account"], "reviewer-dev")
             self.assertTrue(out["verified"])
-        self.assertEqual(sum(method == "POST" and path.endswith("/approve") for method, path, _ in api.calls), 1)
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(resolved, [("reviewer-dev", "org%2Fsvc", 15, SHA_A)])
+        self.assertFalse(any(method == "POST" and path.endswith("/approve") for method, path, _ in api.calls))
         self.assertFalse(any(path.endswith("/approvals") for _, path, _ in api.calls))
 
 

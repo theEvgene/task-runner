@@ -44,7 +44,7 @@ class ApprovalState404RebaseGitLab(FakeProviderGitLab):
         self.mr["web_url"] = URL
         self.mr["detailed_merge_status"] = "need_rebase"
         self.approvals = {
-            "approved_by": [{"user": {"username": "reviewer"}}],
+            "approved_by": [{"user": {"id": "44444444-4444-4444-8444-444444444444", "username": "reviewer"}}],
             "source": "devplatform",
             "sha": SHA1,
         }

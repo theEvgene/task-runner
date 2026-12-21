@@ -100,7 +100,7 @@ class AutoApprovalWritesTests(unittest.TestCase):
 
         def withdraw_approval(disc_id: str, disc: dict) -> None:
             if not withdrawn["done"]:
-                self.fake.approvals = {"approved_by": [{"user": {"username": "bot"}}]}
+                self.fake.approvals = {"approved_by": [{"user": {"id": "55555555-5555-4555-8555-555555555555", "username": "bot"}}]}
                 withdrawn["done"] = True
 
         self.fake.on_put_resolve = withdraw_approval

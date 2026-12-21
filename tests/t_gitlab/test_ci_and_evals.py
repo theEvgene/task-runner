@@ -21,6 +21,7 @@ from t_gitlab.gitlab_client import GitLabClient  # noqa: E402
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 MR_URL = "https://gitlab.corp.internal/org/svc/-/merge_requests/22"
+CORPORATE_MR_URL = "https://gitlab.tcsbank.ru/org/svc/-/merge_requests/22"
 
 
 class FakeCIAPI:
@@ -371,7 +372,7 @@ class CIAndEvalTests(unittest.TestCase):
                 ["overview", "--url", MR_URL, "--plan", *common],
                 ["reply", "--url", MR_URL, "--discussion-id", "d1", "--body", "hi", "--dry-run", *common],
                 ["close-mr", "--url", MR_URL, "--plan", *common],
-                ["approve", "--url", MR_URL, "--expected-sha", SHA_B, "--plan", *common],
+                ["approve", "--url", CORPORATE_MR_URL, "--expected-sha", SHA_B, "--plan", *common],
             ):
                 code, out = _cli(args, None)
                 self.assertEqual(code, 0, msg=args)
