@@ -4,7 +4,7 @@ Use [t-gitlab](t-gitlab.md) for all agent-facing commands. This document describ
 
 ## Read actual approvers
 
-For the corporate GitLab host, the actual current-SHA approvers come from the DevPlatform MR resource on Lenovo (Spirit access token via `dp auth print-token`, Bearer header, no redirects). The client verifies the separate DevPlatform MR GET `lastCommitSha` and each approval's `Approval.sha`, and projects only the approval user's `preferredUsername` and dynamic DevPlatform user UUID. An unavailable/changed snapshot is reported as unknown rather than an empty list. A 401 permits one noninteractive refresh and retry; other permission failures stop. Native `/approval_state` remains a separate required-rule signal; explicit `merge-mr` does not acquire a new local approval veto.
+For the corporate GitLab host, the actual current-SHA approvers come from the DevPlatform MR resource on Lenovo (Spirit access token via `dp auth print-token`, Bearer header, no redirects). The client verifies the separate DevPlatform MR GET `lastCommitSha` and each approval's `Approval.sha`, and projects only that same `Approval` record's own user `preferredUsername` and dynamic DevPlatform user UUID. A record missing its own UUID is not completed from another approval record (including a stale approval at an older SHA). An unavailable/changed snapshot is reported as unknown rather than an empty list. A 401 permits one noninteractive refresh and retry; other permission failures stop. Native `/approval_state` remains a separate required-rule signal; explicit `merge-mr` does not acquire a new local approval veto.
 
 A successful empty collection means no current-SHA approvals; malformed records, permission or transport errors and a different HEAD are not empty collections. Never log the Spirit token or the unprojected response. `approval_evidence.approvers` and `mr.approved_by` expose the same verified current-SHA names on the corporate host.
 
@@ -39,24 +39,24 @@ Identity is confirmed through two read-only lookups on Lenovo:
 1. GitLab `GET /user` identifies the active account and its username.
 2. The pinned DevPlatform MR GET locates the `User` resource whose `attributes.preferredUsername` matches that active username, and derives its UUID from the last segment of `self` or from `attributes.id`.
 
-Exactly one UUID must be established. A missing UUID or conflicting candidates from `self` and `attributes.id` blocks the operation before POST; never guess a UUID, use another MR resource as fallback, or retry a POST to resolve identity. Before POST, also confirm the reviewed `--expected-sha` matches the MR head; if the MR moved, stop before POST and return both `expected_sha` and `observed_sha` with a ready `diff` action. Persist the original actor identity, UUID, and reviewed SHA in the operation record before submitting.
+Exactly one UUID must be established. This lookup is initial identity discovery and expected-UUID binding only; it is not proof that the actor approved any SHA. A missing UUID or conflicting candidates from `self` and `attributes.id` blocks the operation before POST; never guess a UUID, use another MR resource as fallback, or retry a POST to resolve identity. Before POST, also confirm the reviewed `--expected-sha` matches the MR head; if the MR moved, stop before POST and return both `expected_sha` and `observed_sha` with a ready `diff` action. Persist the original actor identity, UUID, and reviewed SHA in the operation record before submitting.
 
 ### Verification after POST
 
 Neither HTTP `201` nor GitLab's `approved_by` field confirms the approval. Confirmation requires all of:
 
 1. DevPlatform readback from a separate MR GET whose `lastCommitSha` equals the verified full SHA;
-2. a matching `Approval` whose `sha` equals that head and whose user has both the original actor's `preferredUsername` and confirmed DevPlatform UUID;
+2. **one and the same `Approval` record** whose own `sha` equals that head **and** whose own `user` carries both the original actor's `preferredUsername` and the confirmed DevPlatform UUID;
 3. a fresh GitLab MR HEAD recheck that still equals the verified full SHA.
 
-A missing actor, wrong username or wrong ID, different head, or unavailable snapshot leaves the result unverified/unknown (`approve_readback_missing`, `approve_readback_unavailable`, or `approve_identity_unavailable` as appropriate), never success.
+Only that single record may prove SHA, name, and UUID together; fields from different approval records must never be combined. A stale approval at another SHA (for example an old approval by the same actor with a valid UUID) never proves the current head, and a current-SHA approval missing its own UUID is not made valid by another record or by initial identity discovery. A missing actor, wrong username or wrong ID, different head, or unavailable snapshot leaves the result unverified/unknown (`approve_readback_missing`, `approve_readback_unavailable`, or `approve_identity_unavailable` as appropriate), never success.
 
 ## Recovery and idempotency
 
 Approval persists the original username, DevPlatform UUID, and reviewed SHA before POST. Recovery reads evidence only; it never retries the POST on any host, including after an uncertain outcome.
 
 - Use `status --op-id <OP_ID>` or `resume --op-id <OP_ID>` after an interrupted or uncertain call (exit `3`/`5` or unknown readback).
-- `resume` verifies the exact original username **and** UUID via the same pinned DevPlatform MR GET and rechecks GitLab HEAD. A changed login, missing UUID, or conflicting UUID cannot confirm another user's approval; missing identity leaves the operation unconfirmed without reading or writing, and there is no other-MR fallback.
+- `resume` verifies the exact original username **and** UUID from the same single `Approval` record at the expected SHA via the pinned DevPlatform MR GET, and rechecks GitLab HEAD; initial identity discovery and stale approvals at other SHAs never substitute for that record. A changed login, missing UUID, or conflicting UUID cannot confirm another user's approval; missing identity leaves the operation unconfirmed without reading or writing, and there is no other-MR fallback.
 - An uncertain POST is confirmed only when the full post-POST verification above succeeds. If the original approval is already observed on the expected SHA, reconciliation records verified success without submitting again.
 - If readback is unavailable, mismatched, or still unobserved, the outcome remains unknown. Do not infer success from the currently logged-in account, HTTP `201`, or GitLab `approved_by`, and never repeat the approval mutation.
 - `--plan` remains offline and never posts or reads live credentials, but it also blocks unsupported hosts instead of offering a native fallback.
