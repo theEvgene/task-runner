@@ -213,6 +213,23 @@ class DevPlatformTests(unittest.TestCase):
                 lambda record=record: original_approval_identity(record, HEAD),
             )
 
+    def test_current_approval_uuid_must_come_from_same_approval(self):
+        missing = {"kind": "Approval", "attributes": {"sha": HEAD, "user": {"kind": "User", "attributes": {"preferredUsername": "alice"}}}}
+        payload = snapshot(entry("alice", ALICE_ID, OLD), missing)
+        read = read_devplatform(Spirit(), "team%2Fapp", 12, HEAD, opener=Opener(Response(payload)), sleep=lambda _: None)
+        self.assertEqual(read["approved_by"], [{"user": {"username": "alice"}}])
+
+        cli = Spirit()
+        cli.get = lambda host, path: {"sha": HEAD}
+        with patch("t_gitlab.devplatform.build_opener", side_effect=lambda *_: Opener(Response(payload))):
+            self.assertFalse(verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice", ALICE_ID))
+
+        positive = snapshot(entry("alice", BOB_ID, OLD), entry("alice", ALICE_ID))
+        read = read_devplatform(Spirit(), "team%2Fapp", 12, HEAD, opener=Opener(Response(positive)), sleep=lambda _: None)
+        self.assertEqual(read["approved_by"], [{"user": {"id": ALICE_ID, "username": "alice"}}])
+        with patch("t_gitlab.devplatform.build_opener", side_effect=lambda *_: Opener(Response(positive))):
+            self.assertTrue(verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice", ALICE_ID))
+
     def test_readback_uses_bound_actor_and_rechecks_gitlab_head(self):
         cli = Spirit()
         reads = []
