@@ -4,13 +4,13 @@ Use [t-gitlab](t-gitlab.md) for all agent-facing commands. This document describ
 
 ## Read actual approvers
 
-For the corporate GitLab host, the actual current-SHA approvers come from the DevPlatform MR resource on Lenovo (Spirit access token via `dp auth print-token`, Bearer header, no redirects). The client verifies the separate DevPlatform MR GET `lastCommitSha` and each approval's `Approval.sha`, and projects only the approval user's `preferredUsername` and dynamic DevPlatform user UUID (`id`). An unavailable/changed snapshot is reported as unknown rather than an empty list. A 401 permits one noninteractive refresh and retry; other permission failures stop. Native `/approval_state` remains a separate required-rule signal; explicit `merge-mr` does not acquire a new local approval veto. Non-corporate GitLab hosts retain native REST behavior.
+For the corporate GitLab host, the actual current-SHA approvers come from the DevPlatform MR resource on Lenovo (Spirit access token via `dp auth print-token`, Bearer header, no redirects). The client verifies the separate DevPlatform MR GET `lastCommitSha` and each approval's `Approval.sha`, and projects only the approval user's `preferredUsername` and dynamic DevPlatform user UUID. An unavailable/changed snapshot is reported as unknown rather than an empty list. A 401 permits one noninteractive refresh and retry; other permission failures stop. Native `/approval_state` remains a separate required-rule signal; explicit `merge-mr` does not acquire a new local approval veto.
 
 A successful empty collection means no current-SHA approvals; malformed records, permission or transport errors and a different HEAD are not empty collections. Never log the Spirit token or the unprojected response. `approval_evidence.approvers` and `mr.approved_by` expose the same verified current-SHA names on the corporate host.
 
 ## Submit an approval via Spirit
 
-Corporate `approve` submits **only** through the Lenovo-side Spirit POST to
+Approval is supported only on the verified corporate GitLab host. Unsupported hosts are blocked, with no native approval route or fallback, including for `--plan` and recovery. `approve` submits **only** through the Lenovo-side Spirit POST to
 
 `https://devplatform.tcsbank.ru/api/v2/tenants/{tenant}/repositories/{repo}/merge-requests/{iid}/approvals`
 
@@ -30,29 +30,36 @@ with this JSON body:
 }
 ```
 
-Never send the native GitLab `POST /projects/:id/merge_requests/:iid/approve` on the corporate host, and never fall back to it or any other mutation route after a DevPlatform failure. The body's user identifier is the **dynamic** UUID resolved from the confirmed active DevPlatform account (`devplatform.resolve_actor_id(client, actor)`), not a hardcoded value, GitLab numeric user ID, or cached identity from another account. The low-level submission helper is `devplatform.post_approval(client, project, iid, expected_sha, actor_id)`.
+Never send native GitLab `POST /projects/:id/merge_requests/:iid/approve` for any host, and never fall back to it or any other mutation route after a DevPlatform failure. The body's user identifier is the **dynamic** UUID resolved from the confirmed active account, not a hardcoded value, GitLab numeric user ID, or cached identity from another account; there are no separate public helper entry points for identity resolution or approval submission.
 
-Before POST, confirm the active Lenovo GitLab account, the reviewed `--expected-sha`, and the original actor's DevPlatform UUID. Persist the original actor identity and reviewed SHA in the operation record before submitting. If the MR head moved, stop before POST and return both `expected_sha` and `observed_sha` with a ready `diff` action.
+### Verified identity lookup
+
+Identity is confirmed through two read-only lookups on Lenovo:
+
+1. GitLab `GET /user` identifies the active account and its username.
+2. The pinned DevPlatform MR GET locates the `User` resource whose `attributes.preferredUsername` matches that active username, and derives its UUID from the last segment of `self` or from `attributes.id`.
+
+Exactly one UUID must be established. A missing UUID or conflicting candidates from `self` and `attributes.id` blocks the operation before POST; never guess a UUID, use another MR resource as fallback, or retry a POST to resolve identity. Before POST, also confirm the reviewed `--expected-sha` matches the MR head; if the MR moved, stop before POST and return both `expected_sha` and `observed_sha` with a ready `diff` action. Persist the original actor identity, UUID, and reviewed SHA in the operation record before submitting.
 
 ### Verification after POST
 
 Neither HTTP `201` nor GitLab's `approved_by` field confirms the approval. Confirmation requires all of:
 
 1. DevPlatform readback from a separate MR GET whose `lastCommitSha` equals the verified full SHA;
-2. a matching `Approval` whose `sha` equals that head and whose user has both the original actor's `preferredUsername` and confirmed DevPlatform UUID (`id`);
+2. a matching `Approval` whose `sha` equals that head and whose user has both the original actor's `preferredUsername` and confirmed DevPlatform UUID;
 3. a fresh GitLab MR HEAD recheck that still equals the verified full SHA.
 
 A missing actor, wrong username or wrong ID, different head, or unavailable snapshot leaves the result unverified/unknown (`approve_readback_missing`, `approve_readback_unavailable`, or `approve_identity_unavailable` as appropriate), never success.
 
 ## Recovery and idempotency
 
-Corporate `approve` persists the original username, DevPlatform UUID, and reviewed SHA before POST. Recovery reads evidence; it never blindly repeats the POST.
+Approval persists the original username, DevPlatform UUID, and reviewed SHA before POST. Recovery reads evidence only; it never retries the POST on any host, including after an uncertain outcome.
 
 - Use `status --op-id <OP_ID>` or `resume --op-id <OP_ID>` after an interrupted or uncertain call (exit `3`/`5` or unknown readback).
-- `resume` verifies the exact original username **and** UUID on DevPlatform and rechecks GitLab HEAD. A changed login or missing original identity cannot confirm another user's approval; missing identity leaves the operation unconfirmed without reading or writing.
+- `resume` verifies the exact original username **and** UUID via the same pinned DevPlatform MR GET and rechecks GitLab HEAD. A changed login, missing UUID, or conflicting UUID cannot confirm another user's approval; missing identity leaves the operation unconfirmed without reading or writing, and there is no other-MR fallback.
 - An uncertain POST is confirmed only when the full post-POST verification above succeeds. If the original approval is already observed on the expected SHA, reconciliation records verified success without submitting again.
-- If readback is unavailable, mismatched, or still unobserved, the outcome remains unknown. Do not infer success from the currently logged-in account, HTTP `201`, or GitLab `approved_by`, and do not repeat the approval mutation from a guessed new operation.
-- `--plan` remains offline and never posts or reads live credentials.
+- If readback is unavailable, mismatched, or still unobserved, the outcome remains unknown. Do not infer success from the currently logged-in account, HTTP `201`, or GitLab `approved_by`, and never repeat the approval mutation.
+- `--plan` remains offline and never posts or reads live credentials, but it also blocks unsupported hosts instead of offering a native fallback.
 
 ## Installed route and limitations
 
@@ -62,7 +69,7 @@ Run approvals through the installed skill route on Dell, which resolves the inst
 "%USERPROFILE%\.agents\skills\t-gitlab\t-gitlab.cmd" approve --url <MR_URL> --expected-sha <SHA> --op-id <OP_ID>
 ```
 
-PowerShell callers can use `skills/t-gitlab/scripts/resolve.ps1` with the same arguments. Corporate approval writes always execute on Lenovo where `dp auth print-token` lives; Dell never handles Spirit tokens and must not bypass the bridge with a native GitLab or local fallback.
+PowerShell callers can use `skills/t-gitlab/scripts/resolve.ps1` with the same arguments. Approval operations always execute on Lenovo where `dp auth print-token` lives; Dell never handles Spirit tokens and must not bypass the bridge with a native GitLab or local fallback.
 
 Limitations:
 
