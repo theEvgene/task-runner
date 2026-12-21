@@ -74,7 +74,7 @@ PowerShell callers can use `skills/t-gitlab/scripts/resolve.ps1` with the same a
 Limitations:
 
 - DevPlatform tenant/repository mapping requires exactly two project path segments. Nested-group paths are unverified and refused (`devplatform_project_unsupported`); they are never guessed or sent to a fallback endpoint.
-- Approval submission requires a valid Spirit authorization on Lenovo. A 401 permits one noninteractive refresh/retry; 403 and other permission failures stop.
+- Approval submission requires valid Spirit authorization on Lenovo. Only GET requests may refresh credentials and retry after a 401. A 401 or 403 on POST stops submission without replaying the request.
 - The Spirit token, unprojected responses, and DevPlatform body/headers are never logged.
 - Native `/approval_state` remains a separate GitLab required-rule signal. Approval does not merge; explicit `merge-mr` keeps the native GitLab merge endpoint.
 - Automated tests and agent evals use offline doubles only. Do not perform live approval operations in worker verification, and never target MR `!697`.
