@@ -382,7 +382,7 @@ def _resolve_py_imports(
                 if not hit and node.level == 0 and mod:
                     deps.update(_match_leaf(mod.split(".")[0], rel, src, leaf_map))
 
-        if rel not in ("scripts/affected_tests.py", "scripts/affected_tests_graph.py") and not rel.startswith("tests/affected_tests/"):
+        if not rel.startswith(("scripts/affected_tests", "tests/affected_tests/")):
             for stmt in tree.body:
                 target_name: str | None = None
                 val_node: ast.AST | None = None

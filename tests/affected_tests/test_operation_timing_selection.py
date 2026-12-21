@@ -42,13 +42,30 @@ class OperationTimingSelectionTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         (root / "scripts" / "t_lan").mkdir(parents=True)
+        (root / "scripts" / "lan_bridge").mkdir(parents=True)
         (root / "tests" / "wide").mkdir(parents=True)
         (root / "tests" / "other").mkdir(parents=True)
+        (root / "tests" / "lan_bridge").mkdir(parents=True)
         (root / "scripts" / "t_lan" / "__init__.py").write_text("", encoding="utf-8")
         (root / "scripts" / "operation_timings.py").write_text(
             "def record_from_log(*args, **kwargs):\n    return None\n", encoding="utf-8")
         (root / "scripts" / "t_lan" / "logging_jsonl.py").write_text(
             "def log_event():\n    return 'ok'\n", encoding="utf-8")
+        (root / "scripts" / "lan_bridge" / "wait.py").write_text(
+            "def stage_timings(payload):\n"
+            "    started = payload.get('started_at')\n"
+            "    finished = payload.get('finished_at')\n"
+            "    if finished >= started:\n"
+            "        return {'exec_s': finished - started, 'queue_s': 'unknown', "
+            "'delivery_s': 'unknown'}\n"
+            "    return {'exec_s': 'unknown', 'queue_s': 'unknown', 'delivery_s': 'unknown'}\n",
+            encoding="utf-8")
+        (root / "tests" / "lan_bridge" / "test_lan_bridge_recovery.py").write_text(
+            "import unittest\nfrom lan_bridge.wait import stage_timings\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_timings(self): self.assertEqual("
+            "stage_timings({'started_at': 1, 'finished_at': 3.5})['exec_s'], 2.5)\n",
+            encoding="utf-8")
         (root / "scripts" / "other.py").write_text("VALUE = 1\n", encoding="utf-8")
         (root / "tests" / "test_operation_timings.py").write_text(
             "import unittest\nfrom t_lan.logging_jsonl import log_event\n"
@@ -120,6 +137,23 @@ class OperationTimingSelectionTests(unittest.TestCase):
         generic = _commit(root, "generic token only")
         ids = {s["id"] for s in _plan(root, "--base", same_hunk, "--head", generic)["selected_suites"]}
         self.assertIn("tests/wide", ids)
+
+    def test_exec_s_arithmetic_change_keeps_consumer_tests_selected(self) -> None:
+        root = self._fixture_repo()
+        base = _commit(root, "base")
+        wait = root / "scripts" / "lan_bridge" / "wait.py"
+        wait.write_text(
+            wait.read_text(encoding="utf-8").replace("finished - started", "finished + started"),
+            encoding="utf-8",
+        )
+        changed = _commit(root, "change exec_s arithmetic")
+        plan = _plan(root, "--base", base, "--head", changed)
+        suites = {suite["id"]: suite for suite in plan["selected_suites"]}
+        self.assertIn("tests/lan_bridge", suites)
+        self.assertIn(
+            "tests/lan_bridge/test_lan_bridge_recovery.py",
+            suites["tests/lan_bridge"]["test_files"],
+        )
 
     def test_root_python_test_executes_via_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -30,159 +30,9 @@ from affected_tests_graph import (  # noqa: E402
     _resolve_py_imports,
 )
 from affected_tests_graph_helpers import _pair_same_stem  # noqa: E402
-from affected_tests_git import (  # noqa: E402
-    changed_diff as _git_changed_diff,
-    changed_files as _git_changed_files,
-)
-
-HEAVY_CHECKS: list[dict[str, str]] = [
-    {
-        "id": "token-guard",
-        "tier": "heavy",
-        "command": "node scripts/check-file-tokens.mjs",
-        "uncovered_risk": "Fast unit tests do not measure file byte/token size and cannot catch files exceeding the 5,500-token pre-commit ceiling.",
-    },
-    {
-        "id": "lint-staged",
-        "tier": "heavy",
-        "command": "npx lint-staged",
-        "uncovered_risk": "Fast unit tests do not verify formatting or prettier rules enforced by the Husky pre-commit hook.",
-    },
-    {
-        "id": "evals",
-        "tier": "heavy",
-        "command": "python scripts/t-gitlab.py eval",
-        "uncovered_risk": "Isolated unit fixtures test component contracts, whereas standalone evals score end-to-end multi-step agent CLI journeys and detect baseline pass-rate regressions.",
-    },
-    {
-        "id": "live-lenovo",
-        "tier": "manual-live",
-        "command": "manager-owned live acceptance via Lenovo signed queue + test GitLab MR",
-        "uncovered_risk": "Offline API doubles cannot verify live corporate GitLab server behavior, permission boundaries, or real Lenovo dp glab + SMB queue transport.",
-    },
-]
-
-_JIRA_LAUNCHER = "scripts/t-jira.mjs"
-
-# Timing instrumentation is passive/additive and is proved by the dedicated
-# root contract test. Pure timing changes must not fan out to every transitive
-# consumer of logging/CLI modules. Existing shared files qualify only when
-# every changed diff hunk carries a timing marker; mixed/unrelated edits fall
-# back to the normal dependency graph.
-_TIMING_DEDICATED = frozenset({
-    "scripts/operation_timings.py",
-    "scripts/t-timings.py",
-    "scripts/t_jira/timings.mjs",
-    "tests/test_operation_timings.py",
-})
-_TIMING_DOCS = frozenset({"docs/operation-timings.md"})
-_TIMING_HOOKS = frozenset({
-    "scripts/jira_protocol/protocol.mjs",
-    "scripts/lan_bridge/wait.py",
-    "scripts/t-jira-auth-auto.mjs",
-    "scripts/t-jira-auth-core.mjs",
-    "scripts/t-jira.mjs",
-    "scripts/t_git/cli.py",
-    "scripts/t_git/logging_jsonl.py",
-    "scripts/t_gitlab/bridge_runner.py",
-    "scripts/t_gitlab/devplatform.py",
-    "scripts/t_gitlab/gitlab_client.py",
-    "scripts/t_gitlab/logging_jsonl.py",
-    "scripts/t_lan/logging_jsonl.py",
-})
-_TIMING_SUITE_FILE = "tests/test_operation_timings.py"
-_TIMING_STRONG_MARKER = re.compile(
-    r"operation_timings|operation-timings|record_event|record_from_log|"
-    r"recordTimingEvent|_record_timing|stage_timings|_same_clock_mark|"
-    r"timingStarted|timingOutcome|timed_kind|fetch_started|submit_started|"
-    r"retry_started|attempt_started|attempt_outcome|post_started|post_outcome|"
-    r"reuseStarted|result_job_id|started = time\.monotonic|"
-    r"result\s*=\s*run_fn|resumed\s*=\s*bool\(existing\.get\([\"']job_id[\"']\)\)"
-)
-_TIMING_LINE_MARKER = re.compile(
-    r"operation_timings|operation-timings|record_event|record_from_log|"
-    r"recordTimingEvent|_record_timing|stage_timings|_same_clock_mark|"
-    r"timingStarted|timingOutcome|timingMethod|pathDigest|timed_kind|"
-    r"fetch_started|submit_started|retry_started|attempt_started|"
-    r"attempt_outcome|post_started|post_outcome|reuseStarted|result_job_id|"
-    r"\b(?:op_id|action_type|stage|tool|host|started_at|duration_ms|outcome|"
-    r"resource_key|job_id|recovered|recovered_from)\s*[:=]|"
-    r"[\"']?(?:resumed|recovered_from)[\"']?\s*[:=]|"
-    r"resumed\s*=\s*bool\(existing\.get\([\"']job_id[\"']\)\)|"
-    r"result\s*=\s*run_fn|return result|return run_fn\(|"
-    r"return await this\._requestImpl|async request\(|async _requestImpl|"
-    r"T_OPERATION_HOST|run_fn\(|throw error;|"
-    r"exec_s|queue_s|delivery_s|finished_at|UNKNOWN|worker marks|"
-    r"same-clock|queue/exec/delivery|queue/delivery|epoch seconds|"
-    r"numeric mark|ISO-8601|started\s*=|finished\s*=|finished >= started|"
-    r"and finished >= started|isinstance\(.*(?:started|finished|value)|float\(|"
-    r"value\.strip|text\.replace|\.isdigit\(\)|from datetime|"
-    r"parsed =|parsed\.|\.timestamp\(\)|except ValueError|"
-    r"if started is not None|note.*(?:worker marks|same-clock)|"
-    r"Split queue/exec/delivery|Worker marks|protocol; unless both|"
-    r"are reported as|strings from the Lenovo|on the same clock|"
-    r"Lenovo exec|queue_wait remains unknown|"
-    r"method_idx|argv\[:3\]|--method|dp-glab|"
-    r"path = next\(|a\.startswith\(\"/\"\)|result\.returncode|"
-    r"time\.monotonic|time\.time\(\)|Date\.now\(\)|new Date\(|"
-    r"createHash\(\"sha256\"\)|\.update\(String\(args\.path|"
-    r"\.digest\(\"hex\"\)|\.slice\(0, 16\)|"
-    r"error\?\.transportError|TimeoutError|\"timeout\"|\"error\";|"
-    r"if isinstance\(payload, dict\)|for holder_name in|holder = payload|"
-    r"if not result_job_id|\.get\(\"jobId\"\)|\.get\(\"job_id\"\)|"
-    r"job_id=result_job_id|_log_args|log_path=log_path"
-)
-_TIMING_STRUCTURAL_LINE = re.compile(
-    r"^(?:try:?\s*\{?|finally:?\s*\{?|pass|return(?: None| result)?;?|"
-    r"\}?\)?;?|\} finally \{|\} catch \(error\) \{|catch \(error\) \{|"
-    r"except (?:Exception|ValueError|\([^)]*\)):|"
-    r"def _same_clock_mark\(value\):$|\"\"\".*\"\"\"|"
-    r"from datetime import datetime, timezone)$"
-)
-
-
-def _timing_patch_is_pure(patch: str) -> bool:
-    changed_lines: list[str] = []
-    has_strong = False
-    for line in patch.splitlines():
-        if line.startswith("@@"):
-            has_strong = has_strong or bool(_TIMING_STRONG_MARKER.search(line))
-        elif line.startswith("+") and not line.startswith("+++"):
-            body = line[1:]
-            changed_lines.append(body)
-            has_strong = has_strong or bool(_TIMING_STRONG_MARKER.search(body))
-        elif line.startswith("-") and not line.startswith("---"):
-            body = line[1:]
-            changed_lines.append(body)
-            has_strong = has_strong or bool(_TIMING_STRONG_MARKER.search(body))
-    if not changed_lines or not has_strong:
-        return False
-    for part in changed_lines:
-        body = part.strip()
-        if not body:
-            continue
-        if not (_TIMING_LINE_MARKER.search(body)
-                or _TIMING_STRUCTURAL_LINE.match(body)):
-            return False
-    return True
-
-
-def _timing_only_paths(
-    root: Path,
-    changed: list[str],
-    *,
-    base: str | None = None,
-    head: str | None = None,
-) -> set[str]:
-    qualified: set[str] = set()
-    for rel in changed:
-        if rel in _TIMING_DEDICATED or rel in _TIMING_DOCS:
-            qualified.add(rel)
-        elif rel in _TIMING_HOOKS:
-            patch = _git_changed_diff(root, base=base, head=head, paths=[rel])
-            if _timing_patch_is_pure(patch):
-                qualified.add(rel)
-    return qualified
+from affected_tests_git import changed_files as _git_changed_files  # noqa: E402
+from affected_tests_heavy import HEAVY_CHECKS, _JIRA_LAUNCHER  # noqa: E402
+from affected_tests_timing import _TIMING_DOCS, _TIMING_SUITE_FILE, _timing_only_paths  # noqa: E402
 
 # Dynamic imports in the isolated child are invisible to static AST traversal.
 RUNTIME_INPUTS = {
@@ -387,6 +237,8 @@ def build_dependency_graph(
         "scripts/affected_tests.py",
         "scripts/affected_tests_dispatch.py",
         "scripts/affected_tests_git.py",
+        "scripts/affected_tests_heavy.py",
+        "scripts/affected_tests_timing.py",
         "scripts/affected_tests_graph.py",
         "scripts/affected_tests_graph_helpers.py",
         "scripts/affected-tests.mjs",
