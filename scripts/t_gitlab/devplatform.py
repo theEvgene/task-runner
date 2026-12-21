@@ -126,30 +126,35 @@ def _extract_actor_uuid(payload, actor):
     return unique.pop()
 
 
-def _approval_names(payload, expected_sha):
+def _approval_users(payload, expected_sha):
     mr = _pinned_mr(payload, expected_sha)
     collection = mr.get("approvals")
     if not isinstance(collection, dict) or collection.get("kind") != "Collection" or not isinstance(collection.get("contents"), list):
         raise error("devplatform_contract", "Invalid approvals collection")
     head = mr["lastCommitSha"]
-    names = []
+    users = []
     for entry in collection["contents"]:
         approval = _attributes(entry, "Approval")
         sha = approval.get("sha")
         if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
             raise error("devplatform_contract", "Invalid approval SHA")
-        attrs = _attributes(approval.get("user"), "User")
+        user = approval.get("user")
+        attrs = _attributes(user, "User")
         name = attrs.get("preferredUsername")
         if not isinstance(name, str) or not name.strip():
             raise error("devplatform_contract", "Invalid approval user preferredUsername")
-        if sha == head and name not in names:
-            names.append(name)
-    return names
+        if sha == head:
+            users.append((name, user))
+    return users
 
 
 def parse_snapshot(payload, expected_sha):
     """Return validated current-HEAD usernames without requiring unrelated UUIDs."""
-    return _approval_names(payload, expected_sha)
+    names = []
+    for name, _ in _approval_users(payload, expected_sha):
+        if name not in names:
+            names.append(name)
+    return names
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -240,13 +245,24 @@ def read_devplatform(client, project, iid, expected_sha, *, opener=None, clock=t
     if not isinstance(expected_sha, str) or not SHA_RE.fullmatch(expected_sha):
         raise error("devplatform_head_missing", "A full expected MR HEAD is required")
     payload, request_id = _get_json(client, approval_url(project, iid), opener=opener, clock=clock, sleep=sleep)
-    approved_by = []
-    for name in _approval_names(payload, expected_sha):
-        user = {"username": name}
+    users = _approval_users(payload, expected_sha)
+    names = []
+    ids = {}
+    for name, node in users:
+        if name not in ids:
+            names.append(name)
+            ids[name] = set()
         try:
-            user["id"] = _extract_actor_uuid(payload, name)
+            uid = _user_node_uuid(node)
         except TGitlabError:
-            pass
+            uid = None
+        if uid is not None:
+            ids[name].add(uid)
+    approved_by = []
+    for name in names:
+        user = {"username": name}
+        if len(ids[name]) == 1:
+            user["id"] = next(iter(ids[name]))
         approved_by.append({"user": user})
     return {"approved_by": approved_by, "source": "devplatform", "sha": expected_sha, "request_id": request_id}
 
