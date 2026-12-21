@@ -57,6 +57,11 @@ def log_event(
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        try:
+            from operation_timings import record_from_log
+            record_from_log("t-git", record)
+        except Exception:
+            pass
         return path
     except OSError:
         return None

@@ -30,7 +30,10 @@ from affected_tests_graph import (  # noqa: E402
     _resolve_py_imports,
 )
 from affected_tests_graph_helpers import _pair_same_stem  # noqa: E402
-from affected_tests_git import changed_files as _git_changed_files  # noqa: E402
+from affected_tests_git import (  # noqa: E402
+    changed_diff as _git_changed_diff,
+    changed_files as _git_changed_files,
+)
 
 HEAVY_CHECKS: list[dict[str, str]] = [
     {
@@ -60,6 +63,74 @@ HEAVY_CHECKS: list[dict[str, str]] = [
 ]
 
 _JIRA_LAUNCHER = "scripts/t-jira.mjs"
+
+# Timing instrumentation is passive/additive and is proved by the dedicated
+# root contract test. Pure timing changes must not fan out to every transitive
+# consumer of logging/CLI modules. Existing shared files qualify only when
+# every changed diff hunk carries a timing marker; mixed/unrelated edits fall
+# back to the normal dependency graph.
+_TIMING_DEDICATED = frozenset({
+    "scripts/operation_timings.py",
+    "scripts/t-timings.py",
+    "scripts/t_jira/timings.mjs",
+    "tests/test_operation_timings.py",
+})
+_TIMING_DOCS = frozenset({"docs/operation-timings.md"})
+_TIMING_HOOKS = frozenset({
+    "scripts/jira_protocol/protocol.mjs",
+    "scripts/lan_bridge/wait.py",
+    "scripts/t-jira-auth-auto.mjs",
+    "scripts/t-jira-auth-core.mjs",
+    "scripts/t-jira.mjs",
+    "scripts/t_git/cli.py",
+    "scripts/t_git/logging_jsonl.py",
+    "scripts/t_gitlab/bridge_runner.py",
+    "scripts/t_gitlab/devplatform.py",
+    "scripts/t_gitlab/gitlab_client.py",
+    "scripts/t_gitlab/logging_jsonl.py",
+    "scripts/t_lan/logging_jsonl.py",
+})
+_TIMING_SUITE_FILE = "tests/test_operation_timings.py"
+_TIMING_HUNK_MARKER = re.compile(
+    r"operation_timings|operation-timings|record_event|record_from_log|"
+    r"recordTimingEvent|_record_timing|stage_timings|_same_clock_mark|"
+    r"timingStarted|timingOutcome|timed_kind|fetch_started|submit_started|"
+    r"retry_started|attempt_started|post_started|attempt_outcome|post_outcome|"
+    r"result_job_id|recovered_from|resumed|jira:auth|jira:retry|result = run_fn|"
+    r"reuseStarted|started = time\.monotonic"
+)
+
+
+def _timing_patch_is_pure(patch: str) -> bool:
+    hunks: list[list[str]] = []
+    current: list[str] | None = None
+    for line in patch.splitlines():
+        if line.startswith("@@"):
+            current = [line]
+            hunks.append(current)
+        elif current is not None and line.startswith("+") and not line.startswith("+++"):
+            current.append(line[1:])
+    return bool(hunks) and all(
+        any(_TIMING_HUNK_MARKER.search(part) for part in hunk) for hunk in hunks
+    )
+
+
+def _timing_only_paths(
+    root: Path,
+    changed: list[str],
+    *,
+    base: str | None = None,
+    head: str | None = None,
+) -> set[str]:
+    qualified: set[str] = set()
+    for rel in changed:
+        if rel in _TIMING_DEDICATED or rel in _TIMING_DOCS:
+            qualified.add(rel)
+        elif rel in _TIMING_HOOKS:
+            patch = _git_changed_diff(root, base=base, head=head, paths=[rel])
+            if _timing_patch_is_pure(patch):
+                qualified.add(rel)
+    return qualified
 
 # Dynamic imports in the isolated child are invisible to static AST traversal.
 RUNTIME_INPUTS = {
@@ -287,6 +358,8 @@ def _suite_for_test_file(rel: str) -> dict[str, Any] | None:
     name = Path(rel).name
     if len(parts) == 2 and name.endswith(".test.mjs"):
         return {"id": rel, "runner": "node", "target": rel, "tier": "fast-unit"}
+    if len(parts) == 2 and name.startswith("test_") and name.endswith(".py"):
+        return {"id": rel, "runner": "python", "target": rel, "tier": "fast-unit"}
     if len(parts) >= 3:
         area = f"tests/{parts[1]}"
         if name.startswith("test_") and name.endswith(".py"):
@@ -315,6 +388,8 @@ def select_affected(
     *,
     select_all: bool = False,
     include_heavy: bool = False,
+    base: str | None = None,
+    head: str | None = None,
 ) -> dict[str, Any]:
     """Compute affected fast-unit suites via transitive reverse-dependency traversal."""
     normalized_changed = [_normalize_rel(f) for f in changed_files if f and f.strip()]
@@ -336,7 +411,34 @@ def select_affected(
     else:
         dispatch = active_command_dispatch(root)
         commands_for_test = make_command_filter(root, forward, dispatch=dispatch)
+        timing_only = _timing_only_paths(
+            root, normalized_changed, base=base, head=head)
+        for start in timing_only:
+            if start in _TIMING_DOCS:
+                continue
+            suite = _suite_for_test_file(_TIMING_SUITE_FILE)
+            base_suite = suites_catalog.get(suite["id"]) if suite else None
+            if suite and base_suite:
+                entry = selected_suites.setdefault(
+                    suite["id"],
+                    {
+                        "id": base_suite["id"],
+                        "runner": base_suite["runner"],
+                        "target": base_suite["target"],
+                        "tier": base_suite["tier"],
+                        "test_files": [],
+                        "reasons": [],
+                    },
+                )
+                if (_TIMING_SUITE_FILE in base_suite.get("all_test_files", [])
+                        and _TIMING_SUITE_FILE not in entry["test_files"]):
+                    entry["test_files"].append(_TIMING_SUITE_FILE)
+                reason = f"{start} -> timing-only change -> {_TIMING_SUITE_FILE}"
+                if reason not in entry["reasons"]:
+                    entry["reasons"].append(reason)
         for start in normalized_changed:
+            if start in timing_only:
+                continue
             queue: deque[tuple[str, list[str], tuple[tuple[str, ...], ...]]] = deque([(start, [start], ())])
             visited: set[tuple[str, tuple[tuple[str, ...], ...]]] = {(start, ())}
             while queue:
@@ -425,8 +527,9 @@ def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str
                 "exit_code": 2, "passed": False,
                 "output_tail": "Selected tests disappeared; recompute selection: " + repr(missing)}
     if suite["runner"] == "python":
-        if len(test_files) == 1 and Path(test_files[0]).parent.as_posix() == suite["target"]:
-            argv = [python_exe, "-m", "unittest", "discover", "-s", suite["target"], "-p", Path(test_files[0]).name, "-v"]
+        if len(test_files) == 1:
+            parent = Path(test_files[0]).parent.as_posix()
+            argv = [python_exe, "-m", "unittest", "discover", "-s", parent, "-p", Path(test_files[0]).name, "-v"]
         else:
             runner_code = (
                 "import json, sys, unittest; from pathlib import Path; "
@@ -466,7 +569,8 @@ def main(argv: list[str] | None = None) -> int:
 
     root = args.root.resolve()
     changed = list(args.files) if args.files is not None else _git_changed_files(root, args.base, args.head)
-    plan = select_affected(root, changed, select_all=bool(args.all), include_heavy=bool(args.include_heavy))
+    plan = select_affected(root, changed, select_all=bool(args.all), include_heavy=bool(args.include_heavy),
+                           base=args.base, head=args.head)
 
     if args.dry_run:
         print(json.dumps(plan, ensure_ascii=False, indent=2 if not args.json else None))

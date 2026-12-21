@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time  # operation-timings: monotonic stage timing
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable
@@ -30,6 +31,29 @@ _LOOPBACK_PROXY_RE = re.compile(r"(?<![\d.])127\.0\.0\.1:(\d+)(?!\d)")
 _HTTP_STATUS_RE = re.compile(r"\bHTTP\s+([45][0-9]{2})\b|status(?:=|\s+)([45][0-9]{2})\b", re.I)
 
 RunnerFn = Callable[..., subprocess.CompletedProcess]
+
+
+def _record_timing(action_type: str, resource_key: str, started: float, outcome: str) -> None:
+    try:
+        from operation_timings import record_event
+    except Exception:
+        try:
+            from ..operation_timings import record_event
+        except Exception:
+            return
+    try:
+        record_event(
+            action_type=action_type,
+            stage="external_request",
+            tool="t-gitlab",
+            host="lenovo",
+            started_at=time.time() - (time.monotonic() - started),
+            duration_ms=(time.monotonic() - started) * 1000,
+            outcome=outcome,
+            resource_key=resource_key or "dp-glab-api",
+        )
+    except Exception:
+        pass
 
 
 def _extract_http_status(text: str) -> int | None:
@@ -81,8 +105,15 @@ class GitLabClient:
                 hint="Run GitLab operations on Lenovo via the signed LAN bridge",
             )
         run_fn = self._runner or subprocess.run
+        timed_kind = None
+        if argv[:3] == ["dp", "glab", "api"] and "--method" in argv:
+            method_idx = argv.index("--method")
+            method = argv[method_idx + 1] if method_idx + 1 < len(argv) else "GET"
+            path = next((a for a in reversed(argv) if a.startswith("/")), "")
+            timed_kind = (f"t-gitlab:dp-glab:{method}", path)
+        started = time.monotonic()
         try:
-            return run_fn(
+            result = run_fn(
                 [executable, *argv[1:]],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -92,6 +123,8 @@ class GitLabClient:
                 env=env,
             )
         except subprocess.TimeoutExpired as exc:
+            if timed_kind is not None:
+                _record_timing(timed_kind[0], timed_kind[1], started, "timeout")
             raise TGitlabError(
                 "gitlab_timeout",
                 f"dp command timed out after {timeout:g}s",
@@ -99,7 +132,13 @@ class GitLabClient:
                 hint="Run `t-gitlab resume --op-id <op_id>` to verify whether the operation applied",
             ) from exc
         except OSError as exc:
+            if timed_kind is not None:
+                _record_timing(timed_kind[0], timed_kind[1], started, "error")
             raise TGitlabError("dp_spawn_failed", f"Failed to execute dp: {exc}", exit_code=EXIT_BLOCKED) from exc
+        if timed_kind is not None:
+            _record_timing(timed_kind[0], timed_kind[1], started,
+                           "ok" if result.returncode == 0 else "error")
+        return result
 
     @staticmethod
     def _split_http_response(raw_stdout: str) -> tuple[dict[str, str], str]:

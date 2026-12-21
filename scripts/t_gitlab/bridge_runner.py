@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time  # operation-timings: monotonic stage timing
 from pathlib import Path
 from typing import Any
 
@@ -211,8 +212,17 @@ def _execute_via_bridge_once(
             )
 
             job_file = jobs_dir / f"{reserved_job_id}.json"
+            submit_started = time.monotonic()
             try:
                 bridge.publish(str(jobs_dir), reserved_job_id, sealed_job)
+                try:
+                    from operation_timings import record_event
+                    record_event(op_id=clean_op_id, action_type="t-gitlab:bridge:submit",
+                                 stage="submission", tool="t-gitlab", host="dell",
+                                 duration_ms=(time.monotonic() - submit_started) * 1000,
+                                 outcome="ok", job_id=reserved_job_id)
+                except Exception:
+                    pass
             except bridge.JobExistsError:
                 pass
             except (bridge.BridgeError, bridge.FileQueueError, bridge.ProtocolError, ValueError, OSError) as exc:
@@ -245,6 +255,8 @@ def fetch_and_reconcile_job(
     loaded_key = key or _load_key_checked(cfg)
     staged_files = list(existing.get("staged_files") or [])
 
+    fetch_started = time.monotonic()
+    resumed = bool(existing.get("job_id"))
     try:
         payload = bridge.fetch_result(
             str(cfg["queue_dir"]),
@@ -253,6 +265,20 @@ def fetch_and_reconcile_job(
             timeout_seconds=float(cfg["wait"]),
             poll_seconds=float(cfg["poll"]),
         )
+        try:
+            from operation_timings import record_event
+            # operation-timings: this fetch spans submit-to-result (queue +
+            # Lenovo exec + delivery); pure queue_wait remains unknown.
+            record_event(op_id=op_id, action_type="t-gitlab:bridge:wait_submit_to_result",
+                         stage="other", tool="t-gitlab", host="dell",
+                         duration_ms=(time.monotonic() - fetch_started) * 1000,
+                         outcome="ok", job_id=job_id, recovered=resumed,
+                         recovered_from=op_id if resumed else None)
+            record_event(op_id=op_id, action_type="t-gitlab:bridge:queue_wait_unknown",
+                         stage="queue_wait", tool="t-gitlab", host="dell",
+                         duration_ms=None, outcome="unknown", job_id=job_id)
+        except Exception:
+            pass
     except bridge.FetchTimeout as exc:
         status_obj = bridge_wait.job_status(str(cfg["queue_dir"]), loaded_key, job_id)
         if status_obj.get("outcome") == bridge_wait.FINISHED:

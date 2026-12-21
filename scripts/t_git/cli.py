@@ -265,12 +265,19 @@ def main(argv: list[str] | None = None, *, runner=None) -> int:
     if command == "retain-source":
         payload = retain_source.cli_resume_actions(
             payload, config=args.config, op_id=op_id, state_dir=getattr(args, "state_dir", None))
+    result_job_id = None
+    if isinstance(payload, dict):
+        result_job_id = payload.get("job_id") or payload.get("jobId")
+        for holder_name in ("receipt", "lan_job_status", "result"):
+            holder = payload.get(holder_name)
+            if not result_job_id and isinstance(holder, dict):
+                result_job_id = holder.get("jobId") or holder.get("job_id")
     log_event(op_id=op_id, command=command, intent=str(getattr(args, "intent", "") or
                                                       getattr(args, "mode", "") or command),
               status="ok" if code == EXIT_OK else "error", exit_code=code,
               duration_ms=int((time.monotonic() - started) * 1000),
               target=getattr(args, "github_pr", None) or getattr(args, "config", None),
-              args=_log_args(args), log_path=log_path)
+              job_id=result_job_id, args=_log_args(args), log_path=log_path)
     print(_dump(payload))
     return code
 

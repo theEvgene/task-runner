@@ -276,25 +276,42 @@ def job_status(queue_dir: str, key: bytes, job_id: str) -> dict:
     return status_from_result(payload)
 
 
-def stage_timings(payload: dict) -> dict:
-    """Split queue/exec/delivery only from confirmed numeric marks.
+def _same_clock_mark(value):
+    """Return epoch seconds for a numeric mark or ISO-8601 UTC worker mark."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            text = value.strip().replace("Z", "+00:00")
+            if text.replace(".", "", 1).isdigit():
+                return float(text)
+            from datetime import datetime, timezone
+            parsed = datetime.fromisoformat(text)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+        except ValueError:
+            return None
+    return None
 
-    Worker marks (``started_at``/``finished_at``) are opaque strings in the
-    protocol; unless both are finite numbers with finished >= started they
-    are reported as ``UNKNOWN`` rather than invented.
+
+def stage_timings(payload: dict) -> dict:
+    """Split queue/exec/delivery only from confirmed same-clock marks.
+
+    Worker marks (``started_at``/``finished_at``) may be numeric or ISO-8601
+    strings from the Lenovo worker; both marks must be valid and finished >=
+    started. Queue/delivery stay UNKNOWN because they have no confirmed marks
+    on the same clock.
     """
-    started = payload.get("started_at")
-    finished = payload.get("finished_at")
-    if (isinstance(started, (int, float)) and not isinstance(started, bool)
-            and isinstance(finished, (int, float))
-            and not isinstance(finished, bool)
-            and finished >= started):
+    started = _same_clock_mark(payload.get("started_at"))
+    finished = _same_clock_mark(payload.get("finished_at"))
+    if started is not None and finished is not None and finished >= started:
         return {"exec_s": finished - started, "queue_s": UNKNOWN,
                 "delivery_s": UNKNOWN,
                 "note": "exec from worker marks; "
                         "queue/delivery have no confirmed marks"}
     return {"exec_s": UNKNOWN, "queue_s": UNKNOWN, "delivery_s": UNKNOWN,
-            "note": "no confirmed numeric worker marks"}
+            "note": "no confirmed worker marks"}
 
 
 def wait_many_windows(queue_dir: str, key: bytes, job_id: str,

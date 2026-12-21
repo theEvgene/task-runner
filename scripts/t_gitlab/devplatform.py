@@ -22,6 +22,29 @@ WRITE_HINT = "Use `t-gitlab resume --op-id <op_id>` to verify whether the approv
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
+def _record_timing(action_type, resource_key, started, outcome, stage="external_request"):
+    try:
+        from operation_timings import record_event
+    except Exception:
+        try:
+            from ..operation_timings import record_event
+        except Exception:
+            return
+    try:
+        record_event(
+            action_type=action_type,
+            stage=stage,
+            tool="t-gitlab",
+            host="lenovo",
+            started_at=time.time() - (time.monotonic() - started),
+            duration_ms=(time.monotonic() - started) * 1000,
+            outcome=outcome,
+            resource_key=resource_key or "devplatform",
+        )
+    except Exception:
+        pass
+
+
 def corporate_approvals(host):
     return host.lower() in (CORPORATE_HOST, CORPORATE_HOST + ":443")
 
@@ -179,10 +202,14 @@ def _auth(client, action, deadline, clock):
     remaining = deadline - clock()
     if remaining <= 0:
         raise error("devplatform_timeout", "DevPlatform read deadline exceeded")
+    started = time.monotonic()
     try:
         proc = client._run_subprocess(["dp", "auth", action], timeout=min(15, remaining))
     except (TGitlabError, OSError):
+        _record_timing(f"t-gitlab:dp-auth:{action}", action, started, "error", stage="auth")
         raise error("devplatform_auth", "Spirit authorization command failed") from None
+    _record_timing(f"t-gitlab:dp-auth:{action}", action, started,
+                   "ok" if proc.returncode == 0 else "error", stage="auth")
     if proc.returncode != 0:
         raise error("devplatform_auth", "Spirit authorization command failed")
     if action == "print-token":
@@ -206,25 +233,35 @@ def _get_json(client, url, *, opener=None, clock=time.monotonic, sleep=time.slee
         request = Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"}, method="GET")
         status = None
         headers = None
+        attempt_started = time.monotonic()
+        attempt_outcome = "ok"
         try:
             with opener.open(request, timeout=min(15, remaining)) as response:
                 if response.status != 200 or response.headers.get_content_type() != "application/json":
+                    attempt_outcome = "contract_error"
                     raise error("devplatform_contract", "Unexpected DevPlatform response status or content type")
                 raw = response.read(MAX_BYTES + 1)
                 if len(raw) > MAX_BYTES:
+                    attempt_outcome = "contract_error"
                     raise error("devplatform_contract", "DevPlatform response exceeded size limit")
                 try:
                     payload = json.loads(raw)
                 except (ValueError, UnicodeError):
+                    attempt_outcome = "contract_error"
                     raise error("devplatform_contract", "Invalid DevPlatform JSON") from None
                 if clock() >= deadline:
+                    attempt_outcome = "timeout"
                     raise error("devplatform_timeout", "DevPlatform read deadline exceeded")
                 return payload, response.headers.get("X-Request-ID")
         except HTTPError as exc:
             status, headers = exc.code, exc.headers
+            attempt_outcome = f"http_{exc.code}"
             exc.close()
         except (URLError, TimeoutError, OSError, HTTPException):
-            pass
+            attempt_outcome = "error"
+        finally:
+            _record_timing("t-gitlab:devplatform:http:GET",
+                           urlparse(url).path, attempt_started, attempt_outcome)
         if status == 401 and not refreshed:
             refreshed = True
             _auth(client, "refresh-token", deadline, clock)
@@ -238,7 +275,10 @@ def _get_json(client, url, *, opener=None, clock=time.monotonic, sleep=time.slee
         if retries >= 2 or delay >= deadline - clock():
             raise error("devplatform_unavailable", "DevPlatform read could not complete", http_status=status)
         retries += 1
+        retry_started = time.monotonic()
         sleep(delay)
+        _record_timing("t-gitlab:devplatform:retry-after",
+                       urlparse(url).path, retry_started, "ok", stage="retry")
 
 
 def read_devplatform(client, project, iid, expected_sha, *, opener=None, clock=time.monotonic, sleep=time.sleep):
@@ -307,19 +347,27 @@ def post_approval(client, project, iid, expected_sha, actor_id, *, opener=None, 
     }, method="POST")
     status = None
     headers = None
+    post_started = time.monotonic()
+    post_outcome = "ok"
     try:
         with opener.open(request, timeout=min(15, remaining)) as response:
             status, headers = response.status, response.headers
             if status == 201:
                 return {"created": True, "http_status": status, "request_id": headers.get("X-Request-ID")}
+            post_outcome = f"http_{status}"
             raise error("devplatform_mutation_unknown", "DevPlatform returned an unexpected approval status",
                         exit_code=EXIT_UNKNOWN_MUTATION, hint=WRITE_HINT, http_status=status)
     except HTTPError as exc:
         status, headers = exc.code, exc.headers
+        post_outcome = f"http_{exc.code}"
         exc.close()
     except (URLError, TimeoutError, OSError, HTTPException):
+        post_outcome = "error"
         raise error("devplatform_mutation_unknown", "DevPlatform approval request outcome is uncertain",
                     exit_code=EXIT_UNKNOWN_MUTATION, hint=WRITE_HINT) from None
+    finally:
+        _record_timing("t-gitlab:devplatform:http:POST",
+                       urlparse(url).path, post_started, post_outcome)
     if status == 401:
         raise error("devplatform_auth", "DevPlatform denied the approval", http_status=401)
     if status == 403:

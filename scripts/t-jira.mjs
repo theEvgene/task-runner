@@ -32,6 +32,7 @@ import {
   transportError,
 } from "./t-jira-bridge.mjs";
 import { buildHelp, formatHumanHelp } from "./t-jira-help.mjs";
+import { recordTimingEvent } from "./t_jira/timings.mjs";
 import { classifyStateOutcome, sanitizeLogReason } from "./t-jira-outcome.mjs";
 import {
   LOCAL_DIAGNOSTIC_COMMANDS,
@@ -634,6 +635,17 @@ try {
           duration_ms: Date.now() - started,
         }) + "\n"
       );
+      recordTimingEvent({
+        op_id: opId,
+        action_type: `t-jira:${loggedCommand}`,
+        stage: "tool_call",
+        tool: "t-jira",
+        host: ["local", "lenovo-local"].includes(activeMode) ? "lenovo" : "dell",
+        started_at: new Date(started).toISOString(),
+        duration_ms: Date.now() - started,
+        outcome: exitCode ? "error" : "ok",
+        job_id: loggedJobId,
+      });
     } catch {
       /* Logging must never change the operation result. */
     }

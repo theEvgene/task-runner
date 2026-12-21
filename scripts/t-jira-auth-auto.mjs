@@ -1,6 +1,7 @@
 // Thin transport wrapper: authenticate before work; only explicit read commands
 // may retry one GET/HEAD. Mutation and ambiguous-outcome semantics stay intact.
 import { JiraTransport } from "./jira_protocol/protocol.mjs";
+import { recordTimingEvent } from "./t_jira/timings.mjs";
 
 export async function managedTransport(manager, readOnly = false) {
   if (!manager.automatic) {
@@ -54,6 +55,15 @@ export async function managedTransport(manager, readOnly = false) {
         )
           throw error;
         retried = true;
+        recordTimingEvent({
+          action_type: "jira:retry:get",
+          stage: "retry",
+          tool: "t-jira",
+          host: process.env.T_OPERATION_HOST ?? "lenovo",
+          started_at: new Date().toISOString(),
+          duration_ms: 0,
+          outcome: "ok",
+        });
         current = new JiraTransport(await options());
         return current.request(request);
       }

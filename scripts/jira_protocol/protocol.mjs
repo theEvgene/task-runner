@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { ManagedAuthError } from "../t-jira-auth-core.mjs";
+import { recordTimingEvent } from "../t_jira/timings.mjs";
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
@@ -148,7 +149,36 @@ export class JiraTransport {
     return url;
   }
 
-  async request({
+  async request(args = {}) {
+    const timingStarted = Date.now();
+    const timingMethod = String(args.method ?? "GET").toUpperCase();
+    const pathDigest = createHash("sha256")
+      .update(String(args.path ?? ""))
+      .digest("hex")
+      .slice(0, 16);
+    let timingOutcome = "ok";
+    try {
+      return await this._requestImpl(args);
+    } catch (error) {
+      timingOutcome =
+        error?.transportError === "timeout" || error?.name === "TimeoutError"
+          ? "timeout"
+          : "error";
+      throw error;
+    } finally {
+      recordTimingEvent({
+        action_type: `jira:http:${timingMethod}${args.mutation ? ":mutate" : ":read"}`,
+        stage: "external_request",
+        tool: "t-jira",
+        host: process.env.T_OPERATION_HOST ?? "lenovo",
+        duration_ms: Date.now() - timingStarted,
+        outcome: timingOutcome,
+        resource_key: `sha:${pathDigest}`,
+      });
+    }
+  }
+
+  async _requestImpl({
     method = "GET",
     path,
     query,
