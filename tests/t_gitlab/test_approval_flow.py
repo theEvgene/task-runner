@@ -1,7 +1,11 @@
 """Offline approval operation contract without the full CLI/bridge stack."""
 
 from contextlib import ExitStack
+from email.message import Message
+import io
+import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -44,6 +48,9 @@ class FakeClient:
             return {"sha": self.head}
         raise AssertionError(f"Unexpected GET: {path}")
 
+    def _run_subprocess(self, argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout="synthetic-token", stderr="")
+
     def post(self, host, path, body):
         self.events.append(("native-post", host, path, body))
         raise AssertionError("Corporate approval must never use native GitLab POST")
@@ -69,6 +76,21 @@ class FakeClient:
         if self.head != sha:
             raise TGitlabError("devplatform_head_mismatch", "DevPlatform snapshot does not match expected HEAD")
         return {"approved_by": [{"user": {"id": uid, "username": name}} for name, uid in self.approvals]}
+
+
+class FixtureOpener:
+    def __init__(self, payload):
+        self.payload = payload
+        self.requests = []
+
+    def open(self, request, timeout):
+        self.requests.append(request)
+        response = io.BytesIO(json.dumps(self.payload).encode("utf-8"))
+        response.status = 200
+        response.headers = Message()
+        response.headers["Content-Type"] = "application/json"
+        response.headers["X-Request-ID"] = "fixture-read"
+        return response
 
 
 class FlowPatches:
@@ -270,6 +292,52 @@ class ApprovalFlowTests(unittest.TestCase):
         self.assertEqual(result["error"]["details"]["reason"], "devplatform_head_mismatch")
         self.assertIsNone(result["applied"])
         self.assertFalse(any(event[0] in ("post_approval", "native-post") for event in client.events))
+
+    def test_reconcile_does_not_borrow_uuid_from_old_sha_approval(self):
+        client = FakeClient()
+        payload = {
+            "kind": "MergeRequest",
+            "attributes": {
+                "lastCommitSha": HEAD,
+                "approvals": {
+                    "kind": "Collection",
+                    "contents": [
+                        {
+                            "kind": "Approval",
+                            "attributes": {
+                                "sha": HEAD,
+                                "user": {
+                                    "kind": "User",
+                                    "attributes": {"preferredUsername": "alice"},
+                                },
+                            },
+                        },
+                        {
+                            "kind": "Approval",
+                            "attributes": {
+                                "sha": OTHER,
+                                "user": {
+                                    "kind": "User",
+                                    "attributes": {"preferredUsername": "alice", "id": ALICE_ID},
+                                },
+                            },
+                        },
+                    ],
+                },
+            },
+        }
+        opener = FixtureOpener(payload)
+        binding = {"approval_actor": "alice", "approval_actor_id": ALICE_ID, "approval_sha": HEAD}
+        with patch("t_gitlab.devplatform.build_opener", return_value=opener), \
+                patch("t_gitlab.devplatform.post_approval", side_effect=AssertionError("POST forbidden")):
+            result, code = reconcile_approval(client, params=PARAMS, pre_write=binding, op_id="op253")
+        self.assertEqual(code, EXIT_UNKNOWN_MUTATION)
+        self.assertEqual(result["error"]["code"], "approve_readback_missing")
+        self.assertIsNone(result["applied"])
+        self.assertEqual(client.events, [("get", HOST, MR)])
+        self.assertFalse(any(event[0] in ("post_approval", "native-post") for event in client.events))
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(opener.requests[0].get_method(), "GET")
 
 
 if __name__ == "__main__":
