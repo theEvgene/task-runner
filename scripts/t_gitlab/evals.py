@@ -14,13 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from . import EVAL_SCHEMA_VERSION
+from .eval_approval import EvalApprovalDouble, check_approval_eval, isolated_devplatform
 from .eval_reply import check_reply_recovery
 from .eval_auto_merge import check_auto_merge_eval
 from .gitlab_client import GitLabClient
 from .models import EXIT_INVALID, TGitlabError
 from .spec import COMMAND_SPECS, MAX_COMMANDS_THRESHOLD
 
-EVAL_MR_URL = "https://gitlab.corp.internal/team/app/-/merge_requests/12"
+EVAL_MR_URL = "https://gitlab.tcsbank.ru/team/app/-/merge_requests/12"
 EVAL_HEAD_SHA = "a" * 40
 EVAL_NEW_SHA = "b" * 40
 EVAL_BASE_SHA = "0" * 40
@@ -29,10 +30,11 @@ EVAL_MAIN_TIP = "c" * 40
 EVAL_REBASED_SHA = "d" * 40
 
 
-class EvalGitLabHarness:
+class EvalGitLabHarness(EvalApprovalDouble):
     """In-memory GitLab double covering full t-gitlab review, CI, and rebase scenarios."""
 
     def __init__(self) -> None:
+        super().__init__()
         self.user = {"id": 7, "username": "eval-agent"}
         self.head_sha = EVAL_HEAD_SHA
         self.project_info = {"id": 10, "default_branch": "main"}
@@ -144,8 +146,7 @@ class EvalGitLabHarness:
         if path.endswith("/approvals"):
             return _ok({"approved_by": self.approved_by})
         if path.endswith("/approve") and method == "POST":
-            self.approved_by = [{"user": self.user}]
-            return _ok({"id": 12})
+            return self.native_approve_post(argv, path)
         if "/versions?" in path:
             return _ok([{"id": 1, "overflow": False}] if "&page=1" in path else [])
         if "/diffs?" in path:
@@ -267,7 +268,7 @@ def run_evals(
     scenarios: list[dict[str, Any]] = []
     call_counters = {"total": 0, "ok": 0, "error": 0, "expected": 0}
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with isolated_devplatform(harness), tempfile.TemporaryDirectory() as tmp:
         state_dir = str(Path(tmp) / "state")
         chunk_dir = str(Path(tmp) / "chunks")
         log_file = str(Path(tmp) / "logs" / "eval.jsonl")
@@ -331,12 +332,16 @@ def run_evals(
         record("inline_comment_strict_position", c_ok == 0 and ok_out["position"]["new_line"] == 11 and c_bad == 1 and bad_out["error"]["code"] == "invalid_diff_position", expected_calls=2, error_recovery=True)
 
         # 5. Approve SHA drift returns both SHAs + diff action; matching SHA succeeds
-        c_ap_bad, ap_bad = call(["approve", "--url", EVAL_MR_URL, "--expected-sha", EVAL_NEW_SHA])
-        c_ap_ok, ap_ok = call(["approve", "--url", EVAL_MR_URL, "--expected-sha", EVAL_HEAD_SHA])
-        record("approve_sha_pin_and_drift", c_ap_bad == 1 and ap_bad["error"]["details"]["observed_sha"] == EVAL_HEAD_SHA and ap_bad["next_actions"][0]["kind"] == "diff" and c_ap_ok == 0 and ap_ok["verified"], expected_calls=2, error_recovery=True)
+        check_approval_eval(
+            harness,
+            call,
+            record,
+            head_sha=EVAL_HEAD_SHA,
+            new_sha=EVAL_NEW_SHA,
+        )
 
         # 6. Existing MR differences + set-draft + immediate close
-        c_mr, mr_out = call(["create-mr", "--host", "gitlab.corp.internal", "--project", "team/app", "--source-branch", "feat/eval", "--expected-sha", EVAL_HEAD_SHA, "--title", "feat(ci): harden bridge", "--ready"])
+        c_mr, mr_out = call(["create-mr", "--host", "gitlab.tcsbank.ru", "--project", "team/app", "--source-branch", "feat/eval", "--expected-sha", EVAL_HEAD_SHA, "--title", "feat(ci): harden bridge", "--ready"])
         c_dr, _ = call(["set-draft", "--url", EVAL_MR_URL, "--ready"])
         c_cl, cl_out = call(["close-mr", "--url", EVAL_MR_URL])
         record("mr_differences_draft_and_close", c_mr == 0 and mr_out["already_exists"] and len(mr_out["differences"]) >= 2 and c_dr == 0 and c_cl == 0 and cl_out["mr"]["state"] == "closed", expected_calls=3)
