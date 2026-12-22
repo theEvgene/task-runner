@@ -35,6 +35,7 @@ import argparse
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -97,6 +98,116 @@ def _norm(path: Path | str) -> str:
 def _within_or_equal(child: Path | str, parent: Path | str) -> bool:
     child_n, parent_n = _norm(child), _norm(parent)
     return child_n == parent_n or child_n.startswith(parent_n + os.sep)
+
+
+def _redact(text: object, secrets: tuple[str, ...], limit: int = 200) -> str:
+    value = str(text or "")
+    for secret in secrets:
+        if secret:
+            value = value.replace(secret, "<redacted-secret>")
+    value = reasons.sanitize(value)
+    return " ".join(value.split())[:limit]
+
+
+def _secret_values(smb: object) -> tuple[str, ...]:
+    values: list[str] = []
+    if not isinstance(smb, dict):
+        return ()
+    expected = smb.get("fixtureRequirePassword")
+    if expected:
+        values.append(str(expected))
+    password_file = smb.get("passwordFile")
+    if password_file:
+        try:
+            text = Path(str(password_file)).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            text = ""
+        lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
+        if lines:
+            values.append(lines[0])
+    return tuple(dict.fromkeys(value for value in values if value))
+
+
+def _sanitize_observation(value: object, secrets: tuple[str, ...]) -> object:
+    if isinstance(value, dict):
+        return {str(key): _sanitize_observation(item, secrets)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_observation(item, secrets) for item in value]
+    if isinstance(value, str):
+        return _redact(value, secrets)
+    return value
+
+
+def _connect_share(smb: object) -> dict:
+    """Run the bounded probe; preserve concrete safe failures, never leak secrets."""
+    secrets = _secret_values(smb)
+    try:
+        result = share_probe.connect_share(smb)
+    except reasons.Refusal as error:
+        raise reasons.Refusal(
+            error.reason,
+            _redact(error.detail, secrets),
+            _sanitize_observation(error.observations, secrets)) from error
+    except subprocess.TimeoutExpired as error:
+        timeout = getattr(error, "timeout", None)
+        detail = "share probe timed out" + (f" after {timeout}s" if timeout else "")
+        raise reasons.Refusal("smb-share-unconfirmed", detail,
+                              {"shareStatus": "MAP-FAILED", "shareVisible": False}) from error
+    except OSError as error:
+        detail = _redact(f"share probe failed: {error}", secrets)
+        raise reasons.Refusal("smb-share-unconfirmed", detail,
+                              {"shareStatus": "MAP-FAILED", "shareVisible": False}) from error
+    except Exception as error:
+        detail = _redact(f"share probe failed: {type(error).__name__}: {error}", secrets)
+        raise reasons.Refusal("smb-share-unconfirmed", detail,
+                              {"shareStatus": "MAP-FAILED", "shareVisible": False}) from error
+    if not isinstance(result, dict):
+        raise reasons.Refusal("smb-share-unconfirmed",
+                              "share probe returned invalid observations")
+    return _sanitize_observation(result, secrets)
+
+
+def _diagnostic_text(observations: dict) -> str:
+    diag = observations.get("shareDiagnostic")
+    parts: list[str] = []
+    if isinstance(diag, dict):
+        for key in ("stage", "errorType", "win32Code", "exitCode"):
+            value = diag.get(key)
+            if value is not None and value != "":
+                parts.append(f"{key}={value}")
+        detail = diag.get("detail")
+        if detail:
+            parts.append(f"detail={detail}")
+    elif observations.get("shareDetail"):
+        parts.append(str(observations["shareDetail"]))
+    return " ".join(parts)[:240]
+
+
+def _with_diagnostic(verdict: reasons.Refusal | None,
+                     observations: dict) -> reasons.Refusal | None:
+    if verdict is None:
+        return None
+    diagnostic = _diagnostic_text(observations)
+    if not diagnostic:
+        return verdict
+    base = verdict.detail or reasons.REASONS[verdict.reason]["detail"]
+    detail = base if diagnostic in base else f"{base}: {diagnostic}"
+    return reasons.Refusal(verdict.reason, detail[:300], verdict.observations)
+
+
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def _check_layout(queue: Path, shared: Path, trash: Path, state: Path) -> None:
@@ -249,13 +360,14 @@ def prepare(config: dict) -> tuple:
     if verdict is not None:
         raise verdict
     _check_layout(queue, shared, trash, state)
-    observations.update(share_probe.connect_share(config.get("smb") or {}))
+    observations.update(_connect_share(config.get("smb") or {}))
     # Two separate facts: the probe's own visibility token and the
     # configured sharedDir. Overwriting one with the other would label a
     # wrong sharedDir as a contradiction and state something untrue.
-    observations["sharePathPresent"] = shared.is_dir()
+    observations["sharePathPresent"] = _safe_is_dir(shared)
     observations["queuePresent"] = (
-        queue.is_dir() and (queue / "jobs").is_dir() and (queue / "results").is_dir())
+        _safe_is_dir(queue) and _safe_is_dir(queue / "jobs")
+        and _safe_is_dir(queue / "results"))
     worker_dir = Path(str(config.get("workerDir") or str(HERE)))
     specs = proc.role_identities(
         config, worker_dir=worker_dir, queue=queue, key_file=key_file,
@@ -263,14 +375,22 @@ def prepare(config: dict) -> tuple:
         worker_cwd=worker_cwd)
     if not config.get("workerCommand") and not config.get("cleanerCommand"):
         observations["workerPresent"] = (
-            (worker_dir / "worker.py").is_file()
-            and _default_cleaner(worker_dir).is_file())
+            _safe_is_file(worker_dir / "worker.py")
+            and _safe_is_file(_default_cleaner(worker_dir)))
     # Evidence-backed only: an unsupported or contradictory observation
     # refuses as unknown instead of concluding a cause.
-    verdict = reasons.classify(observations)
+    verdict = _with_diagnostic(reasons.classify(observations), observations)
     if verdict is not None:
         raise verdict
-    bridge = _load_bridge()
+    try:
+        bridge = _load_bridge()
+    except reasons.Refusal:
+        raise
+    except Exception as error:
+        raise reasons.Refusal(
+            "client-missing",
+            _redact(f"bridge client unavailable: {error}",
+                    _secret_values(config.get("smb")))) from error
     try:
         bridge.load_key(str(key_file), str(config.get("keyFormat", "raw")), str(queue))
     except Exception as error:
@@ -296,6 +416,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     summary: dict = {"schema": LAUNCH_SCHEMA, "scope": "worker-launch",
                      "jobOutcome": "not-evaluated", "at": _now(), "roles": []}
+    config: dict = {}
     try:
         config = _load_config(Path(args.config))
         state, trash, worker_cwd, specs = prepare(config)
@@ -322,10 +443,13 @@ def main(argv: list[str] | None = None) -> int:
         summary.update({"outcome": "ready", "reason": "none", "nextAction": "none"})
     except reasons.Refusal as error:
         return _refuse(summary, error)
-    except (ValueError, KeyError, RuntimeError, OSError) as error:
+    except (ValueError, KeyError, RuntimeError, OSError,
+            subprocess.SubprocessError) as error:
         # Residual environment failure (for example a spawn cwd that vanished
         # after the preflight): still one sanitized receipt, never a traceback.
-        return _refuse(summary, reasons.Refusal(reasons.UNKNOWN, str(error)))
+        secrets = _secret_values(config.get("smb")) if isinstance(config, dict) else ()
+        return _refuse(summary, reasons.Refusal(reasons.UNKNOWN,
+                                                _redact(str(error), secrets)))
     print(json.dumps(summary, ensure_ascii=False))
     states = ", ".join(f'{r["role"]}:{r["state"]}:{r["pid"]}' for r in summary["roles"])
     print(f"launch ready ({states})", file=sys.stderr)
