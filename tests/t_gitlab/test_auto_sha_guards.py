@@ -1,9 +1,10 @@
-"""Offline safety tests for auto-merge head SHA refresh guards.
+"""Offline safety tests for auto-merge snapshot refresh guards.
 
-The engine may refresh a tracked head SHA after a safe head change, but any
-refresh path must remain fail-closed: simultaneous discussion drift, excluded
-rows, rows with an unresolved pending write marker, and rows paused for an
-unrelated reason must never be refreshed, resumed, or merged implicitly.
+The engine may refresh a changed head SHA or resolvable-thread snapshot with one
+settling tick, and recovers legacy recoverable pauses. Refresh paths stay
+fail-closed: excluded rows, rows with an unresolved pending write marker, and
+rows paused for an unrelated reason must never be refreshed, resumed, or merged
+implicitly.
 """
 
 from __future__ import annotations
@@ -123,39 +124,42 @@ class ShaRefreshGuardTests(unittest.TestCase):
             original,
         )
 
-    def test_active_row_with_simultaneous_sha_and_discussion_drift_pauses(self):
+    def test_active_row_with_simultaneous_sha_and_discussion_drift_refreshes_once(self):
         drift_cases = (
-            ("digest_changed", {"t1": "d2"}),
-            ("new_thread", {"t1": "d1", "t2": "d2"}),
-            ("thread_removed", {}),
+            ("digest_changed", {"t1": "d1"}, {"t1": "d2"}),
+            ("new_thread", {"t1": "d1"}, {"t1": "d1", "t2": "d2"}),
+            ("thread_removed", {"t1": "d1"}, {}),
         )
-        for label, drifted_threads in drift_cases:
+        for label, initial_threads, drifted_threads in drift_cases:
             with self.subTest(label=label):
                 self.setUp()
                 self.store.configure(resolve_discussions=True)
                 self.provider.states[URL1] = make_state(
-                    sha=SHA_A, eligible=False, threads={"t1": "d1"},
+                    sha=SHA_A, eligible=False,
+                    threads=dict(initial_threads), all_threads=dict(initial_threads),
                 )
                 self.tick(1000)
                 row = self.store.data[URL1]
                 self.assertEqual(row["sha"], SHA_A)
                 self.assertEqual(row["status"], "active")
-                self.assertEqual(json.loads(row["threads"]), {"t1": "d1"})
+                self.assertEqual(json.loads(row["threads"]), initial_threads)
 
                 self.provider.states[URL1] = make_state(
-                    sha=SHA_B, eligible=True, threads=drifted_threads,
+                    sha=SHA_B, eligible=True,
+                    threads=dict(drifted_threads), all_threads=dict(drifted_threads),
                 )
                 summary = self.tick(1300)
                 self.assertTrue(summary["ok"])
                 self.assertEqual(self.provider.perform_calls, [])
                 row = self.store.data[URL1]
-                self.assertEqual(row["status"], "paused")
-                self.assertTrue(row.get("paused_reason"))
-                self.assertEqual(row["sha"], SHA_A)
-                self.assertNotEqual(row["sha"], SHA_B)
-                self.assertEqual(json.loads(row["threads"]), {"t1": "d1"})
+                self.assertEqual((row["status"], row.get("paused_reason")), ("active", None))
+                self.assertEqual(row["sha"], SHA_B)
+                self.assertEqual(json.loads(row["threads"]), drifted_threads)
+                self.assertEqual(json.loads(row["all_threads"]), drifted_threads)
+                self.tick(1600)
+                self.assertEqual(self.store.data[URL1]["status"], "merged")
 
-    def test_paused_sha_changed_row_with_simultaneous_discussion_drift_stays_paused(self):
+    def test_paused_sha_changed_row_with_simultaneous_discussion_drift_recovers(self):
         for label, drifted_threads in (
             ("digest_changed", {"t1": "d2"}),
             ("new_thread", {"t1": "d1", "t2": "d2"}),
@@ -166,16 +170,57 @@ class ShaRefreshGuardTests(unittest.TestCase):
                 self.store.configure(resolve_discussions=True)
                 self.install_row(status="paused", paused_reason="sha_changed")
                 self.provider.states[URL1] = make_state(
-                    sha=SHA_B, eligible=True, threads=drifted_threads,
+                    sha=SHA_B, eligible=True,
+                    threads=dict(drifted_threads), all_threads=dict(drifted_threads),
                 )
                 summary = self.tick()
                 self.assertTrue(summary["ok"])
                 self.assertEqual(self.provider.perform_calls, [])
                 row = self.store.data[URL1]
-                self.assertEqual(row["status"], "paused")
-                self.assertTrue(row.get("paused_reason"))
-                self.assertEqual(row["sha"], SHA_A)
-                self.assertEqual(json.loads(row["threads"]), {"t1": "d1"})
+                self.assertEqual((row["status"], row.get("paused_reason")), ("active", None))
+                self.assertEqual(row["sha"], SHA_B)
+                self.assertEqual(json.loads(row["threads"]), drifted_threads)
+                self.tick(1300)
+                self.assertEqual(self.store.data[URL1]["status"], "merged")
+
+    def test_legacy_threads_changed_and_target_drift_pauses_recover(self):
+        for reason in ("threads_changed", "target_drift"):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.store.configure(resolve_discussions=True)
+                self.install_row(status="paused", paused_reason=reason)
+                self.provider.states[URL1] = make_state(
+                    sha=SHA_B, eligible=True, threads={}, all_threads={},
+                )
+                summary = self.tick()
+                self.assertTrue(summary["ok"])
+                self.assertEqual(self.provider.perform_calls, [])
+                row = self.store.data[URL1]
+                self.assertEqual((row["status"], row.get("paused_reason")), ("active", None))
+                self.assertEqual(row["sha"], SHA_B)
+                self.assertEqual(json.loads(row["threads"]), {})
+                self.assertEqual(json.loads(row["all_threads"]), {})
+                self.tick(1300)
+                self.assertEqual(self.store.data[URL1]["status"], "merged")
+
+    def test_legacy_target_drift_row_waits_for_target_before_recovery(self):
+        self.store.configure(resolve_discussions=True)
+        self.install_row(status="paused", paused_reason="target_drift")
+        self.provider.states[URL1] = make_state(
+            sha=SHA_B, eligible=True, target_branch="release", threads={}, all_threads={},
+        )
+        summary = self.tick()
+        self.assertTrue(summary["ok"])
+        self.assertEqual(self.provider.perform_calls, [])
+        row = self.store.data[URL1]
+        self.assertEqual((row["status"], row["paused_reason"], row["sha"]), ("paused", "target_drift", SHA_A))
+        self.provider.states[URL1]["target_branch"] = "main"
+        self.tick(1300)
+        self.assertEqual(self.provider.perform_calls, [])
+        row = self.store.data[URL1]
+        self.assertEqual((row["status"], row.get("paused_reason")), ("active", None))
+        self.tick(1600)
+        self.assertEqual(self.store.data[URL1]["status"], "merged")
 
     def test_excluded_rows_never_refresh_or_resume(self):
         for label, fields in (
@@ -276,8 +321,6 @@ class ShaRefreshGuardTests(unittest.TestCase):
 
     def test_unrelated_paused_rows_are_not_refreshed_or_resumed(self):
         for reason in (
-            "target_drift",
-            "threads_changed",
             "unexpected_change",
             "unexpected_snapshot",
         ):

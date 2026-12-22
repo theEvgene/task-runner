@@ -242,10 +242,10 @@ class EngineFindingTests(unittest.TestCase):
         self.assertIsNone(store.data[URL1]["pending"])
         self.assertIsNone(store.data[URL1]["absent_since"])
 
-        for overrides, reason in (
-            ({"sha": SHA_B}, "unexpected_change"),
-            ({"threads": {"t1": "changed"}}, "unexpected_change"),
-            ({"target_branch": "release"}, "target_drift"),
+        for overrides, expected in (
+            ({"sha": SHA_B}, ("paused", "unexpected_change")),
+            ({"threads": {"t1": "changed"}}, ("paused", "unexpected_change")),
+            ({"target_branch": "release"}, ("active", None)),
         ):
             with self.subTest(overrides=overrides):
                 store = FakeStore()
@@ -256,8 +256,10 @@ class EngineFindingTests(unittest.TestCase):
                 summary, _ = lock_tick(store, provider)
                 self.assertTrue(summary["ok"])
                 self.assertEqual(provider.perform_calls, [])
-                self.assertEqual(store.data[URL1]["status"], "paused")
-                self.assertEqual(store.data[URL1]["paused_reason"], reason)
+                self.assertEqual(
+                    (store.data[URL1]["status"], store.data[URL1].get("paused_reason")),
+                    expected,
+                )
                 self.assertIsNotNone(store.data[URL1]["pending"])
 
     def test_engine_binds_scope_and_rejects_stale_updates(self):

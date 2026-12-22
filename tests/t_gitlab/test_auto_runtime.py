@@ -322,6 +322,35 @@ class ControlTests(RuntimeCase):
         self.assertEqual((bad_code, bad_payload["error"]["code"]), (EXIT_INVALID, "invalid_params"))
         self.assertFalse(store.get(URL1)["excluded"])
 
+    def test_unpause_resets_only_the_four_non_recoverable_pauses_and_pending(self):
+        store = Store(self.db)
+        store.configure(enabled=True, host="gitlab.example.com", project="group/app",
+                        target_branch="main", observe_only=False, resolve_discussions=True, user_id=7)
+        store.reconcile([URL1], 1000)
+        noncanonical = "https://GitLab.Example/group/app/-/merge_requests/1/"
+        pending = json.dumps({"action": "merge", "sha": "a" * 40, "target_branch": "main",
+                              "threads": {}, "at": 1000})
+        for reason in ("unexpected_snapshot", "unexpected_state", "unexpected_change", "unknown_pending"):
+            with self.subTest(reason=reason):
+                store.update(URL1, status="paused", paused_reason=reason, sha="a" * 40,
+                             threads='{"t1":"d1"}', all_threads='{"t1":"d1"}', pending=pending)
+                payload, code = auto_runtime.control("unpause", self.params(url=noncanonical, now=2000))
+                self.assertEqual(code, EXIT_OK, payload)
+                self.assertEqual((payload["ok"], payload["action"], payload["url"],
+                                  payload["unpaused"], payload["previous_reason"]),
+                                 (True, "unpause", URL1, True, reason))
+                row = store.get(URL1)
+                self.assertEqual((row["status"], row.get("paused_reason"), row["pending"],
+                                  row["sha"], row["threads"], row["all_threads"]),
+                                 ("new", None, None, None, None, None))
+                self.assertEqual(store.history(limit=1)[0]["kind"], "unpaused")
+
+        store.update(URL1, status="paused", paused_reason="sha_changed", pending=None, sha="a" * 40)
+        refused, refused_code = auto_runtime.control("unpause", self.params(url=URL1))
+        self.assertEqual((refused_code, refused["error"]["code"]), (EXIT_INVALID, "pause_reason_not_resettable"))
+        row = store.get(URL1)
+        self.assertEqual((row["status"], row["paused_reason"], row["sha"]), ("paused", "sha_changed", "a" * 40))
+
     def test_sync_mocks_engine_and_provider_and_propagates_exit_code(self):
         calls = []
         tick_result = {"ok": True, "merged": [], "exit_code": EXIT_OK}

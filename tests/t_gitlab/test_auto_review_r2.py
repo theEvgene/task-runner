@@ -180,7 +180,7 @@ class ReviewR2Tests(unittest.TestCase):
             self.assertTrue(s2["ok"])
             self.assertEqual(store.get(URL)["status"], "merged")
 
-    def test_resolved_discussion_edit_pauses_threads_changed_without_write(self) -> None:
+    def test_resolved_discussion_edit_skips_write_and_refreshes_with_wait(self) -> None:
         from test_auto_provider import thread
         from t_gitlab import auto_engine
         from t_gitlab.auto_store import Store
@@ -208,9 +208,23 @@ class ReviewR2Tests(unittest.TestCase):
             self.assertEqual(self.fake.put_calls, [])
             self.assertEqual(self.fake.merge_calls, [])
             row = store.get(URL)
-            self.assertEqual((row["status"], row["paused_reason"], row["pending"]), ("paused", "threads_changed", None))
+            self.assertEqual((row["status"], row.get("paused_reason"), row["pending"]), ("active", None, None))
 
-    def test_closed_discussion_edit_after_resolve_pauses_without_merge(self) -> None:
+            s2 = auto_engine.tick(store, self.provider, 1300)
+            self.assertTrue(s2["ok"])
+            self.assertEqual(self.fake.put_calls, [])
+            self.assertEqual(self.fake.merge_calls, [])
+            self.assertIn({"url": URL, "event": "waiting", "reason": "threads_changed"}, s2["events"])
+            row = store.get(URL)
+            self.assertEqual((row["status"], row.get("paused_reason"), row["pending"]), ("active", None, None))
+
+            s3 = auto_engine.tick(store, self.provider, 1600)
+            self.assertTrue(s3["ok"])
+            self.assertEqual(store.get(URL)["status"], "merged")
+
+    def test_closed_discussion_edit_after_resolve_refreshes_and_waits_without_merge(self) -> None:
+        import json
+
         from test_auto_provider import thread
         from t_gitlab import auto_engine
         from t_gitlab.auto_store import Store
@@ -230,10 +244,17 @@ class ReviewR2Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "auto.sqlite3")
             store.configure(**self.config())
-            s = auto_engine.tick(store, self.provider, 1000)
-            self.assertTrue(s["ok"])
+            s1 = auto_engine.tick(store, self.provider, 1000)
+            self.assertTrue(s1["ok"])
             self.assertEqual(self.fake.merge_calls, [])
-            self.assertEqual(store.get(URL)["status"], "paused")
+            self.assertIn({"url": URL, "event": "waiting", "reason": "threads_changed"}, s1["events"])
+            row = store.get(URL)
+            self.assertEqual((row["status"], row.get("paused_reason"), row["pending"]), ("active", None, None))
+            self.assertEqual(json.loads(row["all_threads"]), orig_inspect(URL, self.config())["all_threads"])
+
+            s2 = auto_engine.tick(store, self.provider, 1300)
+            self.assertTrue(s2["ok"])
+            self.assertEqual(store.get(URL)["status"], "merged")
 
     def test_closed_discussion_edit_during_resolve_recovery_pauses_without_merge(self) -> None:
         import json

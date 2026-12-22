@@ -47,7 +47,7 @@ class AutoMergeCliContractTests(unittest.TestCase):
     def test_discovery_help_workflows_and_docs(self) -> None:
         self.assertEqual(
             AUTO_MERGE_ACTIONS,
-            ("enable", "disable", "status", "list", "history", "exclude", "include", "sync"),
+            ("enable", "disable", "status", "list", "history", "exclude", "include", "sync", "unpause"),
         )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -97,6 +97,7 @@ class AutoMergeCliContractTests(unittest.TestCase):
                 (["history", "--limit", "20"], {"action": "history", "limit": 20}, ["--limit"]),
                 (["exclude", "--url", MR_URL], {"action": "exclude", "url": MR_URL}, ["--url"]),
                 (["include", "--url", MR_URL], {"action": "include", "url": MR_URL}, ["--url"]),
+                (["unpause", "--url", MR_URL], {"action": "unpause", "url": MR_URL}, ["--url"]),
                 (["sync"], {"action": "sync"}, []),
             ]
             for action_argv, expected, flags in cases:
@@ -125,6 +126,8 @@ class AutoMergeCliContractTests(unittest.TestCase):
                 (["auto-merge", "history", "--limit", "501"], "invalid_limit"),
                 (["auto-merge", "exclude"], "missing_url"),
                 (["auto-merge", "include", "--url", "http://bad/x"], "invalid_mr_url"),
+                (["auto-merge", "unpause"], "missing_url"),
+                (["auto-merge", "unpause", "--url", "http://bad/x"], "invalid_mr_url"),
                 (["auto-merge", "status", "--url", MR_URL], "unexpected_auto_merge_option"),
                 (["auto-merge", "disable", "--observe-only"], "unexpected_auto_merge_option"),
                 (["auto-merge", "sync", "--limit", "2"], "unexpected_auto_merge_option"),
