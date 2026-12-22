@@ -239,6 +239,7 @@ def _build_graph(
         "scripts/affected_tests_selection.py",
         "scripts/affected_tests_dispatch.py",
         "scripts/affected_tests_git.py",
+        "scripts/affected_tests_guards.py",
         "scripts/affected_tests_heavy.py",
         "scripts/affected_tests_timing.py",
         "scripts/affected_tests_graph.py",
