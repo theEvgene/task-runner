@@ -68,6 +68,8 @@ def log_event(
     job_id: str | None = None,
     args: dict[str, Any] | list[str] | None = None,
     log_path: str | Path | None = None,
+    resumed: bool = False,
+    recovered_from: str | None = None,
 ) -> Path | None:
     """Append one redacted JSONL invocation record; never fail caller on I/O errors."""
     path = default_log_path(log_path)
@@ -85,12 +87,19 @@ def log_event(
             "error_code": error_code,
             "error_reason": _SAFE_ERROR_REASONS.get(error_reason, error_code.replace("_", " ")) if error_code else None,
             "args": {"argv": redact_cli_argv(args.get("argv", []))} if isinstance(args, dict) else {"argv": redact_cli_argv(args)},
+            "resumed": bool(resumed),
+            "recovered_from": recovered_from,
         }
     )
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        try:
+            from operation_timings import record_from_log
+            record_from_log("t-lan", record)
+        except Exception:
+            pass
         return path
     except OSError:
         return None

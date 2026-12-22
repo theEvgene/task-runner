@@ -1,5 +1,6 @@
 // Session lifecycle, independent of the CLI, browser automation and host storage.
 import { randomUUID } from "node:crypto";
+import { recordTimingEvent } from "./t_jira/timings.mjs";
 const HINT =
   "Run auth-login locally on Lenovo with the approved ID Hub provider; never send credentials through Dell. For unknown writes, status/resume the original op-id.";
 const OPERATOR_GUIDANCE = {
@@ -287,8 +288,18 @@ export function createSessionManager({
         );
       return vault.exclusive(async () => {
         if (reuse) {
+          const reuseStarted = Date.now();
           try {
             const saved = record();
+            recordTimingEvent({
+              action_type: "jira:auth:reuse",
+              stage: "auth",
+              tool: "t-jira",
+              host: process.env.T_OPERATION_HOST ?? "lenovo",
+              duration_ms: Date.now() - reuseStarted,
+              outcome: "ok",
+              recovered: true,
+            });
             return {
               ok: true,
               outcome: "authenticated",
@@ -422,6 +433,14 @@ export function createSessionManager({
           }
         }
         if (expiresAt <= now()) fail();
+        recordTimingEvent({
+          action_type: "jira:auth:login",
+          stage: "auth",
+          tool: "t-jira",
+          host: process.env.T_OPERATION_HOST ?? "lenovo",
+          duration_ms: 0,
+          outcome: "ok",
+        });
         return {
           ok: true,
           outcome: "authenticated",

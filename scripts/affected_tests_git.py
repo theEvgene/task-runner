@@ -49,6 +49,24 @@ def _status_paths(output: bytes) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
+def changed_diff(root: Path, *, base: str | None = None, head: str | None = None,
+                 paths: list[str] | None = None) -> str:
+    """Return a unified=0 diff for changed paths (base/head or working tree vs HEAD)."""
+    if bool(base) != bool(head):
+        raise ValueError("--base and --head must be supplied together")
+    prefix = ["git", "-C", str(root)]
+    if base and head:
+        argv = [*prefix, "diff", "--unified=0", "--no-ext-diff", base, head, "--"]
+    else:
+        argv = [*prefix, "diff", "--unified=0", "--no-ext-diff", "HEAD", "--"]
+    if paths:
+        argv.extend(paths)
+    try:
+        return subprocess.check_output(argv, stderr=subprocess.DEVNULL).decode("utf-8", "replace")
+    except (subprocess.CalledProcessError, OSError):
+        return ""
+
+
 def changed_files(root: Path, base: str | None = None,
                   head: str | None = None) -> list[str]:
     if bool(base) != bool(head):

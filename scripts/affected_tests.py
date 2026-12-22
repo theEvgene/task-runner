@@ -31,35 +31,8 @@ from affected_tests_graph import (  # noqa: E402
 )
 from affected_tests_graph_helpers import _pair_same_stem  # noqa: E402
 from affected_tests_git import changed_files as _git_changed_files  # noqa: E402
-
-HEAVY_CHECKS: list[dict[str, str]] = [
-    {
-        "id": "token-guard",
-        "tier": "heavy",
-        "command": "node scripts/check-file-tokens.mjs",
-        "uncovered_risk": "Fast unit tests do not measure file byte/token size and cannot catch files exceeding the 5,500-token pre-commit ceiling.",
-    },
-    {
-        "id": "lint-staged",
-        "tier": "heavy",
-        "command": "npx lint-staged",
-        "uncovered_risk": "Fast unit tests do not verify formatting or prettier rules enforced by the Husky pre-commit hook.",
-    },
-    {
-        "id": "evals",
-        "tier": "heavy",
-        "command": "python scripts/t-gitlab.py eval",
-        "uncovered_risk": "Isolated unit fixtures test component contracts, whereas standalone evals score end-to-end multi-step agent CLI journeys and detect baseline pass-rate regressions.",
-    },
-    {
-        "id": "live-lenovo",
-        "tier": "manual-live",
-        "command": "manager-owned live acceptance via Lenovo signed queue + test GitLab MR",
-        "uncovered_risk": "Offline API doubles cannot verify live corporate GitLab server behavior, permission boundaries, or real Lenovo dp glab + SMB queue transport.",
-    },
-]
-
-_JIRA_LAUNCHER = "scripts/t-jira.mjs"
+from affected_tests_heavy import HEAVY_CHECKS, _JIRA_LAUNCHER  # noqa: E402
+from affected_tests_timing import _TIMING_DOCS, _TIMING_SUITE_FILE, _timing_only_paths  # noqa: E402
 
 # Dynamic imports in the isolated child are invisible to static AST traversal.
 RUNTIME_INPUTS = {
@@ -264,6 +237,8 @@ def build_dependency_graph(
         "scripts/affected_tests.py",
         "scripts/affected_tests_dispatch.py",
         "scripts/affected_tests_git.py",
+        "scripts/affected_tests_heavy.py",
+        "scripts/affected_tests_timing.py",
         "scripts/affected_tests_graph.py",
         "scripts/affected_tests_graph_helpers.py",
         "scripts/affected-tests.mjs",
@@ -287,6 +262,8 @@ def _suite_for_test_file(rel: str) -> dict[str, Any] | None:
     name = Path(rel).name
     if len(parts) == 2 and name.endswith(".test.mjs"):
         return {"id": rel, "runner": "node", "target": rel, "tier": "fast-unit"}
+    if len(parts) == 2 and name.startswith("test_") and name.endswith(".py"):
+        return {"id": rel, "runner": "python", "target": rel, "tier": "fast-unit"}
     if len(parts) >= 3:
         area = f"tests/{parts[1]}"
         if name.startswith("test_") and name.endswith(".py"):
@@ -315,6 +292,8 @@ def select_affected(
     *,
     select_all: bool = False,
     include_heavy: bool = False,
+    base: str | None = None,
+    head: str | None = None,
 ) -> dict[str, Any]:
     """Compute affected fast-unit suites via transitive reverse-dependency traversal."""
     normalized_changed = [_normalize_rel(f) for f in changed_files if f and f.strip()]
@@ -336,7 +315,34 @@ def select_affected(
     else:
         dispatch = active_command_dispatch(root)
         commands_for_test = make_command_filter(root, forward, dispatch=dispatch)
+        timing_only = _timing_only_paths(
+            root, normalized_changed, base=base, head=head)
+        for start in timing_only:
+            if start in _TIMING_DOCS:
+                continue
+            suite = _suite_for_test_file(_TIMING_SUITE_FILE)
+            base_suite = suites_catalog.get(suite["id"]) if suite else None
+            if suite and base_suite:
+                entry = selected_suites.setdefault(
+                    suite["id"],
+                    {
+                        "id": base_suite["id"],
+                        "runner": base_suite["runner"],
+                        "target": base_suite["target"],
+                        "tier": base_suite["tier"],
+                        "test_files": [],
+                        "reasons": [],
+                    },
+                )
+                if (_TIMING_SUITE_FILE in base_suite.get("all_test_files", [])
+                        and _TIMING_SUITE_FILE not in entry["test_files"]):
+                    entry["test_files"].append(_TIMING_SUITE_FILE)
+                reason = f"{start} -> timing-only change -> {_TIMING_SUITE_FILE}"
+                if reason not in entry["reasons"]:
+                    entry["reasons"].append(reason)
         for start in normalized_changed:
+            if start in timing_only:
+                continue
             queue: deque[tuple[str, list[str], tuple[tuple[str, ...], ...]]] = deque([(start, [start], ())])
             visited: set[tuple[str, tuple[tuple[str, ...], ...]]] = {(start, ())}
             while queue:
@@ -425,8 +431,9 @@ def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str
                 "exit_code": 2, "passed": False,
                 "output_tail": "Selected tests disappeared; recompute selection: " + repr(missing)}
     if suite["runner"] == "python":
-        if len(test_files) == 1 and Path(test_files[0]).parent.as_posix() == suite["target"]:
-            argv = [python_exe, "-m", "unittest", "discover", "-s", suite["target"], "-p", Path(test_files[0]).name, "-v"]
+        if len(test_files) == 1:
+            parent = Path(test_files[0]).parent.as_posix()
+            argv = [python_exe, "-m", "unittest", "discover", "-s", parent, "-p", Path(test_files[0]).name, "-v"]
         else:
             runner_code = (
                 "import json, sys, unittest; from pathlib import Path; "
@@ -466,7 +473,8 @@ def main(argv: list[str] | None = None) -> int:
 
     root = args.root.resolve()
     changed = list(args.files) if args.files is not None else _git_changed_files(root, args.base, args.head)
-    plan = select_affected(root, changed, select_all=bool(args.all), include_heavy=bool(args.include_heavy))
+    plan = select_affected(root, changed, select_all=bool(args.all), include_heavy=bool(args.include_heavy),
+                           base=args.base, head=args.head)
 
     if args.dry_run:
         print(json.dumps(plan, ensure_ascii=False, indent=2 if not args.json else None))
