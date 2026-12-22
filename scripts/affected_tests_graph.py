@@ -332,12 +332,95 @@ _JS_DISPLAY_PREFIX_RE = re.compile(
 
 
 
+def _py_module_bindings(
+    rel: str,
+    root: Path,
+    mod_map: dict[str, str],
+    leaf_map: dict[str, list[str]],
+    cache: dict[str, dict[str, str]] | None = None,
+    _visiting: frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    """Top-level names a Python module aliases to other repo modules."""
+    if cache is not None and rel in cache:
+        return cache[rel]
+    bindings: dict[str, str] = {}
+    if rel in _visiting:
+        return bindings
+    try:
+        src = (root / rel).read_text(encoding="utf-8-sig")
+        tree = ast.parse(src, filename=rel)
+    except (OSError, SyntaxError):
+        if cache is not None:
+            cache[rel] = bindings
+        return bindings
+    pkg_parts = rel.split("/")[:-1]
+
+    def repo_target(spec: str, leaf: str | None = None) -> str | None:
+        cands = [f"{spec}.{leaf}"] if spec and leaf else []
+        if spec:
+            cands.append(spec)
+        for cand in cands:
+            target = mod_map.get(cand)
+            if target and target != rel:
+                return target
+        name = (leaf or spec).split(".")[0]
+        hits = _match_leaf(name, rel, src, leaf_map)
+        return hits[0] if len(hits) == 1 and hits[0] != rel else None
+
+    nested_visiting = _visiting | {rel}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                target = None
+                for prefix in (alias.name, alias.name.split(".")[0]):
+                    if prefix in mod_map and mod_map[prefix] != rel:
+                        target = mod_map[prefix]
+                        break
+                if target is None:
+                    target = repo_target("", alias.name)
+                if target:
+                    bindings[alias.asname or alias.name.split(".")[0]] = target
+        elif isinstance(stmt, ast.ImportFrom):
+            mod = stmt.module or ""
+            if stmt.level > 0:
+                anchor = pkg_parts[: len(pkg_parts) - (stmt.level - 1)]
+                if anchor and anchor[0] in ("scripts", "tests", "skills"):
+                    anchor = anchor[1:]
+                base = ".".join([*anchor, mod]).strip(".")
+            else:
+                base = mod
+            base_rel = repo_target(base) if base else None
+            for alias in stmt.names:
+                if alias.name == "*":
+                    continue
+                target = mod_map.get(f"{base}.{alias.name}") if base else None
+                if not target and base_rel and base_rel != rel and base_rel not in nested_visiting:
+                    nested = _py_module_bindings(
+                        base_rel, root, mod_map, leaf_map, cache, nested_visiting)
+                    target = nested.get(alias.name)
+                if not target:
+                    target = base_rel
+                if target and target != rel:
+                    bindings[alias.asname or alias.name] = target
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bindings.pop(node.name, None)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bindings.pop(node.id, None)
+    if cache is not None:
+        cache[rel] = bindings
+    return bindings
+
+
 def _resolve_py_imports(
     rel: str,
     root: Path,
     mod_map: dict[str, str],
     leaf_map: dict[str, list[str]],
     all_set: set[str],
+    *,
+    bindings_cache: dict[str, dict[str, str]] | None = None,
+    direct_hubs: set[str] | None = None,
 ) -> set[str]:
     deps: set[str] = set()
     p = root / rel
@@ -369,11 +452,22 @@ def _resolve_py_imports(
                     anchor = pkg_parts[: len(pkg_parts) - (node.level - 1)]
                     if anchor and anchor[0] in ("scripts", "tests", "skills"):
                         anchor = anchor[1:]
-                    candidates = [".".join([*anchor, mod]).strip(".")] if mod else [".".join(anchor)]
+                    base_candidates = [".".join([*anchor, mod]).strip(".")]
+                    candidates = list(base_candidates)
                     for alias in node.names:
                         candidates.append(".".join([*anchor, *(mod.split(".") if mod else []), alias.name]).strip("."))
                 else:
+                    base_candidates = [mod] if mod else []
                     candidates = [mod] + [f"{mod}.{alias.name}" for alias in node.names if mod]
+                base_rel = mod_map.get(base_candidates[0]) if base_candidates else None
+                if base_rel and base_rel != rel and not any(alias.name == "*" for alias in node.names):
+                    bindings = _py_module_bindings(base_rel, root, mod_map, leaf_map, bindings_cache)
+                    targets = [bindings.get(alias.name) for alias in node.names]
+                    if bindings and all(targets):
+                        deps.update(target for target in targets if target != rel)
+                        if direct_hubs is not None:
+                            direct_hubs.add(base_rel)
+                        continue
                 hit = False
                 for cand in candidates:
                     if cand in mod_map:

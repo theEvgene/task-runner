@@ -201,6 +201,15 @@ def build_dependency_graph(
     virtual_files: list[str] | None = None,
 ) -> tuple[dict[str, set[str]], dict[str, set[str]], list[str], set[str]]:
     """Build forward (file -> deps) and reverse (dep -> dependents) dependency graphs."""
+    forward, reverse, files, disk_files, _direct_reverse = _build_graph(root, virtual_files=virtual_files)
+    return forward, reverse, files, disk_files
+
+
+def _build_graph(
+    root: Path,
+    *,
+    virtual_files: list[str] | None = None,
+) -> tuple[dict[str, set[str]], dict[str, set[str]], list[str], set[str], dict[str, set[str]]]:
     mod_map, leaf_map, files, disk_files = _index_repo_files(root, virtual_files=virtual_files)
     all_set = set(files)
     jira_package_inputs = {
@@ -211,14 +220,20 @@ def build_dependency_graph(
     }
     forward: dict[str, set[str]] = {f: set() for f in files}
     reverse: dict[str, set[str]] = defaultdict(set)
+    direct_reverse: dict[str, set[str]] = defaultdict(set)
+    bindings_cache: dict[str, dict[str, str]] = {}
 
     for rel in files:
         if rel not in disk_files:
             continue
+        direct_hubs: set[str] = set()
         if rel == RUNBOOK_TEST:
             deps = _runbook_inputs(root, all_set - disk_files) & all_set
         elif rel.endswith(".py"):
-            deps = _resolve_py_imports(rel, root, mod_map, leaf_map, all_set)
+            deps = _resolve_py_imports(
+                rel, root, mod_map, leaf_map, all_set,
+                bindings_cache=bindings_cache, direct_hubs=direct_hubs,
+            )
         elif rel.endswith((".js", ".mjs")):
             deps = _resolve_js_imports(rel, root, all_set)
         else:
@@ -231,6 +246,8 @@ def build_dependency_graph(
         forward[rel] = deps
         for d in deps:
             reverse[d].add(rel)
+        for hub in direct_hubs:
+            direct_reverse[hub].add(rel)
 
     # Wire selector metadata files cleanly
     for meta in (
@@ -252,7 +269,7 @@ def build_dependency_graph(
 
     _pair_same_stem(files, all_set, forward, reverse)
 
-    return forward, reverse, files, disk_files
+    return forward, reverse, files, disk_files, direct_reverse
 
 
 def _suite_for_test_file(rel: str) -> dict[str, Any] | None:
@@ -297,7 +314,8 @@ def select_affected(
 ) -> dict[str, Any]:
     """Compute affected fast-unit suites via transitive reverse-dependency traversal."""
     normalized_changed = [_normalize_rel(f) for f in changed_files if f and f.strip()]
-    forward, reverse, files, disk_files = build_dependency_graph(root, virtual_files=normalized_changed)
+    forward, reverse, files, disk_files, direct_reverse = _build_graph(
+        root, virtual_files=normalized_changed)
     suites_catalog = _all_suites(files, disk_files=disk_files)
 
     selected_suites: dict[str, dict[str, Any]] = {}
@@ -343,10 +361,11 @@ def select_affected(
         for start in normalized_changed:
             if start in timing_only:
                 continue
-            queue: deque[tuple[str, list[str], tuple[tuple[str, ...], ...]]] = deque([(start, [start], ())])
-            visited: set[tuple[str, tuple[tuple[str, ...], ...]]] = {(start, ())}
+            queue: deque[tuple[str, list[str], tuple[tuple[str, ...], ...], bool]] = deque(
+                [(start, [start], (), True)])
+            visited: set[tuple[str, tuple[tuple[str, ...], ...], bool]] = {(start, (), True)}
             while queue:
-                cur, chain, required_commands = queue.popleft()
+                cur, chain, required_commands, follow_direct = queue.popleft()
                 suite = _suite_for_test_file(cur)
                 reason_path = _consumed_path(cur, chain, forward, disk_files) if suite else []
                 if (
@@ -376,17 +395,21 @@ def select_affected(
                     reason = " -> ".join(reason_path)
                     if reason not in entry["reasons"]:
                         entry["reasons"].append(reason)
-                for nxt in sorted(reverse.get(cur, set())):
+                dependents = set(reverse.get(cur, set()))
+                direct_dependents = direct_reverse.get(cur, set()) if follow_direct else set()
+                dependents.update(direct_dependents)
+                for nxt in sorted(dependents):
                     edge_command = dispatch.get((nxt, cur))
                     next_required = required_commands
                     if edge_command:
                         requirement = tuple(sorted(set(command_alternatives(edge_command))))
                         if requirement not in next_required:
                             next_required = tuple(sorted((*required_commands, requirement)))
-                    state = (nxt, next_required)
+                    next_follow_direct = follow_direct and nxt in direct_dependents
+                    state = (nxt, next_required, next_follow_direct)
                     if state not in visited:
                         visited.add(state)
-                        queue.append((nxt, [*chain, nxt], next_required))
+                        queue.append((nxt, [*chain, nxt], next_required, next_follow_direct))
         for entry in selected_suites.values():
             entry["test_files"].sort()
 
