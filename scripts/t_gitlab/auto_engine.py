@@ -1,4 +1,5 @@
 from .auto_engine_helpers import _BAD, _Pause, _Skip, _manual_waiting, _merge_pending, _mr_lock, _observe, _paused_blocked, _raw, _readback, _snapshot_updates, _skip_absent, _stored_pending, _stored_threads, _threads, _valid_snap
+from .auto_engine_parts import rb_rebase as _rb_rebase, rb_resolve as _rb_resolve
 from .auto_feedback import profile_fingerprint as _pf
 from .auto_store import ScopeChanged, scope_for_config as _sc
 
@@ -158,56 +159,10 @@ class _Tick:
         return _readback(self, url, row, snap, pending, cfg)
 
     def rb_rebase(self, url, row, snap, current, psha, pthreads, cfg):
-        if snap.get("need_rebase") is True:
-            same_sha = not psha or snap.get("sha") == psha
-            same_threads = pthreads is None or current == pthreads
-            if same_sha and same_threads:
-                self._u(url, pending=None)
-                self.audit(url, "pending_not_applied")
-                return self.rec(url, "pending_not_applied", action="rebase")
-            return self.pause(url, "unexpected_change")
-        if pthreads is not None and current != pthreads:
-            return self.pause(url, "unexpected_change")
-        stored_all, all_t = _stored_threads({"threads": row.get("all_threads")}), _threads(snap.get("all_threads"))
-        if stored_all is _BAD or (stored_all is not None and all_t is not None and all_t != stored_all):
-            return self.pause(url, "unexpected_change")
-        if snap.get("merged") is True:
-            self.merged(url, snap)
-            return self.rec(url, "pending_applied", action="rebase")
-        u = {"pending": None, "status": ACTIVE, "paused_reason": None, "sha": snap.get("sha"), "threads": _raw(current)}
-        if isinstance(snap.get("all_threads"), dict): u["all_threads"] = _raw(_threads(snap["all_threads"]) or {})
-        self._u(url, **u)
-        self.audit(url, "pending_applied")
-        self.rec(url, "pending_applied", action="rebase")
-        self.flow(url, self._g(url) or row, snap, cfg, can_resolve=True)
+        return _rb_rebase(self, url, row, snap, current, psha, pthreads, cfg)
 
     def rb_resolve(self, url, row, snap, current, pending, psha, pthreads, cfg):
-        if psha and snap.get("sha") != psha:
-            return self.pause(url, "unexpected_change")
-        did = pending.get("discussion_id")
-        if not isinstance(did, str) or not did: return self.pause(url, "unknown_pending")
-        if pthreads is None or not isinstance((_threads(pending.get("threads")) or {}).get(did), str):
-            return self.pause(url, "unexpected_change")
-        if did in current:
-            if current == pthreads:
-                self._u(url, pending=None)
-                self.audit(url, "pending_not_applied")
-                return self.rec(url, "pending_not_applied", action="resolve", discussion_id=did)
-            return self.pause(url, "unexpected_change")
-        expected = {k: v for k, v in pthreads.items() if k != did}
-        if current != expected: return self.pause(url, "unexpected_change")
-        stored_all = _stored_threads({"threads": row.get("all_threads")})
-        all_t = _threads(snap.get("all_threads")) or {}
-        exp = (_threads(pending.get("threads")) or {}).get(did)
-        other_mismatch = stored_all is not None and {k: v for k, v in all_t.items() if k != did} != {k: v for k, v in stored_all.items() if k != did}
-        if stored_all is _BAD or not isinstance(exp, str) or all_t.get(did) != exp or other_mismatch:
-            return self.pause(url, "unexpected_change")
-        u = {"pending": None, "status": ACTIVE, "paused_reason": None, "sha": snap.get("sha"), "threads": _raw(current)}
-        if isinstance(snap.get("all_threads"), dict): u["all_threads"] = _raw(_threads(snap["all_threads"]) or {})
-        self._u(url, **u)
-        self.audit(url, "pending_applied")
-        self.rec(url, "pending_applied", action="resolve", discussion_id=did)
-        self.flow(url, self._g(url) or row, snap, cfg, can_resolve=True)
+        return _rb_resolve(self, url, row, snap, current, pending, psha, pthreads, cfg)
 
     def flow(self, url, row, snap, cfg, *, can_resolve):
         if snap.get("transient") is True:
