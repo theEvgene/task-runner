@@ -131,12 +131,81 @@ def owned_unknown(config):
     return {"state": "observed", "ownedUnknown": unknown, "unverifiedClaims": refused}
 
 
+def _redact(text, secrets=()):
+    value = str(text or "")
+    for secret in secrets:
+        if secret:
+            value = value.replace(secret, "<redacted-secret>")
+    return " ".join(reasons.sanitize(value).split())[:300]
+
+
+def _config_secrets(configs):
+    values = []
+    for config in configs.values():
+        smb = config.get("smb")
+        if not isinstance(smb, dict):
+            continue
+        expected = smb.get("fixtureRequirePassword")
+        if expected:
+            values.append(str(expected))
+        password_file = smb.get("passwordFile")
+        if password_file:
+            try:
+                text = Path(str(password_file)).read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError):
+                continue
+            lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
+            if lines:
+                values.append(lines[0])
+    return tuple(dict.fromkeys(value for value in values if value))
+
+
 def public_reason(error):
     if isinstance(error, Refused):
         return str(error)
     if isinstance(error, reasons.Refusal):
         return reasons.describe(error)["reason"]
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "operation-timeout"
+    if isinstance(error, PermissionError):
+        return "access-denied"
+    if isinstance(error, FileNotFoundError):
+        return "path-unavailable"
+    if isinstance(error, OSError):
+        return "filesystem-unavailable"
+    if isinstance(error, (ValueError, KeyError, TypeError)):
+        return "input-invalid"
+    if isinstance(error, RuntimeError):
+        return "operation-failed"
     return "operation-unavailable"
+
+
+def public_detail(error, secrets=()):
+    if isinstance(error, reasons.Refusal):
+        return _redact(reasons.describe(error)["detail"], secrets)
+    if isinstance(error, Refused):
+        return _redact(str(error), secrets)
+    if isinstance(error, subprocess.TimeoutExpired):
+        timeout = getattr(error, "timeout", None)
+        text = f"operation timed out after {timeout}s" if timeout else "operation timed out"
+        return _redact(text, secrets)
+    return _redact(str(error), secrets) or type(error).__name__
+
+
+def describe_error(error, secrets=()):
+    if isinstance(error, reasons.Refusal):
+        report = reasons.describe(error)
+        return {"reason": report["reason"],
+                "detail": _redact(report["detail"], secrets),
+                "nextAction": report["nextAction"],
+                "evidence": report["evidence"]}
+    if isinstance(error, Refused):
+        reason = str(error)
+        return {"reason": reason, "detail": _redact(reason, secrets),
+                "nextAction": None, "evidence": []}
+    return {"reason": public_reason(error),
+            "detail": public_detail(error, secrets),
+            "nextAction": None, "evidence": []}
 
 
 def stop(configs, backend, receipt):
@@ -179,7 +248,9 @@ def stop(configs, backend, receipt):
 def execute(intent, path, *, checkout=ROOT, backend=None):
     receipt = {"schema": SCHEMA, "intent": intent, "outcome": "refused",
                "revision": None, "roles": [], "queues": [], "reason": None,
+               "detail": None, "nextAction": None, "evidence": [],
                "jobOutcome": "not-evaluated"}
+    configs = {}
     try:
         checkout = checkout.resolve(strict=True)
         path = absolute(str(path), local=True)
@@ -195,9 +266,12 @@ def execute(intent, path, *, checkout=ROOT, backend=None):
             stop(configs, backend, receipt)
         else:
             raise Refused("intent-invalid")
-    except (Refused, reasons.Refusal, OSError, ValueError, KeyError, TypeError,
-            RuntimeError, subprocess.SubprocessError) as error:
-        receipt["reason"] = public_reason(error)
+    except Exception as error:
+        report = describe_error(error, _config_secrets(configs))
+        receipt["reason"] = report["reason"]
+        receipt["detail"] = report["detail"]
+        receipt["nextAction"] = report["nextAction"]
+        receipt["evidence"] = report["evidence"]
         if receipt["roles"]:
             receipt["outcome"] = "partial"
     return receipt, (0 if receipt["outcome"] in ("ready", "stopped") else 2)
@@ -211,6 +285,9 @@ def main(argv=None):
     receipt, code = execute(args.intent, args.config)
     if receipt["revision"]:
         print("Revision: " + receipt["revision"]["head"][:12], file=sys.stderr)
+    if receipt["reason"]:
+        detail = f': {receipt["detail"]}' if receipt["detail"] else ""
+        print(f'Reason: {receipt["reason"]}{detail}', file=sys.stderr)
     for row in receipt["roles"]:
         print(f'{row["queue"]} {row["role"]}: {row["state"]}', file=sys.stderr)
     print(json.dumps(receipt, ensure_ascii=False))
