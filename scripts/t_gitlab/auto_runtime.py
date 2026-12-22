@@ -408,6 +408,52 @@ def _set_excluded(params: dict[str, Any], store: Any, excluded: bool) -> tuple[d
     return _payload(action, url=url, excluded=excluded, row=row), EXIT_OK
 
 
+def _unpause(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
+    raw_url = _str_param(params, "url")
+    try:
+        url = parse_mr_url(raw_url)["url"]
+    except TGitlabError as exc:
+        raise _error("invalid_params", exc.message, exit_code=EXIT_INVALID) from exc
+    now = params.get("now")
+    if now is None:
+        stamp = int(time.time())
+    elif isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+        raise _error("invalid_params", "now must be epoch seconds", exit_code=EXIT_INVALID)
+    else:
+        stamp = int(now)
+    from .auto_store import PauseResetRefused, ScopeChanged
+    scope = store.scope() if hasattr(store, "scope") else None
+    with mr_lock(url, manual=True) as locked:
+        if not locked:
+            raise _error(
+                "mr_lock_unavailable",
+                "Could not acquire the per-MR lock for manual unpause",
+                exit_code=EXIT_BLOCKED,
+            )
+        try:
+            before = store.get(url, scope=scope) if scope is not None else store.get(url)
+            if scope is not None:
+                row = store.reset_paused(url, stamp, scope=scope)
+            else:
+                row = store.reset_paused(url, stamp)
+        except ScopeChanged as exc:
+            raise _error(
+                "scope_changed",
+                "Auto-merge configuration scope changed before manual unpause",
+                exit_code=EXIT_BLOCKED,
+            ) from exc
+        except PauseResetRefused as exc:
+            raise _error(exc.code, exc.message, exit_code=EXIT_INVALID, details=exc.details) from exc
+    previous_reason = before.get("paused_reason") if isinstance(before, dict) else None
+    return _payload(
+        "unpause",
+        url=url,
+        unpaused=True,
+        previous_reason=previous_reason,
+        row=_normalize_cfg(row),
+    ), EXIT_OK
+
+
 def _tick_payload(action: str, result: Any, **extra: Any) -> tuple[dict[str, Any], int]:
     if not isinstance(result, dict):
         raise _error("invalid_tick_result", "Auto-merge engine returned an invalid result", exit_code=EXIT_UNKNOWN)
@@ -507,6 +553,8 @@ def control(action: Any, params: Any = None) -> tuple[dict[str, Any], int]:
             return _set_excluded(values, _open_store(values), True)
         if action_name == "include":
             return _set_excluded(values, _open_store(values), False)
+        if action_name == "unpause":
+            return _unpause(values, _open_store(values))
         raise _error("unknown_action", f"Unknown auto-merge action: {action}", exit_code=EXIT_INVALID)
     except TGitlabError as exc:
         return _error_payload(action_name, exc)

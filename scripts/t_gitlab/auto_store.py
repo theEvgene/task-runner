@@ -40,6 +40,13 @@ ROW_DEFAULTS: dict[str, Any] = {
     "pending": None,
 }
 
+UNPAUSE_REASONS = frozenset((
+    "unexpected_snapshot",
+    "unexpected_state",
+    "unexpected_change",
+    "unknown_pending",
+))
+
 _BUSY_RETRIES = 80
 _BUSY_SLEEP_START = 0.005
 _BUSY_SLEEP_MAX = 0.05
@@ -47,6 +54,16 @@ _BUSY_SLEEP_MAX = 0.05
 
 class ScopeChanged(RuntimeError):
     """The configured GitLab scope changed while a tick held a bound scope."""
+
+
+class PauseResetRefused(ValueError):
+    """A scoped tracked row is not eligible for explicit manual unpause."""
+
+    def __init__(self, code: str, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details or {}
 
 
 class _Event(dict):
@@ -357,6 +374,69 @@ class Store:
 
         self._run_write(apply)
 
+    def reset_paused(
+        self,
+        url: str,
+        now: float,
+        *,
+        scope: str | None = None,
+        expected_profile: str | None = None,
+        allowed_reasons: Any = UNPAUSE_REASONS,
+    ) -> dict[str, Any]:
+        """Atomically reset one scoped paused row and append its unpause audit event."""
+        allowed = frozenset(allowed_reasons)
+
+        def apply(conn: sqlite3.Connection) -> dict[str, Any]:
+            current_scope = self._scoped(conn, scope, expected_profile)
+            stored = conn.execute(
+                "SELECT data FROM auto_rows WHERE scope = ? AND url = ?",
+                (current_scope, url),
+            ).fetchone()
+            if stored is None:
+                raise PauseResetRefused(
+                    "mr_not_tracked",
+                    "Tracked MR row does not exist for manual unpause",
+                    details={"url": url},
+                )
+            current = self._decode_row(url, stored[0])
+            status = current.get("status")
+            reason = current.get("paused_reason")
+            if status != "paused":
+                raise PauseResetRefused(
+                    "mr_not_paused",
+                    "Tracked MR row is not paused",
+                    details={"url": url, "status": status, "paused_reason": reason},
+                )
+            if reason not in allowed:
+                raise PauseResetRefused(
+                    "pause_reason_not_resettable",
+                    f"Paused reason {reason!r} cannot be manually unpaused",
+                    details={
+                        "url": url,
+                        "status": status,
+                        "paused_reason": reason,
+                        "allowed_reasons": sorted(allowed),
+                    },
+                )
+            current.update({
+                "status": "new",
+                "paused_reason": None,
+                "sha": None,
+                "threads": None,
+                "all_threads": None,
+                "pending": None,
+            })
+            conn.execute(
+                "UPDATE auto_rows SET data = ? WHERE scope = ? AND url = ?",
+                (self._encode_row(current), current_scope, url),
+            )
+            self._append_history(conn, current_scope, url, "unpaused", now)
+            return current
+
+        return self._run_write(apply)
+
+    unpause = reset_paused
+
     def rows(self, *, scope: str | None = None) -> list[dict[str, Any]]:
         with self._connection() as conn:
             current_scope = self._scoped(conn, scope)
@@ -443,24 +523,28 @@ class Store:
         return self._run_write(apply)
 
     # -- history -------------------------------------------------------
+    @staticmethod
+    def _append_history(conn: sqlite3.Connection, scope: str, url: str, kind: str, now: float) -> None:
+        conn.execute(
+            "INSERT INTO auto_history(scope, url, kind, at) VALUES (?, ?, ?, ?)",
+            (scope, url, str(kind), now),
+        )
+        conn.execute(
+            "DELETE FROM auto_history WHERE scope = ? AND url = ? AND id NOT IN ("
+            "SELECT id FROM auto_history WHERE scope = ? AND url = ? "
+            "ORDER BY id DESC LIMIT ?)",
+            (scope, url, scope, url, HISTORY_PER_URL_MAX),
+        )
+        conn.execute(
+            "DELETE FROM auto_history WHERE scope = ? AND id NOT IN ("
+            "SELECT id FROM auto_history WHERE scope = ? ORDER BY id DESC LIMIT ?)",
+            (scope, scope, HISTORY_TOTAL_MAX),
+        )
+
     def event(self, url: str, kind: str, now: float, *, scope: str | None = None, expected_profile: str | None = None) -> dict[str, Any]:
         def apply(conn: sqlite3.Connection) -> None:
             current_scope = self._scoped(conn, scope, expected_profile)
-            conn.execute(
-                "INSERT INTO auto_history(scope, url, kind, at) VALUES (?, ?, ?, ?)",
-                (current_scope, url, str(kind), now),
-            )
-            conn.execute(
-                "DELETE FROM auto_history WHERE scope = ? AND url = ? AND id NOT IN ("
-                "SELECT id FROM auto_history WHERE scope = ? AND url = ? "
-                "ORDER BY id DESC LIMIT ?)",
-                (current_scope, url, current_scope, url, HISTORY_PER_URL_MAX),
-            )
-            conn.execute(
-                "DELETE FROM auto_history WHERE scope = ? AND id NOT IN ("
-                "SELECT id FROM auto_history WHERE scope = ? ORDER BY id DESC LIMIT ?)",
-                (current_scope, current_scope, HISTORY_TOTAL_MAX),
-            )
+            self._append_history(conn, current_scope, url, str(kind), now)
 
         self._run_write(apply)
         return _Event(url=url, kind=str(kind), at=now)

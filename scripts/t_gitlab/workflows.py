@@ -38,6 +38,7 @@ def render_workflows() -> dict[str, Any]:
                 "t-gitlab auto-merge enable --host <GITLAB_HOST> --project <GROUP/PROJECT> --resolve-discussions --op-id <OP_ID>",
                 "t-gitlab auto-merge status --op-id <OP_ID>  # or: list, history --limit 20",
                 "t-gitlab auto-merge exclude --url <MR_URL> --op-id <OP_ID>  # include restores an excluded MR",
+                "t-gitlab auto-merge unpause --url <MR_URL> --op-id <OP_ID>  # explicit local reset for recoverable pause reasons",
                 "t-gitlab auto-merge sync --op-id <OP_ID>",
                 "t-gitlab auto-merge disable --op-id <OP_ID>",
                 "On an unknown outcome recover with t-gitlab status/resume --op-id <OP_ID>; never resubmit with a fresh --op-id.",
