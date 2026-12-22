@@ -107,6 +107,7 @@ export function tJiraPackageBytes(bytes) {
 export function isTJiraRuntimePath(path) {
   return (
     /^scripts\/t-jira[^/]*\.mjs$/.test(path) ||
+    path === "scripts/t_jira/timings.mjs" ||
     /^scripts\/jira_protocol\/[^/]+\.mjs$/.test(path) ||
     T_JIRA_BRIDGE_RUNTIME.includes(path)
   );

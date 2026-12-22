@@ -83,6 +83,11 @@ for (const name of await readdir(join(runtime, "scripts"))) {
   if (/^t-jira.*\.mjs$/.test(name))
     sources[`scripts/${name}`] = join(runtime, "scripts", name);
 }
+if (existsSync(join(runtime, "scripts/t_jira/timings.mjs")))
+  sources["scripts/t_jira/timings.mjs"] = join(
+    runtime,
+    "scripts/t_jira/timings.mjs"
+  );
 for (const name of await readdir(join(runtime, "scripts/jira_protocol"))) {
   if (name.endsWith(".mjs")) {
     sources[`scripts/jira_protocol/${name}`] = join(
