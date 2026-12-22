@@ -1,22 +1,11 @@
 """Read-only Lenovo queue/worker snapshot (stdlib only).
 
-Builds one JSON-serializable screen model from the existing signed queue
-(``jobs/``, ``results/``, ``claims/``, ``starts/``, ``releases/``) and the launcher state
-dir (``worker.pid``/``cleaner.pid``). Never publishes, seals, deletes, kills
-or retries anything: every read is a plain file read plus MAC verification.
-
-Truthfulness rules (same as the bridge ``wait`` reader):
-
-- a signed claim is ownership evidence only, never liveness: active jobs are
-  reported as ``waiting`` with ``confirmed: false``;
-- no verified result and no signed lease is ``unknown``, never healthy;
-- a present-but-unverifiable file is ``refused``, never a terminal state;
-- a missing/unreadable queue is ``connection: lost``, never healthy;
-- a worker pid counts as up only with a matching command line; an alive pid
-  with an unprovable command line is ``unknown``;
-- the snapshot carries the watched queue path, job ids, states, counts and
-  timings only: no command, working directory, command output, return-file
-  content, key, password or host name ever appears in output or logs.
+Builds one JSON-serializable screen model from the signed queue and launcher
+state; never publishes, seals, deletes, kills, retries or mutates anything.
+A claim is ownership only (waiting/unconfirmed), no verified result and no
+signed lease is unknown, an unverifiable file is refused, an unreadable queue
+is lost, a pid is up only with a matching command line, and output carries
+ids/states/counts/timings only: never commands, output, keys or secrets.
 """
 
 from __future__ import annotations
@@ -35,6 +24,13 @@ from queue_evidence import iso_utc, read_record, release_matches, timestamp
 
 SNAPSHOT_SCHEMA = "lenovo-queue-status/1"
 _JOB_ID_CHARS = set("0123456789abcdef")
+# Small queues stay full; large queues verify newest recent + unresolved ids.
+FULL_SCAN_LIMIT = 32
+MAX_UNRESOLVED = 100
+
+
+class ScanTimeout(Exception):
+    pass
 
 
 def _load_sibling(name: str, filename: str):
@@ -60,16 +56,36 @@ def _valid_id(name: str) -> bool:
             and name not in (".", ".."))
 
 
-def _list_ids(directory: Path, *, optional=False) -> tuple[list[str], str | None]:
-    """Missing legacy auxiliary directories are normal; unreadable is not."""
+def _list_entries(directory: Path, *, optional=False):
+    """Names plus enumeration mtimes; unreadable is not normal."""
     try:
-        names = sorted(path.name for path in directory.iterdir()
-                       if path.name.endswith(".json") and _valid_id(path.stem))
+        with os.scandir(directory) as scan:
+            found = []
+            for entry in scan:
+                if not entry.name.endswith(".json"):
+                    continue
+                job_id = entry.name[:-5]
+                if not _valid_id(job_id):
+                    continue
+                try:
+                    mtime = entry.stat(follow_symlinks=False).st_mtime_ns
+                except OSError:
+                    mtime = 0
+                found.append((job_id, mtime))
     except FileNotFoundError:
         return [], None if optional else "directory unreadable"
     except OSError:
         return [], "directory unreadable"
-    return [name[:-5] for name in names], None
+    found.sort()
+    return found, None
+
+
+def _emit(progress, **event) -> None:
+    if progress is not None:
+        try:
+            progress(event)
+        except Exception:
+            pass
 
 
 def _deadline_s(job: dict | None) -> int | None:
@@ -135,7 +151,9 @@ def _classify_job(queue: Path, job_id: str, key: bytes,
                   now_epoch: float, *, listed: set[str]) -> dict:
     """One job entry: terminal result first, release/lease evidence separately."""
     def read(folder, kind):
-        return read_record(_bridge, queue, folder, job_id, key, kind, folder in listed)
+        if folder not in listed:
+            return None, None, "absent"
+        return read_record(_bridge, queue, folder, job_id, key, kind, True)
 
     def mark(folder, field=None, value=None):
         return timestamp(queue / folder / (job_id + ".json"), field, value)
@@ -151,9 +169,8 @@ def _classify_job(queue: Path, job_id: str, key: bytes,
         return refused("results", "result file unverifiable: not evidence of any terminal state",
                        job_proof, result_proof)
 
-    # A release alone cannot establish completion; bind it to the exact
-    # authenticated result and request/claim. A bad release cannot erase a
-    # separately verified terminal result.
+    # A release must bind result and request/claim; a bad release cannot
+    # erase a separately verified terminal result.
     release, _, release_proof = read("releases", "release")
     if result is None and release_proof != "absent":
         return refused("releases", "release without verified result: not terminal evidence", job_proof)
@@ -250,25 +267,36 @@ def build_snapshot(queue: Path | str, key: bytes,
                    state_dir: Path | str | None = None,
                    recent_limit: int = 10,
                    now_epoch: float | None = None,
-                   role_specs: dict[str, dict] | None = None) -> dict:
+                   role_specs: dict[str, dict] | None = None,
+                   progress=None,
+                   timeout_s: float | None = None) -> dict:
     """Assemble the whole screen model without touching the queue's state."""
     queue = Path(queue)
     state_path = Path(state_dir) if state_dir is not None else None
     specs = role_specs or _default_role_specs(queue)
     now_epoch = time.time() if now_epoch is None else float(now_epoch)
+    deadline = time.monotonic() + float(timeout_s) if timeout_s else None
+    limit = max(0, int(recent_limit))
     snapshot: dict = {"schema": SNAPSHOT_SCHEMA, "at": _now_iso(),
                       "queue": os.fspath(queue)}
-    seen = {}
+    seen, newest = {}, {}
     unreadable = False
-    for folder in ("jobs", "results", "claims", "starts", "releases"):
-        ids, note = _list_ids(queue / folder, optional=folder not in ("jobs", "results"))
+    folders = ("jobs", "results", "claims", "starts", "releases")
+    for position, folder in enumerate(folders, 1):
+        entries, note = _list_entries(queue / folder,
+                                      optional=folder not in ("jobs", "results"))
         unreadable |= note is not None
-        for job_id in ids:
+        _emit(progress, phase="listing", folder=folder,
+              done=position, total=len(folders))
+        for job_id, mtime in entries:
             seen.setdefault(job_id, set()).add(folder)
+            newest[job_id] = max(newest.get(job_id, 0), mtime)
+        if deadline is not None and time.monotonic() > deadline:
+            raise ScanTimeout("queue scan")
     if unreadable:
         snapshot["connection"] = {
             "state": "lost",
-            "detail": "queue dirs unreadable; nothing below is health evidence"}
+            "detail": "share unavailable/queue dirs unreadable; nothing below is health evidence"}
         snapshot.update({"worker": _role_state(state_path, "worker",
                                                specs["worker"]),
                          "cleaner": _role_state(state_path, "cleaner",
@@ -279,14 +307,38 @@ def build_snapshot(queue: Path | str, key: bytes,
                          "active": [], "pending": [], "recent": [],
                          "refused": [], "released": [], "releaseIssues": [],
                          "recentUnreleased": [],
+                         "scan": {"mode": "unavailable", "limit": limit,
+                                  "candidates": 0, "scanned": 0, "skipped": 0},
                          "recentNote": "queue unreadable: no recent data"})
         return snapshot
     snapshot["connection"] = {"state": "ok",
                               "detail": "queue dirs readable; states depend on "
                                         "verified evidence"}
+    if len(seen) <= FULL_SCAN_LIMIT:
+        selected = set(seen)
+    else:
+        def order(job_id):
+            return newest.get(job_id, 0), job_id
+        windows = {True: [], False: []}
+        for name in sorted((n for n, f in seen.items() if "results" in f),
+                           key=order, reverse=True):
+            windows["releases" in seen[name]].append(name)
+        leftover = sorted((n for n, f in seen.items() if "results" not in f),
+                          key=order, reverse=True)
+        selected = set(windows[True][:limit] + windows[False][:limit]
+                       + leftover[:MAX_UNRESOLVED])
+    skipped = len(seen) - len(selected)
+    _emit(progress, phase="selected", scanned=len(selected),
+          candidates=len(seen), skipped=skipped)
     active, refused, unknown, finished = [], [], [], []
-    # Classify each observed ID exactly once, including auxiliary-only IDs.
+    checked = 0
     for job_id, listed in sorted(seen.items()):
+        if job_id not in selected:
+            continue
+        if deadline is not None and time.monotonic() > deadline:
+            raise ScanTimeout("queue scan")
+        checked += 1
+        _emit(progress, phase="scanning", done=checked, total=len(selected))
         try:
             entry = _classify_job(queue, job_id, key, now_epoch, listed=listed)
         except Exception:
@@ -309,14 +361,10 @@ def build_snapshot(queue: Path | str, key: bytes,
                 **({"release": entry["release"]} if "release" in entry else {})}
 
     ordered = [project(entry) for entry in sorted(finished, key=result_order, reverse=True)]
-    limit = max(0, int(recent_limit))
     recent = ordered[:limit]
-    # Keep the legacy terminal counters and recent list. The table consumes
-    # separate disjoint lists so released results are never displayed twice.
     released = [e for e in ordered if e.get("release", {}).get("state") == "verified"]
     release_issues = [e for e in ordered if e.get("release", {}).get("state") == "unverified"]
     recent_unreleased = [e for e in ordered if "release" not in e][:limit]
-    # pending and unknown are compatibility names for the same unresolved group.
     counts = {"active": len(active), "pending": len(unknown),
               "finished": len(finished), "refused": len(refused),
               "unknown": len(unknown)}
@@ -325,7 +373,14 @@ def build_snapshot(queue: Path | str, key: bytes,
         "cleaner": _role_state(state_path, "cleaner", specs["cleaner"]),
         "counts": counts, "active": active, "pending": unknown,
         "refused": refused, "recent": recent, "released": released,
-        "releaseIssues": release_issues, "recentUnreleased": recent_unreleased})
+        "releaseIssues": release_issues, "recentUnreleased": recent_unreleased,
+        "scan": {"mode": "bounded-recent" if skipped else "full",
+                 "limit": limit, "candidates": len(seen),
+                 "scanned": len(selected), "skipped": skipped}})
+    if skipped:
+        snapshot["recentNote"] = (
+            f"scan limited for speed: checked {len(selected)} of {len(seen)} "
+            f"entries ({skipped} older skipped for speed)")
     return snapshot
 
 
