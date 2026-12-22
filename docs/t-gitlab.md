@@ -42,7 +42,7 @@ Status remains offline and read-only; metrics failure never changes its normal e
 
 ## Auto-merge control
 
-`t-gitlab auto-merge <action>` controls Lenovo auto-merge (`enable`, `disable`, `status`, `list`, `history`, `exclude --url`, `include --url`, `sync`) through one signed bridge `control(action, params)` call with offline `--plan`/`validate` and `--op-id` recovery. See [auto-merge control](t-gitlab-auto-merge.md) for options, validation errors, examples, and manual lock ownership.
+`t-gitlab auto-merge <action>` controls Lenovo auto-merge (`enable`, `disable`, `status`, `list`, `history`, `exclude --url`, `include --url`, `unpause --url`, `sync`) through one signed bridge `control(action, params)` call with offline `--plan`/`validate` and `--op-id` recovery. See [auto-merge control](t-gitlab-auto-merge.md) for options, validation errors, examples, and manual lock ownership.
 
 ## Agent Discovery & Route Boundaries
 
