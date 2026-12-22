@@ -71,6 +71,61 @@ def resources_overlap(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
     return bool(overlapping_resources(left, right))
 
 
+_TASKKILL_ALREADY_GONE = (128, 255)
+
+
+def _timeout_stream_text(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def _taskkill_tree(pid: int, timeout: float) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["taskkill", "/PID", str(pid), "/T", "/F"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=timeout, check=False)
+
+
+def _windows_job_members(handle: int | None) -> set[int] | None:
+    """Live PIDs in a Windows Job Object, or None when unobservable.
+
+    An empty set is proof that no member process remains; None is never
+    proof of termination.
+    """
+
+    if os.name != "nt" or handle is None:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.QueryInformationJobObject.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+            ctypes.c_ulong, ctypes.c_void_p]
+        kernel32.QueryInformationJobObject.restype = ctypes.c_bool
+        for capacity in (64, 256, 1024, 4096, 16384, 65536):
+            buffer = ctypes.create_string_buffer(
+                8 + capacity * ctypes.sizeof(ctypes.c_size_t))
+            if not kernel32.QueryInformationJobObject(
+                    handle, 3, buffer, len(buffer), None):
+                if ctypes.get_last_error() == 234:  # ERROR_MORE_DATA
+                    continue
+                return None
+            assigned, count = (wintypes.DWORD * 2).from_buffer(buffer)
+            if count > capacity or assigned != count:
+                continue
+            if count == 0:
+                return set()
+            return set((ctypes.c_size_t * count).from_buffer(buffer, 8))
+        return None
+    except Exception:
+        return None
+
+
 class OwnedProcess:
     """One subprocess tree whose lifecycle is independent of its neighbors."""
 
@@ -235,6 +290,33 @@ class OwnedProcess:
             except Exception:
                 pass
 
+    def _job_members(self) -> set[int] | None:
+        if self._job is None:
+            return None
+        return _windows_job_members(self._job)
+
+    def _prove_job_empty(self, deadline: float) -> bool:
+        while True:
+            members = self._job_members()
+            if members is not None and not members:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+
+    def _terminate_and_prove_job(self) -> bool:
+        if self._job is None:
+            return False
+        deadline = time.monotonic() + self.SETTLE_SECONDS
+        if job_tree.terminate_job(self._job):
+            return self._prove_job_empty(deadline)
+        # A concurrent child exit can make TerminateJobObject fail on an
+        # already-empty job, or the job can empty during taskkill. Only an
+        # observed empty member list proves that no process remains; allow
+        # a brief window for the concurrent exit to become observable.
+        empty_deadline = min(deadline, time.monotonic() + 0.25)
+        return self._prove_job_empty(empty_deadline)
+
     def stop(self) -> tuple[str, str, int, str | None]:
         """Stop the complete tree, or raise promptly without claiming terminal."""
 
@@ -244,18 +326,26 @@ class OwnedProcess:
         if proc.poll() is None:
             if os.name == "nt":
                 try:
-                    killed = subprocess.run(
-                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        timeout=self.SETTLE_SECONDS, check=False)
+                    killed = _taskkill_tree(
+                        int(proc.pid), self.SETTLE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    # The taskkill helper timed out; the Job Object remains
+                    # the authoritative containment and is proved below.
+                    pass
                 except (OSError, subprocess.SubprocessError) as error:
                     self._abandon_pipes()
                     raise TreeTerminationUnknown(
                         "taskkill tree termination was not observed") from error
-                if killed.returncode != 0:
-                    self._abandon_pipes()
-                    raise TreeTerminationUnknown(
-                        f"taskkill tree termination failed ({killed.returncode})")
+                else:
+                    if killed.returncode not in (
+                            0, *_TASKKILL_ALREADY_GONE):
+                        # 128/255 mean the child may have exited on its own
+                        # after poll() and before/during taskkill; those are
+                        # resolved by proving the Job Object empty below.
+                        self._abandon_pipes()
+                        raise TreeTerminationUnknown(
+                            "taskkill tree termination failed "
+                            f"({killed.returncode})")
             else:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
@@ -274,8 +364,10 @@ class OwnedProcess:
                     "job-object containment unproven; "
                     "terminal result refused")
             # Job members include detached grandchildren that taskkill /T
-            # cannot reach; terminate them before collecting output.
-            if not job_tree.terminate_job(self._job):
+            # cannot reach; terminate them before collecting output, and
+            # require observed emptiness rather than trusting taskkill's
+            # race-prone exit status.
+            if not self._terminate_and_prove_job():
                 self._abandon_pipes()
                 raise TreeTerminationUnknown(
                     "job-object termination unproven; "
@@ -284,11 +376,30 @@ class OwnedProcess:
         try:
             stdout, stderr = proc.communicate(timeout=self.SETTLE_SECONDS)
         except subprocess.TimeoutExpired as error:
+            # The tree kill is already proven above; a settle timeout is
+            # still terminal only if the root actually exited and no
+            # descendant survives it.
+            partial_out = _timeout_stream_text(error.output)
+            partial_err = _timeout_stream_text(error.stderr)
             self._abandon_pipes()
-            raise TreeTerminationUnknown(
-                "terminated tree did not settle within the bound") from error
-        # The tree kill above must leave no detached survivor behind.
-        job_tree.reap_descendants(int(proc.pid), self.SETTLE_SECONDS)
+            code = proc.poll()
+            if code is None:
+                try:
+                    code = proc.wait(timeout=self.SETTLE_SECONDS)
+                except (subprocess.TimeoutExpired, OSError):
+                    code = None
+            if code is None:
+                raise TreeTerminationUnknown(
+                    "terminated tree did not settle within the bound") from error
+            try:
+                job_tree.reap_descendants(
+                    int(proc.pid), self.SETTLE_SECONDS)
+            except TreeTerminationUnknown:
+                raise
+            stdout, stderr = partial_out, partial_err
+        else:
+            # The tree kill above must leave no detached survivor behind.
+            job_tree.reap_descendants(int(proc.pid), self.SETTLE_SECONDS)
         code = int(proc.returncode)
         signal_name = None
         if os.name != "nt" and code < 0:
