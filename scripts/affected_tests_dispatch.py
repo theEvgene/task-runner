@@ -56,6 +56,15 @@ _UNCONDITIONAL_COMMAND_GUARDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cli_exec:cli_resume", ("resume",)),
     ("cli_exec:auto_merge_cli", ("auto-merge",)),
     ("validate:auto_merge_cli", ("auto-merge",)),
+    ("cli_resume:auto_reconcile", ("auto-merge",)),
+    ("spec:auto_merge_spec", ("auto-merge", "search", "--help", "surface:spec")),
+    ("search_cli:intent_search", ("search",)),
+    ("spec:workflows", ("workflows",)),
+    ("render_help:workflows", ("workflows",)),
+    ("cli_exec:auto_lock", (
+        "reply", "resolve", "comment-line", "set-draft", "close-mr", "append-image",
+        "approve", "rebase", "merge-mr", "transfer-review",
+    )),
     ("cli_exec:core_write", ("reply", "resolve", "comment-line", "approve")),
     ("cli_resume:core_write", ("reply", "resolve", "comment-line", "approve")),
     ("cli_exec:core_reconcile", (
@@ -79,6 +88,14 @@ COMMAND_SCOPED_DISPATCH: dict[tuple[str, str], tuple[str, ...]] = {
 # argv/CLI invocation (or an explicit operation record command) instead of any
 # standalone string constant.
 _CONTEXTUAL_COMMANDS = frozenset({"status", "eval", "resume", "approve"})
+# Non-command API surfaces that consume a spec entry. Tests using these symbols
+# are selected even when they do not invoke the guarded command itself.
+_SURFACE_SYMBOLS: dict[str, frozenset[str]] = {
+    "surface:spec": frozenset({
+        "COMMAND_SPECS", "COMMON_OPTIONS", "MAX_COMMANDS_THRESHOLD", "get_command_spec",
+        "AUTO_MERGE_SPEC", "AUTO_MERGE_ACTIONS", "render_json_help", "render_human_help",
+    }),
+}
 _CLI_CALL_NAMES = frozenset({
     "main", "cli", "call_cli", "run_cli", "_run_cli", "cli_main",
 })
@@ -461,6 +478,15 @@ def _js_command_tokens(code: str) -> set[str]:
     return tokens
 
 
+def _tree_uses_symbols(tree: ast.Module, symbols: frozenset[str]) -> bool:
+    return any(
+        (isinstance(node, ast.Name) and node.id in symbols)
+        or (isinstance(node, ast.Attribute) and node.attr in symbols)
+        or (isinstance(node, ast.alias) and node.name in symbols)
+        for node in ast.walk(tree)
+    )
+
+
 def _source_used_commands(rel: str, root: Path, commands: set[str]) -> set[str]:
     try:
         src = (root / rel).read_text(encoding="utf-8-sig")
@@ -468,6 +494,7 @@ def _source_used_commands(rel: str, root: Path, commands: set[str]) -> set[str]:
         return set()
     literals: list[str] = []
     argv_tokens: set[str] = set()
+    tree: ast.Module | None = None
     if rel.endswith(".py"):
         try:
             tree = ast.parse(src, filename=rel)
@@ -498,7 +525,10 @@ def _source_used_commands(rel: str, root: Path, commands: set[str]) -> set[str]:
         return set()
     used: set[str] = set()
     for command in commands:
-        if command in _CONTEXTUAL_COMMANDS:
+        if command in _SURFACE_SYMBOLS:
+            if tree is not None and _tree_uses_symbols(tree, _SURFACE_SYMBOLS[command]):
+                used.add(command)
+        elif command in _CONTEXTUAL_COMMANDS:
             if command in argv_tokens or any(
                 _shell_uses_command(value, command) for value in literals
             ):
