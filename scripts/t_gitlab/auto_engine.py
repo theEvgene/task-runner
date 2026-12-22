@@ -1,4 +1,5 @@
-from .auto_engine_helpers import _BAD, _Pause, _manual_waiting, _merge_pending, _mr_lock, _observe, _paused_blocked, _raw, _readback, _snapshot_updates, _skip_absent, _stored_pending, _stored_threads, _threads, _valid_snap
+from .auto_engine_helpers import _BAD, _Pause, _Skip, _manual_waiting, _merge_pending, _mr_lock, _observe, _paused_blocked, _raw, _readback, _snapshot_updates, _skip_absent, _stored_pending, _stored_threads, _threads, _valid_snap
+from .auto_engine_parts import rb_rebase as _rb_rebase, rb_resolve as _rb_resolve
 from .auto_feedback import profile_fingerprint as _pf
 from .auto_store import ScopeChanged, scope_for_config as _sc
 
@@ -150,9 +151,7 @@ class _Tick:
                 return self.rec(url, "waiting", reason="transient_snapshot")
             if not self.valid(snap): return self.pause(url, "unexpected_snapshot")
             if snap.get("target_branch") != cfg.get("target_branch"):
-                if pending is None and not fresh.get("sha"):
-                    return self.rec(url, "skipped", reason="target_mismatch")
-                return self.pause(url, "target_drift")
+                return self.rec(url, "skipped", reason="target_mismatch")
             if pending is not None: return self.readback(url, fresh, snap, pending, cfg)
             self.flow(url, fresh, snap, cfg, can_resolve=True)
 
@@ -160,80 +159,39 @@ class _Tick:
         return _readback(self, url, row, snap, pending, cfg)
 
     def rb_rebase(self, url, row, snap, current, psha, pthreads, cfg):
-        if snap.get("need_rebase") is True:
-            same_sha = not psha or snap.get("sha") == psha
-            same_threads = pthreads is None or current == pthreads
-            if same_sha and same_threads:
-                self._u(url, pending=None)
-                self.audit(url, "pending_not_applied")
-                return self.rec(url, "pending_not_applied", action="rebase")
-            return self.pause(url, "unexpected_change")
-        if pthreads is not None and current != pthreads:
-            return self.pause(url, "unexpected_change")
-        stored_all, all_t = _stored_threads({"threads": row.get("all_threads")}), _threads(snap.get("all_threads"))
-        if stored_all is _BAD or (stored_all is not None and all_t is not None and all_t != stored_all):
-            return self.pause(url, "unexpected_change")
-        if snap.get("merged") is True:
-            self.merged(url, snap)
-            return self.rec(url, "pending_applied", action="rebase")
-        u = {"pending": None, "status": ACTIVE, "paused_reason": None, "sha": snap.get("sha"), "threads": _raw(current)}
-        if isinstance(snap.get("all_threads"), dict): u["all_threads"] = _raw(_threads(snap["all_threads"]) or {})
-        self._u(url, **u)
-        self.audit(url, "pending_applied")
-        self.rec(url, "pending_applied", action="rebase")
-        self.flow(url, self._g(url) or row, snap, cfg, can_resolve=True)
+        return _rb_rebase(self, url, row, snap, current, psha, pthreads, cfg)
 
     def rb_resolve(self, url, row, snap, current, pending, psha, pthreads, cfg):
-        if psha and snap.get("sha") != psha:
-            return self.pause(url, "unexpected_change")
-        did = pending.get("discussion_id")
-        if not isinstance(did, str) or not did: return self.pause(url, "unknown_pending")
-        if pthreads is None or not isinstance((_threads(pending.get("threads")) or {}).get(did), str):
-            return self.pause(url, "unexpected_change")
-        if did in current:
-            if current == pthreads:
-                self._u(url, pending=None)
-                self.audit(url, "pending_not_applied")
-                return self.rec(url, "pending_not_applied", action="resolve", discussion_id=did)
-            return self.pause(url, "unexpected_change")
-        expected = {k: v for k, v in pthreads.items() if k != did}
-        if current != expected: return self.pause(url, "unexpected_change")
-        stored_all = _stored_threads({"threads": row.get("all_threads")})
-        all_t = _threads(snap.get("all_threads")) or {}
-        exp = (_threads(pending.get("threads")) or {}).get(did)
-        other_mismatch = stored_all is not None and {k: v for k, v in all_t.items() if k != did} != {k: v for k, v in stored_all.items() if k != did}
-        if stored_all is _BAD or not isinstance(exp, str) or all_t.get(did) != exp or other_mismatch:
-            return self.pause(url, "unexpected_change")
-        u = {"pending": None, "status": ACTIVE, "paused_reason": None, "sha": snap.get("sha"), "threads": _raw(current)}
-        if isinstance(snap.get("all_threads"), dict): u["all_threads"] = _raw(_threads(snap["all_threads"]) or {})
-        self._u(url, **u)
-        self.audit(url, "pending_applied")
-        self.rec(url, "pending_applied", action="resolve", discussion_id=did)
-        self.flow(url, self._g(url) or row, snap, cfg, can_resolve=True)
+        return _rb_resolve(self, url, row, snap, current, pending, psha, pthreads, cfg)
 
     def flow(self, url, row, snap, cfg, *, can_resolve):
         if snap.get("transient") is True:
             return self.rec(url, "waiting", reason="transient_snapshot")
         if not self.valid(snap): return self.pause(url, "unexpected_snapshot")
         current = _threads(snap.get("threads")) or {}
-        if snap.get("target_branch") != cfg.get("target_branch"): return self.pause(url, "target_drift")
+        if snap.get("target_branch") != cfg.get("target_branch"):
+            return self.rec(url, "skipped", reason="target_mismatch")
         if snap.get("merged") is True: return self.merged(url, snap)
         stored = _stored_threads(row)
         stored_all = _stored_threads({"threads": row.get("all_threads")})
         all_cur = _threads(snap.get("all_threads"))
         if stored is _BAD or stored_all is _BAD: return self.pause(url, "unexpected_state")
-        if (stored is not None and stored != current) or (stored_all is not None and all_cur is not None and stored_all != all_cur):
-            return self.pause(url, "threads_changed")
         updates, refresh = _snapshot_updates(row, snap, current, stored, all_cur, stored_all)
         if refresh and snap.get("eligible") is not True:
             return self.rec(url, "waiting", reason="not_eligible")
         if refresh and self.may_write(url, refresh=True) is None:
             return self.rec(url, "skipped", reason="guard")
+        old_sha = row.get("sha")
+        sha_changed = isinstance(old_sha, str) and bool(old_sha) and old_sha != snap.get("sha")
+        thread_changed = (stored is not None and stored != current) or (
+            stored_all is not None and all_cur is not None and stored_all != all_cur)
+        wait_reason = "sha_changed" if sha_changed else (
+            "threads_changed" if thread_changed else (row.get("paused_reason") or "snapshot_changed"))
         if updates:
             self._u(url, require_enabled=refresh, **updates)
             row = {**row, **updates}
         if refresh:
-            return self.rec(url, "waiting", reason="sha_changed")
+            return self.rec(url, "waiting", reason=wait_reason)
         self.rec(url, "observed", eligible=snap.get("eligible") is True,
                  approved=snap.get("approved") is True, threads=len(current),
                  need_rebase=snap.get("need_rebase") is True,
@@ -263,8 +221,7 @@ class _Tick:
                 cfg = self.may_write(url)
                 if cfg is None: return skip("guard")
                 if snap.get("target_branch") != cfg.get("target_branch"):
-                    self.pause(url, "target_drift")
-                    return ("skipped", None)
+                    return skip("target_mismatch")
                 marker = {"action": action, "at": self.now, "sha": snap.get("sha"),
                           "target_branch": snap.get("target_branch"),
                           "threads": _threads(snap.get("threads")) or {}}
@@ -293,9 +250,13 @@ class _Tick:
                     code, det = getattr(exc, "code", None), getattr(exc, "details", None)
                     unatt = isinstance(det, dict) and det.get("mutation_attempted") is False
                     if code in ("auto_threads_changed", "auto_thread_changed", "auto_head_drift", "auto_target_drift"):
-                        if unatt: self._clr(url)
-                        reason = "target_drift" if code == "auto_target_drift" else ("threads_changed" if unatt and code in ("auto_threads_changed", "auto_thread_changed") else "unexpected_change")
-                        self.pause(url, reason)
+                        if unatt:
+                            self._clr(url)
+                            if code == "auto_target_drift":
+                                return skip("target_mismatch")
+                            if code in ("auto_threads_changed", "auto_thread_changed"):
+                                return skip("threads_changed")
+                        self.pause(url, "unexpected_change")
                         return ("paused", None)
                     if code == "auto_cancelled" or unatt:
                         self._clr(url)
@@ -311,6 +272,9 @@ class _Tick:
                 except _Pause as exc:
                     self.pause(url, exc.reason)
                     return ("paused", None)
+                except _Skip as exc:
+                    self.rec(url, "skipped", action=action, reason=exc.reason)
+                    return ("skipped", None)
                 except Exception as exc:
                     self.rec(url, "uncertain", action=action, error="post_write:" + type(exc).__name__)
                     return ("uncertain", None)
@@ -327,8 +291,7 @@ class _Tick:
             except Exception: return None
             if not isinstance(fresh, dict) or not self.valid(fresh): return None
             if fresh.get("target_branch") != cfg.get("target_branch"):
-                self._u(url, status=PAUSED, paused_reason="target_drift")
-                return None
+                raise _Skip("target_mismatch")
             if fresh.get("need_rebase") is True: return None
             fresh_threads = _threads(fresh.get("threads")) or {}
             if fresh_threads != (_threads(snap.get("threads")) or {}):
@@ -366,7 +329,7 @@ class _Tick:
             try: fresh = self.provider.inspect(url, cfg)
             except Exception as exc: raise RuntimeError("post_resolve_inspect") from exc
             if not isinstance(fresh, dict) or not self.valid(fresh): raise _Pause("unexpected_snapshot")
-            if fresh.get("target_branch") != cfg.get("target_branch"): raise _Pause("target_drift")
+            if fresh.get("target_branch") != cfg.get("target_branch"): raise _Skip("target_mismatch")
             pre_all, fresh_all = _threads(snap.get("all_threads")), _threads(fresh.get("all_threads"))
             all_bad = pre_all is not None and fresh_all is not None and (
                 {k: v for k, v in fresh_all.items() if k != did} != {k: v for k, v in pre_all.items() if k != did}

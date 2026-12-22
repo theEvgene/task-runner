@@ -50,6 +50,16 @@ from .auto_scheduler import (
 )
 from . import auto_feedback
 from .auto_lock import mr_lock
+from .auto_runtime_parts import (
+    _bool_param,
+    _enable_values,
+    _error,
+    _normalize_cfg,
+    _provider_user_id,
+    _require_lenovo,
+    _require_mapping,
+    _str_param,
+)
 from .models import (
     EXIT_BLOCKED,
     EXIT_INCOMPLETE,
@@ -69,10 +79,6 @@ _CONFIG_FIELDS = (
     "observe_only",
     "resolve_discussions",
 )
-
-
-def _error(code: str, message: str, *, exit_code: int = EXIT_INVALID, details: dict[str, Any] | None = None) -> TGitlabError:
-    return TGitlabError(code, message, exit_code=exit_code, details=details or {})
 
 
 def _payload(action: str, **extra: Any) -> dict[str, Any]:
@@ -109,73 +115,6 @@ def _open_store(params: dict[str, Any] | None = None):
     if Store is None:
         raise _error("store_unavailable", "Auto-merge store module is unavailable", exit_code=EXIT_BLOCKED)
     return Store(default_store_path(params))
-
-
-def _require_lenovo(params: dict[str, Any]) -> None:
-    mode = params.get("mode")
-    if isinstance(mode, str) and mode.strip().lower() not in ("lenovo", "lenovo-local", "local"):
-        raise _error("lenovo_only", "Auto-merge control is available on Lenovo only", exit_code=EXIT_INVALID)
-    if os.name != "nt" or sys.platform != "win32":
-        raise _error("lenovo_only", "Auto-merge control requires the Lenovo Windows host", exit_code=EXIT_INVALID)
-
-
-def _require_mapping(params: Any) -> dict[str, Any]:
-    if params is None:
-        return {}
-    if not isinstance(params, dict):
-        raise _error("invalid_params", "Control parameters must be an object", exit_code=EXIT_INVALID)
-    return params
-
-
-def _str_param(params: dict[str, Any], name: str) -> str:
-    value = params.get(name)
-    if not isinstance(value, str) or not value.strip():
-        raise _error("invalid_params", f"Missing or invalid parameter: {name}", exit_code=EXIT_INVALID)
-    return value.strip()
-
-
-def _bool_param(params: dict[str, Any], name: str) -> bool:
-    if name not in params or params.get(name) is None:
-        return False
-    value = params[name]
-    if not isinstance(value, bool):
-        raise _error("invalid_params", f"Parameter {name} must be a boolean", exit_code=EXIT_INVALID)
-    return value
-
-
-def _enable_values(params: dict[str, Any]) -> dict[str, Any]:
-    host = _str_param(params, "host")
-    project = _str_param(params, "project")
-    if params.get("target_branch") is None:
-        target_branch = "main"
-    else:
-        target_branch = _str_param(params, "target_branch")
-    if any(token in host for token in ("://", " ", "\t", "\r", "\n")) or "/" in host:
-        raise _error("invalid_params", "host must be a bare GitLab hostname", exit_code=EXIT_INVALID)
-    if any(token in project for token in (" ", "\t", "\r", "\n")) or "--" in project:
-        raise _error("invalid_params", "project must be a GitLab project path", exit_code=EXIT_INVALID)
-    if any(token in target_branch for token in (" ", "\t", "\r", "\n")):
-        raise _error("invalid_params", "target_branch is invalid", exit_code=EXIT_INVALID)
-    return {
-        "host": host,
-        "project": project,
-        "target_branch": target_branch,
-        "observe_only": _bool_param(params, "observe_only"),
-        "resolve_discussions": _bool_param(params, "resolve_discussions"),
-    }
-
-
-def _provider_user_id(provider: Any, host: str) -> int:
-    method = getattr(provider, "user_id", None)
-    if not callable(method):
-        raise _error("provider_invalid", "Provider does not expose user_id", exit_code=EXIT_BLOCKED)
-    try:
-        value = method(host)
-    except TypeError:
-        value = method()
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise _error("provider_identity_invalid", "Provider returned an invalid GitLab user id", exit_code=EXIT_BLOCKED)
-    return value
 
 
 # -- scheduler patch points (delegated to auto_scheduler) -------------------
@@ -277,10 +216,6 @@ def _disable_task() -> bool:
 
 
 # -- control actions ---------------------------------------------------------
-def _normalize_cfg(raw: Any) -> dict[str, Any]:
-    return auto_feedback.public_config(raw)
-
-
 def _enable(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
     values = _enable_values(params)
     store_path = default_store_path(params)
@@ -408,6 +343,52 @@ def _set_excluded(params: dict[str, Any], store: Any, excluded: bool) -> tuple[d
     return _payload(action, url=url, excluded=excluded, row=row), EXIT_OK
 
 
+def _unpause(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
+    raw_url = _str_param(params, "url")
+    try:
+        url = parse_mr_url(raw_url)["url"]
+    except TGitlabError as exc:
+        raise _error("invalid_params", exc.message, exit_code=EXIT_INVALID) from exc
+    now = params.get("now")
+    if now is None:
+        stamp = int(time.time())
+    elif isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+        raise _error("invalid_params", "now must be epoch seconds", exit_code=EXIT_INVALID)
+    else:
+        stamp = int(now)
+    from .auto_store import PauseResetRefused, ScopeChanged
+    scope = store.scope() if hasattr(store, "scope") else None
+    with mr_lock(url, manual=True) as locked:
+        if not locked:
+            raise _error(
+                "mr_lock_unavailable",
+                "Could not acquire the per-MR lock for manual unpause",
+                exit_code=EXIT_BLOCKED,
+            )
+        try:
+            before = store.get(url, scope=scope) if scope is not None else store.get(url)
+            if scope is not None:
+                row = store.reset_paused(url, stamp, scope=scope)
+            else:
+                row = store.reset_paused(url, stamp)
+        except ScopeChanged as exc:
+            raise _error(
+                "scope_changed",
+                "Auto-merge configuration scope changed before manual unpause",
+                exit_code=EXIT_BLOCKED,
+            ) from exc
+        except PauseResetRefused as exc:
+            raise _error(exc.code, exc.message, exit_code=EXIT_INVALID, details=exc.details) from exc
+    previous_reason = before.get("paused_reason") if isinstance(before, dict) else None
+    return _payload(
+        "unpause",
+        url=url,
+        unpaused=True,
+        previous_reason=previous_reason,
+        row=_normalize_cfg(row),
+    ), EXIT_OK
+
+
 def _tick_payload(action: str, result: Any, **extra: Any) -> tuple[dict[str, Any], int]:
     if not isinstance(result, dict):
         raise _error("invalid_tick_result", "Auto-merge engine returned an invalid result", exit_code=EXIT_UNKNOWN)
@@ -507,6 +488,8 @@ def control(action: Any, params: Any = None) -> tuple[dict[str, Any], int]:
             return _set_excluded(values, _open_store(values), True)
         if action_name == "include":
             return _set_excluded(values, _open_store(values), False)
+        if action_name == "unpause":
+            return _unpause(values, _open_store(values))
         raise _error("unknown_action", f"Unknown auto-merge action: {action}", exit_code=EXIT_INVALID)
     except TGitlabError as exc:
         return _error_payload(action_name, exc)

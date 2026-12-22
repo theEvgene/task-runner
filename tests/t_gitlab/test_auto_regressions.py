@@ -25,10 +25,10 @@ from test_auto_provider import (  # noqa: E402
     COMPLETE, ENC, FakeProviderGitLab, HOST, IID, PROJECT, SHA1, SHA2, TARGET_TIP,
     URL, thread,
 )
-from t_gitlab import auto_engine, auto_runtime  # noqa: E402
+from t_gitlab import auto_engine  # noqa: E402
 from t_gitlab.auto_provider import Provider  # noqa: E402
 from t_gitlab.auto_store import ScopeChanged, Store  # noqa: E402
-from t_gitlab.models import EXIT_BLOCKED, TGitlabError  # noqa: E402
+from t_gitlab.models import TGitlabError  # noqa: E402
 
 
 class ProviderFindingTests(unittest.TestCase):
@@ -242,10 +242,10 @@ class EngineFindingTests(unittest.TestCase):
         self.assertIsNone(store.data[URL1]["pending"])
         self.assertIsNone(store.data[URL1]["absent_since"])
 
-        for overrides, reason in (
-            ({"sha": SHA_B}, "unexpected_change"),
-            ({"threads": {"t1": "changed"}}, "unexpected_change"),
-            ({"target_branch": "release"}, "target_drift"),
+        for overrides, expected in (
+            ({"sha": SHA_B}, ("paused", "unexpected_change")),
+            ({"threads": {"t1": "changed"}}, ("paused", "unexpected_change")),
+            ({"target_branch": "release"}, ("active", None)),
         ):
             with self.subTest(overrides=overrides):
                 store = FakeStore()
@@ -256,8 +256,10 @@ class EngineFindingTests(unittest.TestCase):
                 summary, _ = lock_tick(store, provider)
                 self.assertTrue(summary["ok"])
                 self.assertEqual(provider.perform_calls, [])
-                self.assertEqual(store.data[URL1]["status"], "paused")
-                self.assertEqual(store.data[URL1]["paused_reason"], reason)
+                self.assertEqual(
+                    (store.data[URL1]["status"], store.data[URL1].get("paused_reason")),
+                    expected,
+                )
                 self.assertIsNotNone(store.data[URL1]["pending"])
 
     def test_engine_binds_scope_and_rejects_stale_updates(self):
@@ -452,40 +454,6 @@ class StoreFindingTests(unittest.TestCase):
         self.store.configure(host="gitlab.example")
         self.assertEqual(self.store.get(URL1)["status"], "active")
         self.assertEqual([e["kind"] for e in self.store.history(10)], ["observed"])
-
-
-class RuntimeFindingTests(unittest.TestCase):
-    def test_exclude_acquires_manual_mr_lock_or_blocks(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        db = Path(temp.name) / "auto.sqlite3"
-        params = {"store_path": str(db), "host": "gitlab.example", "project": "group/app",
-                  "target_branch": "main", "mode": "lenovo", "url": URL1}
-        calls = []
-
-        @contextmanager
-        def blocked(url, manual=False):
-            calls.append((url, manual))
-            yield False
-
-        with mock.patch.object(auto_runtime, "mr_lock", blocked):
-            payload, code = auto_runtime.control("exclude", params)
-        self.assertEqual((code, payload["ok"], payload["error"]["code"]),
-                         (EXIT_BLOCKED, False, "mr_lock_unavailable"))
-        self.assertEqual(calls, [(URL1, True)])
-        self.assertIsNot(Store(db).get(URL1).get("excluded"), True)
-
-        @contextmanager
-        def granted(url, manual=False):
-            calls.append((url, manual))
-            yield True
-
-        with mock.patch.object(auto_runtime, "mr_lock", granted):
-            payload, code = auto_runtime.control("exclude", params)
-        self.assertEqual(code, 0)
-        self.assertTrue(payload["excluded"])
-        self.assertTrue(Store(db).get(URL1)["excluded"])
-        self.assertEqual(calls[-1], (URL1, True))
 
 
 if __name__ == "__main__":

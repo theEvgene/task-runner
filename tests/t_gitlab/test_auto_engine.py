@@ -355,15 +355,17 @@ class RebaseTests(BaseEngineTest):
 
 
 class DriftAndPersistenceTests(BaseEngineTest):
-    def test_target_drift_pauses_persistently(self):
+    def test_target_drift_skips_until_target_matches(self):
         st = self.provider.states[URL1]
         st["approved"] = False; self.tick(700)
         st["approved"], st["target_branch"] = True, "release"; self.tick(1000)
-        self.assertEqual((self.provider.perform_calls, self.store.data[URL1]["status"], self.store.data[URL1]["paused_reason"]), ([], "paused", "target_drift"))
+        row = self.store.data[URL1]
+        self.assertEqual((self.provider.perform_calls, row["status"], row.get("paused_reason")), ([], "active", None))
         st["target_branch"] = "main"; self.tick(1300)
-        self.assertEqual((self.provider.perform_calls, self.store.data[URL1]["status"]), ([], "paused"))
+        self.assertEqual(self.actions(), [("merge", URL1, None)])
+        self.assertEqual(self.store.data[URL1]["status"], "merged")
 
-    def test_thread_snapshot_change_across_cycles_pauses_persistently(self):
+    def test_thread_snapshot_change_across_cycles_refreshes_and_waits_one_cycle(self):
         self.store.configure(resolve_discussions=True)
         self.provider.states[URL1]["eligible"] = False
         self.provider.states[URL1]["threads"] = {"t1": "d1"}
@@ -372,13 +374,14 @@ class DriftAndPersistenceTests(BaseEngineTest):
         self.provider.states[URL1]["threads"] = {"t1": "d2"}
         self.tick(1300)
         self.assertEqual(self.provider.perform_calls, [])
-        self.assertEqual(self.store.data[URL1]["status"], "paused")
-        self.provider.states[URL1]["threads"] = {"t1": "d1"}
+        row = self.store.data[URL1]
+        self.assertEqual((row["status"], row.get("paused_reason")), ("active", None))
+        self.assertEqual(json.loads(row["threads"]), {"t1": "d2"})
         self.tick(1600)
-        self.assertEqual(self.provider.perform_calls, [])
-        self.assertEqual(self.store.data[URL1]["status"], "paused")
+        self.assertEqual(self.actions(), [("resolve", URL1, "t1"), ("merge", URL1, None)])
+        self.assertEqual(self.store.data[URL1]["status"], "merged")
 
-    def test_new_thread_across_cycles_pauses_persistently(self):
+    def test_new_thread_across_cycles_refreshes_and_waits_one_cycle(self):
         self.store.configure(resolve_discussions=True)
         self.provider.states[URL1]["eligible"] = False
         self.provider.states[URL1]["threads"] = {"t1": "d1"}
@@ -387,7 +390,15 @@ class DriftAndPersistenceTests(BaseEngineTest):
         self.provider.states[URL1]["threads"]["t2"] = "d2"
         self.tick(1300)
         self.assertEqual(self.provider.perform_calls, [])
-        self.assertEqual(self.store.data[URL1]["status"], "paused")
+        row = self.store.data[URL1]
+        self.assertEqual((row["status"], row.get("paused_reason")), ("active", None))
+        self.assertEqual(json.loads(row["threads"]), {"t1": "d1", "t2": "d2"})
+        self.tick(1600)
+        self.assertEqual(
+            self.actions(),
+            [("resolve", URL1, "t1"), ("resolve", URL1, "t2"), ("merge", URL1, None)],
+        )
+        self.assertEqual(self.store.data[URL1]["status"], "merged")
 
 
 class PendingCrashReadbackTests(BaseEngineTest):

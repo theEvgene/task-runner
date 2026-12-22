@@ -67,6 +67,7 @@ def auto_merge_params(args: argparse.Namespace) -> dict[str, Any]:
         "exclude": {"url"},
         "include": {"url"},
         "sync": set(),
+        "unpause": {"url"},
     }[action]
     for key, value in values.items():
         if key not in allowed and not (value is None or value is False):
@@ -91,7 +92,7 @@ def auto_merge_params(args: argparse.Namespace) -> dict[str, Any]:
         if values["target_branch"] is not None:
             out["target_branch"] = validate_branch(values["target_branch"], "--target-branch")
         return out
-    if action in ("exclude", "include"):
+    if action in ("exclude", "include", "unpause"):
         if not (values["url"] or "").strip():
             raise TGitlabError("missing_url", f"--url is required for auto-merge {action}", exit_code=EXIT_INVALID)
         return {"action": action, "url": parse_mr_url(values["url"])["url"]}
