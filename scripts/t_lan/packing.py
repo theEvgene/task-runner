@@ -281,17 +281,20 @@ def _detect_compound_segments(command_text: str, dialect: str) -> tuple[list[str
     return [stripped], []
 
 
-def check_domain_boundaries(raw_command: str) -> None:
+def check_domain_boundaries(raw_command: str, *, allow_routing_exceptions: bool = True) -> None:
     """Enforce clean tool ownership: Git/GitLab -> t-git/t-gitlab, Jira -> t-jira."""
-    if _GITLAB_RE.search(raw_command) and not is_disabled("gitlab", raw_command):
+    if _GITLAB_RE.search(raw_command) and not (allow_routing_exceptions and is_disabled("gitlab", raw_command)):
+        hint = (
+            "Use `scripts/t-gitlab.py` for GitLab MR/CI operations over the signed bridge, "
+            "or with direct user confirmation run `t-lan routing disable --service gitlab --command <exact> --user-authorized`"
+            if allow_routing_exceptions
+            else "Use `scripts/t-gitlab.py` for GitLab MR/CI operations over the signed bridge (--argv-json does not support routing exceptions)"
+        )
         raise TLanError(
             "boundary_gitlab_delegation",
             "GitLab MR and CI actions stay with `t-gitlab`, not generic `t-lan` queue jobs",
             exit_code=EXIT_INVALID,
-            hint=(
-                "Use `scripts/t-gitlab.py` for GitLab MR/CI operations over the signed bridge, "
-                "or with direct user confirmation run `t-lan routing disable --service gitlab --command <exact> --user-authorized`"
-            ),
+            hint=hint,
             next_actions=build_next_actions(
                 [{"kind": "t-gitlab", "command": "t-gitlab --help", "reason": "Use dedicated GitLab CLI", "args": {}}]
             ),
@@ -306,15 +309,18 @@ def check_domain_boundaries(raw_command: str) -> None:
                 [{"kind": "t-gitlab", "command": "t-gitlab workflows", "reason": "See canonical Git/GitLab workflows", "args": {}}]
             ),
         )
-    if _JIRA_BOUNDARY_RE.search(raw_command) and not is_disabled("jira", raw_command):
+    if _JIRA_BOUNDARY_RE.search(raw_command) and not (allow_routing_exceptions and is_disabled("jira", raw_command)):
+        hint = (
+            "Use `scripts/t-jira.mjs` (`docs/t-jira.md`) on Lenovo for Jira reads, writes, and recovery, "
+            "or with direct user confirmation run `t-lan routing disable --service jira --command <exact> --user-authorized`"
+            if allow_routing_exceptions
+            else "Use `scripts/t-jira.mjs` (`docs/t-jira.md`) on Lenovo for Jira reads, writes, and recovery (--argv-json does not support routing exceptions)"
+        )
         raise TLanError(
             "boundary_jira_delegation",
             "Jira operations stay with `t-jira`, not ad-hoc `t-lan` queue commands",
             exit_code=EXIT_INVALID,
-            hint=(
-                "Use `scripts/t-jira.mjs` (`docs/t-jira.md`) on Lenovo for Jira reads, writes, and recovery, "
-                "or with direct user confirmation run `t-lan routing disable --service jira --command <exact> --user-authorized`"
-            ),
+            hint=hint,
             next_actions=build_next_actions(
                 [{"kind": "t-jira", "command": "t-jira --help --json", "reason": "Use dedicated Jira CLI", "args": {}}]
             ),
@@ -359,7 +365,7 @@ def prepare_short_command(
     else:
         raise TLanError("missing_command", "Pass --command, --command-file, or --argv-json", exit_code=EXIT_INVALID)
 
-    check_domain_boundaries(raw_check_text)
+    check_domain_boundaries(raw_check_text, allow_routing_exceptions=argv_list is None)
 
     if argv_list is not None:
         for item in argv_list:
