@@ -317,3 +317,24 @@ class UpdateMrRegressionTests(unittest.TestCase):
         )
         self.assertEqual(code_rec, EXIT_OK)
         self.assertTrue(res_rec["verified"])
+
+        # Clearing description when readback returns explicit null is allowed
+        clear_client = _FakeClient(
+            {"iid": 42, "title": "Old", "description": "Non-empty", "draft": False, "state": "opened", "web_url": MR_URL},
+            readback_override={"iid": 42, "title": "Old", "description": None, "draft": False, "state": "opened", "web_url": MR_URL},
+        )
+        res_clear, code_clear = core_mr.update_mr(clear_client, mr_url=MR_URL, description="")
+        self.assertEqual(code_clear, EXIT_OK)
+        self.assertTrue(res_clear["verified"])
+
+        res_clear_rec, code_clear_rec = core_reconcile.reconcile_mutation_readback(
+            clear_client,  # type: ignore[arg-type]
+            {
+                "op_id": "op-clear-null-desc",
+                "command": "update-mr",
+                "params": {"url": MR_URL, "description": ""},
+                "pre_write": {"was_draft": False, "preserved_title": "Old"},
+            },
+        )
+        self.assertEqual(code_clear_rec, EXIT_OK)
+        self.assertTrue(res_clear_rec["verified"])

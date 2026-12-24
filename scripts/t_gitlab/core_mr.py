@@ -396,7 +396,8 @@ def verify_update_mr_readback(
             f"MR !{iid} title changed unexpectedly when not requested",
         )
     if want_description is not None:
-        if rb_dict.get("description") != want_description:
+        actual_description = "" if (want_description == "" and rb_dict.get("description") is None) else rb_dict.get("description")
+        if actual_description != want_description:
             return (
                 "update_mr_readback_mismatch",
                 f"MR !{iid} readback description does not match requested description",
