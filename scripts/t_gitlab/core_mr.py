@@ -350,6 +350,19 @@ def set_draft(client: GitLabClient, *, mr_url: str, draft: bool, plan_only: bool
     return payload, EXIT_OK
 
 
+def _validate_update_mr_snapshot(mr: Any) -> tuple[str, str] | None:
+    """Ensure MR payload has explicit bool draft, str title, and present str|None description."""
+    if not isinstance(mr, dict):
+        return ("update_mr_incomplete_snapshot", "MR payload must be a JSON object")
+    if not isinstance(mr.get("draft"), bool):
+        return ("update_mr_incomplete_snapshot", "MR snapshot missing explicit boolean 'draft'")
+    if not isinstance(mr.get("title"), str):
+        return ("update_mr_incomplete_snapshot", "MR snapshot missing string 'title'")
+    if "description" not in mr or (mr["description"] is not None and not isinstance(mr["description"], str)):
+        return ("update_mr_incomplete_snapshot", "MR snapshot missing 'description' (string or null)")
+    return None
+
+
 def verify_update_mr_readback(
     rb_dict: dict[str, Any],
     *,
@@ -361,15 +374,18 @@ def verify_update_mr_readback(
     preserved_description: Any = None,
 ) -> tuple[str, str] | None:
     """Verify MR readback matches requested updates and preserves draft and unrequested fields."""
+    incomplete = _validate_update_mr_snapshot(rb_dict)
+    if incomplete is not None:
+        return incomplete
     snap = _mr_snapshot(rb_dict)
-    if bool(snap.get("draft")) != was_draft:
+    if snap.get("draft") != was_draft:
         return (
             "update_mr_readback_mismatch",
             f"MR !{iid} readback draft={snap.get('draft')} does not preserve {was_draft}",
         )
     if want_title is not None:
         expected_title = _with_draft_prefix(want_title) if was_draft else _strip_draft_prefix(want_title)
-        if str(rb_dict.get("title") or "") != expected_title:
+        if rb_dict.get("title") != expected_title:
             return (
                 "update_mr_readback_mismatch",
                 f"MR !{iid} readback title does not match requested title",
@@ -380,7 +396,7 @@ def verify_update_mr_readback(
             f"MR !{iid} title changed unexpectedly when not requested",
         )
     if want_description is not None:
-        if str(rb_dict.get("description") or "") != want_description:
+        if rb_dict.get("description") != want_description:
             return (
                 "update_mr_readback_mismatch",
                 f"MR !{iid} readback description does not match requested description",
@@ -427,8 +443,17 @@ def update_mr(
         }, EXIT_OK
 
     current = client.get(host, mr_path)
-    cur_dict = current if isinstance(current, dict) else {}
-    was_draft = bool(cur_dict.get("draft")) or str(cur_dict.get("title") or "").lstrip().lower().startswith("draft:")
+    incomplete = _validate_update_mr_snapshot(current)
+    if incomplete is not None:
+        raise TGitlabError(incomplete[0], incomplete[1], exit_code=EXIT_INVALID)
+    cur_dict = current
+    if cur_dict.get("state") != "opened":
+        raise TGitlabError(
+            "mr_not_opened",
+            f"MR !{iid} state is {cur_dict.get('state')!r}, expected 'opened'",
+            exit_code=EXIT_INVALID,
+        )
+    was_draft = cur_dict["draft"]
 
     payload: dict[str, Any] = {}
     expected_title: str | None = None
