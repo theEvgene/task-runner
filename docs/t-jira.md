@@ -330,13 +330,6 @@ original `--op-id` (and `job_id` when one was assigned) and use `status` then
 the same request. A planning 401 keeps `error.phase: "planning"` and
 `error.mutation: "not_attempted"`.
 
-## Temporary Routing Exceptions (`scripts/routing_guard.py`)
+## Temporary Routing Exceptions
 
-The routing guard is **protected by default** (`default_state: protected`) and has no agent isolation. Temporary exceptions apply only to an exact shared command until explicit `enable` or expiry:
-
-- **CLI**:
-  - `routing disable --service jira --command "<TEXT>" --user-authorized [--minutes 10]` (`--minutes` default `10`, range `1..1440`; `--user-authorized` confirms a direct user request)
-  - `routing enable --service jira --command "<TEXT>"`
-  - `routing status --service jira --command "<TEXT>"`
-  - `--help --json` returns the indexed schema (`routing-guard-cli/1`).
-- **Python interface**: `scripts/routing_guard.py` exposes `main(argv) -> int` (`argv` excludes `routing`) and `is_disabled(service, raw_command) -> bool`, with `T_ROUTING_STATE_DIR` for isolated test fixtures and secret-free audit logging.
+Protected by default. See [docs/routing.md](routing.md) for full `routing` CLI invocations, `--user-authorized` rules, and post-operation `enable` + `status` cleanup.
