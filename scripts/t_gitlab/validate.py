@@ -224,6 +224,23 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
             raise TGitlabError("missing_draft_state", "Pass exactly one of --draft or --ready", exit_code=EXIT_INVALID)
         return {"url": url, "draft": bool(args.draft), "ready": bool(args.ready), "plan": bool(args.plan)}
 
+    if command == "update-mr":
+        url = parse_mr_url(args.url or "")["url"]
+        title_raw = getattr(args, "title", None)
+        desc_file = getattr(args, "description_file", None)
+        if title_raw is None and desc_file is None:
+            raise TGitlabError("missing_update_fields", "Pass at least one of --title or --description-file", exit_code=EXIT_INVALID)
+        out: dict[str, Any] = {"url": url, "plan": bool(args.plan)}
+        if title_raw is not None:
+            title = title_raw.strip()
+            if not title:
+                raise TGitlabError("empty_title", "--title must not be empty", exit_code=EXIT_INVALID)
+            out["title"] = title
+        if desc_file is not None:
+            desc = read_text_or_file(None, desc_file, "description")
+            out["description"] = desc if desc is not None else ""
+        return out
+
     if command == "append-image":
         url = parse_mr_url(args.url or "")["url"]
         if not args.image_file:

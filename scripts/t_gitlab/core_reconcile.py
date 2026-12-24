@@ -134,6 +134,22 @@ def reconcile_mutation_readback(
             return _verified(op_id, "set-draft", ident["url"], draft=want), EXIT_OK
         return _not_observed(op_id, cmd, ident["url"])
 
+    if cmd == "update-mr":
+        ident = parse_mr_url(str(params.get("url") or ""))
+        mr = client.get(ident["host"], f"/projects/{ident['project_encoded']}/merge_requests/{ident['iid']}")
+        if not isinstance(mr, dict):
+            return _not_observed(op_id, cmd, ident["url"])
+        want_title = params.get("title")
+        want_desc = params.get("description")
+        if want_title is not None:
+            actual_title = str(mr.get("title") or "")
+            stripped = actual_title[len("Draft:"):].lstrip() if actual_title.lstrip().lower().startswith("draft:") else actual_title
+            if actual_title != want_title and stripped != want_title:
+                return _not_observed(op_id, cmd, ident["url"])
+        if want_desc is not None and str(mr.get("description") or "") != want_desc:
+            return _not_observed(op_id, cmd, ident["url"])
+        return _verified(op_id, "update-mr", ident["url"]), EXIT_OK
+
     if cmd == "append-image":
         ident = parse_mr_url(str(params.get("url") or ""))
         host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]

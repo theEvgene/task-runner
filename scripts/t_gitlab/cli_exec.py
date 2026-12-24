@@ -21,7 +21,7 @@ from .core_ci_wait import wait_for_pipeline
 from .status_monitor import monitor_gate
 from .core_gate import pipeline_verify
 from .core_source_identity import source_identity
-from .core_mr import append_image, close_mr, create_mr, prewrite_snapshot_append_image, requested_description, set_draft
+from .core_mr import append_image, close_mr, create_mr, prewrite_snapshot_append_image, requested_description, set_draft, update_mr
 from .core_merge import MERGE_ATTEMPT_PHASE, merge_mr, prewrite_snapshot_merge
 from .core_read import read_diff, read_discussions
 from .core_rebase import prewrite_snapshot_rebase, rebase_mr
@@ -320,6 +320,7 @@ _MR_WRITE_COMMANDS = frozenset(
         "resolve",
         "comment-line",
         "set-draft",
+        "update-mr",
         "close-mr",
         "append-image",
         "approve",
@@ -418,6 +419,14 @@ def _mutate_unlocked(
         )
     if command == "set-draft":
         return set_draft(client, mr_url=params["url"], draft=params["draft"], plan_only=plan_only)
+    if command == "update-mr":
+        return update_mr(
+            client,
+            mr_url=params["url"],
+            title=params.get("title"),
+            description=params.get("description"),
+            plan_only=plan_only,
+        )
     if command == "close-mr":
         return close_mr(client, mr_url=params["url"], plan_only=plan_only)
     if command == "append-image":

@@ -127,6 +127,11 @@ INTENT_SYNONYMS: dict[str, tuple[str, ...]] = {
         "ready for review", "перевести в драфт", "сделать черновиком",
         "пометить готовым", "снять драфт", "готов к ревью",
     ),
+    "update-mr": (
+        "update mr", "edit mr", "change mr title", "change mr description",
+        "update description", "обновить mr", "редактировать mr",
+        "изменить заголовок mr", "изменить описание mr",
+    ),
     "close-mr": (
         "close mr", "close merge request", "cancel mr", "закрыть mr",
         "закрыть merge request", "отменить mr",

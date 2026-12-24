@@ -344,6 +344,103 @@ def set_draft(client: GitLabClient, *, mr_url: str, draft: bool, plan_only: bool
     }, EXIT_OK
 
 
+def update_mr(
+    client: GitLabClient,
+    *,
+    mr_url: str,
+    title: str | None = None,
+    description: str | None = None,
+    plan_only: bool = False,
+) -> tuple[dict[str, Any], int]:
+    """Update requested MR title and/or description, preserving other fields and draft status."""
+    if title is None and description is None:
+        raise TGitlabError("missing_update_fields", "Pass at least one of --title or --description-file", exit_code=EXIT_INVALID)
+    ident = parse_mr_url(mr_url)
+    host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]
+    mr_path = f"/projects/{proj}/merge_requests/{iid}"
+
+    if plan_only:
+        planned_fields: dict[str, Any] = {}
+        if title is not None:
+            planned_fields["title"] = title
+        if description is not None:
+            planned_fields["description"] = description
+        return {
+            "schema": SCHEMA_VERSION,
+            "ok": True,
+            "planned": True,
+            "command": "update-mr",
+            "mr_url": canonical,
+            "endpoint": f"PUT {mr_path}",
+            "fields": planned_fields,
+            "next_actions": [],
+        }, EXIT_OK
+
+    current = client.get(host, mr_path)
+    cur_dict = current if isinstance(current, dict) else {}
+    was_draft = bool(cur_dict.get("draft")) or str(cur_dict.get("title") or "").lstrip().lower().startswith("draft:")
+
+    payload: dict[str, Any] = {}
+    expected_title: str | None = None
+    if title is not None:
+        expected_title = _with_draft_prefix(title) if was_draft else _strip_draft_prefix(title)
+        payload["title"] = expected_title
+    if description is not None:
+        payload["description"] = description
+
+    client.put(host, mr_path, payload)
+    readback = client.get(host, mr_path)
+    rb_dict = readback if isinstance(readback, dict) else {}
+    snap = _mr_snapshot(rb_dict)
+
+    if bool(snap.get("draft")) != was_draft:
+        raise TGitlabError(
+            "update_mr_readback_mismatch",
+            f"MR !{iid} readback draft={snap.get('draft')} does not preserve {was_draft}",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+        )
+    if expected_title is not None and str(rb_dict.get("title") or "") != expected_title:
+        raise TGitlabError(
+            "update_mr_readback_mismatch",
+            f"MR !{iid} readback title does not match requested title",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+        )
+    if expected_title is None and rb_dict.get("title") != cur_dict.get("title"):
+        raise TGitlabError(
+            "update_mr_readback_mismatch",
+            f"MR !{iid} title changed unexpectedly when not requested",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+        )
+    if description is not None and str(rb_dict.get("description") or "") != description:
+        raise TGitlabError(
+            "update_mr_readback_mismatch",
+            f"MR !{iid} readback description does not match requested description",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+        )
+    if description is None and rb_dict.get("description") != cur_dict.get("description"):
+        raise TGitlabError(
+            "update_mr_readback_mismatch",
+            f"MR !{iid} description changed unexpectedly when not requested",
+            exit_code=EXIT_UNKNOWN_MUTATION,
+        )
+
+    from . import mr_advisory
+
+    diagnostics = mr_advisory.collect(client, ident, rb_dict)
+    return {
+        "schema": SCHEMA_VERSION,
+        "ok": True,
+        "verified": True,
+        "command": "update-mr",
+        "mr_url": canonical,
+        "mr": snap,
+        "diagnostics": diagnostics,
+        "next_actions": build_next_actions(
+            [{"kind": "overview", "command": f"t-gitlab overview --url {canonical}", "reason": "Inspect updated MR overview", "args": {"url": canonical}}]
+        ),
+    }, EXIT_OK
+
+
 def close_mr(client: GitLabClient, *, mr_url: str, plan_only: bool = False) -> tuple[dict[str, Any], int]:
     """Close MR immediately (no second confirmation) and verify state=='closed'."""
     ident = parse_mr_url(mr_url)
