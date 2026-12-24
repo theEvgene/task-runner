@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -133,6 +134,44 @@ class RoutingGuardWiringTests(unittest.TestCase):
                             target="lenovo",
                         )
                     self.assertEqual(ctx.exception.code, "boundary_gitlab_delegation")
+            finally:
+                if old is None:
+                    os.environ.pop("T_ROUTING_STATE_DIR", None)
+                else:
+                    os.environ["T_ROUTING_STATE_DIR"] = old
+
+    def test_active_permission_accepts_string_refuses_encoded_command_argv(self) -> None:
+        cmd_allowed = "glab mr view 99"
+        encoded = base64.b64encode(cmd_allowed.encode("utf-16-le")).decode("ascii")
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.environ.get("T_ROUTING_STATE_DIR")
+            os.environ["T_ROUTING_STATE_DIR"] = tmp
+            try:
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = t_lan_main(
+                        ["routing", "disable", "--service", "gitlab", "--command", cmd_allowed, "--user-authorized"]
+                    )
+                self.assertEqual(rc, 0)
+
+                prepared = prepare_short_command(
+                    command=cmd_allowed,
+                    argv_json=None,
+                    dialect="powershell",
+                    timeout_seconds=30,
+                    target="lenovo",
+                )
+                self.assertIsNotNone(prepared)
+
+                with self.assertRaises(TLanError) as ctx:
+                    prepare_short_command(
+                        command=None,
+                        argv_json=json.dumps(["powershell", "-EncodedCommand", encoded]),
+                        dialect="powershell",
+                        timeout_seconds=30,
+                        target="lenovo",
+                    )
+                self.assertEqual(ctx.exception.code, "boundary_gitlab_delegation")
             finally:
                 if old is None:
                     os.environ.pop("T_ROUTING_STATE_DIR", None)
