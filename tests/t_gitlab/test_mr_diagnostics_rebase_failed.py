@@ -55,7 +55,8 @@ class FakeDiagnosticsAPI:
 
     def __call__(self, argv: list[str], *, input=None, **kwargs: Any) -> subprocess.CompletedProcess:
         method = argv[argv.index("--method") + 1]
-        path = argv[-1]
+        raw_path = argv[-1]
+        path = raw_path.split("?", 1)[0]
         body = json.loads(Path(argv[argv.index("--input") + 1]).read_text(encoding="utf-8")) if "--input" in argv else None
 
         if path == "/user":
@@ -70,9 +71,7 @@ class FakeDiagnosticsAPI:
                 self.mr["draft"] = is_draft
                 self.mr["detailed_merge_status"] = "draft_status" if is_draft else "mergeable"
                 return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.mr), stderr="")
-        if self.fail_optional_reads and (
-            "/discussions" in path or "/approvals" in path or "/pipelines" in path
-        ):
+        if self.fail_optional_reads and ("/approvals" in path or "/statuses" in path or "/status" in path):
             return subprocess.CompletedProcess(
                 argv, 1, stdout="", stderr=json.dumps({"message": f"optional read failed: {path}"})
             )
@@ -145,14 +144,14 @@ class TestMrDiagnosticsRebaseFailed(unittest.TestCase):
             c_ov, o_ov = _cli(["overview", "--url", MR_URL, *common], client)
             self.assertEqual(c_ov, 0)
             self.assertTrue(o_ov.get("ok"))
-            self.assertTrue(o_ov.get("errors"))
+            self.assertTrue((o_ov.get("diagnostics") or {}).get("unknown"))
             self.assertIn("rebase_failed", _issue_codes(o_ov))
 
             c_sd, o_sd = _cli(["set-draft", "--url", MR_URL, "--ready", *common], client)
             self.assertEqual(c_sd, 0)
             self.assertTrue(o_sd.get("ok"))
             self.assertTrue(o_sd.get("verified"))
-            self.assertTrue(o_sd.get("errors"))
+            self.assertTrue((o_sd.get("diagnostics") or {}).get("unknown"))
             self.assertIn("rebase_failed", _issue_codes(o_sd))
 
 
