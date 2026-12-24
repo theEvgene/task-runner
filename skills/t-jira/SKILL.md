@@ -123,3 +123,12 @@ Managed requests run serially per client. The default batch worker budget is
 600 s. On timeout, use `status` then `resume` with the original `--op-id`. Never
 resubmit an uncertain write. See
 `docs/t-jira.md#standby-broker-recovery-after-a-worker-epoch`.
+
+## Temporary Routing Exceptions
+
+`scripts/routing_guard.py` is protected by default (`default_state: protected`) with no agent isolation. Only after a direct user request (`--user-authorized`), disable an exact command temporarily (`--minutes` default `10`, `1..1440`) until explicit `enable` or expiry:
+
+- `routing disable --service jira --command "<TEXT>" --user-authorized [--minutes 10]`
+- `routing enable --service jira --command "<TEXT>"`
+- `routing status --service jira --command "<TEXT>"`
+- `--help --json` (`routing-guard-cli/1`), `T_ROUTING_STATE_DIR` for fixtures, secret-free audit.

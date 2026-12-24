@@ -160,3 +160,14 @@ Run standalone offline agent evals on demand (not part of CI or `test:affected`)
 ```
 
 See [paired merge](t-git-pair.md#merge-evidence-and-retention) for `--pair-state-sha256` safeguards and recovery.
+
+## Temporary Routing Exceptions (`scripts/routing_guard.py`)
+
+The routing guard is **protected by default** (`default_state: protected`) and has no agent isolation. Temporary exceptions apply only to an exact shared command until explicit `enable` or expiry:
+
+- **CLI**:
+  - `routing disable --service gitlab --command "<TEXT>" --user-authorized [--minutes 10]` (`--minutes` default `10`, range `1..1440`; `--user-authorized` confirms a direct user request)
+  - `routing enable --service gitlab --command "<TEXT>"`
+  - `routing status --service gitlab --command "<TEXT>"`
+  - `--help --json` returns the indexed schema (`routing-guard-cli/1`).
+- **Python interface**: `scripts/routing_guard.py` exposes `main(argv) -> int` (`argv` excludes `routing`) and `is_disabled(service, raw_command) -> bool`, with `T_ROUTING_STATE_DIR` for isolated test fixtures and secret-free audit logging.

@@ -23,6 +23,7 @@ Externally invoked agents start here explicitly; this repo assumes no global aut
 - Use raw signed queue transport when a dedicated flow requires it -> `docs/lan-bridge.md`.
 - Run generic signed short jobs and caller-owned pipelines, diagnose queues, recover original IDs, or verify workers -> `skills/t-lan/SKILL.md` + `docs/t-lan.md` (`--help --json`, `workflows`; Jira stays `t-jira`, Git/GitLab stays `t-git`/`t-gitlab`).
 - Corporate Jira reads, writes, and recovery -> `skills/t-jira/SKILL.md` + `docs/t-jira.md`. Use the installed `t-jira` launcher from Dell via the signed queue or directly on Lenovo. For managed HTTP login, optional local TOTP binding and recovery -> `docs/t-jira-auth.md`.
+- Temporarily disable, enable, or check the routing guard for an exact `gitlab` or `jira` command (default protected, `--minutes` default 10, `--user-authorized` required for `disable`, `--help --json`, `T_ROUTING_STATE_DIR` for fixtures) -> `scripts/routing_guard.py` (`routing disable|enable|status`).
 - Run Lenovo-hosted DCO scripts or diagnose raw Jira queue results -> `docs/lenovo-hosted-scripts.md` (`lan_bridge` submit/fetch/observe; credentials and DCO state stay on Lenovo).
 - Mute or read the default Windows playback mute state on Lenovo through the signed queue -> `docs/lenovo-audio.md`.
 - Read one Jira epic batch (epic, subtasks, linked MR OpenAPI/DTO diffs) through one signed Lenovo job with same-`job_id` resume -> `docs/epic-read.md` + `scripts/epic_read.py`.

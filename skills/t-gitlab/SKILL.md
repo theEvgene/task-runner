@@ -68,3 +68,12 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - Approved GitHub PR review comments -> GitLab MR transfer -> `transfer-review --repo <owner/name> --pr <N> --plan|--apply`; apply enforces SHA/line freshness, GitHub-link and agent-service filtering, duplicate prevention, verbatim user edits, readback confirmation, and idempotent retry of only missing comments (exit `5` on partial with retry action). `--plan` never posts but reads live GitLab; `--input-file` replaces only GitHub reads. See [docs/t-gitlab.md](../../docs/t-gitlab.md).
 
 - Branch-only push through the signed Dell transport -> [docs/dell-lan-branch.md](../../docs/dell-lan-branch.md).
+
+## Temporary Routing Exceptions
+
+`scripts/routing_guard.py` is protected by default (`default_state: protected`) with no agent isolation. Only after a direct user request (`--user-authorized`), disable an exact command temporarily (`--minutes` default `10`, `1..1440`) until explicit `enable` or expiry:
+
+- `routing disable --service gitlab --command "<TEXT>" --user-authorized [--minutes 10]`
+- `routing enable --service gitlab --command "<TEXT>"`
+- `routing status --service gitlab --command "<TEXT>"`
+- `--help --json` (`routing-guard-cli/1`), `T_ROUTING_STATE_DIR` for fixtures, secret-free audit.

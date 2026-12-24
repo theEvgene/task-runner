@@ -36,3 +36,12 @@ committed skills as managed junctions and emits a readback receipt; it refuses
 foreign conflicts. This is a separate Dell step: the two-host rollout in
 `t-jira` mode skips Dell skill installation and installs the sole Jira skill on
 Lenovo. Do not run the all-skills installer on Lenovo for this purpose.
+
+## Temporary Routing Exceptions
+
+`scripts/routing_guard.py` is protected by default (`default_state: protected`) with no agent isolation. Only after a direct user request (`--user-authorized`), disable an exact `gitlab` or `jira` command temporarily (`--minutes` default `10`, `1..1440`) until explicit `enable` or expiry:
+
+- `routing disable --service gitlab|jira --command "<TEXT>" --user-authorized [--minutes 10]`
+- `routing enable --service gitlab|jira --command "<TEXT>"`
+- `routing status --service gitlab|jira --command "<TEXT>"`
+- `--help --json` (`routing-guard-cli/1`), `T_ROUTING_STATE_DIR` for fixtures, secret-free audit.
