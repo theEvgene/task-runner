@@ -331,7 +331,9 @@ def set_draft(client: GitLabClient, *, mr_url: str, draft: bool, plan_only: bool
             f"MR !{iid} readback draft={snap.get('draft')} does not match requested {draft}",
             exit_code=EXIT_UNKNOWN_MUTATION,
         )
-    return {
+    from . import mr_advisory
+
+    payload: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "ok": True,
         "verified": True,
@@ -341,7 +343,11 @@ def set_draft(client: GitLabClient, *, mr_url: str, draft: bool, plan_only: bool
         "next_actions": build_next_actions(
             [{"kind": "overview", "command": f"t-gitlab overview --url {canonical}", "reason": "Inspect updated MR overview", "args": {"url": canonical}}]
         ),
-    }, EXIT_OK
+    }
+    diagnostics = mr_advisory.collect(client, canonical, readback if isinstance(readback, dict) else None)
+    if diagnostics is not None:
+        payload["diagnostics"] = diagnostics
+    return payload, EXIT_OK
 
 
 def update_mr(

@@ -146,6 +146,15 @@ def publish_prepared(store, op_id, cfg, read_source):
             if all(actual.get(k) == source.get(k) for k in ('host', 'project', 'source_branch')) and actual.get('head') == prepared:
                 receipt = {'schema': SCHEMA_VERSION, 'ok': True, 'command': 'apply-commit', 'op_id': op_id,
                            'mr_url': record['binding']['url'], 'status': 'published', 'sha': prepared, 'job_id': job, 'next_actions': []}
+                try:
+                    from . import mr_advisory
+                    from .gitlab_client import GitLabClient
+
+                    diagnostics = mr_advisory.collect(GitLabClient(), record['binding']['url'], None)
+                    if diagnostics is not None:
+                        receipt['diagnostics'] = diagnostics
+                except Exception:
+                    pass
                 store.upsert_operation(op_id, {'status': 'completed', 'job_id': job, 'result': receipt})
                 return receipt, 0
         status = 'refused' if outcome == 'refused' else 'unknown'

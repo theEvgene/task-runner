@@ -393,6 +393,11 @@ def rebase_mr(
         reconciled=False,
         op_id=op_id,
     )
+    from . import mr_advisory
+
+    diagnostics = mr_advisory.collect(client, canonical, cur if isinstance(cur, dict) else None)
+    if diagnostics is not None:
+        result["diagnostics"] = diagnostics
     return result, EXIT_OK
 
 

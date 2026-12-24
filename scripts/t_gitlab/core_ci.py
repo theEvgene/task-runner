@@ -331,6 +331,19 @@ def read_overview(
             "hint": "Inspect completeness.reasons",
             "details": completeness,
         }
+    from . import mr_advisory
+
+    diagnostics = mr_advisory.collect(
+        client,
+        canonical,
+        mr_after if isinstance(mr_after, dict) else mr,
+        approvals=approvals_raw,
+        discussions=disc_paged["items"],
+        checks=rules_raw,
+        pipeline=latest_pipe,
+    )
+    if diagnostics is not None:
+        payload["diagnostics"] = diagnostics
     return payload, exit_code
 
 

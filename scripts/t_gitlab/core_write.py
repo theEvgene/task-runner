@@ -163,7 +163,9 @@ def resolve_discussion(client: GitLabClient, *, mr_url: str, discussion_id: str,
             details={"expected_resolved": want, "note_states": [n.get("resolved") for n in notes]},
         )
     actual_resolved = want
-    return {
+    from . import mr_advisory
+
+    payload: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "ok": True,
         "verified": True,
@@ -172,7 +174,11 @@ def resolve_discussion(client: GitLabClient, *, mr_url: str, discussion_id: str,
         "discussion_id": clean_disc,
         "resolved": actual_resolved,
         "next_actions": build_next_actions([{"kind": "discussions", "command": f"t-gitlab discussions --url {canonical} --unresolved", "reason": "Inspect remaining unresolved discussions", "args": {"url": canonical, "unresolved": True}}]),
-    }, EXIT_OK
+    }
+    diagnostics = mr_advisory.collect(client, canonical, None)
+    if diagnostics is not None:
+        payload["diagnostics"] = diagnostics
+    return payload, EXIT_OK
 
 
 def _verify_inline_readback_position(rb_pos: dict[str, Any], sent_pos: dict[str, Any], clean_sha: str) -> None:
