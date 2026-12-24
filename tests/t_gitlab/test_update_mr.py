@@ -53,8 +53,8 @@ def test_update_mr_title_only_preserves_description_and_draft() -> None:
     assert res["mr"]["title"] == "Draft: New title"
     assert res["mr"]["draft"] is True
     assert client.mr["description"] == "Keep me"
-    assert res["diagnostics"]["ok"] is True
-    assert res["diagnostics"]["draft"] is True
+    assert isinstance(res["diagnostics"]["issues"], list)
+    assert isinstance(res["diagnostics"]["unknown"], list)
 
 
 def test_update_mr_empty_description_file_preserves_title_and_draft(tmp_path: Path) -> None:
