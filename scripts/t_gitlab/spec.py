@@ -8,7 +8,7 @@ from . import SCHEMA_VERSION
 from .common_spec import BRIDGE_TARGET_CONTRACT, COMMON_OPTIONS  # noqa: F401
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 32
+MAX_COMMANDS_THRESHOLD = 33
 
 from .auto_merge_spec import AUTO_MERGE_ACTIONS, AUTO_MERGE_SPEC  # noqa: F401
 from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
@@ -365,6 +365,18 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "options": [
             {"name": "--baseline", "type": "string", "help": "Baseline metrics JSON or JSONL file for comparison"},
             {"name": "--metrics-out", "type": "string", "help": "JSONL path to append eval metrics"},
+        ],
+    },
+    {
+        "name": "routing",
+        "kind": "local",
+        "supports_plan": False,
+        "summary": "Manage temporary routing guard exceptions (disable, enable, status)",
+        "options": [
+            {"name": "--service", "type": "string", "help": "Service name: gitlab or jira"},
+            {"name": "--command", "type": "string", "help": "Exact raw command string"},
+            {"name": "--minutes", "type": "integer", "help": "Exception duration in minutes (default: 10, max: 1440)"},
+            {"name": "--user-authorized", "type": "boolean", "help": "Confirms direct user request for disable"},
         ],
     },
 ]
