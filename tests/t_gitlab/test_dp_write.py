@@ -342,8 +342,11 @@ class CorporateApprovalFlowTests(unittest.TestCase):
             client.events.append(("snapshot", project, iid, sha))
             return {"approved_by": [{"user": {"id": ACTOR_ID, "username": "alice"}}] if approved else [], "source": "devplatform", "sha": sha}
 
-        def verify(c, h, p, i, s, a, aid):
+        def verify(c, h, p, i, s, a, aid, *, output=None):
             client.events.append(("verify", a, aid))
+            if isinstance(output, dict):
+                output["approvals"] = read(c, p, i, s)
+                output["mr"] = {"sha": s}
             return bool(approved)
 
         with patch("t_gitlab.devplatform.resolve_actor_id", side_effect=resolve), \
