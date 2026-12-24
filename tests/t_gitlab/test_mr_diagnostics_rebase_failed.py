@@ -2,104 +2,48 @@
 
 from __future__ import annotations
 
-import io
-import json
-import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
+TEST_DIR = Path(__file__).resolve().parent
+if str(TEST_DIR) not in sys.path:
+    sys.path.insert(0, str(TEST_DIR))
 
-from t_gitlab.cli import main  # noqa: E402
-from t_gitlab.gitlab_client import GitLabClient  # noqa: E402
+from gitlab_fakes import FakeGitLab, KEY1, SHA1, URL1, add_success_pipeline, run_cli  # noqa: E402
 
-SHA_A = "a" * 40
-BASE_SHA = "0" * 40
-START_SHA = "1" * 40
-MR_URL = "https://gitlab.corp.internal/org/svc/-/merge_requests/15"
 MERGE_ERROR = "Rebase failed: Rebase locally, resolve all conflicts, then push the branch."
 
 
-class FakeDiagnosticsAPI:
-    """Minimal fake GitLab API runner for overview and set-draft diagnostics."""
+class FakeDiagnosticsGitLab(FakeGitLab):
+    """Extends the shared overview fixture with MR PUT support for set-draft."""
 
-    def __init__(self, *, fail_optional_reads: bool = False) -> None:
-        self.fail_optional_reads = fail_optional_reads
-        self.user = {"id": 9, "username": "dev"}
-        self.mr: dict[str, Any] = {
-            "iid": 15,
-            "web_url": MR_URL,
-            "state": "opened",
-            "draft": True,
-            "title": "Draft: feat: add endpoint",
-            "description": "Body",
-            "source_branch": "feat/ep",
-            "target_branch": "main",
-            "sha": SHA_A,
-            "detailed_merge_status": "draft_status",
-            "has_conflicts": False,
-            "merge_error": MERGE_ERROR,
-            "head_pipeline": {
-                "id": 101,
-                "sha": SHA_A,
-                "status": "success",
-                "web_url": "https://gitlab.corp.internal/org/svc/-/pipelines/101",
-            },
-            "diff_refs": {"base_sha": BASE_SHA, "start_sha": START_SHA, "head_sha": SHA_A},
-        }
-
-    def __call__(self, argv: list[str], *, input=None, **kwargs: Any) -> subprocess.CompletedProcess:
-        method = argv[argv.index("--method") + 1]
-        raw_path = argv[-1]
-        path = raw_path.split("?", 1)[0]
-        body = json.loads(Path(argv[argv.index("--input") + 1]).read_text(encoding="utf-8")) if "--input" in argv else None
-
-        if path == "/user":
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.user), stderr="")
-        if path.endswith("/merge_requests/15"):
-            if method == "GET":
-                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.mr), stderr="")
-            if method == "PUT":
-                title = str((body or {}).get("title") or self.mr["title"])
-                is_draft = title.startswith("Draft:")
-                self.mr["title"] = title
-                self.mr["draft"] = is_draft
-                self.mr["detailed_merge_status"] = "draft_status" if is_draft else "mergeable"
-                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.mr), stderr="")
-        if self.fail_optional_reads and ("/approvals" in path or "/statuses" in path or "/status" in path):
-            return subprocess.CompletedProcess(
-                argv, 1, stdout="", stderr=json.dumps({"message": f"optional read failed: {path}"})
-            )
-        if path.endswith("/discussions"):
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([]), stderr="")
-        if path.endswith("/approvals"):
-            return subprocess.CompletedProcess(
-                argv, 0, stdout=json.dumps({"approved": True, "approved_by": []}), stderr=""
-            )
-        if path.endswith("/pipelines"):
-            return subprocess.CompletedProcess(
-                argv, 0, stdout=json.dumps([self.mr["head_pipeline"]]), stderr=""
-            )
-        if path.endswith("/pipelines/101/jobs"):
-            return subprocess.CompletedProcess(
-                argv,
-                0,
-                stdout=json.dumps([{"id": 201, "name": "test", "status": "success", "stage": "test"}]),
-                stderr="",
-            )
-        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({}), stderr="")
+    def put(self, host: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        key, suffix = self._key(path.split("?")[0])
+        if key is not None and suffix == "":
+            mr = self.mrs[key]
+            title = str((body or {}).get("title") or mr["title"])
+            is_draft = title.startswith("Draft:")
+            mr["title"] = title
+            mr["draft"] = is_draft
+            mr["detailed_merge_status"] = "draft_status" if is_draft else "mergeable"
+            return dict(mr)
+        return super().put(host, path, body)
 
 
-def _cli(argv: list[str], client: GitLabClient) -> tuple[int, dict[str, Any]]:
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        code = main(argv, client=client)
-    return code, json.loads(buf.getvalue().strip())
+def _new_fixture(*, draft: bool = True, merge_error: str | None = MERGE_ERROR) -> FakeDiagnosticsGitLab:
+    fake = FakeDiagnosticsGitLab()
+    fake.add_mr(KEY1, SHA1)
+    add_success_pipeline(fake, KEY1, SHA1)
+    mr = fake.mrs[KEY1]
+    mr["draft"] = draft
+    mr["title"] = "Draft: feat: mr 11" if draft else "feat: mr 11"
+    mr["detailed_merge_status"] = "draft_status" if draft else "mergeable"
+    if merge_error is not None:
+        mr["merge_error"] = merge_error
+    return fake
 
 
 def _issue_codes(payload: dict[str, Any]) -> list[str]:
@@ -110,44 +54,48 @@ def _issue_codes(payload: dict[str, Any]) -> list[str]:
 
 class TestMrDiagnosticsRebaseFailed(unittest.TestCase):
     def test_overview_reports_rebase_failed_for_draft_status_green_ci(self) -> None:
-        api = FakeDiagnosticsAPI()
-        client = GitLabClient(runner=api)
+        fake = _new_fixture(draft=True, merge_error=None)
         with tempfile.TemporaryDirectory() as tmp:
             common = ["--state-dir", str(Path(tmp) / "s"), "--log-file", str(Path(tmp) / "l.jsonl")]
-            code, out = _cli(["overview", "--url", MR_URL, *common], client)
+            base_code, base_out = run_cli(["overview", "--url", URL1, *common], fake)
+            self.assertEqual(base_code, 0)
+            self.assertTrue(base_out.get("ok"))
+            self.assertNotIn("rebase_failed", _issue_codes(base_out))
+
+            fake.mrs[KEY1]["merge_error"] = MERGE_ERROR
+            code, out = run_cli(["overview", "--url", URL1, *common], fake)
         self.assertEqual(code, 0)
         self.assertTrue(out.get("ok"))
         self.assertIn("rebase_failed", _issue_codes(out))
 
     def test_set_draft_both_ways_reports_rebase_failed(self) -> None:
-        api = FakeDiagnosticsAPI()
-        client = GitLabClient(runner=api)
+        fake = _new_fixture(draft=True, merge_error=MERGE_ERROR)
         with tempfile.TemporaryDirectory() as tmp:
             common = ["--state-dir", str(Path(tmp) / "s"), "--log-file", str(Path(tmp) / "l.jsonl")]
-            c_ready, o_ready = _cli(["set-draft", "--url", MR_URL, "--ready", *common], client)
+            c_ready, o_ready = run_cli(["set-draft", "--url", URL1, "--ready", *common], fake)
             self.assertEqual(c_ready, 0)
             self.assertTrue(o_ready.get("ok"))
             self.assertTrue(o_ready.get("verified"))
             self.assertIn("rebase_failed", _issue_codes(o_ready))
 
-            c_draft, o_draft = _cli(["set-draft", "--url", MR_URL, "--draft", *common], client)
+            c_draft, o_draft = run_cli(["set-draft", "--url", URL1, "--draft", *common], fake)
             self.assertEqual(c_draft, 0)
             self.assertTrue(o_draft.get("ok"))
             self.assertTrue(o_draft.get("verified"))
             self.assertIn("rebase_failed", _issue_codes(o_draft))
 
     def test_optional_read_failures_preserve_ok_verified_and_errors(self) -> None:
-        api = FakeDiagnosticsAPI(fail_optional_reads=True)
-        client = GitLabClient(runner=api)
+        fake = _new_fixture(draft=True, merge_error=MERGE_ERROR)
+        del fake.approvals[KEY1]
         with tempfile.TemporaryDirectory() as tmp:
             common = ["--state-dir", str(Path(tmp) / "s"), "--log-file", str(Path(tmp) / "l.jsonl")]
-            c_ov, o_ov = _cli(["overview", "--url", MR_URL, *common], client)
+            c_ov, o_ov = run_cli(["overview", "--url", URL1, *common], fake)
             self.assertEqual(c_ov, 0)
             self.assertTrue(o_ov.get("ok"))
             self.assertTrue((o_ov.get("diagnostics") or {}).get("unknown"))
             self.assertIn("rebase_failed", _issue_codes(o_ov))
 
-            c_sd, o_sd = _cli(["set-draft", "--url", MR_URL, "--ready", *common], client)
+            c_sd, o_sd = run_cli(["set-draft", "--url", URL1, "--ready", *common], fake)
             self.assertEqual(c_sd, 0)
             self.assertTrue(o_sd.get("ok"))
             self.assertTrue(o_sd.get("verified"))
