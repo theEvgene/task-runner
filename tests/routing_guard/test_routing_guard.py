@@ -143,6 +143,25 @@ class TestRoutingGuard(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertFalse(routing_guard.is_disabled("gitlab", secret_cmd))
 
+    def test_loader_rejects_bad_expiry_and_preserves_valid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir, mock.patch(
+            "scripts.routing_guard.time.time", return_value=1000.0
+        ):
+            state_path = Path(tmp_dir) / routing_guard.STATE_FILENAME
+            state_path.write_text(
+                '{"disabled": {'
+                '"valid": 1600, '
+                '"inf_val": 1e999, '
+                '"over_limit": 90000, '
+                '"overflow_int": ' + str(10**400) + ', '
+                '"bool_val": true, '
+                '"str_val": "1600"'
+                "}}",
+                encoding="utf-8",
+            )
+            loaded = routing_guard._load_disabled_map(state_path)
+            self.assertEqual(loaded, {"valid": 1600.0})
+
 
 if __name__ == "__main__":
     unittest.main()

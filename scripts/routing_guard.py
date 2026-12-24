@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 import time
@@ -44,10 +45,20 @@ def _load_disabled_map(state_path: Path) -> dict[str, float]:
     entries = data.get("disabled", {})
     if not isinstance(entries, dict):
         return {}
+    max_expires = time.time() + (MAX_MINUTES * 60)
     result: dict[str, float] = {}
     for k, v in entries.items():
-        if isinstance(k, str) and k and isinstance(v, (int, float)):
-            result[k] = float(v)
+        if not (isinstance(k, str) and k):
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        try:
+            val = float(v)
+        except (OverflowError, TypeError, ValueError):
+            continue
+        if not math.isfinite(val) or val > max_expires:
+            continue
+        result[k] = val
     return result
 
 
