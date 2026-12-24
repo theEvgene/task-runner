@@ -75,3 +75,7 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - `overview`, `set-draft` (both `--ready` and `--draft`), `apply-commit`, `rebase`, `approve`, `resolve`, and `update-mr` return advisory `diagnostics.issues[]` (`code`, `severity`, `evidence`, `next_actions`) and `diagnostics.unknown[]` (`field`, `reason`).
 - **Operation success vs readiness (`!706`)**: exit `0` confirms only that the command's own operation and readback succeeded, not that the MR is merge-ready. Follow `diagnostics.issues[].next_actions` for remaining blockers.
 - **Safe recovery**: pass `--op-id <OP_ID>` on writes; on exit `3`/`5`, run `status --op-id <OP_ID>` and `resume --op-id <OP_ID>` instead of resubmitting.
+
+## Temporary Routing Exceptions
+
+Protected by default. See [docs/routing.md](../../docs/routing.md) for `routing disable|enable|status` (`--user-authorized`, `enable` + `status` after operation).

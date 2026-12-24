@@ -36,3 +36,7 @@ committed skills as managed junctions and emits a readback receipt; it refuses
 foreign conflicts. This is a separate Dell step: the two-host rollout in
 `t-jira` mode skips Dell skill installation and installs the sole Jira skill on
 Lenovo. Do not run the all-skills installer on Lenovo for this purpose.
+
+## Temporary Routing Exceptions
+
+Protected by default. See [docs/routing.md](../../docs/routing.md) for `routing disable|enable|status` (`--user-authorized`, `enable` + `status` after operation).

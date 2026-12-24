@@ -31,9 +31,15 @@ STATUS_COMMAND_DISPATCH: dict[tuple[str, str], str] = {
     for entry in _STATUS_DISPATCH_GUARDS
     for dispatcher, dependency in (entry.split(":", 1),)
 }
+ROUTING_COMMAND_DISPATCH: dict[tuple[str, str], str] = {
+    ("scripts/t_lan/cli.py", "scripts/routing_guard.py"): "routing",
+    ("scripts/t_gitlab/cli.py", "scripts/routing_guard.py"): "routing",
+    ("scripts/t-jira.mjs", "scripts/routing_guard.py"): "routing",
+}
 COMMAND_DISPATCH: dict[tuple[str, str], str | tuple[str, ...]] = {
     **GITLAB_COMMAND_DISPATCH,
     **STATUS_COMMAND_DISPATCH,
+    **ROUTING_COMMAND_DISPATCH,
 }
 
 # These imports are unconditional, but only the listed commands use them.

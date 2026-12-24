@@ -123,3 +123,7 @@ Managed requests run serially per client. The default batch worker budget is
 600 s. On timeout, use `status` then `resume` with the original `--op-id`. Never
 resubmit an uncertain write. See
 `docs/t-jira.md#standby-broker-recovery-after-a-worker-epoch`.
+
+## Temporary Routing Exceptions
+
+Protected by default. See [docs/routing.md](../../docs/routing.md) for `routing disable|enable|status` (`--user-authorized`, `enable` + `status` after operation).

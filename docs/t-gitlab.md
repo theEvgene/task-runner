@@ -172,3 +172,7 @@ Run standalone offline agent evals on demand (not part of CI or `test:affected`)
 ```
 
 See [paired merge](t-git-pair.md#merge-evidence-and-retention) for `--pair-state-sha256` safeguards and recovery.
+
+## Temporary Routing Exceptions
+
+Protected by default. See [docs/routing.md](routing.md) for full `routing` CLI invocations, `--user-authorized` rules, and post-operation `enable` + `status` cleanup.

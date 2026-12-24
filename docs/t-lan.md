@@ -117,3 +117,7 @@ Recorded metrics include `scenarios_total`, `scenarios_passed`, `pass_rate`, `cl
 - **Justified non-applicability**:
   - **Practice #1 (MCP over CLI / Context bloat)**: `t-lan` exposes local signed-queue file operations and existing Dell/Lenovo Python runners where agents already have shell access; an MCP daemon adds no transport security value over the existing HMAC-signed bridge and `--help --json` schema discovery keeps schema overhead zero until requested.
   - **Practice #5 (Semantic tool discovery / RAG)**: Not applicable because total commands equal `13` (`<= 20` ceiling enforced by `MAX_COMMANDS_THRESHOLD` in `scripts/t_lan/spec.py`).
+
+## Temporary Routing Exceptions
+
+Protected by default. See [docs/routing.md](routing.md) for full `routing` CLI invocations, `--user-authorized` rules, and post-operation `enable` + `status` cleanup.

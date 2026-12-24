@@ -101,6 +101,10 @@ def main(argv: list[str] | None = None, *, client: GitLabClient | None = None) -
     started = time.monotonic()
     if argv is None:
         argv = sys.argv[1:]
+    if argv and argv[0] == "routing":
+        import routing_guard
+
+        return routing_guard.main(list(argv[1:]))
     parser = _build_parser()
     try:
         args = parser.parse_args(argv)

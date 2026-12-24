@@ -204,6 +204,7 @@ class IntentSearchBilingualRankingTests(unittest.TestCase):
             ("fix blockers", "remediate-mr"),
             ("remediation plan", "remediation-overview"),
             ("append image", "append-image"),
+            ("routing guard", "routing"),
         ]
         for query, expected in cases:
             self._assert_top(query, expected)

@@ -329,3 +329,7 @@ original `--op-id` (and `job_id` when one was assigned) and use `status` then
 `resume`; `--job-id <32hex>` re-reads only a job this Dell state published for
 the same request. A planning 401 keeps `error.phase: "planning"` and
 `error.mutation: "not_attempted"`.
+
+## Temporary Routing Exceptions
+
+Protected by default. See [docs/routing.md](routing.md) for full `routing` CLI invocations, `--user-authorized` rules, and post-operation `enable` + `status` cleanup.

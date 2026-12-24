@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { extractIssue } from "./jira_protocol/extract.mjs";
 import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
 import {
@@ -54,6 +56,21 @@ let requestValidated = false;
 const parseState = { command: undefined, helpCommand: undefined };
 const started = Date.now();
 const rawArgs = process.argv.slice(2);
+if (rawArgs[0] === "routing") {
+  const routingGuardPath = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "routing_guard.py"
+  );
+  const python = process.env.PYTHON || "python";
+  const proc = spawnSync(python, [routingGuardPath, ...rawArgs.slice(1)], {
+    stdio: "inherit",
+  });
+  if (proc.error) {
+    console.error(JSON.stringify({ error: proc.error.message }));
+    process.exit(1);
+  }
+  process.exit(proc.status ?? 1);
+}
 let activeMode = "lenovo-local";
 let loggedCommand = null;
 let loggedJobId = null;

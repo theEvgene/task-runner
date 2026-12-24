@@ -56,7 +56,12 @@ _RU_SUFFIXES = (
 # Bilingual intent synonyms for every command in COMMAND_SPECS. Metadata such
 # as descriptions, options and constraints is derived dynamically from the
 # live spec at query time; this map only adds human intent vocabulary.
-from .intent_search_data import INTENT_SYNONYMS
+from .intent_search_data import INTENT_SYNONYMS as _BASE_INTENT_SYNONYMS
+
+INTENT_SYNONYMS: dict[str, tuple[str, ...]] = {
+    **_BASE_INTENT_SYNONYMS,
+    "routing": ("routing guard", "защита роутинга"),
+}
 
 
 def _fold(text: str) -> str:

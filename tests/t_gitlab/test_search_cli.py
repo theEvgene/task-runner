@@ -46,7 +46,7 @@ class SearchCliContractTests(unittest.TestCase):
     def test_root_and_command_help_human_and_json_include_search(self) -> None:
         names = [spec["name"] for spec in COMMAND_SPECS]
         self.assertIn("search", names)
-        self.assertEqual(MAX_COMMANDS_THRESHOLD, 33)
+        self.assertEqual(MAX_COMMANDS_THRESHOLD, 34)
         self.assertLessEqual(len(COMMAND_SPECS), MAX_COMMANDS_THRESHOLD)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -61,6 +61,9 @@ class SearchCliContractTests(unittest.TestCase):
                 search_spec = next(c for c in help_json["commands"] if c["name"] == "search")
                 self.assertEqual(search_spec["kind"], "local")
                 self.assertFalse(search_spec["supports_plan"])
+                self.assertIn("routing", [c["name"] for c in help_json["commands"]])
+                routing_spec = next(c for c in help_json["commands"] if c["name"] == "routing")
+                self.assertEqual(routing_spec["kind"], "local")
 
                 code_h, help_text = _cli_text(["--help", *common])
                 self.assertEqual(code_h, EXIT_OK)
@@ -87,6 +90,13 @@ class SearchCliContractTests(unittest.TestCase):
                 self.assertEqual(code_ch, EXIT_OK)
                 for token in ("--query", "--limit", "offline", "search"):
                     self.assertIn(token, command_text)
+
+                code_rj, routing_json = _cli(["routing", "--help", "--json", *common])
+                self.assertEqual(code_rj, EXIT_OK)
+                self.assertEqual(routing_json["schema"], "routing-guard-cli/1")
+                self.assertEqual(routing_json["prog"], "routing")
+                self.assertEqual(routing_json["default_state"], "protected")
+                self.assertEqual(set(routing_json["subcommands"]), {"disable", "enable", "status"})
 
     def test_search_runs_offline_without_auth_or_bridge(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
