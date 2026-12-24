@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+import tempfile
+import unittest
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from t_gitlab import cli, core_mr, core_reconcile, mr_advisory
+from t_gitlab import bridge_stage, cli, core_mr, core_reconcile, mr_advisory, validate
 from t_gitlab.models import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN_MUTATION, TGitlabError
 
 
@@ -138,8 +140,104 @@ def test_update_mr_reconcile_op_id() -> None:
             "op_id": "op-123",
             "command": "update-mr",
             "params": {"url": MR_URL, "title": "Updated", "description": ""},
+            "pre_write": {"was_draft": True},
         },
     )
     assert code == EXIT_OK
     assert res["verified"] is True
     assert res["command"] == "update-mr"
+
+
+class UpdateMrRegressionTests(unittest.TestCase):
+    def _run_plan(self, argv: list[str]) -> tuple[int, dict[str, Any]]:
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = cli.main(argv + ["--plan"])
+        return code, json.loads(buf.getvalue())
+
+    def test_title_and_title_file_mutually_exclusive(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tf = Path(td) / "title.txt"
+            tf.write_text("From file", encoding="utf-8")
+            import contextlib
+            import io
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(["update-mr", "--url", MR_URL, "--title", "Inline", "--title-file", str(tf)])
+            self.assertEqual(code, EXIT_INVALID)
+
+    def test_staged_dell_argv_parsed_on_lenovo_title_clear_and_combined(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dell_dir = root / "dell"
+            dell_dir.mkdir()
+            desc_file = root / "empty.md"
+            desc_file.write_text("", encoding="utf-8")
+            cfg = {
+                "lenovo_checkout": str(root),
+                "lenovo_python": "python",
+                "shared_dell_dir": str(dell_dir),
+                "shared_lenovo_dir": str(dell_dir),
+            }
+
+            cases = [
+                (["update-mr", "--url", MR_URL, "--title", "Staged title"], {"title": "Staged title"}),
+                (["update-mr", "--url", MR_URL, "--description-file", str(desc_file)], {"description": ""}),
+                (
+                    ["update-mr", "--url", MR_URL, "--title", "Both title", "--description-file", str(desc_file)],
+                    {"title": "Both title", "description": ""},
+                ),
+            ]
+            for idx, (dell_argv, expected_fields) in enumerate(cases):
+                code_dell, planned_dell = self._run_plan(dell_argv)
+                self.assertEqual(code_dell, EXIT_OK)
+                params: dict[str, Any] = {"url": MR_URL, **planned_dell["fields"]}
+                if params.get("description") == "":
+                    params["explicit_empty_description"] = True
+                staged_files: list[Path] = []
+                lenovo_argv, _ = bridge_stage.build_lenovo_argv(
+                    "update-mr",
+                    params,
+                    cfg=cfg,
+                    op_id=f"op-stage-{idx}",
+                    staged_out=staged_files,
+                )
+                code_lenovo, planned_lenovo = self._run_plan(lenovo_argv[4:])
+                self.assertEqual(code_lenovo, EXIT_OK)
+                self.assertEqual(planned_lenovo["fields"], expected_fields)
+
+    def test_pre_put_persisted_and_missing_evidence_stays_unknown(self) -> None:
+        client = _FakeClient(
+            {"iid": 42, "title": "Draft: Old", "description": "Keep", "draft": True, "state": "opened", "web_url": MR_URL}
+        )
+        captured: list[dict[str, Any]] = []
+        _, code = core_mr.update_mr(client, mr_url=MR_URL, title="New", on_before_put=captured.append)
+        self.assertEqual(code, EXIT_OK)
+        self.assertEqual(captured, [{"was_draft": True, "preserved_description": "Keep"}])
+
+        # Missing pre_write evidence stays unknown
+        res_missing, code_missing = core_reconcile.reconcile_mutation_readback(
+            client,  # type: ignore[arg-type]
+            {"op_id": "op-miss", "command": "update-mr", "params": {"url": MR_URL, "title": "New"}},
+        )
+        self.assertEqual(code_missing, EXIT_UNKNOWN_MUTATION)
+        self.assertFalse(res_missing["ok"])
+
+    def test_mismatch_through_resume_returns_unknown_mutation(self) -> None:
+        client = _FakeClient(
+            {"iid": 42, "title": "Draft: New", "description": "Mutated!", "draft": True}
+        )
+        res, code = core_reconcile.reconcile_mutation_readback(
+            client,  # type: ignore[arg-type]
+            {
+                "op_id": "op-mismatch",
+                "command": "update-mr",
+                "params": {"url": MR_URL, "title": "New"},
+                "pre_write": {"was_draft": True, "preserved_description": "Keep"},
+            },
+        )
+        self.assertEqual(code, EXIT_UNKNOWN_MUTATION)
+        self.assertFalse(res["ok"])

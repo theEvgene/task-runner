@@ -350,6 +350,49 @@ def set_draft(client: GitLabClient, *, mr_url: str, draft: bool, plan_only: bool
     return payload, EXIT_OK
 
 
+def verify_update_mr_readback(
+    rb_dict: dict[str, Any],
+    *,
+    iid: int | str,
+    was_draft: bool,
+    want_title: str | None,
+    want_description: str | None,
+    preserved_title: Any = None,
+    preserved_description: Any = None,
+) -> tuple[str, str] | None:
+    """Verify MR readback matches requested updates and preserves draft and unrequested fields."""
+    snap = _mr_snapshot(rb_dict)
+    if bool(snap.get("draft")) != was_draft:
+        return (
+            "update_mr_readback_mismatch",
+            f"MR !{iid} readback draft={snap.get('draft')} does not preserve {was_draft}",
+        )
+    if want_title is not None:
+        expected_title = _with_draft_prefix(want_title) if was_draft else _strip_draft_prefix(want_title)
+        if str(rb_dict.get("title") or "") != expected_title:
+            return (
+                "update_mr_readback_mismatch",
+                f"MR !{iid} readback title does not match requested title",
+            )
+    elif rb_dict.get("title") != preserved_title:
+        return (
+            "update_mr_readback_mismatch",
+            f"MR !{iid} title changed unexpectedly when not requested",
+        )
+    if want_description is not None:
+        if str(rb_dict.get("description") or "") != want_description:
+            return (
+                "update_mr_readback_mismatch",
+                f"MR !{iid} readback description does not match requested description",
+            )
+    elif rb_dict.get("description") != preserved_description:
+        return (
+            "update_mr_readback_mismatch",
+            f"MR !{iid} description changed unexpectedly when not requested",
+        )
+    return None
+
+
 def update_mr(
     client: GitLabClient,
     *,
@@ -357,6 +400,7 @@ def update_mr(
     title: str | None = None,
     description: str | None = None,
     plan_only: bool = False,
+    on_before_put: Any | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Update requested MR title and/or description, preserving other fields and draft status."""
     if title is None and description is None:
@@ -394,41 +438,30 @@ def update_mr(
     if description is not None:
         payload["description"] = description
 
+    if on_before_put is not None:
+        pre_state: dict[str, Any] = {"was_draft": was_draft}
+        if title is None:
+            pre_state["preserved_title"] = cur_dict.get("title")
+        if description is None:
+            pre_state["preserved_description"] = cur_dict.get("description")
+        on_before_put(pre_state)
+
     client.put(host, mr_path, payload)
     readback = client.get(host, mr_path)
     rb_dict = readback if isinstance(readback, dict) else {}
     snap = _mr_snapshot(rb_dict)
 
-    if bool(snap.get("draft")) != was_draft:
-        raise TGitlabError(
-            "update_mr_readback_mismatch",
-            f"MR !{iid} readback draft={snap.get('draft')} does not preserve {was_draft}",
-            exit_code=EXIT_UNKNOWN_MUTATION,
-        )
-    if expected_title is not None and str(rb_dict.get("title") or "") != expected_title:
-        raise TGitlabError(
-            "update_mr_readback_mismatch",
-            f"MR !{iid} readback title does not match requested title",
-            exit_code=EXIT_UNKNOWN_MUTATION,
-        )
-    if expected_title is None and rb_dict.get("title") != cur_dict.get("title"):
-        raise TGitlabError(
-            "update_mr_readback_mismatch",
-            f"MR !{iid} title changed unexpectedly when not requested",
-            exit_code=EXIT_UNKNOWN_MUTATION,
-        )
-    if description is not None and str(rb_dict.get("description") or "") != description:
-        raise TGitlabError(
-            "update_mr_readback_mismatch",
-            f"MR !{iid} readback description does not match requested description",
-            exit_code=EXIT_UNKNOWN_MUTATION,
-        )
-    if description is None and rb_dict.get("description") != cur_dict.get("description"):
-        raise TGitlabError(
-            "update_mr_readback_mismatch",
-            f"MR !{iid} description changed unexpectedly when not requested",
-            exit_code=EXIT_UNKNOWN_MUTATION,
-        )
+    mismatch = verify_update_mr_readback(
+        rb_dict,
+        iid=iid,
+        was_draft=was_draft,
+        want_title=title,
+        want_description=description,
+        preserved_title=cur_dict.get("title"),
+        preserved_description=cur_dict.get("description"),
+    )
+    if mismatch is not None:
+        raise TGitlabError(mismatch[0], mismatch[1], exit_code=EXIT_UNKNOWN_MUTATION)
 
     from . import mr_advisory
 

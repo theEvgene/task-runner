@@ -153,10 +153,11 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "kind": "write",
         "supports_plan": True,
         "summary": "Update an existing MR title and/or description with readback verification and diagnostics",
-        "constraints": ["at_least_one_of: --title | --description-file"],
+        "constraints": ["at_least_one_of: --title | --title-file | --description-file", "mutually_exclusive: --title | --title-file"],
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
             {"name": "--title", "type": "string", "help": "New MR title"},
+            {"name": "--title-file", "type": "string", "help": "UTF-8 file containing new MR title"},
             {"name": "--description-file", "type": "string", "help": "UTF-8 file containing new MR description (empty allowed)"},
         ],
     },

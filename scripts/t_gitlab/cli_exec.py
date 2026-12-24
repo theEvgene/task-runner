@@ -426,6 +426,7 @@ def _mutate_unlocked(
             title=params.get("title"),
             description=params.get("description"),
             plan_only=plan_only,
+            on_before_put=on_before,
         )
     if command == "close-mr":
         return close_mr(client, mr_url=params["url"], plan_only=plan_only)

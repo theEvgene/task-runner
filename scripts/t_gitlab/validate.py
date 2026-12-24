@@ -226,19 +226,20 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
 
     if command == "update-mr":
         url = parse_mr_url(args.url or "")["url"]
-        title_raw = getattr(args, "title", None)
-        desc_file = getattr(args, "description_file", None)
-        if title_raw is None and desc_file is None:
-            raise TGitlabError("missing_update_fields", "Pass at least one of --title or --description-file", exit_code=EXIT_INVALID)
+        title_raw = read_text_or_file(getattr(args, "title", None), getattr(args, "title_file", None), "title")
+        desc = read_text_or_file(None, getattr(args, "description_file", None), "description")
+        if title_raw is None and desc is None:
+            raise TGitlabError("missing_update_fields", "Pass at least one of --title, --title-file, or --description-file", exit_code=EXIT_INVALID)
         out: dict[str, Any] = {"url": url, "plan": bool(args.plan)}
         if title_raw is not None:
             title = title_raw.strip()
             if not title:
-                raise TGitlabError("empty_title", "--title must not be empty", exit_code=EXIT_INVALID)
+                raise TGitlabError("empty_title", "--title/--title-file must not be empty", exit_code=EXIT_INVALID)
             out["title"] = title
-        if desc_file is not None:
-            desc = read_text_or_file(None, desc_file, "description")
-            out["description"] = desc if desc is not None else ""
+        if desc is not None:
+            out["description"] = desc
+            if desc == "":
+                out["explicit_empty_description"] = True
         return out
 
     if command == "append-image":
