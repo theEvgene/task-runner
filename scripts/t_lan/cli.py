@@ -185,6 +185,10 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     if argv is None:
         argv = sys.argv[1:]
+    if argv and argv[0] == "routing":
+        from routing_guard import main as routing_main
+
+        return routing_main(argv[1:])
     parser = _build_parser()
     try:
         args = parser.parse_args(argv)

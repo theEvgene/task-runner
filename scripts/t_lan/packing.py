@@ -9,6 +9,8 @@ import shlex
 from pathlib import Path
 from typing import Any
 
+from routing_guard import is_disabled
+
 from ._foundation import bridge, bridge_syntax, shell_cmd
 from .models import EXIT_INVALID, TLanError, build_next_actions
 
@@ -281,12 +283,15 @@ def _detect_compound_segments(command_text: str, dialect: str) -> tuple[list[str
 
 def check_domain_boundaries(raw_command: str) -> None:
     """Enforce clean tool ownership: Git/GitLab -> t-git/t-gitlab, Jira -> t-jira."""
-    if _GITLAB_RE.search(raw_command):
+    if _GITLAB_RE.search(raw_command) and not is_disabled("gitlab", raw_command):
         raise TLanError(
             "boundary_gitlab_delegation",
             "GitLab MR and CI actions stay with `t-gitlab`, not generic `t-lan` queue jobs",
             exit_code=EXIT_INVALID,
-            hint="Use `scripts/t-gitlab.py` for GitLab MR/CI operations over the signed bridge",
+            hint=(
+                "Use `scripts/t-gitlab.py` for GitLab MR/CI operations over the signed bridge, "
+                "or with direct user confirmation run `t-lan routing disable --service gitlab --command <exact> --user-authorized`"
+            ),
             next_actions=build_next_actions(
                 [{"kind": "t-gitlab", "command": "t-gitlab --help", "reason": "Use dedicated GitLab CLI", "args": {}}]
             ),
@@ -301,12 +306,15 @@ def check_domain_boundaries(raw_command: str) -> None:
                 [{"kind": "t-gitlab", "command": "t-gitlab workflows", "reason": "See canonical Git/GitLab workflows", "args": {}}]
             ),
         )
-    if _JIRA_BOUNDARY_RE.search(raw_command):
+    if _JIRA_BOUNDARY_RE.search(raw_command) and not is_disabled("jira", raw_command):
         raise TLanError(
             "boundary_jira_delegation",
             "Jira operations stay with `t-jira`, not ad-hoc `t-lan` queue commands",
             exit_code=EXIT_INVALID,
-            hint="Use `scripts/t-jira.mjs` (`docs/t-jira.md`) on Lenovo for Jira reads, writes, and recovery",
+            hint=(
+                "Use `scripts/t-jira.mjs` (`docs/t-jira.md`) on Lenovo for Jira reads, writes, and recovery, "
+                "or with direct user confirmation run `t-lan routing disable --service jira --command <exact> --user-authorized`"
+            ),
             next_actions=build_next_actions(
                 [{"kind": "t-jira", "command": "t-jira --help --json", "reason": "Use dedicated Jira CLI", "args": {}}]
             ),

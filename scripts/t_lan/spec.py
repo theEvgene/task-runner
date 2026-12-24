@@ -177,6 +177,14 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--metrics-out", "type": "string", "help": "JSONL path to append eval metrics"},
         ],
     },
+    {
+        "name": "routing",
+        "kind": "local",
+        "supports_plan": False,
+        "summary": "Manage temporary exact-command routing exceptions for gitlab and jira (requires --user-authorized)",
+        "constraints": ["pass subcommand: disable | status | enable", "use `t-lan routing --help --json` for schema"],
+        "options": [],
+    },
 ]
 
 assert len(COMMAND_SPECS) <= MAX_COMMANDS_THRESHOLD
