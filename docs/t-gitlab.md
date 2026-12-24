@@ -80,8 +80,9 @@ Acceptance: root human and JSON help must show the actual effective path, and su
    - `& $py -X utf8 $cli discussions --url <MR_URL> --unresolved` (resolvable threads by default; opt-in `--include-non-resolvable` / `--include-system`; `--discussion-id` / `--note-id` inspect targeted non-resolvable threads; oversized previews link `read-chunk`).
    - `& $py -X utf8 $cli reply --url <MR_URL> --discussion-id <ID> --body-file <PATH> --op-id <OP_ID>` (requires non-empty actor, complete baseline IDs, exact body, and single readback match).
    - `& $py -X utf8 $cli resolve --url <MR_URL> --discussion-id <ID> --resolved` (or `--unresolve`).
-3. **Create / update / rebase MR (`create-mr`, `set-draft`, `append-image`, `rebase`, `close-mr`)**:
+3. **Create / update / rebase MR (`create-mr`, `update-mr`, `set-draft`, `append-image`, `rebase`, `close-mr`)**:
    - `create-mr` verifies pushed `--expected-sha`, defaults `--target-branch` to project `default_branch`, enforces `squash=true` and `remove_source_branch=true`, and reports exact `differences` if an open MR already exists.
+   - `update-mr` updates an open MR's title and/or description (`--url <MR_URL> [--title <TEXT>] [--description-file <PATH>] --op-id <OP_ID>`), staging multiline/quote-heavy text through the shared folder and verifying the updated fields via readback.
    - `append-image` uploads via `POST /projects/:id/uploads`, durably persists the upload markdown before updating description, appends markdown at the end, and verifies exact marker via readback.
    - `rebase` rebases the MR onto the latest commit of its existing target branch (`PUT /merge_requests/:iid/rebase`), preserves source/target branch names, polls async `rebase_in_progress`, verifies target tip ancestry (`merge_base` or non-timed-out `compare`) and observed source head, and detects conflicts/drift without duplicate submissions.
 4. **Strict inline comments, approvals & explicit merge (`diff`, `comment-line`, `approve`, `merge-mr`)**:
@@ -93,6 +94,17 @@ Acceptance: root human and JSON help must show the actual effective path, and su
 6. **Large outputs, chunk split protocol, & crash reconciliation (`read-chunk`, `status`, `resume`)**:
    - Every chunk stored via `write_chunks` bounds serialized `ensure_ascii=True` output (including `read-chunk` envelope overhead) to `<= 16,384` bytes. Oversized discussion notes split into parts retaining `note.id` + `author` plus `body_part`/`body_total_parts` inside `chunked_part`/`chunked_total_parts` slices so callers reconstruct full threads by joining ordered parts.
    - On exit `3` or `5` (timeout/interruption), **never resubmit** — run `& $py -X utf8 $cli resume --op-id <OP_ID>` to poll an in-flight queue/reconcile job (retaining staged inputs until terminal) or dispatch read-only GitLab readback reconciliation without duplicate writes. (`status --op-id <OP_ID>` returns compact status/identity fields without echoing request bodies.)
+
+## Advisory MR diagnostics (`diagnostics`)
+
+`overview`, `set-draft` (both `--ready` and `--draft`), `apply-commit`, `rebase`, `approve`, `resolve`, and `update-mr` return an advisory `diagnostics` object:
+
+- `diagnostics.issues[]`: list of detected issues, each with `code`, `severity`, `evidence`, and `next_actions`.
+- `diagnostics.unknown[]`: list of fields that could not be verified, each with `field` and `reason`.
+
+**Operation success vs readiness (`!706`)**: `diagnostics` is strictly advisory. An operation returning exit `0` means only that the requested command and its readback verification succeeded—not that the MR is ready to merge (as seen in `!706`, where a mutation can succeed while unresolved blockers or unverified state remain). `diagnostics.issues[]` and `diagnostics.unknown[]` surface those remaining blockers or gaps without failing the succeeded operation.
+
+**Safe recovery**: always pass `--op-id <OP_ID>` on writes. On exit `3` or `5`, inspect `status --op-id <OP_ID>` and recover with `resume --op-id <OP_ID>` instead of resubmitting a duplicate write; once settled, follow `diagnostics.issues[].next_actions` to address any remaining readiness blockers.
 
 ## Transfer review
 
