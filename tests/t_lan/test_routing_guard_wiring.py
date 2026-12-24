@@ -18,7 +18,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from t_lan.cli import main as t_lan_main  # noqa: E402
 from t_lan.models import TLanError  # noqa: E402
-from t_lan.packing import check_domain_boundaries  # noqa: E402
+from t_lan.packing import check_domain_boundaries, prepare_short_command  # noqa: E402
 
 
 class RoutingGuardWiringTests(unittest.TestCase):
@@ -125,7 +125,13 @@ class RoutingGuardWiringTests(unittest.TestCase):
                     ["glab", "search", "foo", "--closed"],
                 ):
                     with self.assertRaises(TLanError) as ctx:
-                        check_domain_boundaries(argv_shape)
+                        prepare_short_command(
+                            command=None,
+                            argv_json=json.dumps(argv_shape),
+                            dialect="powershell",
+                            timeout_seconds=30,
+                            target="lenovo",
+                        )
                     self.assertEqual(ctx.exception.code, "boundary_gitlab_delegation")
             finally:
                 if old is None:
