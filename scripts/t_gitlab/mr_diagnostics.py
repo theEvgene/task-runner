@@ -47,8 +47,8 @@ def _diagnose_merge_and_rebase(
                 "has_conflicts": mr.get("has_conflicts"),
             },
             "next_actions": [
-                _action(f"t-gitlab overview --target {mr_url}", "Inspect MR state and merge_error details"),
-                _action(f"t-gitlab rebase --target {mr_url}", "Rebase MR onto target branch"),
+                _action(f"t-gitlab overview --url {mr_url}", "Inspect MR state and merge_error details"),
+                _action(f"t-gitlab rebase --url {mr_url}", "Rebase MR onto target branch"),
             ],
         })
         if "rebase" in err_text.lower() and not rebase_failed_flag:
@@ -64,7 +64,7 @@ def _diagnose_merge_and_rebase(
                 "detailed_merge_status": detailed_status,
             },
             "next_actions": [
-                _action(f"t-gitlab rebase --target {mr_url}", "Retry rebase or resolve conflicts locally"),
+                _action(f"t-gitlab rebase --url {mr_url}", "Retry rebase or resolve conflicts locally"),
             ],
         })
 
@@ -77,7 +77,7 @@ def _diagnose_merge_and_rebase(
                 "detailed_merge_status": detailed_status,
             },
             "next_actions": [
-                _action(f"t-gitlab overview --target {mr_url}", "Confirm conflicted MR state before local resolution"),
+                _action(f"t-gitlab overview --url {mr_url}", "Confirm conflicted MR state before local resolution"),
             ],
         })
 
@@ -103,7 +103,7 @@ def _diagnose_merge_and_rebase(
             "severity": "warning",
             "evidence": {"behind_by": behind_by},
             "next_actions": [
-                _action(f"t-gitlab rebase --target {mr_url}", f"Rebase MR ({behind_by} commits behind target)"),
+                _action(f"t-gitlab rebase --url {mr_url}", f"Rebase MR ({behind_by} commits behind target)"),
             ],
         })
 
@@ -143,7 +143,7 @@ def _diagnose_discussions(
                 "resolvable_count": resolvable_count,
             },
             "next_actions": [
-                _action(f"t-gitlab discussions --target {mr_url}", "List unresolved discussion threads"),
+                _action(f"t-gitlab overview --url {mr_url}", "List unresolved discussion threads"),
             ],
         })
 
@@ -186,7 +186,7 @@ def _diagnose_approvals(
                 "approved_count": approved_count,
             },
             "next_actions": [
-                _action(f"t-gitlab overview --target {mr_url}", "Check required approval rules and reviewers"),
+                _action(f"t-gitlab overview --url {mr_url}", "Check required approval rules and reviewers"),
             ],
         })
 
@@ -206,7 +206,7 @@ def _diagnose_ci(
             "severity": "error",
             "evidence": {"mr_sha": mr_sha, "pipeline": None},
             "next_actions": [
-                _action(f"t-gitlab ci-overview --target {mr_url}", "Check CI pipeline status for MR"),
+                _action(f"t-gitlab overview --url {mr_url}", "Check CI pipeline status for MR"),
             ],
         })
         return
@@ -222,7 +222,7 @@ def _diagnose_ci(
                 "pipeline_id": effective_pipeline.get("id"),
             },
             "next_actions": [
-                _action(f"t-gitlab ci-overview --target {mr_url}", "Verify pipeline SHA matches MR head"),
+                _action(f"t-gitlab overview --url {mr_url}", "Verify pipeline SHA matches MR head"),
             ],
         })
 
@@ -237,7 +237,7 @@ def _diagnose_ci(
                 "pipeline_sha": pipeline_sha,
             },
             "next_actions": [
-                _action(f"t-gitlab ci-overview --target {mr_url}", "Inspect failed CI jobs"),
+                _action(f"t-gitlab overview --url {mr_url}", "Inspect failed CI jobs"),
             ],
         })
     elif status in {"running", "pending", "created", "waiting_for_resource", "preparing", "scheduled"}:
@@ -250,7 +250,7 @@ def _diagnose_ci(
                 "pipeline_sha": pipeline_sha,
             },
             "next_actions": [
-                _action(f"t-gitlab ci-overview --target {mr_url}", "Wait for running CI pipeline to complete"),
+                _action(f"t-gitlab overview --url {mr_url}", "Wait for running CI pipeline to complete"),
             ],
         })
 
@@ -286,7 +286,7 @@ def _diagnose_external_checks(
             "severity": "error",
             "evidence": {"failed_checks": failed_names, "count": len(failed_names)},
             "next_actions": [
-                _action(f"t-gitlab overview --target {mr_url}", "Inspect failed external status checks"),
+                _action(f"t-gitlab overview --url {mr_url}", "Inspect failed external status checks"),
             ],
         })
 
@@ -296,7 +296,7 @@ def _diagnose_external_checks(
             "severity": "warning",
             "evidence": {"pending_checks": pending_names, "count": len(pending_names)},
             "next_actions": [
-                _action(f"t-gitlab overview --target {mr_url}", "Wait for pending external status checks"),
+                _action(f"t-gitlab overview --url {mr_url}", "Wait for pending external status checks"),
             ],
         })
 

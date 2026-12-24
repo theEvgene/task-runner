@@ -432,7 +432,7 @@ def update_mr(
 
     from . import mr_advisory
 
-    diagnostics = mr_advisory.collect(client, ident, rb_dict)
+    diagnostics = mr_advisory.collect(client, ident["url"], rb_dict)
     return {
         "schema": SCHEMA_VERSION,
         "ok": True,

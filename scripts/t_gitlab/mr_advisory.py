@@ -18,6 +18,10 @@ def _safe_call(fn: Any) -> Any:
         return None
 
 
+def _fallback_diagnostics(reason: str = "unavailable") -> dict[str, Any]:
+    return {"issues": [], "unknown": [{"field": "diagnostics", "reason": reason}]}
+
+
 def _diagnose(
     mr: dict[str, Any] | None,
     *,
@@ -26,24 +30,37 @@ def _diagnose(
     checks: Any,
     pipeline: Any,
     target: str,
-) -> dict[str, Any] | None:
+    unavailable_fields: set[str] | None = None,
+) -> dict[str, Any]:
     try:
         from . import mr_diagnostics
     except ImportError:
-        return None
-    result = mr_diagnostics.diagnose(
-        mr,
-        approvals=approvals,
-        discussions=discussions,
-        checks=checks,
-        pipeline=pipeline,
-        target=target,
-    )
+        return _fallback_diagnostics("unavailable")
+    try:
+        result = mr_diagnostics.diagnose(
+            mr,
+            approvals=approvals,
+            discussions=discussions,
+            checks=checks,
+            pipeline=pipeline,
+            target=target,
+        )
+    except Exception:
+        return _fallback_diagnostics("unavailable")
     if not isinstance(result, dict):
-        return None
+        return _fallback_diagnostics("unavailable")
+    issues = result.get("issues", [])
+    unknown = result.get("unknown", [])
+    if unavailable_fields and isinstance(unknown, list):
+        unknown = [
+            {"field": entry["field"], "reason": "unavailable"}
+            if isinstance(entry, dict) and entry.get("field") in unavailable_fields and entry.get("reason") == "not_provided"
+            else entry
+            for entry in unknown
+        ]
     return {
-        "issues": result.get("issues", []),
-        "unknown": result.get("unknown", []),
+        "issues": issues if isinstance(issues, list) else [],
+        "unknown": unknown if isinstance(unknown, list) else [],
     }
 
 
@@ -56,12 +73,12 @@ def collect(
     discussions: Any = _UNSET,
     checks: Any = _UNSET,
     pipeline: Any = _UNSET,
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     """Collect advisory diagnostics for an existing MR, failing soft on any error."""
     try:
         from . import mr_diagnostics  # noqa: F401
     except ImportError:
-        return None
+        return _fallback_diagnostics("unavailable")
     try:
         ident = parse_mr_url(target)
         host, proj, iid, canonical = (
@@ -78,14 +95,16 @@ def collect(
         sha = str((mr_raw or {}).get("sha") or "").lower()
 
         tasks: dict[str, Any] = {}
-        if approvals is _UNSET:
-            tasks["approvals"] = lambda: read_approvals(client, host, proj, iid, sha) if sha else None
+        if approvals is _UNSET and sha:
+            tasks["approvals"] = lambda: read_approvals(client, host, proj, iid, sha)
         if discussions is _UNSET:
             tasks["discussions"] = lambda: client.paginate(
                 host, f"/projects/{proj}/merge_requests/{iid}/discussions"
             ).get("items")
         if checks is _UNSET:
-            checks = None
+            tasks["checks"] = lambda: client.paginate(
+                host, f"/projects/{proj}/merge_requests/{iid}/status_checks"
+            ).get("items")
         if pipeline is _UNSET:
             head_pipe = (mr_raw or {}).get("head_pipeline")
             if isinstance(head_pipe, dict):
@@ -106,6 +125,10 @@ def collect(
         disc_raw = results.get("discussions") if discussions is _UNSET else discussions
         chk_raw = results.get("checks") if checks is _UNSET else checks
         pipe_raw = results.get("pipeline") if pipeline is _UNSET else pipeline
+        if isinstance(pipe_raw, list):
+            pipe_raw = pipe_raw[0] if pipe_raw and isinstance(pipe_raw[0], dict) else None
+
+        unavailable_fields = {k for k in ("approvals", "discussions", "checks") if k in tasks and results.get(k) is None}
 
         return _diagnose(
             mr_raw,
@@ -114,6 +137,7 @@ def collect(
             checks=chk_raw,
             pipeline=pipe_raw,
             target=canonical,
+            unavailable_fields=unavailable_fields,
         )
     except Exception:
-        return None
+        return _fallback_diagnostics("unavailable")

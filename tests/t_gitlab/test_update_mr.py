@@ -103,9 +103,11 @@ def test_mr_advisory_collect_fails_soft() -> None:
         def get(self, *args: Any, **kwargs: Any) -> Any:
             raise RuntimeError("boom")
 
-    diag = mr_advisory.collect(None, {"url": MR_URL}, _BrokenMR())  # type: ignore[arg-type]
-    assert diag["ok"] is False
-    assert "boom" in diag["error"]
+    diag = mr_advisory.collect(None, MR_URL, _BrokenMR())  # type: ignore[arg-type]
+    assert isinstance(diag, dict)
+    assert isinstance(diag["issues"], list)
+    assert isinstance(diag["unknown"], list)
+    assert diag["unknown"]
 
 
 def test_update_mr_cli_validation_and_help_schema(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:

@@ -77,7 +77,7 @@ class TestMrAdvisory(unittest.TestCase):
         fake_mod.diagnose = _boom  # type: ignore[attr-defined]
         with patch.dict(sys.modules, {"scripts.t_gitlab.mr_diagnostics": fake_mod}):
             res = mr_advisory.collect(_FakeClient(), self.URL, {"iid": 42, "sha": "abc"})
-        self.assertIsNone(res)
+        self.assertEqual(res, {"issues": [], "unknown": [{"field": "diagnostics", "reason": "unavailable"}]})
 
     def test_mutations_attach_diagnostics_when_available(self) -> None:
         diag = {"issues": [], "unknown": ["checks"]}
