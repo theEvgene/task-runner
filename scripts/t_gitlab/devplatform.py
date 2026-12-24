@@ -397,7 +397,7 @@ def original_approval_identity(pre_write, expected_sha):
     return actor, raw_id.lower()
 
 
-def verify_corporate_approval(client, host, project, iid, expected_sha, actor, actor_id=None):
+def verify_corporate_approval(client, host, project, iid, expected_sha, actor, actor_id=None, *, output=None):
     """Confirm the exact bound username and UUID on a pinned DevPlatform and GitLab HEAD."""
     require_corporate_host(host)
     if not isinstance(actor, str) or not actor.strip():
@@ -410,6 +410,9 @@ def verify_corporate_approval(client, host, project, iid, expected_sha, actor, a
     if observed != expected_sha:
         raise error("devplatform_head_mismatch", "GitLab HEAD changed or is unavailable after approval readback",
                     expected_sha=expected_sha, observed_sha=observed or None)
+    if isinstance(output, dict):
+        output["approvals"] = approvals
+        output["mr"] = after
     return any(
         isinstance(entry, dict) and isinstance(entry.get("user"), dict)
         and entry["user"].get("username") == actor and entry["user"].get("id") == wanted_id

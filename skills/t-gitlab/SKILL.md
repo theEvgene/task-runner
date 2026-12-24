@@ -44,7 +44,7 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - «дождись CI после push для SHA» -> `ci-wait --url <MR_URL> --expected-sha <SHA> --max-polls <N> --interval-seconds <S>`
 - «смёржи MR» -> `merge-mr --url <MR_URL> --expected-sha <SHA> --op-id <OP_ID>` directly after identifying the requested head; `--plan` is optional, not an additional approval step.
 - «сделай MR Ready / убери Draft / переведи в Draft» -> `set-draft --url <MR_URL> --ready|--draft`
-- «открой/создай MR», «закрой MR», «добавь/прикрепи картинку в MR», «сделай ребейз/rebase MR» -> `create-mr`, `close-mr`, `append-image`, `rebase`
+- «открой/создай MR», «обнови заголовок/описание MR», «закрой MR», «добавь/прикрепи картинку в MR», «сделай ребейз/rebase MR» -> `create-mr`, `update-mr --title <TEXT> --description-file <PATH>`, `close-mr`, `append-image`, `rebase`
 - «посмотри diff / комментарии / обсуждения / треды» -> `diff`, `discussions [--unresolved] [--include-non-resolvable]`
 - «ответь в тред», «резолвь/закрой/открой тред», «inline-комментарий», «апрувни MR» -> `reply`, `resolve`, `comment-line`, `approve`
 - «перенеси согласованные комментарии из GitHub PR в GitLab MR» -> `transfer-review --repo <owner/name> --pr <N> --plan`, then after explicit approval `transfer-review --repo <owner/name> --pr <N> --apply` (never auto-apply; `--plan` never posts but still reads live GitLab `/user` and discussions; `--input-file` supports an offline GitHub snapshot `t-gitlab/transfer-review-input/1` and replaces only GitHub reads)
@@ -68,3 +68,10 @@ Invoke commands as `& $py -X utf8 $cli <command> ...` (replace logical `t-gitlab
 - Approved GitHub PR review comments -> GitLab MR transfer -> `transfer-review --repo <owner/name> --pr <N> --plan|--apply`; apply enforces SHA/line freshness, GitHub-link and agent-service filtering, duplicate prevention, verbatim user edits, readback confirmation, and idempotent retry of only missing comments (exit `5` on partial with retry action). `--plan` never posts but reads live GitLab; `--input-file` replaces only GitHub reads. See [docs/t-gitlab.md](../../docs/t-gitlab.md).
 
 - Branch-only push through the signed Dell transport -> [docs/dell-lan-branch.md](../../docs/dell-lan-branch.md).
+
+## Advisory diagnostics & `update-mr`
+
+- `update-mr --url <MR_URL> [--title <TEXT>] [--description-file <PATH>] --op-id <OP_ID>` updates an open MR's title and/or description and verifies the change via readback.
+- `overview`, `set-draft` (both `--ready` and `--draft`), `apply-commit`, `rebase`, `approve`, `resolve`, and `update-mr` return advisory `diagnostics.issues[]` (`code`, `severity`, `evidence`, `next_actions`) and `diagnostics.unknown[]` (`field`, `reason`).
+- **Operation success vs readiness (`!706`)**: exit `0` confirms only that the command's own operation and readback succeeded, not that the MR is merge-ready. Follow `diagnostics.issues[].next_actions` for remaining blockers.
+- **Safe recovery**: pass `--op-id <OP_ID>` on writes; on exit `3`/`5`, run `status --op-id <OP_ID>` and `resume --op-id <OP_ID>` instead of resubmitting.

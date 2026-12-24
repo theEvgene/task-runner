@@ -8,7 +8,7 @@ from . import SCHEMA_VERSION
 from .common_spec import BRIDGE_TARGET_CONTRACT, COMMON_OPTIONS  # noqa: F401
 from .workflows import BRANCH_PUSH_COMMAND, INVOCATION_SPEC, render_workflows
 
-MAX_COMMANDS_THRESHOLD = 32
+MAX_COMMANDS_THRESHOLD = 33
 
 from .auto_merge_spec import AUTO_MERGE_ACTIONS, AUTO_MERGE_SPEC  # noqa: F401
 from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
@@ -34,7 +34,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "name": "overview",
         "kind": "read",
         "supports_plan": True,
-        "summary": "Compact MR summary, approvals, current-SHA pipeline, and bounded failed job IDs",
+        "summary": "Compact MR summary, approvals, current-SHA pipeline, diagnostics, and bounded failed job IDs",
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
         ],
@@ -146,6 +146,19 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
             {"name": "--draft", "type": "boolean", "help": "Convert MR to Draft"},
             {"name": "--ready", "type": "boolean", "help": "Mark MR Ready (non-draft)"},
+        ],
+    },
+    {
+        "name": "update-mr",
+        "kind": "write",
+        "supports_plan": True,
+        "summary": "Update an existing MR title and/or description with readback verification and diagnostics",
+        "constraints": ["at_least_one_of: --title | --title-file | --description-file", "mutually_exclusive: --title | --title-file"],
+        "options": [
+            {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
+            {"name": "--title", "type": "string", "help": "New MR title"},
+            {"name": "--title-file", "type": "string", "help": "UTF-8 file containing new MR title"},
+            {"name": "--description-file", "type": "string", "help": "UTF-8 file containing new MR description (empty allowed)"},
         ],
     },
     {

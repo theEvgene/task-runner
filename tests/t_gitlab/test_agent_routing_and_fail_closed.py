@@ -233,11 +233,19 @@ class RuntimeFailClosedAndPreservationTests(unittest.TestCase):
                     calls.append(f"PUT {host} {path}")
                     return {"iid": 17, "web_url": MR_URL, "state": "opened", "draft": False, "title": "Test", "sha": HEAD_SHA}
 
-                with mock.patch.object(GitLabClient, "get", fake_worker_get), mock.patch.object(GitLabClient, "put", fake_worker_put):
+                def fake_worker_paginate(self_client, host, path, **kwargs):
+                    return {"items": []}
+
+                with mock.patch.object(GitLabClient, "get", fake_worker_get), mock.patch.object(GitLabClient, "put", fake_worker_put), mock.patch.object(GitLabClient, "paginate", fake_worker_paginate):
                     c_ll, o_ll = _cli(["--mode", "lenovo-local", "set-draft", "--url", MR_URL, "--ready", *common])
                 self.assertEqual(c_ll, EXIT_OK)
                 self.assertTrue(o_ll["verified"])
-                self.assertEqual(len(calls), 3)
+                mr_calls = [c for c in calls if c.endswith("/merge_requests/17")]
+                self.assertEqual([c.split()[0] for c in mr_calls], ["GET", "PUT", "GET"])
+                diag_calls = {c for c in calls if not c.endswith("/merge_requests/17")}
+                self.assertEqual(len(diag_calls), 2)
+                self.assertTrue(any(c.endswith("/approvals") and c.startswith("GET ") for c in diag_calls))
+                self.assertTrue(any(c.endswith("/status_checks") and c.startswith("GET ") for c in diag_calls))
 
 
 class SkillDiscoveryAndRoutingContractTests(unittest.TestCase):

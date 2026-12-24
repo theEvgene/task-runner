@@ -46,7 +46,7 @@ class SearchCliContractTests(unittest.TestCase):
     def test_root_and_command_help_human_and_json_include_search(self) -> None:
         names = [spec["name"] for spec in COMMAND_SPECS]
         self.assertIn("search", names)
-        self.assertEqual(MAX_COMMANDS_THRESHOLD, 32)
+        self.assertEqual(MAX_COMMANDS_THRESHOLD, 33)
         self.assertLessEqual(len(COMMAND_SPECS), MAX_COMMANDS_THRESHOLD)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

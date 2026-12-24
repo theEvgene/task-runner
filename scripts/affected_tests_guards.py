@@ -56,19 +56,32 @@ _UNCONDITIONAL_COMMAND_GUARDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("render_help:workflows", ("workflows",)),
     ("cli_exec:auto_lock", (
         "reply", "resolve", "comment-line", "set-draft", "close-mr", "append-image",
-        "approve", "rebase", "merge-mr", "transfer-review",
+        "approve", "rebase", "merge-mr", "transfer-review", "update-mr",
+    )),
+    ("cli_exec:core_mr", (
+        "create-mr", "set-draft", "close-mr", "append-image", "rebase", "update-mr",
+    )),
+    ("cli_resume:core_mr", (
+        "create-mr", "set-draft", "close-mr", "append-image", "rebase", "update-mr",
+    )),
+    ("core_ci:overview_readiness", (
+        "overview", "mr-summary", "pipeline-verify", "remediation-overview",
+        "remediate-mr", "merge-mr", "update-mr",
+    )),
+    ("core_merge:overview_readiness", (
+        "merge-mr", "remediation-overview", "remediate-mr",
     )),
     ("cli_exec:core_write", ("reply", "resolve", "comment-line", "approve")),
     ("cli_resume:core_write", ("reply", "resolve", "comment-line", "approve")),
     ("cli_exec:core_reconcile", (
         "reply", "resolve", "comment-line", "set-draft", "close-mr", "append-image",
         "approve", "rebase", "merge-mr", "create-mr", "job-retry", "remediate-mr",
-        "transfer-review",
+        "transfer-review", "update-mr",
     )),
     ("cli_resume:core_reconcile", (
         "reply", "resolve", "comment-line", "set-draft", "close-mr", "append-image",
         "approve", "rebase", "merge-mr", "create-mr", "job-retry", "remediate-mr",
-        "transfer-review",
+        "transfer-review", "update-mr",
     )),
 )
 COMMAND_SCOPED_DISPATCH: dict[tuple[str, str], tuple[str, ...]] = {

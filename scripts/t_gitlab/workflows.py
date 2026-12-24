@@ -32,6 +32,12 @@ def render_workflows() -> dict[str, Any]:
             {"name": "Apply one local commit to an open MR from its Dell project", "steps": [
                 "t-gitlab apply-commit --url <MR_URL> --commit <LOCAL_COMMIT>",
             ]},
+            {"name": "Update MR title/description with offline plan, verification, diagnostics, and same-op recovery", "steps": [
+                "t-gitlab update-mr --url <MR_URL> --title <TITLE> --description-file <DESC_MD> --plan",
+                "t-gitlab update-mr --url <MR_URL> --title <TITLE> --description-file <DESC_MD> --op-id <OP_ID>",
+                "Verify ok=true and readback fields; inspect diagnostics/unknowns if present.",
+                "On exit 3/5 or unknown outcome, recover with t-gitlab status --op-id <OP_ID> then t-gitlab resume --op-id <OP_ID>; never resubmit.",
+            ]},
             {"name": "Control Lenovo auto-merge from Dell over the signed bridge", "steps": [
                 "t-gitlab auto-merge enable --host <GITLAB_HOST> --project <GROUP/PROJECT> --target-branch <BRANCH> --observe-only --plan  # offline validation",
                 "t-gitlab auto-merge enable --host <GITLAB_HOST> --project <GROUP/PROJECT> --target-branch <BRANCH> --observe-only --op-id <OP_ID>",
