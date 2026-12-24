@@ -252,6 +252,69 @@ class AffectedTestsSelectorTests(unittest.TestCase):
         mirror = next(s for s in cli_plan["selected_suites"] if s["id"] == "tests/mirror_mr")
         self.assertEqual(mirror["test_files"], ["tests/mirror_mr/test_mirror_mr_skill.py"])
 
+    def test_routing_guard_narrow_selection_synthetic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for d in ("scripts/t_lan", "scripts/t_gitlab", "tests/routing_guard", "tests/t_lan"):
+                (root / d).mkdir(parents=True)
+            (root / "scripts/routing_guard.py").write_text("def main(argv=None):\n    return 0\n", encoding="utf-8")
+            (root / "scripts/t_lan/cli.py").write_text(
+                "def main(cmd):\n"
+                "    if cmd == 'routing':\n"
+                "        import routing_guard\n"
+                "        return routing_guard.main([])\n"
+                "    return 0\n",
+                encoding="utf-8",
+            )
+            (root / "scripts/t_gitlab/cli.py").write_text(
+                "def main(cmd):\n"
+                "    if cmd == 'routing':\n"
+                "        import routing_guard\n"
+                "        return routing_guard.main([])\n"
+                "    return 0\n",
+                encoding="utf-8",
+            )
+            (root / "scripts/t-jira.mjs").write_text(
+                "export function run(cmd) {\n"
+                "  if (cmd === 'routing') return 'scripts/routing_guard.py';\n"
+                "  return 'ok';\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "tests/routing_guard/test_routing_guard.py").write_text(
+                "import routing_guard\n", encoding="utf-8"
+            )
+            (root / "tests/t_lan/test_routing_guard_wiring.py").write_text(
+                "from t_lan import cli\n"
+                "cli.main('routing')\n",
+                encoding="utf-8",
+            )
+            (root / "tests/t_lan/test_unrelated.py").write_text(
+                "from t_lan import cli\n"
+                "cli.main('status')\n",
+                encoding="utf-8",
+            )
+
+            guard_files = {
+                f
+                for s in select_affected(root, ["scripts/routing_guard.py"])["selected_suites"]
+                for f in s["test_files"]
+            }
+            self.assertEqual(
+                guard_files,
+                {"tests/routing_guard/test_routing_guard.py", "tests/t_lan/test_routing_guard_wiring.py"},
+            )
+
+            dispatcher_files = {
+                f
+                for s in select_affected(root, ["scripts/t_lan/cli.py"])["selected_suites"]
+                for f in s["test_files"]
+            }
+            self.assertEqual(
+                dispatcher_files,
+                {"tests/t_lan/test_routing_guard_wiring.py", "tests/t_lan/test_unrelated.py"},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
