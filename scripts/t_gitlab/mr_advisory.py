@@ -102,9 +102,9 @@ def collect(
                 host, f"/projects/{proj}/merge_requests/{iid}/discussions"
             ).get("items")
         if checks is _UNSET:
-            tasks["checks"] = lambda: client.paginate(
+            tasks["checks"] = lambda: client.get(
                 host, f"/projects/{proj}/merge_requests/{iid}/status_checks"
-            ).get("items")
+            )
         if pipeline is _UNSET:
             head_pipe = (mr_raw or {}).get("head_pipeline")
             if isinstance(head_pipe, dict):
@@ -124,13 +124,16 @@ def collect(
         app_raw = results.get("approvals") if approvals is _UNSET else approvals
         disc_raw = results.get("discussions") if discussions is _UNSET else discussions
         chk_raw = results.get("checks") if checks is _UNSET else checks
+        if isinstance(chk_raw, dict) and isinstance(chk_raw.get("items"), list):
+            chk_raw = chk_raw["items"]
         pipe_raw = results.get("pipeline") if pipeline is _UNSET else pipeline
+        pipeline_failed = "pipeline" in tasks and results.get("pipeline") is None
         if isinstance(pipe_raw, list):
             pipe_raw = pipe_raw[0] if pipe_raw and isinstance(pipe_raw[0], dict) else None
 
         unavailable_fields = {k for k in ("approvals", "discussions", "checks") if k in tasks and results.get(k) is None}
 
-        return _diagnose(
+        diag = _diagnose(
             mr_raw,
             approvals=app_raw,
             discussions=disc_raw,
@@ -139,5 +142,11 @@ def collect(
             target=canonical,
             unavailable_fields=unavailable_fields,
         )
+        if pipeline_failed:
+            diag["issues"] = [i for i in diag["issues"] if not (isinstance(i, dict) and i.get("code") == "ci_missing")]
+            diag["unknown"].append({"field": "pipeline", "reason": "unavailable"})
+        if not sha and approvals is _UNSET:
+            diag["unknown"].append({"field": "sha", "reason": "missing"})
+        return diag
     except Exception:
         return _fallback_diagnostics("unavailable")

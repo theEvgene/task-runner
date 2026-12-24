@@ -90,7 +90,7 @@ def _diagnose_merge_and_rebase(
                 "diverged_commits_count": mr.get("diverged_commits_count"),
             },
             "next_actions": [
-                _action(f"t-gitlab rebase --target {mr_url}", "Rebase MR onto target branch"),
+                _action(f"t-gitlab rebase --url {mr_url}", "Rebase MR onto target branch"),
             ],
         })
 

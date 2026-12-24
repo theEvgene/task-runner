@@ -79,6 +79,29 @@ class TestMrAdvisory(unittest.TestCase):
             res = mr_advisory.collect(_FakeClient(), self.URL, {"iid": 42, "sha": "abc"})
         self.assertEqual(res, {"issues": [], "unknown": [{"field": "diagnostics", "reason": "unavailable"}]})
 
+    def test_overview_gets_status_checks_and_pipeline_failure_distinguished(self) -> None:
+        class _OverviewClient:
+            def get(self, host: str, path: str, **kwargs):
+                if path.endswith("/merge_requests/42"):
+                    return {"iid": 42, "sha": "abc123", "state": "opened", "web_url": TestMrAdvisory.URL}
+                if path.endswith("/status_checks"):
+                    return [{"name": "lint", "status": "failed"}, {"name": "build", "status": "pending"}]
+                if path.endswith("/approvals"):
+                    return {"approvals_left": 0, "approvals_required": 1, "approved_by": [{"user": {"username": "a"}}]}
+                return {}
+
+            def paginate(self, host: str, path: str, **kwargs):
+                if path.endswith("/pipelines"):
+                    raise RuntimeError("pipelines down")
+                return {"items": []}
+
+        res = mr_advisory.collect(_OverviewClient(), self.URL)
+        codes = {i["code"] for i in res["issues"]}
+        self.assertIn("external_check_failed", codes)
+        self.assertIn("external_check_pending", codes)
+        self.assertNotIn("ci_missing", codes)
+        self.assertIn({"field": "pipeline", "reason": "unavailable"}, res["unknown"])
+
     def test_mutations_attach_diagnostics_when_available(self) -> None:
         diag = {"issues": [], "unknown": ["checks"]}
         with patch.object(mr_advisory, "collect", return_value=diag) as mock_collect:
