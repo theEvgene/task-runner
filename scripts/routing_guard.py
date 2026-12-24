@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -12,12 +13,13 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Sequence
+from typing import Iterator, Sequence
 
 VALID_SERVICES = ("gitlab", "jira")
 DEFAULT_MINUTES = 10
 MAX_MINUTES = 1440
 STATE_FILENAME = "disabled_commands.json"
+LOCK_FILENAME = "disabled_commands.lock"
 AUDIT_FILENAME = "audit.jsonl"
 
 
@@ -68,6 +70,41 @@ def _save_disabled_map(state_path: Path, disabled: dict[str, float]) -> None:
     tmp_path = state_path.with_suffix(".tmp")
     tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     tmp_path.replace(state_path)
+
+
+@contextmanager
+def _state_lock(lock_path: Path) -> Iterator[None]:
+    """Acquire an exclusive interprocess lock for state read-modify-replace."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as fh:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"\0")
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
 
 
 def _append_audit(
@@ -206,6 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     base_dir = _state_dir()
     state_path = base_dir / STATE_FILENAME
+    lock_path = base_dir / LOCK_FILENAME
     audit_path = base_dir / AUDIT_FILENAME
     digest = _command_digest(args.service, args.command)
 
@@ -250,9 +288,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        disabled = _load_disabled_map(state_path)
-        disabled[digest] = expires_at
-        _save_disabled_map(state_path, disabled)
+        try:
+            with _state_lock(lock_path):
+                disabled = _load_disabled_map(state_path)
+                disabled[digest] = expires_at
+                _save_disabled_map(state_path, disabled)
+        except OSError as exc:
+            print(
+                json.dumps(
+                    {
+                        "error": "state_lock_or_write_failed",
+                        "action": "disable",
+                        "service": args.service,
+                        "detail": type(exc).__name__,
+                    }
+                ),
+                file=sys.stderr,
+            )
+            return 1
         print(
             json.dumps(
                 {
@@ -267,9 +320,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.subcommand == "enable":
-        disabled = _load_disabled_map(state_path)
-        disabled.pop(digest, None)
-        _save_disabled_map(state_path, disabled)
+        try:
+            with _state_lock(lock_path):
+                disabled = _load_disabled_map(state_path)
+                disabled.pop(digest, None)
+                _save_disabled_map(state_path, disabled)
+        except OSError as exc:
+            print(
+                json.dumps(
+                    {
+                        "error": "state_lock_or_write_failed",
+                        "action": "enable",
+                        "service": args.service,
+                        "detail": type(exc).__name__,
+                    }
+                ),
+                file=sys.stderr,
+            )
+            return 1
         try:
             _append_audit(
                 audit_path,
