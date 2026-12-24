@@ -1,4 +1,4 @@
-"""Offline contracts for DevPlatform approval transport, identity, and recovery."""
+"""DevPlatform approval tests."""
 
 import io
 import json
@@ -344,9 +344,8 @@ class CorporateApprovalFlowTests(unittest.TestCase):
 
         def verify(c, h, p, i, s, a, aid, *, output=None):
             client.events.append(("verify", a, aid))
-            if isinstance(output, dict):
-                output["approvals"] = read(c, p, i, s)
-                output["mr"] = {"sha": s}
+            if output is not None:
+                output.update({"approvals": read(c, p, i, s), "mr": {"sha": s}})
             return bool(approved)
 
         with patch("t_gitlab.devplatform.resolve_actor_id", side_effect=resolve), \
