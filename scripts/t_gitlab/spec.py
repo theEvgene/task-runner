@@ -34,7 +34,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "name": "overview",
         "kind": "read",
         "supports_plan": True,
-        "summary": "Compact MR summary, approvals, current-SHA pipeline, and bounded failed job IDs",
+        "summary": "Compact MR summary, approvals, current-SHA pipeline, diagnostics, and bounded failed job IDs",
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
         ],
@@ -152,7 +152,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "name": "update-mr",
         "kind": "write",
         "supports_plan": True,
-        "summary": "Update an existing MR title and/or description with readback verification",
+        "summary": "Update an existing MR title and/or description with readback verification and diagnostics",
         "constraints": ["at_least_one_of: --title | --description-file"],
         "options": [
             {"name": "--url", "type": "string", "required": True, "help": "Full GitLab MR URL"},
