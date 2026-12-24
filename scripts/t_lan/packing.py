@@ -162,9 +162,9 @@ def _inspect_shell_argv(argv_list: list[str], dialect: str, target: str) -> None
                     f"Refused opaque PowerShell -EncodedCommand in --argv-json: {exc}",
                     exit_code=EXIT_INVALID,
                 ) from exc
-            check_domain_boundaries(ps_body)
+            check_domain_boundaries(ps_body, allow_routing_exceptions=False)
         if ps_body:
-            check_domain_boundaries(ps_body)
+            check_domain_boundaries(ps_body, allow_routing_exceptions=False)
             segs, ops = _detect_compound_segments(ps_body, "powershell")
             if ops and (len(segs) > 1 or "newline-script" in ops):
                 _raise_split_guidance(segs, dialect, target, ops)
@@ -172,7 +172,7 @@ def _inspect_shell_argv(argv_list: list[str], dialect: str, target: str) -> None
         for idx, tok in enumerate(args):
             if tok.lower() in ("/c", "/k") and idx + 1 < len(args):
                 cmd_body = " ".join(args[idx + 1 :])
-                check_domain_boundaries(cmd_body)
+                check_domain_boundaries(cmd_body, allow_routing_exceptions=False)
                 segs, ops = _detect_compound_segments(cmd_body, "cmd")
                 if ops and (len(segs) > 1 or "newline-script" in ops):
                     _raise_split_guidance(segs, dialect, target, ops)
@@ -181,7 +181,7 @@ def _inspect_shell_argv(argv_list: list[str], dialect: str, target: str) -> None
         for idx, tok in enumerate(args):
             if tok == "-c" and idx + 1 < len(args):
                 sh_body = args[idx + 1]
-                check_domain_boundaries(sh_body)
+                check_domain_boundaries(sh_body, allow_routing_exceptions=False)
                 segs, ops = _detect_compound_segments(sh_body, "cmd")
                 if ops and (len(segs) > 1 or "newline-script" in ops):
                     _raise_split_guidance(segs, dialect, target, ops)
