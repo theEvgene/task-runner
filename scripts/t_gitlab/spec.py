@@ -12,6 +12,7 @@ MAX_COMMANDS_THRESHOLD = 34
 
 from .auto_merge_spec import AUTO_MERGE_ACTIONS, AUTO_MERGE_SPEC  # noqa: F401
 from .remediation_spec import REMEDIATION_SPECS, RESOLVE_GUARDS, RETRY_GUARDS
+from .routing_spec import ROUTING_SPEC
 from .transfer_review_spec import TRANSFER_REVIEW_SPEC  # noqa: F401
 
 COMMAND_SPECS: list[dict[str, Any]] = [
@@ -380,18 +381,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
             {"name": "--metrics-out", "type": "string", "help": "JSONL path to append eval metrics"},
         ],
     },
-    {
-        "name": "routing",
-        "kind": "local",
-        "supports_plan": False,
-        "summary": "Manage temporary routing guard exceptions (disable, enable, status)",
-        "options": [
-            {"name": "--service", "type": "string", "help": "Service name: gitlab or jira"},
-            {"name": "--command", "type": "string", "help": "Exact raw command string"},
-            {"name": "--minutes", "type": "integer", "help": "Exception duration in minutes (default: 10, max: 1440)"},
-            {"name": "--user-authorized", "type": "boolean", "help": "Confirms direct user request for disable"},
-        ],
-    },
+    ROUTING_SPEC,
 ]
 
 assert len(COMMAND_SPECS) <= MAX_COMMANDS_THRESHOLD
