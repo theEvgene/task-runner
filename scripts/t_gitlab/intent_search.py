@@ -234,6 +234,13 @@ INTENT_SYNONYMS: dict[str, tuple[str, ...]] = {
         "metrics baseline", "оценка", "запустить eval",
         "сценарии оценки агента", "офлайн оценка", "метрики baseline",
     ),
+    "routing": (
+        "routing", "routing guard", "temporary routing exception",
+        "disable routing guard", "enable routing guard", "routing status",
+        "роутинг", "защита роутинга", "временное исключение роутинга",
+        "отключить защиту роутинга", "включить защиту роутинга",
+        "статус роутинга",
+    ),
 }
 
 
