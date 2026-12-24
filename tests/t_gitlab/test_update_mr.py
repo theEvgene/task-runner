@@ -1,11 +1,20 @@
 """Focused tests for t-gitlab update-mr and mr_advisory."""
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
+
+_SCRIPTS = str(Path(__file__).resolve().parents[2] / "scripts")
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
 
 import pytest
 
@@ -149,22 +158,16 @@ def test_update_mr_reconcile_op_id() -> None:
 
 
 class UpdateMrRegressionTests(unittest.TestCase):
-    def _run_plan(self, argv: list[str]) -> tuple[int, dict[str, Any]]:
-        import contextlib
-        import io
-
+    def _run_cli(self, argv: list[str]) -> tuple[int, dict[str, Any]]:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            code = cli.main(argv + ["--plan"])
+            code = cli.main(argv)
         return code, json.loads(buf.getvalue())
 
     def test_title_and_title_file_mutually_exclusive(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tf = Path(td) / "title.txt"
             tf.write_text("From file", encoding="utf-8")
-            import contextlib
-            import io
-
             with contextlib.redirect_stdout(io.StringIO()):
                 code = cli.main(["update-mr", "--url", MR_URL, "--title", "Inline", "--title-file", str(tf)])
             self.assertEqual(code, EXIT_INVALID)
@@ -184,19 +187,15 @@ class UpdateMrRegressionTests(unittest.TestCase):
             }
 
             cases = [
-                (["update-mr", "--url", MR_URL, "--title", "Staged title"], {"title": "Staged title"}),
-                (["update-mr", "--url", MR_URL, "--description-file", str(desc_file)], {"description": ""}),
+                (argparse.Namespace(url=MR_URL, title="Staged title", title_file=None, description_file=None, plan=False), {"title": "Staged title"}),
+                (argparse.Namespace(url=MR_URL, title=None, title_file=None, description_file=str(desc_file), plan=False), {"description": ""}),
                 (
-                    ["update-mr", "--url", MR_URL, "--title", "Both title", "--description-file", str(desc_file)],
+                    argparse.Namespace(url=MR_URL, title="Both title", title_file=None, description_file=str(desc_file), plan=False),
                     {"title": "Both title", "description": ""},
                 ),
             ]
-            for idx, (dell_argv, expected_fields) in enumerate(cases):
-                code_dell, planned_dell = self._run_plan(dell_argv)
-                self.assertEqual(code_dell, EXIT_OK)
-                params: dict[str, Any] = {"url": MR_URL, **planned_dell["fields"]}
-                if params.get("description") == "":
-                    params["explicit_empty_description"] = True
+            for idx, (dell_ns, expected_fields) in enumerate(cases):
+                params = validate.extract_and_validate_params("update-mr", dell_ns)
                 staged_files: list[Path] = []
                 lenovo_argv, _ = bridge_stage.build_lenovo_argv(
                     "update-mr",
@@ -205,8 +204,8 @@ class UpdateMrRegressionTests(unittest.TestCase):
                     op_id=f"op-stage-{idx}",
                     staged_out=staged_files,
                 )
-                code_lenovo, planned_lenovo = self._run_plan(lenovo_argv[4:])
-                self.assertEqual(code_lenovo, EXIT_OK)
+                code_lenovo, planned_lenovo = self._run_cli([*lenovo_argv[4:], "--plan"])
+                self.assertEqual(code_lenovo, EXIT_OK, planned_lenovo)
                 self.assertEqual(planned_lenovo["fields"], expected_fields)
 
     def test_pre_put_persisted_and_missing_evidence_stays_unknown(self) -> None:
@@ -228,16 +227,25 @@ class UpdateMrRegressionTests(unittest.TestCase):
 
     def test_mismatch_through_resume_returns_unknown_mutation(self) -> None:
         client = _FakeClient(
-            {"iid": 42, "title": "Draft: New", "description": "Mutated!", "draft": True}
+            {"iid": 42, "title": "Draft: Old", "description": "Keep", "draft": True, "state": "opened", "web_url": MR_URL},
+            readback_override={"iid": 42, "title": "Draft: New", "description": "Mutated!", "draft": True},
         )
-        res, code = core_reconcile.reconcile_mutation_readback(
-            client,  # type: ignore[arg-type]
-            {
-                "op_id": "op-mismatch",
-                "command": "update-mr",
-                "params": {"url": MR_URL, "title": "New"},
-                "pre_write": {"was_draft": True, "preserved_description": "Keep"},
-            },
-        )
-        self.assertEqual(code, EXIT_UNKNOWN_MUTATION)
-        self.assertFalse(res["ok"])
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td) / "state"
+            op_id = "op-resume-mismatch"
+            with mock.patch.dict("os.environ", {"T_GITLAB_STATE_DIR": str(state_dir)}), mock.patch(
+                "t_gitlab.cli.GitLabClient", return_value=client
+            ):
+                code_write, res_write = self._run_cli(
+                    ["update-mr", "--mode", "lenovo-local", "--url", MR_URL, "--title", "New", "--op-id", op_id]
+                )
+                self.assertEqual(code_write, EXIT_UNKNOWN_MUTATION, res_write)
+                self.assertFalse(res_write["ok"])
+                self.assertEqual(len(client.puts), 1)
+
+                code_resume, res_resume = self._run_cli(
+                    ["resume", "--mode", "lenovo-local", "--op-id", op_id]
+                )
+                self.assertEqual(code_resume, EXIT_UNKNOWN_MUTATION, res_resume)
+                self.assertFalse(res_resume["ok"])
+                self.assertEqual(len(client.puts), 1)
