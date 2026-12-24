@@ -41,6 +41,7 @@ MUTATING_COMMANDS = frozenset(
         "transfer-review",
         "create-mr",
         "set-draft",
+        "update-mr",
         "close-mr",
         "append-image",
         "approve",

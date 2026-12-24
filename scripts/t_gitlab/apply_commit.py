@@ -86,6 +86,25 @@ def prepare_once(store, op_id, repo, url, commit, read_source, acquire_head=None
                 **({'job_id': record['job_id']} if record.get('job_id') else {})}
 
 
+def _collect_diagnostics_via_bridge(actual, cfg, store, url):
+    diagnostics = actual.get('diagnostics') if isinstance(actual, dict) else None
+    if isinstance(diagnostics, dict):
+        return diagnostics
+    try:
+        payload, code = execute_via_bridge(
+            command='overview',
+            params={'url': url},
+            cfg=cfg,
+            store=store,
+            op_id=generate_op_id('overview'),
+        )
+        if code == 0 and isinstance(payload, dict) and payload.get('ok') and isinstance(payload.get('diagnostics'), dict):
+            return payload['diagnostics']
+    except Exception:
+        pass
+    return {'issues': [], 'unknown': [{'field': 'diagnostics', 'reason': 'unavailable'}]}
+
+
 def publish_prepared(store, op_id, cfg, read_source):
     """Dispatch or observe the stable branch operation, then prove MR readback."""
     with store.operation_lock(op_id):
@@ -146,6 +165,7 @@ def publish_prepared(store, op_id, cfg, read_source):
             if all(actual.get(k) == source.get(k) for k in ('host', 'project', 'source_branch')) and actual.get('head') == prepared:
                 receipt = {'schema': SCHEMA_VERSION, 'ok': True, 'command': 'apply-commit', 'op_id': op_id,
                            'mr_url': record['binding']['url'], 'status': 'published', 'sha': prepared, 'job_id': job, 'next_actions': []}
+                receipt['diagnostics'] = _collect_diagnostics_via_bridge(actual, cfg, store, record['binding']['url'])
                 store.upsert_operation(op_id, {'status': 'completed', 'job_id': job, 'result': receipt})
                 return receipt, 0
         status = 'refused' if outcome == 'refused' else 'unknown'

@@ -66,20 +66,32 @@ def approve_mr(client: GitLabClient, *, mr_url: str, expected_sha: str, plan_onl
         if on_before_post is not None:
             on_before_post({"approval_actor": actor, "approval_actor_id": devplatform_actor_id, "approval_sha": clean_sha})
         dp.post_approval(client, proj, iid, clean_sha, devplatform_actor_id)
+    readback: dict[str, Any] = {}
     try:
         found_actor = dp.verify_corporate_approval(
-            client, host, proj, iid, clean_sha, actor, devplatform_actor_id
+            client, host, proj, iid, clean_sha, actor, devplatform_actor_id, output=readback
         )
     except TGitlabError as exc:
         raise TGitlabError("approve_readback_unavailable", "Approval was submitted but pinned readback is unavailable", exit_code=EXIT_UNKNOWN_MUTATION, details={"reason": exc.code, **exc.details}, hint="Resume the original operation; do not repeat the approval") from None
     if not found_actor:
         raise TGitlabError("approve_readback_missing", f"Approval by {actor!r} missing on approvals readback", exit_code=EXIT_UNKNOWN_MUTATION)
-    return {
+    from . import mr_advisory
+
+    payload: dict[str, Any] = {
         "schema": SCHEMA_VERSION, "ok": True, "verified": True, "command": "approve",
         "mr_url": canonical, "account": actor, "account_id": devplatform_actor_id,
         "expected_sha": clean_sha, "observed_sha": clean_sha,
         "next_actions": build_next_actions([{"kind": "overview", "command": f"t-gitlab overview --url {canonical}", "reason": "Inspect post-approval MR state", "args": {"url": canonical}}]),
-    }, EXIT_OK
+    }
+    diagnostics = mr_advisory.collect(
+        client,
+        canonical,
+        readback.get("mr") if isinstance(readback.get("mr"), dict) else (mr if isinstance(mr, dict) else None),
+        approvals=readback.get("approvals"),
+    )
+    if diagnostics is not None:
+        payload["diagnostics"] = diagnostics
+    return payload, EXIT_OK
 
 
 def reconcile_approval(

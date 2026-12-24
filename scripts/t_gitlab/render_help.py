@@ -87,7 +87,7 @@ def render_human_help(command: str | None = None) -> str:
         "  1. Auth runs ONLY on Lenovo (`dp glab api`); never pass tokens on Dell.",
         "  2. Validate offline (`validate --target-command <cmd> ...`) or preview (`--plan`/`--dry-run` on reads/writes).",
         "  3. Commands and `workflows` emit compact JSON (help emits text unless `--help --json`); next_actions <= 1 per kind.",
-        "  4. Writes verify actual GitLab state via readback before returning ok=true.",
+        "  4. Writes verify actual GitLab state via readback before returning ok=true; overview and MR edits surface diagnostics/unknowns.",
         "  5. On exit 3 or 5 (timeout/unknown), NEVER resubmit; inspect `status --op-id <id>` and run `resume --op-id <id>`.",
         "  6. Inline comments reuse `inline_positions` (--position/--position-file UTF-8) or added/context path/line.",
         "  7. Large outputs (`diff`, `discussions`, `job-log`, `overview` failed-job overflow) return chunk handles (`read-chunk`).",

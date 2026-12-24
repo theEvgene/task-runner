@@ -134,6 +134,52 @@ def reconcile_mutation_readback(
             return _verified(op_id, "set-draft", ident["url"], draft=want), EXIT_OK
         return _not_observed(op_id, cmd, ident["url"])
 
+    if cmd == "update-mr":
+        from .core_mr import verify_update_mr_readback
+
+        ident = parse_mr_url(str(params.get("url") or ""))
+        if "was_draft" not in pre_write or not isinstance(pre_write.get("was_draft"), bool):
+            return _unknown_reconcile(
+                op_id,
+                cmd,
+                ident["url"],
+                "update_mr_pre_write_missing",
+                "Pre-PUT draft state was not persisted; cannot verify update-mr",
+            )
+        want_title = params.get("title")
+        want_desc = params.get("description")
+        if want_title is None and "preserved_title" not in pre_write:
+            return _unknown_reconcile(
+                op_id,
+                cmd,
+                ident["url"],
+                "update_mr_pre_write_missing",
+                "Pre-PUT title was not persisted; cannot verify preserved title",
+            )
+        if want_desc is None and "preserved_description" not in pre_write:
+            return _unknown_reconcile(
+                op_id,
+                cmd,
+                ident["url"],
+                "update_mr_pre_write_missing",
+                "Pre-PUT description was not persisted; cannot verify preserved description",
+            )
+        mr = client.get(ident["host"], f"/projects/{ident['project_encoded']}/merge_requests/{ident['iid']}")
+        if not isinstance(mr, dict):
+            return _not_observed(op_id, cmd, ident["url"])
+        mismatch = verify_update_mr_readback(
+            mr,
+            iid=ident["iid"],
+            was_draft=pre_write["was_draft"],
+            want_title=want_title,
+            want_description=want_desc,
+            preserved_title=pre_write.get("preserved_title"),
+            preserved_description=pre_write.get("preserved_description"),
+        )
+        if mismatch is not None:
+            return _not_observed(op_id, cmd, ident["url"])
+        return _verified(op_id, "update-mr", ident["url"]), EXIT_OK
+
     if cmd == "append-image":
         ident = parse_mr_url(str(params.get("url") or ""))
         host, proj, iid, canonical = ident["host"], ident["project_encoded"], ident["iid"], ident["url"]

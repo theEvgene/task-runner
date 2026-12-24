@@ -37,4 +37,10 @@ def source_identity(client, url):
             deny()
     except (TypeError, AttributeError):
         deny()
-    return {"schema": SCHEMA_VERSION, "ok": True, "command": "source-identity", "host": host, "project": path, "source_branch": branch, "head": sha, "next_actions": []}, EXIT_OK
+    from . import mr_advisory
+
+    diagnostics = mr_advisory.collect(client, url, after)
+    result = {"schema": SCHEMA_VERSION, "ok": True, "command": "source-identity", "host": host, "project": path, "source_branch": branch, "head": sha, "next_actions": []}
+    if diagnostics is not None:
+        result["diagnostics"] = diagnostics
+    return result, EXIT_OK

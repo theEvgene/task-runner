@@ -46,6 +46,8 @@ class FakeClient:
             if self.mr_payload is not None:
                 return dict(self.mr_payload, sha=self.head)
             return {"sha": self.head}
+        if path == f"{MR}/status_checks":
+            return []
         raise AssertionError(f"Unexpected GET: {path}")
 
     def _run_subprocess(self, argv, **kwargs):
@@ -170,7 +172,6 @@ class ApprovalFlowTests(unittest.TestCase):
         self.assertEqual(binding[0]["approval_sha"], HEAD)
         self.assertIn(ALICE_ID, binding[0].values())
         events = client.events
-        names = [event[0] for event in events]
         self.assertIn(("get", HOST, "/user"), events)
         self.assertIn(("get", HOST, MR), events)
         self.assertIn(("resolve", "alice", PROJECT, 12, HEAD), events)
@@ -178,14 +179,17 @@ class ApprovalFlowTests(unittest.TestCase):
         self.assertIn(("post_approval", PROJECT, 12, HEAD, ALICE_ID), events)
         snapshot_indexes = [i for i, event in enumerate(events) if event == ("snapshot", PROJECT, 12, HEAD)]
         self.assertEqual(len(snapshot_indexes), 2)
-        self.assertEqual(names[-2:], ["snapshot", "get"])
+        self.assertEqual(
+            events[-3:],
+            [("snapshot", PROJECT, 12, HEAD), ("get", HOST, MR), ("get", HOST, f"{MR}/status_checks")],
+        )
         self.assertLess(events.index(("get", HOST, "/user")), events.index(("persist", binding[0])))
         self.assertLess(events.index(("get", HOST, MR)), events.index(("persist", binding[0])))
         self.assertLess(events.index(("resolve", "alice", PROJECT, 12, HEAD)), snapshot_indexes[0])
         self.assertLess(snapshot_indexes[0], events.index(("persist", binding[0])))
         self.assertLess(events.index(("persist", binding[0])), events.index(("post_approval", PROJECT, 12, HEAD, ALICE_ID)))
         self.assertLess(events.index(("post_approval", PROJECT, 12, HEAD, ALICE_ID)), snapshot_indexes[1])
-        self.assertEqual(snapshot_indexes[1], len(events) - 2)
+        self.assertEqual(snapshot_indexes[1], len(events) - 3)
         self.assertFalse(any(event[0] == "native-post" for event in events))
 
     def test_actor_resolution_failure_never_persists_or_posts(self):
