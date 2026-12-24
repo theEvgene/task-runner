@@ -186,5 +186,3 @@ INTENT_SYNONYMS: dict[str, tuple[str, ...]] = {
         "сценарии оценки агента", "офлайн оценка", "метрики baseline",
     ),
 }
-
-
