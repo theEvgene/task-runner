@@ -264,70 +264,12 @@ def extract_and_validate_params(command: str, args: argparse.Namespace) -> dict[
         return {"url": parse_mr_url(args.url or "")["url"], "expected_sha": validate_sha(args.expected_sha or ""), "plan": bool(args.plan)}
 
     if command == "pipeline-verify":
-        max_polls = getattr(args, "max_polls", None)
-        interval = getattr(args, "interval_seconds", None)
-        if max_polls is not None and not 1 <= max_polls <= 60 or interval is not None and not 0 <= interval <= 60:
-            raise TGitlabError("invalid_monitor_options", "max-polls must be 1-60 and interval-seconds 0-60", exit_code=EXIT_INVALID)
-        if not args.profile_file:
-            raise TGitlabError("missing_profile", "--profile-file is required", exit_code=EXIT_INVALID)
-        try:
-            profile_path = Path(args.profile_file).resolve()
-            raw = profile_path.read_bytes()
-        except OSError as exc:
-            raise TGitlabError("profile_unreadable", "Cannot read required-check profile", exit_code=EXIT_INVALID) from exc
-        digest = hashlib.sha256(raw).hexdigest()
-        if args.profile_sha256 and args.profile_sha256.lower() != digest:
-            raise TGitlabError("profile_digest_mismatch", "Required-check profile bytes have changed", exit_code=EXIT_INVALID)
-        try:
-            parse_profile(raw, profile_path)
-        except GateInputError as exc:
-            raise TGitlabError("invalid_profile", str(exc)[:300], exit_code=EXIT_INVALID) from exc
-        return {
-            "url": parse_mr_url(args.url or "")["url"],
-            "expected_sha": validate_sha(args.expected_sha or ""),
-            "profile_file": str(profile_path),
-            "profile_sha256": digest,
-            **({"max_polls": max_polls} if max_polls is not None else {}),
-            **({"interval_seconds": interval} if interval is not None else {}),
-            "plan": bool(args.plan),
-        }
+        from .validate_mr import pipeline_verify_params
+        return pipeline_verify_params(args)
 
     if command == "mr-summary":
-        raw_urls = args.url
-        if isinstance(raw_urls, str):
-            raw_urls = [raw_urls]
-        if not isinstance(raw_urls, list) or not raw_urls:
-            raise TGitlabError("missing_url", "mr-summary requires at least one --url", exit_code=EXIT_INVALID)
-        max_mrs = args.max_mrs if getattr(args, "max_mrs", None) is not None else 20
-        if not 1 <= max_mrs <= 50:
-            raise TGitlabError("invalid_max_mrs", "--max-mrs must be 1-50", exit_code=EXIT_INVALID)
-        urls: list[str] = []
-        for raw in raw_urls:
-            canonical = parse_mr_url(raw)["url"]
-            if canonical not in urls:
-                urls.append(canonical)
-        if len(urls) > max_mrs:
-            raise TGitlabError(
-                "too_many_mrs",
-                f"Selector contains {len(urls)} MRs but --max-mrs is {max_mrs}",
-                exit_code=EXIT_INVALID,
-            )
-        out: dict[str, Any] = {"url": urls, "max_mrs": max_mrs, "plan": bool(args.plan)}
-        if args.profile_file:
-            try:
-                profile_path = Path(args.profile_file).resolve()
-                raw = profile_path.read_bytes()
-            except OSError as exc:
-                raise TGitlabError("profile_unreadable", "Cannot read required-check profile", exit_code=EXIT_INVALID) from exc
-            digest = hashlib.sha256(raw).hexdigest()
-            if args.profile_sha256 and args.profile_sha256.lower() != digest:
-                raise TGitlabError("profile_digest_mismatch", "Required-check profile bytes have changed", exit_code=EXIT_INVALID)
-            try:
-                parse_profile(raw, profile_path)
-            except GateInputError as exc:
-                raise TGitlabError("invalid_profile", str(exc)[:300], exit_code=EXIT_INVALID) from exc
-            out.update(profile_file=str(profile_path), profile_sha256=digest)
-        return out
+        from .validate_mr import mr_summary_params
+        return mr_summary_params(args)
 
     if command == "ci-wait":
         max_polls = getattr(args, "max_polls", None)
