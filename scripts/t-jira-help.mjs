@@ -34,11 +34,24 @@ export function buildHelp(command) {
       "5. From Dell use `--mode bridge` (the installed launcher selects it). Keep the original `--op-id`; original JOBID recovery uses `--job-id <32hex>`.",
       "6. Managed HTTP: on Lenovo use `auth-login` for initial proof; an optional approved otp binding enables on-demand login. `auth-check` checks; `auth-close` pauses. `auth-login --confirm-legacy-pause` is the one-time confirmed recovery of a pre-upgrade pause (bridge or local); unconfirmed bridge login stays refused. See managed-http-login; no credentials through the bridge.",
       "7. Diagnostics: `doctor` checks binding, auth-check and a safe read; `readiness` adds definition-level standby readiness; `recover-session --plan` returns ordered safe actions without changing state. Recover BROKER_NOT_RUNNING/WORKER_EPOCH_CHANGED only on Lenovo through a pre-authorized local operator step, never from Dell, a queue job, a worker job or a scheduler.",
+      "8. Routing exceptions: `t-jira routing --help --json` (delegates to `scripts/routing_guard.py`).",
     ].join("\n"),
     exit_codes: EXIT_CODES,
     modes: MODES,
     workflows: WORKFLOWS,
-    commands: REGISTRY,
+    commands: {
+      ...REGISTRY,
+      routing: {
+        kind: "local",
+        description:
+          "Manage temporary routing exceptions via scripts/routing_guard.py (status, disable, enable).",
+        constraints: [
+          "Delegates directly to scripts/routing_guard.py; run `t-jira routing --help` or `t-jira routing --help --json` for subcommands and flags.",
+        ],
+        options: {},
+        workflows: [],
+      },
+    },
   };
 }
 
