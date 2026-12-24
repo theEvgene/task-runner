@@ -19,5 +19,6 @@ routing status --service gitlab|jira --command "<TEXT>"
 ## Python Interface & Fixtures
 
 - `scripts/routing_guard.py` exposes `main(argv) -> int` (`argv` excludes `routing`) and `is_disabled(service, raw_command) -> bool`.
+- Exceptions are **string-only** and match only the exact raw command string; structured `argv` lists/sequences (e.g., `["glab", "search", "foo --closed"]` or `["glab", "search", "foo", "--closed"]`) are not authorized by a joined string permission (`"glab search foo --closed"`).
 - `T_ROUTING_STATE_DIR` overrides the state directory for isolated test fixtures.
 - Audit entries are secret-free.

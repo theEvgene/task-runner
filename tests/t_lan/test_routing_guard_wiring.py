@@ -107,6 +107,32 @@ class RoutingGuardWiringTests(unittest.TestCase):
                 else:
                     os.environ["T_ROUTING_STATE_DIR"] = old
 
+    def test_joined_permission_cannot_authorize_argv_shapes(self) -> None:
+        cmd_joined = "glab search foo --closed"
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.environ.get("T_ROUTING_STATE_DIR")
+            os.environ["T_ROUTING_STATE_DIR"] = tmp
+            try:
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = t_lan_main(
+                        ["routing", "disable", "--service", "gitlab", "--command", cmd_joined, "--user-authorized"]
+                    )
+                self.assertEqual(rc, 0)
+
+                for argv_shape in (
+                    ["glab", "search", "foo --closed"],
+                    ["glab", "search", "foo", "--closed"],
+                ):
+                    with self.assertRaises(TLanError) as ctx:
+                        check_domain_boundaries(argv_shape)
+                    self.assertEqual(ctx.exception.code, "boundary_gitlab_delegation")
+            finally:
+                if old is None:
+                    os.environ.pop("T_ROUTING_STATE_DIR", None)
+                else:
+                    os.environ["T_ROUTING_STATE_DIR"] = old
+
 
 if __name__ == "__main__":
     unittest.main()
