@@ -216,18 +216,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 2
         expires_at = time.time() + (args.minutes * 60)
+        try:
+            _append_audit(
+                audit_path,
+                action="disable",
+                service=args.service,
+                digest=digest,
+                user_authorized=True,
+                minutes=args.minutes,
+                expires_at=expires_at,
+            )
+        except OSError as exc:
+            print(
+                json.dumps(
+                    {
+                        "error": "audit_write_failed",
+                        "action": "disable",
+                        "service": args.service,
+                        "detail": type(exc).__name__,
+                    }
+                ),
+                file=sys.stderr,
+            )
+            return 1
         disabled = _load_disabled_map(state_path)
         disabled[digest] = expires_at
         _save_disabled_map(state_path, disabled)
-        _append_audit(
-            audit_path,
-            action="disable",
-            service=args.service,
-            digest=digest,
-            user_authorized=True,
-            minutes=args.minutes,
-            expires_at=expires_at,
-        )
         print(
             json.dumps(
                 {
@@ -245,12 +259,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         disabled = _load_disabled_map(state_path)
         disabled.pop(digest, None)
         _save_disabled_map(state_path, disabled)
-        _append_audit(
-            audit_path,
-            action="enable",
-            service=args.service,
-            digest=digest,
-        )
+        try:
+            _append_audit(
+                audit_path,
+                action="enable",
+                service=args.service,
+                digest=digest,
+            )
+        except OSError:
+            pass
         print(json.dumps({"service": args.service, "disabled": False, "protected": True}))
         return 0
 

@@ -65,7 +65,6 @@ def test_expiry_and_exact_command_with_secret_free_audit(tmp_path: Path, monkeyp
     rc = routing_guard.main(["enable", "--service", "gitlab", "--command", secret_cmd])
     assert rc == 0
     assert routing_guard.is_disabled("gitlab", secret_cmd) is False
-
     audit_text = (tmp_path / routing_guard.AUDIT_FILENAME).read_text(encoding="utf-8")
     assert "glpat-secret-123" not in audit_text
     records = [json.loads(line) for line in audit_text.strip().splitlines()]
@@ -82,3 +81,26 @@ def test_help_json(capsys) -> None:
     assert "disable" in payload["subcommands"]
     assert "enable" in payload["subcommands"]
     assert "status" in payload["subcommands"]
+
+
+def test_failed_audit_never_grants_exception_and_enable_still_restores(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("T_ROUTING_STATE_DIR", str(tmp_path))
+    audit_dir = tmp_path / routing_guard.AUDIT_FILENAME
+    audit_dir.mkdir()
+    secret_cmd = "glab mr view --token glpat-secret-999"
+
+    rc = routing_guard.main(
+        ["disable", "--service", "gitlab", "--command", secret_cmd, "--user-authorized"]
+    )
+    assert rc != 0
+    err = json.loads(capsys.readouterr().err)
+    assert err["error"] == "audit_write_failed"
+    assert "glpat-secret-999" not in json.dumps(err)
+    assert routing_guard.is_disabled("gitlab", secret_cmd) is False
+
+    # Even if state was disabled earlier, enable still restores when audit is a directory
+    rc = routing_guard.main(["enable", "--service", "gitlab", "--command", secret_cmd])
+    assert rc == 0
+    assert routing_guard.is_disabled("gitlab", secret_cmd) is False
