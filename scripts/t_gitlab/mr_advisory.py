@@ -64,6 +64,15 @@ def _diagnose(
     }
 
 
+def _incomplete_reason(completeness: Any) -> str | None:
+    if isinstance(completeness, dict) and completeness.get("comprehensive") is False:
+        reasons = completeness.get("reasons")
+        if isinstance(reasons, list) and reasons:
+            return ",".join(str(r) for r in reasons)
+        return "incomplete"
+    return None
+
+
 def collect(
     client: GitLabClient,
     target: str,
@@ -71,8 +80,10 @@ def collect(
     *,
     approvals: Any = _UNSET,
     discussions: Any = _UNSET,
+    discussions_completeness: dict[str, Any] | None = None,
     checks: Any = _UNSET,
     pipeline: Any = _UNSET,
+    pipeline_completeness: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Collect advisory diagnostics for an existing MR, failing soft on any error."""
     try:
@@ -100,7 +111,7 @@ def collect(
         if discussions is _UNSET:
             tasks["discussions"] = lambda: client.paginate(
                 host, f"/projects/{proj}/merge_requests/{iid}/discussions"
-            ).get("items")
+            )
         if checks is _UNSET:
             tasks["checks"] = lambda: client.get(
                 host, f"/projects/{proj}/merge_requests/{iid}/status_checks"
@@ -112,7 +123,7 @@ def collect(
             else:
                 tasks["pipeline"] = lambda: client.paginate(
                     host, f"/projects/{proj}/merge_requests/{iid}/pipelines"
-                ).get("items")
+                )
 
         results: dict[str, Any] = {}
         if tasks:
@@ -122,11 +133,31 @@ def collect(
                     results[k] = _safe_call(fut.result)
 
         app_raw = results.get("approvals") if approvals is _UNSET else approvals
-        disc_raw = results.get("discussions") if discussions is _UNSET else discussions
+        if discussions is _UNSET:
+            disc_res = results.get("discussions")
+            if isinstance(disc_res, dict):
+                disc_raw = disc_res.get("items")
+                disc_comp = disc_res.get("completeness")
+            else:
+                disc_raw = disc_res
+                disc_comp = None
+        else:
+            disc_raw = discussions
+            disc_comp = discussions_completeness
         chk_raw = results.get("checks") if checks is _UNSET else checks
         if isinstance(chk_raw, dict) and isinstance(chk_raw.get("items"), list):
             chk_raw = chk_raw["items"]
-        pipe_raw = results.get("pipeline") if pipeline is _UNSET else pipeline
+        if pipeline is _UNSET:
+            pipe_res = results.get("pipeline")
+            if isinstance(pipe_res, dict) and "items" in pipe_res:
+                pipe_raw = pipe_res.get("items")
+                pipe_comp = pipe_res.get("completeness")
+            else:
+                pipe_raw = pipe_res
+                pipe_comp = None
+        else:
+            pipe_raw = pipeline
+            pipe_comp = pipeline_completeness
         pipeline_failed = "pipeline" in tasks and results.get("pipeline") is None
         if isinstance(pipe_raw, list):
             pipe_raw = pipe_raw[0] if pipe_raw and isinstance(pipe_raw[0], dict) else None
@@ -142,9 +173,15 @@ def collect(
             target=canonical,
             unavailable_fields=unavailable_fields,
         )
-        if pipeline_failed:
+        disc_incomplete_reason = _incomplete_reason(disc_comp)
+        if disc_incomplete_reason is not None:
+            diag["unknown"].append({"field": "discussions", "reason": disc_incomplete_reason})
+        pipe_incomplete_reason = _incomplete_reason(pipe_comp)
+        if pipeline_failed or pipe_incomplete_reason is not None:
             diag["issues"] = [i for i in diag["issues"] if not (isinstance(i, dict) and i.get("code") == "ci_missing")]
-            diag["unknown"].append({"field": "pipeline", "reason": "unavailable"})
+            diag["unknown"].append(
+                {"field": "pipeline", "reason": pipe_incomplete_reason if pipe_incomplete_reason is not None else "unavailable"}
+            )
         if not sha and approvals is _UNSET:
             diag["unknown"].append({"field": "sha", "reason": "missing"})
         return diag

@@ -6,6 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from scripts.t_gitlab import core_approval, core_ci, core_mr, core_rebase, core_write, mr_advisory
+from scripts.t_gitlab.gitlab_client import GitLabClient
+from scripts.t_gitlab.models import TGitlabError
 
 
 class _FakeClient:
@@ -138,6 +140,74 @@ class TestMrAdvisory(unittest.TestCase):
             self.assertEqual(payload_res["diagnostics"], diag)
 
             self.assertEqual(mock_collect.call_count, 3)
+
+    def test_paginate_completeness_first_and_later_page_failures(self) -> None:
+        unresolved_disc = {"id": "d1", "notes": [{"resolvable": True, "resolved": False}]}
+        failed_pipe = {"id": 99, "sha": "abc123", "status": "failed"}
+
+        for fail_target, fail_page in (
+            ("discussions", 1),
+            ("discussions", 2),
+            ("pipelines", 1),
+            ("pipelines", 2),
+        ):
+            with self.subTest(fail_target=fail_target, fail_page=fail_page):
+                client = GitLabClient(runner=object())
+
+                def _get(host: str, path: str, **kwargs):
+                    if path.endswith("/merge_requests/42"):
+                        return {"iid": 42, "sha": "abc123", "state": "opened", "web_url": self.URL}
+                    if path.endswith("/approvals"):
+                        return {"approvals_left": 0, "approvals_required": 0, "approved_by": []}
+                    if path.endswith("/approval_state"):
+                        return {"rules": []}
+                    if path.endswith("/status_checks"):
+                        return []
+                    if path.endswith("/pipelines/99"):
+                        return failed_pipe
+                    return {}
+
+                def _get_page(host: str, path: str, **kwargs):
+                    if "/discussions" in path:
+                        if fail_target == "discussions" and f"page={fail_page}" in path:
+                            raise TGitlabError("api_error", "discussions page failed")
+                        if "page=1" in path:
+                            return [unresolved_disc], {"x-next-page": "2"}
+                        return [], {"x-next-page": ""}
+                    if "/pipelines" in path:
+                        if fail_target == "pipelines" and f"page={fail_page}" in path:
+                            raise TGitlabError("api_error", "pipelines page failed")
+                        if "page=1" in path:
+                            return [failed_pipe], {"x-next-page": "2"}
+                        return [], {"x-next-page": ""}
+                    return [], {"x-next-page": ""}
+
+                with patch.object(client, "get", side_effect=_get), patch.object(client, "get_page", side_effect=_get_page):
+                    res = mr_advisory.collect(client, self.URL)
+                    codes = {i["code"] for i in res["issues"]}
+                    self.assertNotIn("ci_missing", codes)
+                    if fail_target == "discussions":
+                        self.assertTrue(
+                            any(u.get("field") == "discussions" and f"page_{fail_page}_error:api_error" in u.get("reason", "") for u in res["unknown"])
+                        )
+                        if fail_page == 2:
+                            self.assertIn("unresolved_discussions", codes)
+                    else:
+                        self.assertTrue(
+                            any(u.get("field") == "pipeline" and f"page_{fail_page}_error:api_error" in u.get("reason", "") for u in res["unknown"])
+                        )
+                        if fail_page == 2:
+                            self.assertIn("ci_failed", codes)
+
+                    ov_payload, ov_code = core_ci.read_overview(client, mr_url=self.URL)
+                    self.assertEqual(ov_code, 6)
+                    ov_diag = ov_payload["diagnostics"]
+                    ov_codes = {i["code"] for i in ov_diag["issues"]}
+                    self.assertNotIn("ci_missing", ov_codes)
+                    expected_field = "discussions" if fail_target == "discussions" else "pipeline"
+                    self.assertTrue(
+                        any(u.get("field") == expected_field and f"page_{fail_page}_error:api_error" in u.get("reason", "") for u in ov_diag["unknown"])
+                    )
 
 
 if __name__ == "__main__":

@@ -339,7 +339,9 @@ def read_overview(
         mr_after if isinstance(mr_after, dict) else mr,
         approvals=approvals_raw,
         discussions=disc_paged["items"],
+        discussions_completeness=disc_paged["completeness"],
         pipeline=latest_pipe,
+        pipeline_completeness=pipe_paged["completeness"],
     )
     if diagnostics is not None:
         payload["diagnostics"] = diagnostics
