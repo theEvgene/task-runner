@@ -180,6 +180,33 @@ def parse_snapshot(payload, expected_sha):
     return names
 
 
+def parse_merge_flags(payload, expected_sha):
+    """Extract DevPlatform mergeability and policy-override flags for expected_sha."""
+    mr = payload["attributes"]
+    spirit = mr.get("spiritCanBeMerged")
+    can_merge = mr.get("canBeMerged")
+    overrides = mr.get("policyOverrides")
+    unconditional = False
+    if isinstance(overrides, dict) and overrides.get("kind") == "Collection":
+        contents = overrides.get("contents")
+        if isinstance(contents, list):
+            for entry in contents:
+                if not isinstance(entry, dict) or entry.get("kind") != "PolicyOverride":
+                    continue
+                attrs = entry.get("attributes")
+                if not isinstance(attrs, dict) or attrs.get("type") != "UnconditionalMerge":
+                    continue
+                commit_sha = attrs.get("commitSha")
+                if commit_sha is None or commit_sha == expected_sha:
+                    unconditional = True
+                    break
+    return {
+        "spirit_can_be_merged": spirit if type(spirit) is bool else None,
+        "can_be_merged": can_merge if type(can_merge) is bool else None,
+        "unconditional_merge": unconditional,
+    }
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -286,6 +313,7 @@ def read_devplatform(client, project, iid, expected_sha, *, opener=None, clock=t
         raise error("devplatform_head_missing", "A full expected MR HEAD is required")
     payload, request_id = _get_json(client, approval_url(project, iid), opener=opener, clock=clock, sleep=sleep)
     users = _approval_users(payload, expected_sha)
+    flags = parse_merge_flags(payload, expected_sha)
     names = []
     ids = {}
     for name, node in users:
@@ -304,7 +332,7 @@ def read_devplatform(client, project, iid, expected_sha, *, opener=None, clock=t
         if len(ids[name]) == 1:
             user["id"] = next(iter(ids[name]))
         approved_by.append({"user": user})
-    return {"approved_by": approved_by, "source": "devplatform", "sha": expected_sha, "request_id": request_id}
+    return {"approved_by": approved_by, "source": "devplatform", "sha": expected_sha, "request_id": request_id, **flags}
 
 
 def read_approvals(client, host, project, iid, expected_sha):

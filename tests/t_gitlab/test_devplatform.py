@@ -249,6 +249,33 @@ class DevPlatformTests(unittest.TestCase):
         self.assert_code("approve_identity_unavailable", lambda: verify_corporate_approval(cli, "gitlab.tcsbank.ru", "team%2Fapp", 12, HEAD, "alice"))
         self.assert_code("devplatform_host_unsupported", lambda: verify_corporate_approval(cli, "gitlab.example", "team%2Fapp", 12, HEAD, "alice", ALICE_ID))
 
+    def test_read_devplatform_extracts_merge_flags_with_unconditional_merge(self):
+        payload = snapshot()
+        payload["attributes"].update({
+            "spiritCanBeMerged": True,
+            "canBeMerged": True,
+            "policyOverrides": {
+                "kind": "Collection",
+                "contents": [{"kind": "PolicyOverride", "attributes": {"type": "UnconditionalMerge"}}],
+            },
+        })
+        read = self.read(payload)
+        self.assertIs(read["spirit_can_be_merged"], True)
+        self.assertIs(read["can_be_merged"], True)
+        self.assertIs(read["unconditional_merge"], True)
+
+    def test_read_devplatform_extracts_merge_flags_without_unconditional_merge(self):
+        payload = snapshot()
+        payload["attributes"].update({
+            "spiritCanBeMerged": False,
+            "canBeMerged": False,
+            "policyOverrides": {"kind": "Collection", "contents": []},
+        })
+        read = self.read(payload)
+        self.assertIs(read["spirit_can_be_merged"], False)
+        self.assertIs(read["can_be_merged"], False)
+        self.assertIs(read["unconditional_merge"], False)
+
 
 if __name__ == "__main__":
     unittest.main()

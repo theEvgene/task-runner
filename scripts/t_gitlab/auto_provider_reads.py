@@ -201,6 +201,9 @@ def _approved(
         return False
     try:
         approvals = read_approvals(client, host, project, iid, sha)
+        if isinstance(approvals, dict) and approvals.get("source") == "devplatform" and approvals.get("sha") == sha:
+            if approvals.get("spirit_can_be_merged") is True or approvals.get("unconditional_merge") is True:
+                return True
         names, valid = parse_approvers(approvals)
         if not isinstance(approvals, dict) or not valid or not names:
             return False
