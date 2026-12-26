@@ -75,7 +75,11 @@ class TestPublishMetadataSync(unittest.TestCase):
             "number": 7,
             "state": "open",
             "title": "feat: ?????" if drift else state["title"],
-            "body": "stale body" if drift else expected_body,
+            "body": (
+                f"Mirror of {state['mrUrl']}\n\nstale body\n"
+                if drift
+                else expected_body
+            ),
             "headRefName": state["sourceBranch"],
             "baseRefName": state["targetBranch"],
             "headRefOid": state["sourceSha"],
@@ -103,7 +107,11 @@ class TestPublishMetadataSync(unittest.TestCase):
             "number": 8,
             "state": "open",
             "title": "stale title" if drift else dell_mr_history_publish.history_title(state),
-            "body": "stale body" if drift else dell_mr_history_publish.history_body(state, exported),
+            "body": (
+                f"Original MR: {state['mrUrl']} (status merged, !{state['mrIid']})\n\nstale body\n"
+                if drift
+                else dell_mr_history_publish.history_body(state, exported)
+            ),
             "headRefName": state["headRef"],
             "baseRefName": state["baseRef"],
             "headRefOid": state["chosenSha"],
@@ -141,6 +149,47 @@ class TestPublishMetadataSync(unittest.TestCase):
                     else:
                         self.assertEqual(pr["title"], dell_mr_history_publish.history_title(state))
                         self.assertEqual(pr["body"], dell_mr_history_publish.history_body(state, exported))
+
+    def test_adopt_or_create_no_write_on_wrong_marker_number_or_repo(self):
+        for mode in ("open", "history"):
+            for mismatch in ("wrong_marker", "wrong_number", "wrong_repo"):
+                with self.subTest(mode=mode, mismatch=mismatch):
+                    if mode == "open":
+                        state, pr = self._open_case(drift=True)
+                        exported = None
+                        stop_cls = dell_mirror_publish.Stop
+                    else:
+                        state, exported, pr = self._history_case(drift=True)
+                        stop_cls = dell_mr_history_publish.Stop
+
+                    if mismatch == "wrong_marker":
+                        if mode == "open":
+                            pr["body"] = "Mirror of https://gitlab.example/group/repo/-/merge_requests/999\n\nstale\n"
+                        else:
+                            pr["body"] = (
+                                "Original MR: https://gitlab.example/group/repo/-/merge_requests/999 "
+                                "(status merged, !999)\n\nstale\n"
+                            )
+                    elif mismatch == "wrong_number":
+                        state["prNumber"] = 999
+                        state["prUrl"] = "https://github.com/org/repo/pull/999"
+                    elif mismatch == "wrong_repo":
+                        pr["url"] = "https://github.com/other-org/other-repo/pull/7"
+
+                    gh, updates = _make_github_mock(pr)
+                    with self.assertRaises(stop_cls):
+                        if mode == "open":
+                            dell_mirror_publish.adopt_or_create(gh, Path("."), "org/repo", state)
+                        else:
+                            with mock.patch.object(
+                                dell_mr_history_publish,
+                                "diff_digest",
+                                return_value=(exported["authoritativeDigest"], exported["authoritativeFiles"]),
+                            ):
+                                dell_mr_history_publish.adopt_or_create_history(
+                                    gh, Path("."), "org/repo", state, exported
+                                )
+                    self.assertEqual(updates, [])
 
 
 if __name__ == "__main__":
