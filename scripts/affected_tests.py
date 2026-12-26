@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -82,13 +83,31 @@ def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str
             parent = Path(test_files[0]).parent.as_posix()
             argv = [python_exe, "-m", "unittest", "discover", "-s", parent, "-p", Path(test_files[0]).name, "-v"]
         else:
-            runner_code = (
-                "import json, sys, unittest; from pathlib import Path; "
-                "root, top = Path(sys.argv[1]), Path(sys.argv[1]) / sys.argv[2]; "
-                "s = unittest.TestSuite([unittest.defaultTestLoader.discover(str((root / f).parent), pattern=Path(f).name, top_level_dir=str(top)) for f in json.loads(sys.argv[3])]); "
-                "r = unittest.TextTestRunner(verbosity=2).run(s); sys.exit(0 if r.wasSuccessful() else 1)"
+            def _run_py_file(test_file: str) -> subprocess.CompletedProcess[str]:
+                parent = Path(test_file).parent.as_posix()
+                file_argv = [python_exe, "-m", "unittest", "discover", "-s", parent, "-p", Path(test_file).name, "-v"]
+                return subprocess.run(
+                    file_argv, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+                )
+
+            with ThreadPoolExecutor(max_workers=min(6, len(test_files))) as executor:
+                procs = list(executor.map(_run_py_file, test_files))
+            exit_code = next((p.returncode for p in procs if p.returncode != 0), 0)
+            failing = [p for p in procs if p.returncode != 0]
+            source_procs = failing if failing else procs
+            combined = "\n".join(
+                (p.stdout + "\n" + p.stderr).strip()
+                for p in source_procs
+                if (p.stdout + "\n" + p.stderr).strip()
             )
-            argv = [python_exe, "-c", runner_code, str(root), suite["target"], json.dumps(test_files)]
+            return {
+                "id": suite["id"],
+                "runner": suite["runner"],
+                "test_files": test_files,
+                "exit_code": exit_code,
+                "passed": exit_code == 0,
+                "output_tail": "\n".join(combined.splitlines()[-15:]),
+            }
     else:
         argv = [node_exe, "--test", *test_files]
     proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
@@ -127,7 +146,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(plan, ensure_ascii=False, indent=2 if not args.json else None))
         return 0
 
-    results = [_run_suite(root, s, args.python, args.node) for s in plan["selected_suites"]]
+    selected_suites = plan["selected_suites"]
+    max_workers = min(8, max(1, os.cpu_count() or 4))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        results = list(executor.map(lambda s: _run_suite(root, s, args.python, args.node), selected_suites))
     all_ok = all(r["passed"] for r in results)
     summary = {**plan, "ok": all_ok, "results": results}
     print(json.dumps(summary, ensure_ascii=False, indent=2 if not args.json else None))

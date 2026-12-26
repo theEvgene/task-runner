@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from affected_tests import select_affected
+from affected_tests import _run_suite, select_affected
 from affected_tests_graph import _resolve_js_imports
 
 
@@ -76,6 +76,31 @@ class SelectorMinimalTests(unittest.TestCase):
                 "docs/example.md",
                 _resolve_js_imports("tests/dummy.test.mjs", root, all_set),
             )
+
+    def test_run_suite_two_file_python_suite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_one.py").write_text(
+                "import unittest\n\nclass OneTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "test_two.py").write_text(
+                "import unittest\n\nclass TwoTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+                encoding="utf-8",
+            )
+            test_files = ["tests/test_one.py", "tests/test_two.py"]
+            suite = {
+                "id": "mini-py",
+                "runner": "python",
+                "target": "tests",
+                "test_files": test_files,
+            }
+            result = _run_suite(root, suite, sys.executable, "node")
+            self.assertEqual(result["exit_code"], 0)
+            self.assertIs(result["passed"], True)
+            self.assertEqual(result["test_files"], test_files)
 
 
 if __name__ == "__main__":
