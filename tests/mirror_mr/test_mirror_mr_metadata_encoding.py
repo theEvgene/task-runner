@@ -26,8 +26,15 @@ def _make_github_mock(pr: dict) -> tuple[SimpleNamespace, list[dict]]:
             return pr
         return None
 
-    def update_pr(repo: str, url: str, *, title: str | None = None, body: str | None = None) -> dict:
-        updates.append({"repo": repo, "url": url, "title": title, "body": body})
+    def update_pr(repo: str, url: str, *, title: str | None = None, body: str | None = None,
+                  expected_pr: dict | None = None) -> dict:
+        updates.append({
+            "repo": repo,
+            "url": url,
+            "title": title,
+            "body": body,
+            "expected_pr": expected_pr,
+        })
         if title is not None:
             pr["title"] = title
         if body is not None:
@@ -142,6 +149,11 @@ class TestPublishMetadataSync(unittest.TestCase):
                             )
                     self.assertTrue(result.get("reconciled"))
                     self.assertEqual(len(updates), 1 if drift else 0)
+                    if drift:
+                        self.assertIsInstance(updates[0]["expected_pr"], dict)
+                        self.assertEqual(updates[0]["expected_pr"].get("number"), pr["number"])
+                        self.assertEqual(updates[0]["expected_pr"].get("headRefName"), pr["headRefName"])
+                        self.assertEqual(updates[0]["expected_pr"].get("baseRefName"), pr["baseRefName"])
                     if mode == "open":
                         self.assertEqual(pr["title"], state["title"])
                         self.assertIn(f"Source: {state['sourceBranch']}@{state['sourceSha']}", pr["body"])

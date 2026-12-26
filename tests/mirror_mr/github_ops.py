@@ -154,7 +154,8 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
               body: str | None = None, base: str | None = None,
               head: str | None = None, draft: bool | None = None,
               head_oid: str | None = None,
-              base_oid: str | None = None) -> dict:
+              base_oid: str | None = None,
+              expected_pr: dict | None = None) -> dict:
     state = _load()
     _require_repo(state, repo)
     record = None
@@ -164,6 +165,21 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
             break
     if record is None:
         raise GithubError(f"unknown fixture PR: {url}")
+    if expected_pr is not None:
+        if expected_pr.get("number") is not None and record.get("number") != expected_pr.get("number"):
+            raise GithubError(f"PR number mismatch for {url}")
+        if expected_pr.get("state") is not None and str(record.get("state") or "").upper() != str(expected_pr.get("state")).upper():
+            raise GithubError(f"PR state mismatch for {url}")
+        for key in ("headRefName", "baseRefName"):
+            if expected_pr.get(key) is not None and record.get(key) != expected_pr.get(key):
+                raise GithubError(f"PR {key} mismatch for {url}")
+        for key in ("headRefOid", "baseRefOid"):
+            if expected_pr.get(key) is not None and str(record.get(key) or "").lower() != str(expected_pr.get(key)).lower():
+                raise GithubError(f"PR {key} mismatch for {url}")
+        if expected_pr.get("marker") is not None:
+            lines = [ln.strip() for ln in str(record.get("body") or "").splitlines() if ln.strip()]
+            if not lines or lines[0] != expected_pr.get("marker"):
+                raise GithubError(f"PR marker mismatch for {url}")
     if title is not None:
         record["title"] = title
     if body is not None:
