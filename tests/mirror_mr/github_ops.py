@@ -24,6 +24,14 @@ class GithubError(Exception):
     """The fixture GitHub operation could not be proven."""
 
 
+class PrIdentityConflict(GithubError):
+    """Pre-write PR identity/state precondition failed."""
+
+    def __init__(self, message: str, *, prewrite_conflict: bool = True):
+        super().__init__(message)
+        self.prewrite_conflict = prewrite_conflict
+
+
 def _state_path() -> Path:
     path = os.environ.get("MIRROR_FIXTURE_GITHUB", "")
     if not path:
@@ -150,6 +158,26 @@ def read_pr(url: str) -> dict:
     raise GithubError(f"unknown fixture PR: {url}")
 
 
+def _verify_expected_pr(url: str, record: dict, expected_pr: dict) -> None:
+    """Verify second-snapshot PR identity/state before mutating fixture state."""
+    checks = (
+        ("number", lambda r, e: r.get("number") == e),
+        ("state", lambda r, e: str(r.get("state") or "").upper() == str(e).upper()),
+        ("headRefName", lambda r, e: r.get("headRefName") == e),
+        ("baseRefName", lambda r, e: r.get("baseRefName") == e),
+        ("headRefOid", lambda r, e: str(r.get("headRefOid") or "").lower() == str(e).lower()),
+        ("baseRefOid", lambda r, e: str(r.get("baseRefOid") or "").lower() == str(e).lower()),
+    )
+    for key, predicate in checks:
+        expected = expected_pr.get(key)
+        if expected is not None and not predicate(record, expected):
+            raise PrIdentityConflict(f"PR {key} mismatch for {url}", prewrite_conflict=True)
+    if expected_pr.get("marker") is not None:
+        lines = [ln.strip() for ln in str(record.get("body") or "").splitlines() if ln.strip()]
+        if not lines or lines[0] != expected_pr.get("marker"):
+            raise PrIdentityConflict(f"PR marker mismatch for {url}", prewrite_conflict=True)
+
+
 def update_pr(repo: str, url: str, *, title: str | None = None,
               body: str | None = None, base: str | None = None,
               head: str | None = None, draft: bool | None = None,
@@ -166,20 +194,7 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
     if record is None:
         raise GithubError(f"unknown fixture PR: {url}")
     if expected_pr is not None:
-        if expected_pr.get("number") is not None and record.get("number") != expected_pr.get("number"):
-            raise GithubError(f"PR number mismatch for {url}")
-        if expected_pr.get("state") is not None and str(record.get("state") or "").upper() != str(expected_pr.get("state")).upper():
-            raise GithubError(f"PR state mismatch for {url}")
-        for key in ("headRefName", "baseRefName"):
-            if expected_pr.get(key) is not None and record.get(key) != expected_pr.get(key):
-                raise GithubError(f"PR {key} mismatch for {url}")
-        for key in ("headRefOid", "baseRefOid"):
-            if expected_pr.get(key) is not None and str(record.get(key) or "").lower() != str(expected_pr.get(key)).lower():
-                raise GithubError(f"PR {key} mismatch for {url}")
-        if expected_pr.get("marker") is not None:
-            lines = [ln.strip() for ln in str(record.get("body") or "").splitlines() if ln.strip()]
-            if not lines or lines[0] != expected_pr.get("marker"):
-                raise GithubError(f"PR marker mismatch for {url}")
+        _verify_expected_pr(url, record, expected_pr)
     if title is not None:
         record["title"] = title
     if body is not None:
