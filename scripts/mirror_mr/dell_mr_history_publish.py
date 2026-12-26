@@ -191,7 +191,8 @@ def adopt_or_create_history(github, mirror: Path, repo: str, state: dict,
                 or (current.get("body") or "") != want_body):
             try:
                 github.update_pr(
-                    repo, record["url"], title=want_title, body=want_body)
+                    repo, record["url"], title=want_title, body=want_body,
+                    expected_pr=current)
             except github.GithubError as error:
                 raise Stop("pr-write-unknown", verdict="unknown", code=3,
                            detail=str(error)[:DETAIL_MAX])

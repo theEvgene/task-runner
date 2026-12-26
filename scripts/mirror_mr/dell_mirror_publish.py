@@ -329,7 +329,8 @@ def adopt_or_create(github, mirror: Path, mirror_repo: str, state: dict) -> dict
                 or (current.get("body") or "") != want_body):
             try:
                 github.update_pr(mirror_repo, record["url"],
-                                 title=want_title, body=want_body)
+                                 title=want_title, body=want_body,
+                                 expected_pr=current)
             except github.GithubError as error:
                 raise Stop("pr-write-unknown", verdict="unknown", code=3,
                            detail=str(error)[:DETAIL_MAX])
