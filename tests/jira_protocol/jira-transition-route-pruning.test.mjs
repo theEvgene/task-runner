@@ -396,3 +396,181 @@ test("route to named In Progress rejects after 1 POST when step 2 has Trash -> 1
   );
   assert.equal(fake.writes, 1);
 });
+
+test("multi-hop forward route to numeric 10001 prunes backward and trash edges with 3 writes", async () => {
+  const statusNames = {
+    10217: "In Progress",
+    10218: "Code Review",
+    10204: "Testing",
+    10001: "Done",
+    10203: "Trashed",
+    10206: "Ready to Develop",
+  };
+  const statusCatalog = [
+    {
+      id: "10217",
+      name: "In Progress",
+      statusCategory: { key: "indeterminate" },
+    },
+    {
+      id: "10218",
+      name: "Code Review",
+      statusCategory: { key: "indeterminate" },
+    },
+    {
+      id: "10204",
+      name: "Testing",
+      statusCategory: { key: "indeterminate" },
+    },
+    { id: "10001", name: "Done", statusCategory: { key: "done" } },
+    { id: "10203", name: "Trashed", statusCategory: { key: "done" } },
+    { id: "10206", name: "Ready to Develop", statusCategory: { key: "new" } },
+  ];
+  const fake = createRouteFake({
+    current: "10217",
+    statusNames,
+    statusCatalog,
+    flow: {
+      10217: [
+        {
+          id: 61,
+          name: "Trash",
+          targetStatus: "10203",
+          targetStatusName: "Trashed",
+          hasTransitionView: false,
+        },
+        {
+          id: 62,
+          name: "Ready to Develop",
+          targetStatus: "10206",
+          targetStatusName: "Ready to Develop",
+          hasTransitionView: false,
+        },
+        {
+          id: 63,
+          name: "Send to Code Review",
+          targetStatus: "10218",
+          targetStatusName: "Code Review",
+          hasTransitionView: false,
+        },
+      ],
+      10218: [
+        {
+          id: 64,
+          name: "Back to develop",
+          targetStatus: "10217",
+          targetStatusName: "In Progress",
+          hasTransitionView: false,
+        },
+        {
+          id: 65,
+          name: "Send to Testing",
+          targetStatus: "10204",
+          targetStatusName: "Testing",
+          hasTransitionView: false,
+        },
+      ],
+      10204: [
+        {
+          id: 66,
+          name: "In Progress",
+          targetStatus: "10217",
+          targetStatusName: "In Progress",
+          hasTransitionView: false,
+        },
+        {
+          id: 67,
+          name: "Complete",
+          targetStatus: "10001",
+          targetStatusName: "Done",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+
+  const preview = await planTransitionRoute(fake, {
+    issueKey: "LEL-42",
+    status: "10001",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+
+  await transitionToStatus(fake, {
+    issueKey: "LEL-42",
+    status: "10001",
+    confirm: preview.confirmation,
+  });
+  assert.equal(fake.current, "10001");
+  assert.equal(fake.writes, 3);
+});
+
+test("route to Done rejects after 1 POST when step 2 has Trash -> 10203 and Mark duplicate -> 10998 (done)", async () => {
+  const statusNames = {
+    10217: "In Progress",
+    10218: "Review",
+    10203: "Trashed",
+    10998: "Duplicate",
+    10001: "Done",
+  };
+  const statusCatalog = [
+    {
+      id: "10217",
+      name: "In Progress",
+      statusCategory: { key: "indeterminate" },
+    },
+    { id: "10218", name: "Review", statusCategory: { key: "indeterminate" } },
+    { id: "10203", name: "Trashed", statusCategory: { key: "done" } },
+    { id: "10998", name: "Duplicate", statusCategory: { key: "done" } },
+    { id: "10001", name: "Done", statusCategory: { key: "done" } },
+  ];
+  const fake = createRouteFake({
+    current: "10217",
+    statusNames,
+    statusCatalog,
+    flow: {
+      10217: [
+        {
+          id: 71,
+          name: "Send to Review",
+          targetStatus: "10218",
+          targetStatusName: "Review",
+          hasTransitionView: false,
+        },
+      ],
+      10218: [
+        {
+          id: 72,
+          name: "Trash",
+          targetStatus: "10203",
+          targetStatusName: "Trashed",
+          hasTransitionView: false,
+        },
+        {
+          id: 73,
+          name: "Mark duplicate",
+          targetStatus: "10998",
+          targetStatusName: "Duplicate",
+          hasTransitionView: false,
+        },
+      ],
+      10998: [],
+    },
+  });
+
+  const preview = await planTransitionRoute(fake, {
+    issueKey: "LEL-42",
+    status: "10001",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+
+  await assert.rejects(
+    () =>
+      transitionToStatus(fake, {
+        issueKey: "LEL-42",
+        status: "10001",
+        confirm: preview.confirmation,
+      }),
+    (err) => err instanceof JiraProtocolError
+  );
+  assert.equal(fake.writes, 1);
+});

@@ -201,16 +201,28 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
       );
     firstStep = describeStep(rawUsable[0]);
   } else {
-    const currentStatusCategory = state.fields.status?.statusCategory?.key
+    let currentStatusCategory = state.fields.status?.statusCategory?.key
       ? String(state.fields.status.statusCategory.key).toLowerCase()
       : null;
-    const targetStatusCategory = resolved.statusCategory ?? null;
-    const statusById = isConfirmedForwardMovement(
-      currentStatusCategory,
-      targetStatusCategory
-    )
-      ? await fetchStatusById(watched)
-      : null;
+    let targetStatusCategory = resolved.statusCategory ?? null;
+    let statusById = null;
+    if (targetStatusCategory === null || currentStatusCategory === null) {
+      statusById = await fetchStatusById(watched);
+      if (targetStatusCategory === null) {
+        targetStatusCategory =
+          statusById.get(String(target))?.statusCategory ?? null;
+      }
+      if (currentStatusCategory === null) {
+        currentStatusCategory =
+          statusById.get(String(currentStatus))?.statusCategory ?? null;
+      }
+    }
+    if (
+      !statusById &&
+      isConfirmedForwardMovement(currentStatusCategory, targetStatusCategory)
+    ) {
+      statusById = await fetchStatusById(watched);
+    }
     const filtered = pruneBackwardTransitions(rawUsable, {
       target,
       visited: new Set([currentStatus]),
@@ -372,13 +384,14 @@ function pruneBackwardTransitions(
       catalogEntry?.statusCategory ??
       null;
     const itemCategory = rawCategory ? String(rawCategory).toLowerCase() : null;
+    if (itemCategory === "done" || itemCategory === null) {
+      return false;
+    }
     if (
       targetStatusCategory !== "done" &&
-      (itemCategory === "done" ||
-        itemCategory === null ||
-        /\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(
-          transitionName
-        ) ||
+      (/\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(
+        transitionName
+      ) ||
         (targetName &&
           /\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(
             targetName
@@ -500,10 +513,24 @@ export async function transitionToStatus(
         );
       next = rawUsable[0];
     } else {
-      const currentStatusCategory = live.fields.status?.statusCategory?.key
+      let currentStatusCategory = live.fields.status?.statusCategory?.key
         ? String(live.fields.status.statusCategory.key).toLowerCase()
         : null;
-      const targetStatusCategory = planned.target.statusCategory ?? null;
+      let targetStatusCategory = planned.target.statusCategory ?? null;
+      if (targetStatusCategory === null || currentStatusCategory === null) {
+        if (!statusById) {
+          statusById = await fetchStatusById(watched);
+        }
+        if (targetStatusCategory === null) {
+          targetStatusCategory =
+            statusById.get(String(planned.target.statusId))?.statusCategory ??
+            null;
+        }
+        if (currentStatusCategory === null) {
+          currentStatusCategory =
+            statusById.get(String(current))?.statusCategory ?? null;
+        }
+      }
       if (
         !statusById &&
         isConfirmedForwardMovement(currentStatusCategory, targetStatusCategory)
