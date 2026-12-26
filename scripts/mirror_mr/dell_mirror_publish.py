@@ -209,11 +209,18 @@ def adopt_or_create(github, mirror: Path, mirror_repo: str, state: dict) -> dict
         if (current.get("title") != want_title
                 or (current.get("body") or "") != want_body):
             try:
-                github.update_pr(record["url"], want_title, want_body)
+                github.update_pr(mirror_repo, record["url"],
+                                 title=want_title, body=want_body)
             except github.GithubError as error:
                 raise Stop("pr-write-unknown", verdict="unknown", code=3,
                            detail=str(error)[:DETAIL_MAX])
-            record, _ = _read_and_verify(github, mirror, record["url"], state)
+            record, updated = _read_and_verify(
+                github, mirror, record["url"], state)
+            if (updated.get("title") != want_title
+                    or (updated.get("body") or "") != want_body):
+                raise Stop("pr-conflict", detail=(
+                    "PR metadata readback did not match requested "
+                    "title/body"))
         record["reconciled"] = True
         return record
     try:
