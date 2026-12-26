@@ -275,16 +275,40 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
   };
 }
 
+const TRASHED_STATUS_ID = "10203";
+
 const BACKWARD_OR_TRASH_PATTERN =
-  /^(?:trashed|cancelled|canceled|won't do|back to develop|ready to develop|reopen|rejected)$/i;
+  /^(?:trash|trashed|cancelled|canceled|won't do|back to develop|ready to develop|reopen|rejected)$/i;
+
+function isConfirmedForwardMovement(
+  currentStatusCategory,
+  targetStatusCategory
+) {
+  return (
+    (targetStatusCategory === "done" &&
+      (currentStatusCategory === "new" ||
+        currentStatusCategory === "indeterminate")) ||
+    (targetStatusCategory === "indeterminate" &&
+      currentStatusCategory === "new")
+  );
+}
 
 function pruneBackwardTransitions(
   usable,
   { target, visited, currentStatusCategory, targetStatusCategory }
 ) {
+  if (
+    !isConfirmedForwardMovement(currentStatusCategory, targetStatusCategory)
+  ) {
+    return usable;
+  }
+  const targetStr = String(target);
   return usable.filter((item) => {
     const itemTarget = String(item.targetStatus);
-    if (itemTarget === target) return true;
+    if (itemTarget === targetStr) return true;
+    if (itemTarget === TRASHED_STATUS_ID && targetStr !== TRASHED_STATUS_ID) {
+      return false;
+    }
     if (visited && visited.has(itemTarget)) return false;
     const transitionName = normalizeStatusName(item.name);
     const targetName = normalizeStatusName(item.targetStatusName);

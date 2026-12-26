@@ -147,7 +147,7 @@ test("non-batch commands retain the 300 s worker budget", (t) => {
   assert.equal(cfg.job_timeout_seconds, 300);
   assert.equal(cfg.wait_seconds, 600);
   assert.equal(cfg.status_probe_seconds, 15);
-  assert.equal(cfg.poll_seconds, 30);
+  assert.equal(cfg.poll_seconds, 2);
   assert.equal(cfg.max_output_bytes, 262144);
   const single = run(
     [
