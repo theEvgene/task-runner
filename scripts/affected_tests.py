@@ -83,31 +83,15 @@ def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str
             parent = Path(test_files[0]).parent.as_posix()
             argv = [python_exe, "-m", "unittest", "discover", "-s", parent, "-p", Path(test_files[0]).name, "-v"]
         else:
-            def _run_py_file(test_file: str) -> subprocess.CompletedProcess[str]:
-                parent = Path(test_file).parent.as_posix()
-                file_argv = [python_exe, "-m", "unittest", "discover", "-s", parent, "-p", Path(test_file).name, "-v"]
-                return subprocess.run(
-                    file_argv, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
-                )
-
-            with ThreadPoolExecutor(max_workers=min(6, len(test_files))) as executor:
-                procs = list(executor.map(_run_py_file, test_files))
-            exit_code = next((p.returncode for p in procs if p.returncode != 0), 0)
-            failing = [p for p in procs if p.returncode != 0]
-            source_procs = failing if failing else procs
-            combined = "\n".join(
-                (p.stdout + "\n" + p.stderr).strip()
-                for p in source_procs
-                if (p.stdout + "\n" + p.stderr).strip()
+            code = (
+                "import sys, unittest; "
+                "loader = unittest.defaultTestLoader; "
+                "s = unittest.TestSuite([loader.discover(start_dir=str(__import__('pathlib').Path(p).parent), "
+                "pattern=__import__('pathlib').Path(p).name) for p in sys.argv[1:]]); "
+                "res = unittest.TextTestRunner(verbosity=2).run(s); "
+                "sys.exit(0 if res.wasSuccessful() else 1)"
             )
-            return {
-                "id": suite["id"],
-                "runner": suite["runner"],
-                "test_files": test_files,
-                "exit_code": exit_code,
-                "passed": exit_code == 0,
-                "output_tail": "\n".join(combined.splitlines()[-15:]),
-            }
+            argv = [python_exe, "-c", code, *test_files]
     else:
         argv = [node_exe, "--test", *test_files]
     proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
@@ -147,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     selected_suites = plan["selected_suites"]
-    max_workers = min(8, max(1, os.cpu_count() or 4))
+    max_workers = min(4, max(1, os.cpu_count() or 4))
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         results = list(executor.map(lambda s: _run_suite(root, s, args.python, args.node), selected_suites))
     all_ok = all(r["passed"] for r in results)

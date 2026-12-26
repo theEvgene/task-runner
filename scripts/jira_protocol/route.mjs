@@ -204,7 +204,7 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
       target !== TRASHED_STATUS_ID
     )
       throw new JiraProtocolError(
-        `no transition is currently available from status ${currentStatus}`
+        `no direct transition to status ${target}; only non-target trash transition is available from status ${currentStatus}`
       );
     let soleCategory = normalizeStatusCategory(
       rawUsable[0].targetStatusCategory?.key ??
