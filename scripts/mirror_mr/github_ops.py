@@ -29,15 +29,21 @@ def _gh(*args: str, input_text: str | None = None) -> str:
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     try:
+        input_bytes = (
+            None if input_text is None
+            else input_text.encode("utf-8", errors="strict")
+        )
         proc = subprocess.run(
-            ["gh", *args], input=input_text, capture_output=True, text=True,
-            encoding="utf-8", errors="strict", check=False, env=env)
+            ["gh", *args], input=input_bytes, capture_output=True,
+            check=False, env=env)
+        stdout = proc.stdout.decode("utf-8", errors="strict")
+        stderr = proc.stderr.decode("utf-8", errors="strict")
     except UnicodeError as error:
         raise GithubError(f"gh returned non-UTF-8 output: {error}")
     if proc.returncode != 0:
-        raise GithubError((proc.stderr or proc.stdout).strip()[:DETAIL_MAX]
+        raise GithubError((stderr or stdout).strip()[:DETAIL_MAX]
                           or "gh failed")
-    return proc.stdout.strip()
+    return stdout.strip()
 
 
 def _loads(text: str, what: str) -> dict | list:
