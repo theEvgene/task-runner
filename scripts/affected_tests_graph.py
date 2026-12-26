@@ -163,13 +163,12 @@ def _js_string_literals(code: str) -> list[tuple[int, str, bool]]:
 
 _JS_DISPLAY_PREFIX_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_])(?:"
-    r"(?:guide|help|hint|summary|description|message)\s*:\s*$"
-    r"|Error\s*\("
-    r"|assert(?:\s*\(|\.[A-Za-z0-9_]+\s*\()"
-    r"|console\.[A-Za-z0-9_]+\s*\("
+    r"(?:guide|help|hint|summary|description|message)\s*:\s*"
+    r"|Error\s*\(\s*"
+    r"|console\.[A-Za-z0-9_]+\s*\(\s*"
     r"|throw\s+"
-    r"|reject\s*\("
-    r")"
+    r"|reject\s*\(\s*"
+    r")$"
 )
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from affected_tests import select_affected
+from affected_tests_graph import _resolve_js_imports
 
 
 def _heavy_names(plan: dict) -> set[str]:
@@ -46,6 +48,33 @@ class SelectorMinimalTests(unittest.TestCase):
         plan = select_affected(ROOT, ["scripts/jira_protocol/route.mjs"])
         files = _selected_files(plan)
         self.assertIn("tests/jira_protocol/jira-transition-route.test.mjs", files)
+
+    def test_resolve_js_imports_only_includes_file_io_literals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "example.md").write_text("# Example\n", encoding="utf-8")
+            (root / "tests").mkdir()
+            test_file = root / "tests" / "dummy.test.mjs"
+            all_set = {"tests/dummy.test.mjs", "docs/example.md"}
+
+            test_file.write_text(
+                "assert.ok(readFileSync('docs/example.md'))\n",
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "docs/example.md",
+                _resolve_js_imports("tests/dummy.test.mjs", root, all_set),
+            )
+
+            test_file.write_text(
+                "throw new Error('docs/example.md')\n",
+                encoding="utf-8",
+            )
+            self.assertNotIn(
+                "docs/example.md",
+                _resolve_js_imports("tests/dummy.test.mjs", root, all_set),
+            )
 
 
 if __name__ == "__main__":

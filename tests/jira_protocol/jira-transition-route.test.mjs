@@ -655,3 +655,40 @@ test("backward route toward To Do does not prune Reopen or auto-select Close -> 
   );
   assert.equal(transport.mutations().length, 1);
 });
+
+test("indeterminate target stops before Close -> Done (1 POST)", async () => {
+  const transport = new RouteFake(
+    {
+      10200: [hop(301, "To Do", "10206")],
+      10206: [hop(302, "Back to develop", "10200"), hop(303, "Close", "10001")],
+    },
+    {
+      statusCatalog: [
+        { id: "10200", name: "Intake", statusCategory: { key: "new" } },
+        { id: "10206", name: "To Do", statusCategory: { key: "new" } },
+        {
+          id: "10217",
+          name: "In Progress",
+          statusCategory: { key: "indeterminate" },
+        },
+        { id: "10001", name: "Done", statusCategory: { key: "done" } },
+      ],
+    }
+  );
+  transport.current = "10200";
+  const preview = await planTransitionRoute(transport, {
+    issueKey: "LEL-42",
+    status: "In Progress",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+  assert.equal(preview.firstStep.transitionId, 301);
+  await assert.rejects(
+    transitionToStatus(transport, {
+      issueKey: "LEL-42",
+      status: "In Progress",
+      confirm: preview.confirmation,
+    }),
+    /ambiguous next step|no.*route|not reachable/i
+  );
+  assert.equal(transport.mutations().length, 1);
+});

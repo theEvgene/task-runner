@@ -318,13 +318,30 @@ function pruneBackwardTransitions(
     ) {
       return false;
     }
+    const itemCategory = String(
+      item.targetStatusCategory?.key ??
+        item.targetStatusCategory ??
+        item.statusCategory?.key ??
+        item.statusCategory ??
+        ""
+    ).toLowerCase();
+    if (
+      targetStatusCategory !== "done" &&
+      (itemCategory === "done" ||
+        /\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(
+          transitionName
+        ) ||
+        (targetName &&
+          /\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(
+            targetName
+          )))
+    ) {
+      return false;
+    }
     if (
       targetStatusCategory === "done" &&
       currentStatusCategory === "indeterminate"
     ) {
-      const itemCategory = String(
-        item.targetStatusCategory?.key ?? item.statusCategory?.key ?? ""
-      ).toLowerCase();
       if (
         itemCategory === "new" ||
         transitionName === "in progress" ||
