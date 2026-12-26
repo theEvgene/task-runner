@@ -496,3 +496,75 @@ test("ambiguous named target stops with no write", async () => {
   );
   assert.equal(transport.mutations().length, 0);
 });
+
+test("multi-hop forward route to Done prunes Trashed, Ready to Develop, Back to develop, and In Progress", async () => {
+  const transport = new RouteFake(
+    {
+      10217: [
+        hop(101, "Code Review", "10218"),
+        hop(102, "Trashed", "10999"),
+        hop(103, "Ready to Develop", "10206"),
+      ],
+      10218: [
+        hop(104, "Testing", "10204"),
+        hop(105, "Back to develop", "10217"),
+        hop(106, "Trashed", "10999"),
+      ],
+      10204: [
+        hop(107, "Done", "10001"),
+        hop(108, "In Progress", "10217"),
+        hop(109, "Back to develop", "10217"),
+      ],
+      10001: [],
+    },
+    {
+      statusCatalog: [
+        ...STATUS_CATALOG,
+        { id: "10001", name: "Done", statusCategory: { key: "done" } },
+      ],
+    }
+  );
+  transport.current = "10217";
+  const preview = await planTransitionRoute(transport, {
+    issueKey: "LEL-42",
+    status: "Done",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+  assert.equal(preview.firstStep.transitionId, 101);
+  assert.equal(preview.firstStep.targetStatus, "10218");
+  const done = await transitionToStatus(transport, {
+    issueKey: "LEL-42",
+    status: "Done",
+    confirm: preview.confirmation,
+  });
+  assert.equal(done.state, "Completed");
+  assert.equal(done.writes, 3);
+  assert.deepEqual(
+    done.steps.map((entry) => entry.toStatus),
+    ["10218", "10204", "10001"]
+  );
+});
+
+test("forward pruning fails closed when 2 genuine forward branches remain", async () => {
+  const transport = new RouteFake(
+    {
+      10217: [
+        hop(101, "Code Review", "10218"),
+        hop(102, "Testing", "10204"),
+        hop(103, "Trashed", "10999"),
+      ],
+    },
+    {
+      statusCatalog: [
+        ...STATUS_CATALOG,
+        { id: "10001", name: "Done", statusCategory: { key: "done" } },
+      ],
+    }
+  );
+  transport.current = "10217";
+  await assert.rejects(
+    planTransitionRoute(transport, { issueKey: "LEL-42", status: "Done" }),
+    /ambiguous next step/
+  );
+  assert.equal(transport.mutations().length, 0);
+});

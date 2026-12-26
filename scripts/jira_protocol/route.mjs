@@ -108,6 +108,9 @@ async function resolveTargetStatus(watched, rawStatus) {
     id: String(matched[0].id),
     name: String(matched[0].name),
     query: input,
+    statusCategory: matched[0].statusCategory?.key
+      ? String(matched[0].statusCategory.key).toLowerCase()
+      : null,
   };
 }
 
@@ -189,13 +192,25 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
   } else if (usable.length === 1) {
     firstStep = describeStep(usable[0]);
   } else {
-    const options = usable.map(
-      (item) =>
-        `${item.id} (${item.name ?? "unnamed"}) -> ${String(item.targetStatus)}`
-    );
-    throw new JiraProtocolError(
-      `no direct transition to status ${target}; ambiguous next step: ${options.join(", ")}`
-    );
+    const filtered = pruneBackwardTransitions(usable, {
+      target,
+      visited: new Set([currentStatus]),
+      currentStatusCategory: state.fields.status?.statusCategory?.key
+        ? String(state.fields.status.statusCategory.key).toLowerCase()
+        : null,
+      targetStatusCategory: resolved.statusCategory ?? null,
+    });
+    if (filtered.length === 1) {
+      firstStep = describeStep(filtered[0]);
+    } else {
+      const options = usable.map(
+        (item) =>
+          `${item.id} (${item.name ?? "unnamed"}) -> ${String(item.targetStatus)}`
+      );
+      throw new JiraProtocolError(
+        `no direct transition to status ${target}; ambiguous next step: ${options.join(", ")}`
+      );
+    }
   }
   const plan = {
     operation,
@@ -204,6 +219,10 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
       statusId: target,
       ...(resolved.name !== null ? { statusName: resolved.name } : {}),
       ...(resolved.query !== null ? { statusQuery: resolved.query } : {}),
+      ...(resolved.statusCategory !== null &&
+      resolved.statusCategory !== undefined
+        ? { statusCategory: resolved.statusCategory }
+        : {}),
     },
     current: { statusId: currentStatus, statusName: currentName },
     firstStep,
@@ -254,6 +273,44 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
     ...plan,
     confirmation: confirmationDigest({ operation, firstStep, currentStatus }),
   };
+}
+
+const BACKWARD_OR_TRASH_PATTERN =
+  /^(?:trashed|cancelled|canceled|won't do|back to develop|ready to develop|reopen|rejected)$/i;
+
+function pruneBackwardTransitions(
+  usable,
+  { target, visited, currentStatusCategory, targetStatusCategory }
+) {
+  return usable.filter((item) => {
+    const itemTarget = String(item.targetStatus);
+    if (itemTarget === target) return true;
+    if (visited && visited.has(itemTarget)) return false;
+    const transitionName = normalizeStatusName(item.name);
+    const targetName = normalizeStatusName(item.targetStatusName);
+    if (
+      BACKWARD_OR_TRASH_PATTERN.test(transitionName) ||
+      (targetName && BACKWARD_OR_TRASH_PATTERN.test(targetName))
+    ) {
+      return false;
+    }
+    if (
+      targetStatusCategory === "done" &&
+      currentStatusCategory === "indeterminate"
+    ) {
+      const itemCategory = String(
+        item.targetStatusCategory?.key ?? item.statusCategory?.key ?? ""
+      ).toLowerCase();
+      if (
+        itemCategory === "new" ||
+        transitionName === "in progress" ||
+        targetName === "in progress"
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
 }
 
 // Status routes always dispatch through the Jira REST transition endpoint, so
@@ -339,10 +396,23 @@ export async function transitionToStatus(
       throw new JiraProtocolError(
         `route stalled: no transition is available from status ${current}`
       );
-    else
-      throw new JiraProtocolError(
-        `route stalled: ambiguous next step from status ${current}`
-      );
+    else {
+      const filtered = pruneBackwardTransitions(usable, {
+        target: planned.target.statusId,
+        visited,
+        currentStatusCategory: live.fields.status?.statusCategory?.key
+          ? String(live.fields.status.statusCategory.key).toLowerCase()
+          : null,
+        targetStatusCategory: planned.target.statusCategory ?? null,
+      });
+      if (filtered.length === 1) {
+        next = filtered[0];
+      } else {
+        throw new JiraProtocolError(
+          `route stalled: ambiguous next step from status ${current}`
+        );
+      }
+    }
     const step = describeStep(next);
     if (
       index === 0 &&

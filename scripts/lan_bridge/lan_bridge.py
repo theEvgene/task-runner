@@ -48,7 +48,7 @@ KEY_BYTES = 32
 # 30 s. Explicit --timeout/--poll stay allowed (shorter or longer). This is
 # the *result wait*; `submit --timeout` separately limits remote execution.
 DEFAULT_FETCH_TIMEOUT_SECONDS = 240.0
-DEFAULT_FETCH_POLL_SECONDS = 30.0
+DEFAULT_FETCH_POLL_SECONDS = 2.0
 
 
 def _is_hex32(value: str) -> bool:
@@ -288,6 +288,7 @@ def fetch_result(queue_dir: str, key: bytes, job_id: str,
     deadline = time.monotonic() + float(timeout_seconds)
     results_dir = _require_queue(queue_dir)
     polls = 0
+    backoff = 0.25
     while True:
         try:
             raw = read(results_dir, job_id)
@@ -303,7 +304,8 @@ def fetch_result(queue_dir: str, key: bytes, job_id: str,
                 f"timeout waiting for {job_id} "
                 f"({polls} polls): outcome unknown, not running; "
                 f"re-read the SAME id, do not resubmit")
-        time.sleep(min(float(poll_seconds), remaining))
+        time.sleep(min(backoff, float(poll_seconds), remaining))
+        backoff = min(backoff * 2.0, 2.0)
 
 
 def _read_command_file(path: str) -> str:
