@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 
 DETAIL_MAX = 400
@@ -83,17 +82,11 @@ def create_pr(repo: str, title: str, body: str, base: str, head: str,
               draft: bool = False) -> dict:
     """Open one PR; the caller reconciles first so this never duplicates."""
 
-    handle, path = tempfile.mkstemp(prefix="mirror-mr-body-", suffix=".md")
-    os.close(handle)
-    try:
-        Path(path).write_bytes(body.encode("utf-8"))
-        args = ["pr", "create", "--repo", repo, "--title", title,
-                "--body-file", path, "--base", base, "--head", head]
-        if draft:
-            args.append("--draft")
-        out = _gh(*args)
-    finally:
-        Path(path).unlink(missing_ok=True)
+    args = ["pr", "create", "--repo", repo, "--title", title,
+            "--body-file", "-", "--base", base, "--head", head]
+    if draft:
+        args.append("--draft")
+    out = _gh(*args, input_text=body)
     url = out.strip().splitlines()[-1] if out.strip() else ""
     if not url.startswith("https://"):
         raise GithubError(f"pr create returned no URL: {out[:DETAIL_MAX]}")
@@ -170,13 +163,8 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
     if title is not None and title != current.get("title"):
         _gh("pr", "edit", url, "--repo", repo, "--title", title)
     if body is not None and body != current.get("body"):
-        handle, path = tempfile.mkstemp(prefix="mirror-mr-body-", suffix=".md")
-        os.close(handle)
-        try:
-            Path(path).write_bytes(body.encode("utf-8"))
-            _gh("pr", "edit", url, "--repo", repo, "--body-file", path)
-        finally:
-            Path(path).unlink(missing_ok=True)
+        _gh("pr", "edit", url, "--repo", repo, "--body-file", "-",
+            input_text=body)
     if draft is not None and bool(draft) != bool(current.get("isDraft")):
         if draft:
             _gh("pr", "ready", url, "--undo")
