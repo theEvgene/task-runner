@@ -192,6 +192,55 @@ def mirror_body(state: dict) -> str:
             f"{state.get('description') or ''}").strip() + "\n"
 
 
+def verify_pr_identity(mirror_repo: str, state: dict, existing: dict | None,
+                       target_url: str, record: dict, current: dict,
+                       *, mode: str) -> None:
+    """Fail-closed identity check before mutating an existing PR."""
+    mr_url = state.get("mrUrl")
+    if not mr_url:
+        raise Stop("pr-conflict", detail="missing mrUrl in state")
+    saved_url = str(state.get("prUrl") or "").rstrip("/")
+    saved_num = state.get("prNumber")
+    if existing is not None:
+        ex_url = str(existing.get("url") or "").rstrip("/")
+        if saved_url and ex_url and saved_url != ex_url:
+            raise Stop("pr-conflict", detail=(
+                f"discovered PR {ex_url} != saved {saved_url}"))
+        ex_num = existing.get("number")
+        if saved_num is not None and ex_num is not None \
+                and int(saved_num) != int(ex_num):
+            raise Stop("pr-conflict", detail=(
+                f"discovered PR #{ex_num} != saved #{saved_num}"))
+    rec_url = str(record.get("url") or "").rstrip("/")
+    tgt_url = str(target_url or "").rstrip("/")
+    if rec_url and tgt_url and rec_url != tgt_url:
+        raise Stop("pr-conflict", detail=(
+            f"readback PR {rec_url} != target {tgt_url}"))
+    check_url = rec_url or tgt_url
+    if f"/{mirror_repo.lower()}/pull/" not in check_url.lower():
+        raise Stop("pr-conflict", detail=(
+            f"PR {check_url} is not in {mirror_repo}"))
+    rec_num = record.get("number")
+    if saved_num is not None and (
+            rec_num is None or int(rec_num) != int(saved_num)):
+        raise Stop("pr-conflict", detail=(
+            f"readback PR #{rec_num} != saved #{saved_num}"))
+    if existing is not None and existing.get("number") is not None and (
+            rec_num is None or int(rec_num) != int(existing["number"])):
+        raise Stop("pr-conflict", detail=(
+            f"readback PR #{rec_num} != discovered #{existing['number']}"))
+    body_lines = (current.get("body") or "").splitlines()
+    if mode == "normal":
+        expected_marker = f"Mirror of {mr_url}"
+    elif mode == "history":
+        expected_marker = f"Review copy of {mr_url} (merged, historical)."
+    else:
+        raise ValueError(f"unknown mode: {mode}")
+    if expected_marker not in body_lines:
+        raise Stop("pr-conflict", detail=(
+            f"PR {check_url} does not carry expected MR marker"))
+
+
 def adopt_or_create(github, mirror: Path, mirror_repo: str, state: dict) -> dict:
     """Find the existing PR or open exactly one, then prove equivalence."""
 
@@ -200,10 +249,16 @@ def adopt_or_create(github, mirror: Path, mirror_repo: str, state: dict) -> dict
         existing = github.find_open_pr(mirror_repo, head, base)
     except github.GithubError as error:
         raise Stop("pr-unreadable", detail=str(error)[:DETAIL_MAX])
-    target_url = (existing["url"] if existing is not None
-                  else state.get("prUrl"))
+    saved_url = state.get("prUrl")
+    if existing is not None and saved_url \
+            and existing["url"].rstrip("/") != saved_url.rstrip("/"):
+        raise Stop("pr-conflict", detail=(
+            f"discovered PR {existing['url']} != saved {saved_url}"))
+    target_url = existing["url"] if existing is not None else saved_url
     if target_url:
         record, current = _read_and_verify(github, mirror, target_url, state)
+        verify_pr_identity(mirror_repo, state, existing, target_url,
+                           record, current, mode="normal")
         want_title = mirror_title(state)
         want_body = mirror_body(state)
         if (current.get("title") != want_title
