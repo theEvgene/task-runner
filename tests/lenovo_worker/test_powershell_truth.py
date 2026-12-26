@@ -41,7 +41,7 @@ def decoded_inner(command):
     if marker not in outer:
         return ""
     payload = outer.split(marker, 1)[1].split("')", 1)[0]
-    return base64.b64decode(payload).decode("utf-16le")
+    return base64.b64decode(payload).decode("utf-8")
 
 
 def stub_truthful(command, **kwargs):
@@ -85,6 +85,16 @@ class LauncherDetectionTests(unittest.TestCase):
 
 
 class PropagationShapeTests(unittest.TestCase):
+    def test_long_secondary_paths_fit_cmd_and_preserve_script(self):
+        root = "C:/Worker Jobs/" + "long-directory/" * 12 + "O''Brien & 東京"
+        script = "Write-Output " + ", ".join(
+            f"'{root}/queue-{i}'" for i in range(7))
+        wrapped = truth.wrap_powershell(
+            f'powershell -NoProfile -NonInteractive -Command "{script}"')
+        self.assertLessEqual(len(f'cmd.exe /c "{wrapped}"'), 8191)
+        self.assertIn("[Text.Encoding]::UTF8.GetString", decoded_outer(wrapped))
+        self.assertEqual(decoded_inner(wrapped), script)
+
     def test_wrap_builds_valid_outer_parse_boundary(self):
         wrapped = truth.wrap_powershell(
             'powershell -NoProfile -Command "Write-Host hi"')
