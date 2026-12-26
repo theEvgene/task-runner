@@ -574,3 +574,133 @@ test("route to Done rejects after 1 POST when step 2 has Trash -> 10203 and Mark
   );
   assert.equal(fake.writes, 1);
 });
+
+test("planTransitionRoute rejects with ambiguity and 0 writes when a branch target has no statusCategory", async () => {
+  const statusNames = {
+    10217: "In Progress",
+    10218: "Code Review",
+    10204: "Testing",
+    10001: "Done",
+  };
+  const statusCatalog = [
+    {
+      id: "10217",
+      name: "In Progress",
+      statusCategory: { key: "indeterminate" },
+    },
+    {
+      id: "10218",
+      name: "Code Review",
+      statusCategory: { key: "indeterminate" },
+    },
+    { id: "10204", name: "Testing" },
+    { id: "10001", name: "Done", statusCategory: { key: "done" } },
+  ];
+  const fake = createRouteFake({
+    current: "10217",
+    statusNames,
+    statusCatalog,
+    flow: {
+      10217: [
+        {
+          id: 81,
+          name: "Code Review",
+          targetStatus: "10218",
+          targetStatusName: "Code Review",
+          hasTransitionView: false,
+        },
+        {
+          id: 82,
+          name: "Testing",
+          targetStatus: "10204",
+          targetStatusName: "Testing",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      planTransitionRoute(fake, {
+        issueKey: "LEL-42",
+        status: "10001",
+      }),
+    (err) => err instanceof JiraProtocolError && /ambig/i.test(err.message)
+  );
+  assert.equal(fake.writes, 0);
+});
+
+test("transitionToStatus rejects with ambiguity after 1 POST when step 2 has a target with no statusCategory", async () => {
+  const statusNames = {
+    10217: "In Progress",
+    10218: "Review",
+    10219: "Ready To Release",
+    10204: "Testing",
+    10001: "Done",
+  };
+  const statusCatalog = [
+    {
+      id: "10217",
+      name: "In Progress",
+      statusCategory: { key: "indeterminate" },
+    },
+    { id: "10218", name: "Review", statusCategory: { key: "indeterminate" } },
+    {
+      id: "10219",
+      name: "Ready To Release",
+      statusCategory: { key: "indeterminate" },
+    },
+    { id: "10204", name: "Testing" },
+    { id: "10001", name: "Done", statusCategory: { key: "done" } },
+  ];
+  const fake = createRouteFake({
+    current: "10217",
+    statusNames,
+    statusCatalog,
+    flow: {
+      10217: [
+        {
+          id: 91,
+          name: "Send to Review",
+          targetStatus: "10218",
+          targetStatusName: "Review",
+          hasTransitionView: false,
+        },
+      ],
+      10218: [
+        {
+          id: 92,
+          name: "Ready To Release",
+          targetStatus: "10219",
+          targetStatusName: "Ready To Release",
+          hasTransitionView: false,
+        },
+        {
+          id: 93,
+          name: "Testing",
+          targetStatus: "10204",
+          targetStatusName: "Testing",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+
+  const preview = await planTransitionRoute(fake, {
+    issueKey: "LEL-42",
+    status: "10001",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+
+  await assert.rejects(
+    () =>
+      transitionToStatus(fake, {
+        issueKey: "LEL-42",
+        status: "10001",
+        confirm: preview.confirmation,
+      }),
+    (err) => err instanceof JiraProtocolError && /ambig/i.test(err.message)
+  );
+  assert.equal(fake.writes, 1);
+});

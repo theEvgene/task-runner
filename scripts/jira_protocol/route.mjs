@@ -358,13 +358,17 @@ function pruneBackwardTransitions(
     return usable;
   }
   const targetStr = String(target);
-  return usable.filter((item) => {
+  const kept = [];
+  for (const item of usable) {
     const itemTarget = String(item.targetStatus);
-    if (itemTarget === targetStr) return true;
-    if (itemTarget === TRASHED_STATUS_ID && targetStr !== TRASHED_STATUS_ID) {
-      return false;
+    if (itemTarget === targetStr) {
+      kept.push(item);
+      continue;
     }
-    if (visited && visited.has(itemTarget)) return false;
+    if (itemTarget === TRASHED_STATUS_ID && targetStr !== TRASHED_STATUS_ID) {
+      continue;
+    }
+    if (visited && visited.has(itemTarget)) continue;
     const catalogEntry = statusById?.get(itemTarget);
     const transitionName = normalizeStatusName(item.name);
     const targetName = normalizeStatusName(
@@ -374,7 +378,7 @@ function pruneBackwardTransitions(
       BACKWARD_OR_TRASH_PATTERN.test(transitionName) ||
       (targetName && BACKWARD_OR_TRASH_PATTERN.test(targetName))
     ) {
-      return false;
+      continue;
     }
     const rawCategory =
       item.targetStatusCategory?.key ??
@@ -384,8 +388,8 @@ function pruneBackwardTransitions(
       catalogEntry?.statusCategory ??
       null;
     const itemCategory = rawCategory ? String(rawCategory).toLowerCase() : null;
-    if (itemCategory === "done" || itemCategory === null) {
-      return false;
+    if (itemCategory === "done") {
+      continue;
     }
     if (
       targetStatusCategory !== "done" &&
@@ -397,7 +401,7 @@ function pruneBackwardTransitions(
             targetName
           )))
     ) {
-      return false;
+      continue;
     }
     if (
       targetStatusCategory === "done" &&
@@ -405,15 +409,18 @@ function pruneBackwardTransitions(
     ) {
       if (
         itemCategory === "new" ||
-        itemCategory === null ||
         transitionName === "in progress" ||
         targetName === "in progress"
       ) {
-        return false;
+        continue;
       }
     }
-    return true;
-  });
+    if (itemCategory === null) {
+      return [];
+    }
+    kept.push(item);
+  }
+  return kept;
 }
 
 // Status routes always dispatch through the Jira REST transition endpoint, so
