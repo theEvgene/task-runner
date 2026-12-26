@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -93,34 +94,43 @@ class ResolutionAndOpenCountTests(unittest.TestCase):
 class CreatePrBodyFileTests(unittest.TestCase):
     def test_create_pr_uses_utf8_body_file_stdin_and_no_inline_data(self) -> None:
         title = "Заголовок «PR»"
-        body = "Описание:\n- строка\n> цитата"
-        seen = []
+        body = "Описание:\r\n- строка\n> цитата\r\n"
+        seen: list[tuple[list[str], dict]] = []
 
-        def fake_gh(*args, **kwargs):
-            seen.append((args, kwargs))
-            if args[:2] == ("pr", "create"):
-                return "https://github.invalid/o/r/pull/9\n"
-            if args[:2] == ("pr", "view"):
-                return json.dumps({"url": "https://github.invalid/o/r/pull/9",
-                                   "number": 9})
-            raise AssertionError(f"unexpected gh args: {args}")
+        def fake_run(cmd, **kwargs):
+            seen.append((list(cmd), dict(kwargs)))
+            if cmd[1:3] == ["pr", "create"]:
+                out_text = "https://github.invalid/o/r/pull/9\n"
+            elif cmd[1:3] == ["pr", "view"]:
+                out_text = json.dumps({
+                    "url": "https://github.invalid/o/r/pull/9",
+                    "number": 9,
+                })
+            else:
+                raise AssertionError(f"unexpected gh cmd: {cmd!r}")
+            if kwargs.get("text"):
+                return subprocess.CompletedProcess(cmd, 0, out_text, "")
+            return subprocess.CompletedProcess(
+                cmd, 0, out_text.encode("utf-8"), b"")
 
-        with patch.object(github_ops, "_gh", fake_gh):
+        with patch.object(github_ops.subprocess, "run", side_effect=fake_run):
             record = github_ops.create_pr(
                 "o/r", title, body, "main", "feature", draft=True)
 
-        create_args, create_kwargs = seen[0]
-        self.assertNotIn("--body", create_args)
-        self.assertNotIn(body, create_args)
-        self.assertEqual(create_args.count("--body-file"), 1)
-        self.assertEqual(create_args[create_args.index("--body-file") + 1], "-")
-        self.assertEqual(create_args[create_args.index("--title") + 1], title)
-        self.assertEqual(create_args[create_args.index("--base") + 1], "main")
-        self.assertEqual(create_args[create_args.index("--head") + 1], "feature")
-        self.assertIn("--draft", create_args)
-        input_text = create_kwargs.get("input_text")
-        self.assertIsNotNone(input_text)
-        self.assertEqual(input_text.encode("utf-8"), body.encode("utf-8"))
+        create_cmd, create_kwargs = seen[0]
+        self.assertNotIn("--body", create_cmd)
+        self.assertNotIn(body, create_cmd)
+        self.assertEqual(create_cmd.count("--body-file"), 1)
+        self.assertEqual(create_cmd[create_cmd.index("--body-file") + 1], "-")
+        self.assertEqual(create_cmd[create_cmd.index("--title") + 1], title)
+        self.assertEqual(create_cmd[create_cmd.index("--base") + 1], "main")
+        self.assertEqual(create_cmd[create_cmd.index("--head") + 1], "feature")
+        self.assertIn("--draft", create_cmd)
+        raw_input = create_kwargs.get("input")
+        self.assertIsNotNone(raw_input)
+        stdin_bytes = (raw_input.encode("utf-8")
+                       if isinstance(raw_input, str) else raw_input)
+        self.assertEqual(stdin_bytes, body.encode("utf-8"))
         self.assertEqual(record["url"], "https://github.invalid/o/r/pull/9")
 
 

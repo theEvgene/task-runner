@@ -260,28 +260,70 @@ class StdinWriteTests(unittest.TestCase):
 
     def test_create_pr_passes_body_via_utf8_stdin(self) -> None:
         title = "feat(LEL-4421): поддержка кириллицы"
-        body = "Первая строка\n\n- пункт 1\n- пункт 2\n"
+        body = "Первая строка\r\n\n- пункт 1\r\n- пункт 2\n"
         readback = pr_record(title=title, body=body)
-        calls: list[tuple[tuple[str, ...], str | None]] = []
+        calls: list[tuple[list[str], dict]] = []
 
-        def fake_gh(*args: str, input_text: str | None = None) -> str:
-            calls.append((args, input_text))
-            if args[:2] == ("pr", "create"):
-                return URL
-            if args[:2] == ("pr", "view"):
-                return json.dumps(readback, ensure_ascii=False)
-            raise AssertionError(f"unexpected gh call: {args!r}")
+        def fake_run(cmd, **kwargs):
+            calls.append((list(cmd), dict(kwargs)))
+            out_text = (URL if cmd[1:3] == ["pr", "create"]
+                        else json.dumps(readback, ensure_ascii=False))
+            if kwargs.get("text"):
+                return subprocess.CompletedProcess(cmd, 0, out_text, "")
+            return subprocess.CompletedProcess(
+                cmd, 0, out_text.encode("utf-8"), b"")
 
-        with patch.object(github_ops, "_gh", side_effect=fake_gh):
+        with patch.object(github_ops.subprocess, "run", side_effect=fake_run):
             record = github_ops.create_pr(REPO, title, body, "base", "feature")
 
         self.assertEqual(record["url"], URL)
         self.assertEqual(record["body"], body)
-        create_args, create_stdin = calls[0]
-        self.assertEqual(create_args[:2], ("pr", "create"))
-        self.assertIn("--body-file", create_args)
-        self.assertEqual(create_args[create_args.index("--body-file") + 1], "-")
-        self.assertEqual(create_stdin, body)
+        create_cmd, create_kwargs = calls[0]
+        self.assertEqual(create_cmd[:3], ["gh", "pr", "create"])
+        self.assertIn("--body-file", create_cmd)
+        self.assertEqual(create_cmd[create_cmd.index("--body-file") + 1], "-")
+        raw_input = create_kwargs.get("input")
+        stdin_bytes = (raw_input.encode("utf-8")
+                       if isinstance(raw_input, str) else raw_input)
+        self.assertEqual(stdin_bytes, body.encode("utf-8"))
+
+    def test_update_pr_passes_mixed_lf_crlf_body_via_utf8_stdin(self) -> None:
+        title = "feat(LEL-4421): обновление кириллицы"
+        body = "Первая строка\r\n\n- пункт 1\r\n- пункт 2\n"
+        initial = pr_record(title="old", body="old", isDraft=False)
+        final = pr_record(title=title, body=body, isDraft=False)
+        calls: list[tuple[list[str], dict]] = []
+        views = [initial, final]
+
+        def fake_run(cmd, **kwargs):
+            calls.append((list(cmd), dict(kwargs)))
+            if cmd[1:3] == ["pr", "view"]:
+                out_text = json.dumps(views.pop(0), ensure_ascii=False)
+            elif cmd[1:3] == ["pr", "edit"]:
+                out_text = ""
+            else:
+                raise AssertionError(f"unexpected gh cmd: {cmd!r}")
+            if kwargs.get("text"):
+                return subprocess.CompletedProcess(cmd, 0, out_text, "")
+            return subprocess.CompletedProcess(
+                cmd, 0, out_text.encode("utf-8"), b"")
+
+        with patch.object(github_ops.subprocess, "run", side_effect=fake_run):
+            record = github_ops.update_pr(
+                REPO, URL, title=title, body=body,
+                base="base", head="feature", draft=False,
+                head_oid=HEAD, base_oid=BASE)
+
+        self.assertEqual(record, final)
+        edit_calls = [(cmd, kw) for cmd, kw in calls
+                      if cmd[1:3] == ["pr", "edit"] and "--body-file" in cmd]
+        self.assertEqual(len(edit_calls), 1)
+        edit_cmd, edit_kwargs = edit_calls[0]
+        self.assertEqual(edit_cmd[edit_cmd.index("--body-file") + 1], "-")
+        raw_input = edit_kwargs.get("input")
+        stdin_bytes = (raw_input.encode("utf-8")
+                       if isinstance(raw_input, str) else raw_input)
+        self.assertEqual(stdin_bytes, body.encode("utf-8"))
 
     def test_large_multiline_root_reply_patch_use_bounded_utf8_stdin(self) -> None:
         big = ("Первая строка с «кавычками»  \n\n"
