@@ -102,6 +102,104 @@ class SelectorMinimalTests(unittest.TestCase):
             self.assertIs(result["passed"], True)
             self.assertEqual(result["test_files"], test_files)
 
+    def test_run_suite_two_empty_modules_returns_exit_code_5(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_a.py").write_text(
+                "def helper_a():\n    return 1\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "test_b.py").write_text(
+                "def helper_b():\n    return 2\n",
+                encoding="utf-8",
+            )
+            suite = {
+                "id": "mini-py-empty",
+                "runner": "python",
+                "target": "tests",
+                "test_files": ["tests/test_a.py", "tests/test_b.py"],
+            }
+            result = _run_suite(root, suite, sys.executable, "node")
+            self.assertEqual(result["exit_code"], 5)
+            self.assertIs(result["passed"], False)
+
+    def test_run_suite_one_empty_module_and_one_passing_test(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_empty.py").write_text(
+                "def helper():\n    return 1\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "test_pass.py").write_text(
+                "import unittest\n\nclass PassTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            suite = {
+                "id": "mini-py-mixed-empty",
+                "runner": "python",
+                "target": "tests",
+                "test_files": ["tests/test_empty.py", "tests/test_pass.py"],
+            }
+            result = _run_suite(root, suite, sys.executable, "node")
+            self.assertEqual(result["exit_code"], 0)
+            self.assertIs(result["passed"], True)
+            self.assertIn("Ran 1 test", result["output_tail"])
+
+    def test_run_suite_ignores_unselected_failing_neighbor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_one.py").write_text(
+                "import unittest\n\nclass OneTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "test_two.py").write_text(
+                "import unittest\n\nclass TwoTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "test_neighbor.py").write_text(
+                "import unittest\n\nclass NeighborTests(unittest.TestCase):\n    def test_fail(self):\n        self.fail('should not run')\n",
+                encoding="utf-8",
+            )
+            suite = {
+                "id": "mini-py-selected",
+                "runner": "python",
+                "target": "tests",
+                "test_files": ["tests/test_one.py", "tests/test_two.py"],
+            }
+            result = _run_suite(root, suite, sys.executable, "node")
+            self.assertEqual(result["exit_code"], 0)
+            self.assertIs(result["passed"], True)
+            self.assertIn("Ran 2 tests", result["output_tail"])
+
+    def test_run_suite_one_failing_and_one_passing_test(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_fail.py").write_text(
+                "import unittest\n\nclass FailTests(unittest.TestCase):\n    def test_bad(self):\n        self.assertTrue(False)\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "test_pass.py").write_text(
+                "import unittest\n\nclass PassTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            suite = {
+                "id": "mini-py-fail",
+                "runner": "python",
+                "target": "tests",
+                "test_files": ["tests/test_fail.py", "tests/test_pass.py"],
+            }
+            result = _run_suite(root, suite, sys.executable, "node")
+            self.assertEqual(result["exit_code"], 1)
+            self.assertIs(result["passed"], False)
+
 
 if __name__ == "__main__":
     unittest.main()

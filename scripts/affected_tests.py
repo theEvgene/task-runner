@@ -89,7 +89,7 @@ def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str
                 "s = unittest.TestSuite([loader.discover(start_dir=str(__import__('pathlib').Path(p).parent), "
                 "pattern=__import__('pathlib').Path(p).name) for p in sys.argv[1:]]); "
                 "res = unittest.TextTestRunner(verbosity=2).run(s); "
-                "sys.exit(0 if res.wasSuccessful() else 1)"
+                "sys.exit(1 if not res.wasSuccessful() else (5 if res.testsRun == 0 else 0))"
             )
             argv = [python_exe, "-c", code, *test_files]
     else:
