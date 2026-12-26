@@ -25,6 +25,12 @@ class GithubError(Exception):
     """A GitHub read or write that cannot be proven."""
 
 
+class PrIdentityConflict(GithubError):
+    """Pre-write PR identity or state verification failed before any edit."""
+
+    prewrite_conflict = True
+
+
 def _gh(*args: str, input_text: str | None = None) -> str:
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
@@ -201,9 +207,14 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
     """
 
     current = read_pr(url)
-    _require_pr_readback(current, url)
     if expected_pr is not None:
-        _require_expected_pr_match(current, expected_pr, url)
+        try:
+            _require_pr_readback(current, url)
+            _require_expected_pr_match(current, expected_pr, url)
+        except GithubError as error:
+            raise PrIdentityConflict(str(error)) from error
+    else:
+        _require_pr_readback(current, url)
     if head is not None and head != current.get("headRefName"):
         raise GithubError(
             "GitHub cannot change a PR head branch in place; "
