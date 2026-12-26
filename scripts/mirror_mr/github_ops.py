@@ -1,14 +1,5 @@
-"""GitHub operations for the MR mirror routes.
-
-Production implementation through the ``gh`` CLI (no UI automation): the
-operator's authenticated ``gh`` context owns the credentials, and this
-module passes repository names only. Every function fails closed with
-``GithubError``; callers decide the verdict. A fixture double with the same
-function names stands in for tests (see ``tests/mirror_mr``).
-
-All subprocess I/O is strict UTF-8.  ``errors="replace"`` is deliberately
-absent so Cyrillic titles, descriptions, and discussion bodies can never be
-silently rewritten with U+FFFD on a Windows console code page.
+"""Mirror via authenticated gh. Strict UTF-8 preserves Cyrillic on Windows.
+Failures raise GithubError. Tests substitute a module with the same API.
 """
 
 from __future__ import annotations
@@ -60,7 +51,7 @@ def _loads(text: str, what: str) -> dict | list:
 
 
 def repo_visibility(repo: str) -> str:
-    """The current visibility of one GitHub repository (``private`` expected)."""
+    """Read repository visibility."""
 
     data = _loads(_gh("repo", "view", repo, "--json", "visibility"), "repo view")
     visibility = str(data.get("visibility") or "").lower()
@@ -70,11 +61,7 @@ def repo_visibility(repo: str) -> str:
 
 
 def find_open_pr(repo: str, head: str, base: str) -> dict | None:
-    """The single open PR for one head/base pair, or None.
-
-    More than one match is an ambiguity the caller refuses instead of
-    guessing; callers reconcile an existing PR instead of opening a second.
-    """
+    """Return the sole open match or None. Refuse ambiguous matches."""
 
     rows = _loads(_gh("pr", "list", "--repo", repo, "--state", "open",
                       "--head", head, "--base", base, "--json",
@@ -92,7 +79,7 @@ def find_open_pr(repo: str, head: str, base: str) -> dict | None:
 
 def create_pr(repo: str, title: str, body: str, base: str, head: str,
               draft: bool = False) -> dict:
-    """Open one PR; the caller reconciles first so this never duplicates."""
+    """Create a reconciled PR."""
 
     args = ["pr", "create", "--repo", repo, "--title", title,
             "--body-file", "-", "--base", base, "--head", head]
@@ -108,7 +95,7 @@ def create_pr(repo: str, title: str, body: str, base: str, head: str,
 
 
 def read_pr(url: str) -> dict:
-    """Read one PR back by URL: identity, state, branches, SHAs, and text."""
+    """Read a PR by URL."""
 
     data = _loads(_gh("pr", "view", url, "--json",
                       "url,number,state,title,body,isDraft,headRefName,"
@@ -123,7 +110,7 @@ def _require_pr_readback(record: dict, url: str, *, title: str | None = None,
                          head: str | None = None, draft: bool | None = None,
                          head_oid: str | None = None,
                          base_oid: str | None = None) -> dict:
-    """Validate one final PR read against the exact requested metadata."""
+    """Validate PR identity and requested metadata."""
 
     if not isinstance(record, dict):
         raise GithubError(f"PR readback for {url} is not an object")
@@ -151,7 +138,7 @@ def _require_pr_readback(record: dict, url: str, *, title: str | None = None,
 
 def _require_expected_pr_match(current: dict, expected_pr: dict,
                                url: str) -> None:
-    """Reject missing or changed PR identity/state before any edit."""
+    """Check the snapshot before editing."""
 
     if not isinstance(expected_pr, dict):
         raise GithubError(f"expected PR snapshot for {url} is not an object")
@@ -196,14 +183,9 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
               head_oid: str | None = None,
               base_oid: str | None = None,
               expected_pr: dict | None = None) -> dict:
-    """Update PR metadata/draft/base and return the readback record.
+    """Verify the snapshot before edits and return the validated final read.
 
-    GitHub does not support changing a PR's head branch in place; a renamed
-    head refuses explicitly instead of silently leaving the PR on the wrong
-    branch.  ``head_oid``/``base_oid`` are readback expectations owned by the
-    caller; branch refs are pushed by the caller before this call.  The single
-    final read must confirm the open PR identity, branches, both OIDs, and
-    exact title/body/draft state; the same validated record is returned.
+    The caller pushes refs first. GitHub cannot rename a PR head in place.
     """
 
     current = read_pr(url)
@@ -314,7 +296,7 @@ def _slurped_pages(text: str, what: str) -> list[dict]:
 
 
 def list_pr_comments(repo: str, pr_number: int) -> list[dict]:
-    """All PR review/issue comments visible to the mirror, in stable order."""
+    """List review and issue comments in stable order."""
 
     review = _slurped_pages(_gh(
         "api", "--paginate", "--slurp",
@@ -345,7 +327,7 @@ def create_discussion_comment(repo: str, pr_number: int, body: str, *,
                               commit_id: str | None = None,
                               outdated: bool = False,
                               side: str = "RIGHT") -> dict:
-    """Create a mirrored discussion root; returns ``thread_id``/``comment_id``."""
+    """Create a discussion root and return both IDs."""
 
     if path and line:
         side_value = str(side or "RIGHT").upper()
@@ -377,7 +359,7 @@ def create_discussion_comment(repo: str, pr_number: int, body: str, *,
 
 def reply_to_discussion_comment(repo: str, pr_number: int, thread_id: str,
                                 parent_comment_id: int, body: str) -> dict:
-    """Add a reply inside the existing GitHub thread."""
+    """Reply in an existing thread."""
 
     if str(thread_id).startswith("gh-thread-"):
         payload = {"body": body, "in_reply_to": int(parent_comment_id)}
@@ -414,14 +396,9 @@ def _thread_type(value: object) -> str | None:
 
 def _mutation_comment(repo: str, pr_number: int, comment_id: int,
                       thread_id: str | None) -> dict:
-    """Resolve one comment by numeric ID plus GitHub thread type.
+    """Select the comment namespace by thread prefix because numeric IDs overlap.
 
-    GitHub review and issue comment IDs live in separate namespaces and may
-    collide.  A supplied ``thread_id`` selects the expected ``gh-thread-`` or
-    ``issue-thread-`` namespace; only the type prefix is matched so issue
-    replies (which keep their parent thread ID in the map) still resolve by
-    their own numeric comment ID.  Missing or ambiguous identities fail closed
-    before any mutation.
+    Replies retain their parent thread ID. Reject missing or ambiguous matches.
     """
 
     expected = None
