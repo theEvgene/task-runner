@@ -153,7 +153,7 @@ def sync_metadata(github, repo: str, state: dict, exported: dict,
         record = github.update_pr(
             repo, pr_url, title=title, body=body, base=base, head=head,
             draft=draft, head_oid=state["sourceSha"],
-            base_oid=state["targetSha"])
+            base_oid=state["targetSha"], expected_pr=before)
     except github.GithubError as error:
         raise Stop("pr-write-unknown", verdict="unknown", code=3,
                    detail=str(error)[:DETAIL_MAX])
