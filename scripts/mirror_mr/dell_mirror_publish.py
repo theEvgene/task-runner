@@ -180,6 +180,18 @@ def push_refs(mirror: Path, exported: dict, *,
     return observed
 
 
+def mirror_title(state: dict) -> str:
+    return state.get("title") or f"Mirror {state.get('mrUrl') or ''}"
+
+
+def mirror_body(state: dict) -> str:
+    head, base = state["sourceBranch"], state["targetBranch"]
+    return (f"Mirror of {state.get('mrUrl') or ''}\n\n"
+            f"Source: {head}@{state['sourceSha']}\n"
+            f"Target: {base}@{state['targetSha']}\n\n"
+            f"{state.get('description') or ''}").strip() + "\n"
+
+
 def adopt_or_create(github, mirror: Path, mirror_repo: str, state: dict) -> dict:
     """Find the existing PR or open exactly one, then prove equivalence."""
 
@@ -188,22 +200,25 @@ def adopt_or_create(github, mirror: Path, mirror_repo: str, state: dict) -> dict
         existing = github.find_open_pr(mirror_repo, head, base)
     except github.GithubError as error:
         raise Stop("pr-unreadable", detail=str(error)[:DETAIL_MAX])
-    if existing is not None:
-        record = read_and_compare(github, mirror, existing["url"], state)
+    target_url = (existing["url"] if existing is not None
+                  else state.get("prUrl"))
+    if target_url:
+        record, current = _read_and_verify(github, mirror, target_url, state)
+        want_title = mirror_title(state)
+        want_body = mirror_body(state)
+        if (current.get("title") != want_title
+                or (current.get("body") or "") != want_body):
+            try:
+                github.update_pr(record["url"], want_title, want_body)
+            except github.GithubError as error:
+                raise Stop("pr-write-unknown", verdict="unknown", code=3,
+                           detail=str(error)[:DETAIL_MAX])
+            record, _ = _read_and_verify(github, mirror, record["url"], state)
         record["reconciled"] = True
         return record
-    if state.get("prUrl"):
-        record = read_and_compare(github, mirror, state["prUrl"], state)
-        record["reconciled"] = True
-        return record
-    body = (f"Mirror of {state.get('mrUrl') or ''}\n\n"
-            f"Source: {head}@{state['sourceSha']}\n"
-            f"Target: {base}@{state['targetSha']}\n\n"
-            f"{state.get('description') or ''}").strip() + "\n"
     try:
-        created = github.create_pr(mirror_repo, state.get("title") or
-                                   f"Mirror {state.get('mrUrl') or ''}",
-                                   body, base, head)
+        created = github.create_pr(mirror_repo, mirror_title(state),
+                                   mirror_body(state), base, head)
     except github.GithubError as error:
         raise Stop("pr-write-unknown", verdict="unknown", code=3,
                    detail=str(error)[:DETAIL_MAX])
@@ -212,7 +227,8 @@ def adopt_or_create(github, mirror: Path, mirror_repo: str, state: dict) -> dict
     return record
 
 
-def read_and_compare(github, mirror: Path, url: str, state: dict) -> dict:
+def _read_and_verify(github, mirror: Path, url: str,
+                     state: dict) -> tuple[dict, dict]:
     try:
         record = github.read_pr(url)
     except github.GithubError as error:
@@ -233,4 +249,8 @@ def read_and_compare(github, mirror: Path, url: str, state: dict) -> dict:
             f"mirror {state['targetBranch']} is {base_head} "
             f"!= {state['targetSha'][:12]}"))
     return {"url": record.get("url") or url, "number": record.get("number"),
-            "comparison": "exact"}
+            "comparison": "exact"}, record
+
+
+def read_and_compare(github, mirror: Path, url: str, state: dict) -> dict:
+    return _read_and_verify(github, mirror, url, state)[0]
