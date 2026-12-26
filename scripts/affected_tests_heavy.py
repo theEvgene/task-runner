@@ -32,8 +32,6 @@ HEAVY_CHECKS: list[dict[str, str]] = [
 ]
 
 _EVALS_PREFIXES = ("scripts/t_gitlab/", "tests/t_gitlab/")
-_TOKEN_GUARD_PREFIXES = ("scripts/", "skills/", "tests/", ".husky/")
-_LINT_STAGED_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".py", ".json", ".ps1")
 
 
 def heavy_check_applies(
@@ -52,14 +50,6 @@ def heavy_check_applies(
             p.startswith(_EVALS_PREFIXES) or p == "scripts/t-gitlab.py"
             for p in normalized_changed
         )
-    if check_id == "token-guard":
-        return any(
-            p.startswith(_TOKEN_GUARD_PREFIXES) or p == "package.json"
-            for p in normalized_changed
-        )
-    if check_id == "lint-staged":
-        return any(
-            p.endswith(_LINT_STAGED_SUFFIXES) or p.startswith(".husky/")
-            for p in normalized_changed
-        )
+    if check_id in ("token-guard", "lint-staged"):
+        return bool(normalized_changed)
     return True

@@ -39,10 +39,11 @@ class SelectorMinimalTests(unittest.TestCase):
         self.assertIn("evals", _heavy_names(gitlab_plan))
 
     def test_docs_routing_does_not_select_token_guard_or_evals(self) -> None:
-        plan = select_affected(ROOT, ["docs/routing.md"], include_heavy=True)
+        plan = select_affected(ROOT, ["docs/runbook.md"], include_heavy=True)
         names = _heavy_names(plan)
-        self.assertNotIn("token-guard", names)
         self.assertNotIn("evals", names)
+        self.assertIn("token-guard", names)
+        self.assertIn("lint-staged", names)
 
     def test_jira_protocol_route_selects_route_tests(self) -> None:
         plan = select_affected(ROOT, ["scripts/jira_protocol/route.mjs"])

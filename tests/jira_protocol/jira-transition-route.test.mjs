@@ -616,7 +616,7 @@ test("step 2 on route to Done with visited Back to develop and Trash without tar
       status: "Done",
       confirm: preview.confirmation,
     }),
-    /ambiguous next step|no.*route|not reachable/i
+    /revisited|ambiguous next step|no.*route|not reachable/i
   );
   assert.equal(transport.mutations().length, 1);
 });
@@ -688,7 +688,7 @@ test("indeterminate target stops before Close -> Done (1 POST)", async () => {
       status: "In Progress",
       confirm: preview.confirmation,
     }),
-    /ambiguous next step|no.*route|not reachable/i
+    /revisited|ambiguous next step|no.*route|not reachable/i
   );
   assert.equal(transport.mutations().length, 1);
 });

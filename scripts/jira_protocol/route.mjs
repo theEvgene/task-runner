@@ -170,7 +170,13 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
       handoff: [],
     };
   }
-  const usable = discovered.transitions.filter(isFormFreeTransition);
+  const usable = discovered.transitions
+    .filter(isFormFreeTransition)
+    .filter(
+      (item) =>
+        String(item.targetStatus) !== TRASHED_STATUS_ID ||
+        target === TRASHED_STATUS_ID
+    );
   const direct = usable.filter((item) => String(item.targetStatus) === target);
   let firstStep = null;
   let resolution = "live-stepwise";
@@ -192,13 +198,22 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
   } else if (usable.length === 1) {
     firstStep = describeStep(usable[0]);
   } else {
+    const currentStatusCategory = state.fields.status?.statusCategory?.key
+      ? String(state.fields.status.statusCategory.key).toLowerCase()
+      : null;
+    const targetStatusCategory = resolved.statusCategory ?? null;
+    const statusById = isConfirmedForwardMovement(
+      currentStatusCategory,
+      targetStatusCategory
+    )
+      ? await fetchStatusById(watched)
+      : null;
     const filtered = pruneBackwardTransitions(usable, {
       target,
       visited: new Set([currentStatus]),
-      currentStatusCategory: state.fields.status?.statusCategory?.key
-        ? String(state.fields.status.statusCategory.key).toLowerCase()
-        : null,
-      targetStatusCategory: resolved.statusCategory ?? null,
+      currentStatusCategory,
+      targetStatusCategory,
+      statusById,
     });
     if (filtered.length === 1) {
       firstStep = describeStep(filtered[0]);
@@ -293,9 +308,34 @@ function isConfirmedForwardMovement(
   );
 }
 
+function buildStatusById(payload) {
+  const map = new Map();
+  if (!Array.isArray(payload)) return map;
+  for (const entry of payload) {
+    if (!entry || typeof entry !== "object" || !validStatusId(entry.id))
+      continue;
+    map.set(String(entry.id), {
+      name: typeof entry.name === "string" ? entry.name : "",
+      statusCategory: entry.statusCategory?.key
+        ? String(entry.statusCategory.key).toLowerCase()
+        : null,
+    });
+  }
+  return map;
+}
+
+async function fetchStatusById(watched) {
+  const { payload } = await watched.request({
+    path: "/rest/api/2/status",
+  });
+  if (!Array.isArray(payload))
+    throw new JiraProtocolError("status catalog returned an unsupported body");
+  return buildStatusById(payload);
+}
+
 function pruneBackwardTransitions(
   usable,
-  { target, visited, currentStatusCategory, targetStatusCategory }
+  { target, visited, currentStatusCategory, targetStatusCategory, statusById }
 ) {
   if (
     !isConfirmedForwardMovement(currentStatusCategory, targetStatusCategory)
@@ -310,24 +350,29 @@ function pruneBackwardTransitions(
       return false;
     }
     if (visited && visited.has(itemTarget)) return false;
+    const catalogEntry = statusById?.get(itemTarget);
     const transitionName = normalizeStatusName(item.name);
-    const targetName = normalizeStatusName(item.targetStatusName);
+    const targetName = normalizeStatusName(
+      item.targetStatusName || catalogEntry?.name || ""
+    );
     if (
       BACKWARD_OR_TRASH_PATTERN.test(transitionName) ||
       (targetName && BACKWARD_OR_TRASH_PATTERN.test(targetName))
     ) {
       return false;
     }
-    const itemCategory = String(
+    const rawCategory =
       item.targetStatusCategory?.key ??
-        item.targetStatusCategory ??
-        item.statusCategory?.key ??
-        item.statusCategory ??
-        ""
-    ).toLowerCase();
+      item.targetStatusCategory ??
+      item.statusCategory?.key ??
+      item.statusCategory ??
+      catalogEntry?.statusCategory ??
+      null;
+    const itemCategory = rawCategory ? String(rawCategory).toLowerCase() : null;
     if (
       targetStatusCategory !== "done" &&
       (itemCategory === "done" ||
+        itemCategory === null ||
         /\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(
           transitionName
         ) ||
@@ -344,6 +389,7 @@ function pruneBackwardTransitions(
     ) {
       if (
         itemCategory === "new" ||
+        itemCategory === null ||
         transitionName === "in progress" ||
         targetName === "in progress"
       ) {
@@ -394,6 +440,7 @@ export async function transitionToStatus(
   const visited = new Set([planned.current.statusId]);
   const stepObserved = new Map();
   const watched = observingTransport(transport, stepObserved);
+  let statusById = null;
   for (let index = 0; index < limit; index += 1) {
     const live = await getIssueState(watched, planned.operation.issueKey);
     const liveStatus = live.fields.status?.id;
@@ -424,7 +471,13 @@ export async function transitionToStatus(
       watched,
       planned.operation.issueKey
     );
-    const usable = discovered.transitions.filter(isFormFreeTransition);
+    const usable = discovered.transitions
+      .filter(isFormFreeTransition)
+      .filter(
+        (item) =>
+          String(item.targetStatus) !== TRASHED_STATUS_ID ||
+          planned.target.statusId === TRASHED_STATUS_ID
+      );
     const direct = usable.filter(
       (item) => String(item.targetStatus) === planned.target.statusId
     );
@@ -432,19 +485,33 @@ export async function transitionToStatus(
     if (direct.length === 1) next = direct[0];
     else if (direct.length > 1)
       throw ambiguousTarget(planned.target.statusId, direct);
-    else if (usable.length === 1) next = usable[0];
-    else if (usable.length === 0)
+    else if (usable.length === 1) {
+      if (visited.has(String(usable[0].targetStatus)))
+        throw new JiraProtocolError(
+          `route revisited status ${usable[0].targetStatus}; refusing a possible loop`
+        );
+      next = usable[0];
+    } else if (usable.length === 0)
       throw new JiraProtocolError(
         `route stalled: no transition is available from status ${current}`
       );
     else {
+      const currentStatusCategory = live.fields.status?.statusCategory?.key
+        ? String(live.fields.status.statusCategory.key).toLowerCase()
+        : null;
+      const targetStatusCategory = planned.target.statusCategory ?? null;
+      if (
+        !statusById &&
+        isConfirmedForwardMovement(currentStatusCategory, targetStatusCategory)
+      ) {
+        statusById = await fetchStatusById(watched);
+      }
       const filtered = pruneBackwardTransitions(usable, {
         target: planned.target.statusId,
         visited,
-        currentStatusCategory: live.fields.status?.statusCategory?.key
-          ? String(live.fields.status.statusCategory.key).toLowerCase()
-          : null,
-        targetStatusCategory: planned.target.statusCategory ?? null,
+        currentStatusCategory,
+        targetStatusCategory,
+        statusById,
       });
       if (filtered.length === 1) {
         next = filtered[0];

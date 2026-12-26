@@ -1,0 +1,260 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { JiraProtocolError } from "../../scripts/jira_protocol/protocol.mjs";
+import {
+  planTransitionRoute,
+  transitionToStatus,
+} from "../../scripts/jira_protocol/route.mjs";
+
+function createRouteFake({ current, flow, statusNames, statusCatalog }) {
+  const fake = {
+    current,
+    writes: 0,
+    async request(req) {
+      if (req.path.endsWith("/issue/details.json")) {
+        return { payload: { key: "LEL-42", id: 42, isSubtask: false } };
+      }
+      if (req.path.endsWith("/issue/transitions.json")) {
+        return {
+          payload: {
+            issueId: 42,
+            transitions: structuredClone(flow[fake.current] ?? []),
+          },
+        };
+      }
+      if (req.path === "/rest/api/2/status") {
+        return { payload: structuredClone(statusCatalog) };
+      }
+      if (req.path === "/rest/api/2/issue/LEL-42") {
+        const cat = statusCatalog.find(
+          (s) => String(s.id) === String(fake.current)
+        )?.statusCategory;
+        return {
+          payload: {
+            key: "LEL-42",
+            id: "42",
+            fields: {
+              status: {
+                id: fake.current,
+                name: statusNames[fake.current] ?? "?",
+                ...(cat ? { statusCategory: cat } : {}),
+              },
+              assignee: null,
+              project: { id: "10848", key: "LEL" },
+              issuetype: { id: "10100", name: "Task" },
+            },
+          },
+        };
+      }
+      if (
+        req.method === "POST" &&
+        req.path === "/rest/api/2/issue/LEL-42/transitions"
+      ) {
+        fake.writes += 1;
+        const picked = Object.values(flow)
+          .flat()
+          .find((t) => String(t.id) === String(req.json.transition.id));
+        if (!picked) throw new Error("unknown transition in fixture");
+        fake.current = String(picked.targetStatus);
+        return { payload: null };
+      }
+      throw new Error(`unexpected request: ${req.method} ${req.path}`);
+    },
+  };
+  return fake;
+}
+
+test("route to Done rejects after 1 POST when step 2 has only Trash -> 10203", async () => {
+  const statusNames = {
+    10217: "In Progress",
+    10218: "Review",
+    10203: "Trashed",
+    10001: "Done",
+  };
+  const statusCatalog = [
+    {
+      id: "10217",
+      name: "In Progress",
+      statusCategory: { key: "indeterminate" },
+    },
+    { id: "10218", name: "Review", statusCategory: { key: "indeterminate" } },
+    { id: "10203", name: "Trashed", statusCategory: { key: "done" } },
+    { id: "10001", name: "Done", statusCategory: { key: "done" } },
+  ];
+  const fake = createRouteFake({
+    current: "10217",
+    statusNames,
+    statusCatalog,
+    flow: {
+      10217: [
+        {
+          id: 11,
+          name: "Send to Review",
+          targetStatus: "10218",
+          targetStatusName: "Review",
+          hasTransitionView: false,
+        },
+      ],
+      10218: [
+        {
+          id: 12,
+          name: "Trash",
+          targetStatus: "10203",
+          targetStatusName: "Trashed",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+
+  const preview = await planTransitionRoute(fake, {
+    issueKey: "LEL-42",
+    status: "10001",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+
+  await assert.rejects(
+    () =>
+      transitionToStatus(fake, {
+        issueKey: "LEL-42",
+        status: "10001",
+        confirm: preview.confirmation,
+      }),
+    (err) => err instanceof JiraProtocolError
+  );
+  assert.equal(fake.writes, 1);
+});
+
+test("route to Done rejects after 1 POST when step 2 has visited Back to develop and Reset -> 10206 (new)", async () => {
+  const statusNames = {
+    10217: "In Progress",
+    10218: "Review",
+    10206: "To Do",
+    10001: "Done",
+  };
+  const statusCatalog = [
+    {
+      id: "10217",
+      name: "In Progress",
+      statusCategory: { key: "indeterminate" },
+    },
+    { id: "10218", name: "Review", statusCategory: { key: "indeterminate" } },
+    { id: "10206", name: "To Do", statusCategory: { key: "new" } },
+    { id: "10001", name: "Done", statusCategory: { key: "done" } },
+  ];
+  const fake = createRouteFake({
+    current: "10217",
+    statusNames,
+    statusCatalog,
+    flow: {
+      10217: [
+        {
+          id: 21,
+          name: "Send to Review",
+          targetStatus: "10218",
+          targetStatusName: "Review",
+          hasTransitionView: false,
+        },
+      ],
+      10218: [
+        {
+          id: 22,
+          name: "Back to develop",
+          targetStatus: "10217",
+          targetStatusName: "In Progress",
+          hasTransitionView: false,
+        },
+        {
+          id: 23,
+          name: "Reset",
+          targetStatus: "10206",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+
+  const preview = await planTransitionRoute(fake, {
+    issueKey: "LEL-42",
+    status: "10001",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+
+  await assert.rejects(
+    () =>
+      transitionToStatus(fake, {
+        issueKey: "LEL-42",
+        status: "10001",
+        confirm: preview.confirmation,
+      }),
+    (err) => err instanceof JiraProtocolError
+  );
+  assert.equal(fake.writes, 1);
+});
+
+test("route to In Progress rejects after 1 POST when step 2 has visited Back to develop and Advance -> 10001 (done)", async () => {
+  const statusNames = {
+    10200: "Intake",
+    10206: "To Do",
+    10217: "In Progress",
+    10001: "Done",
+  };
+  const statusCatalog = [
+    { id: "10200", name: "Intake", statusCategory: { key: "new" } },
+    { id: "10206", name: "To Do", statusCategory: { key: "new" } },
+    {
+      id: "10217",
+      name: "In Progress",
+      statusCategory: { key: "indeterminate" },
+    },
+    { id: "10001", name: "Done", statusCategory: { key: "done" } },
+  ];
+  const fake = createRouteFake({
+    current: "10200",
+    statusNames,
+    statusCatalog,
+    flow: {
+      10200: [
+        {
+          id: 31,
+          name: "Accept",
+          targetStatus: "10206",
+          targetStatusName: "To Do",
+          hasTransitionView: false,
+        },
+      ],
+      10206: [
+        {
+          id: 32,
+          name: "Back to develop",
+          targetStatus: "10200",
+          targetStatusName: "Intake",
+          hasTransitionView: false,
+        },
+        {
+          id: 33,
+          name: "Advance",
+          targetStatus: "10001",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+
+  const preview = await planTransitionRoute(fake, {
+    issueKey: "LEL-42",
+    status: "10217",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+
+  await assert.rejects(
+    () =>
+      transitionToStatus(fake, {
+        issueKey: "LEL-42",
+        status: "10217",
+        confirm: preview.confirmation,
+      }),
+    (err) => err instanceof JiraProtocolError
+  );
+  assert.equal(fake.writes, 1);
+});
