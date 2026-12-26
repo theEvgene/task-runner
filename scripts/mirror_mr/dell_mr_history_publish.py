@@ -194,6 +194,8 @@ def adopt_or_create_history(github, mirror: Path, repo: str, state: dict,
                     repo, record["url"], title=want_title, body=want_body,
                     expected_pr=current)
             except github.GithubError as error:
+                if getattr(error, "prewrite_conflict", False):
+                    raise Stop("pr-conflict", detail=str(error)[:DETAIL_MAX])
                 raise Stop("pr-write-unknown", verdict="unknown", code=3,
                            detail=str(error)[:DETAIL_MAX])
             record, current = _read_and_verify(
