@@ -337,10 +337,12 @@ persisted; rerunning the same command with the same state resumes the same
 signed job and finishes without duplicates. A completed or definitive
 refusal clears the slot so the next invocation observes the MR anew. All
 pipeline I/O is strict UTF-8 (`PYTHONUTF8`/`PYTHONIOENCODING` forced on
-children, stdio reconfigured to strict UTF-8) so Cyrillic, Markdown,
-quotes, and newlines survive byte-for-byte; any U+FFFD replacement
-corruption in the Lenovo payload stops with `encoding-corrupted` before
-any GitHub write.
+children, stdio reconfigured to strict UTF-8, and Lenovo export drivers emit
+ASCII-escaped JSON (`ensure_ascii=True`) bounded to the 64 KB
+`--max-output 65536` cap, failing closed with `stdout-limit-exceeded`
+rather than truncating) so Cyrillic, Markdown, quotes, and newlines survive
+byte-for-byte; any U+FFFD replacement corruption in the Lenovo payload stops
+with `encoding-corrupted` before any GitHub write.
 
 ## Local verification
 

@@ -1,14 +1,5 @@
-"""GitHub operations for the MR mirror routes.
-
-Production implementation through the ``gh`` CLI (no UI automation): the
-operator's authenticated ``gh`` context owns the credentials, and this
-module passes repository names only. Every function fails closed with
-``GithubError``; callers decide the verdict. A fixture double with the same
-function names stands in for tests (see ``tests/mirror_mr``).
-
-All subprocess I/O is strict UTF-8.  ``errors="replace"`` is deliberately
-absent so Cyrillic titles, descriptions, and discussion bodies can never be
-silently rewritten with U+FFFD on a Windows console code page.
+"""Mirror via authenticated gh. Strict UTF-8 preserves Cyrillic on Windows.
+Failures raise GithubError. Tests substitute a module with the same API.
 """
 
 from __future__ import annotations
@@ -16,7 +7,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 
 DETAIL_MAX = 400
@@ -26,19 +16,31 @@ class GithubError(Exception):
     """A GitHub read or write that cannot be proven."""
 
 
+class PrIdentityConflict(GithubError):
+    """Pre-write PR identity or state verification failed before any edit."""
+
+    prewrite_conflict = True
+
+
 def _gh(*args: str, input_text: str | None = None) -> str:
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     try:
+        input_bytes = (
+            None if input_text is None
+            else input_text.encode("utf-8", errors="strict")
+        )
         proc = subprocess.run(
-            ["gh", *args], input=input_text, capture_output=True, text=True,
-            encoding="utf-8", errors="strict", check=False, env=env)
+            ["gh", *args], input=input_bytes, capture_output=True,
+            check=False, env=env)
+        stdout = proc.stdout.decode("utf-8", errors="strict")
+        stderr = proc.stderr.decode("utf-8", errors="strict")
     except UnicodeError as error:
         raise GithubError(f"gh returned non-UTF-8 output: {error}")
     if proc.returncode != 0:
-        raise GithubError((proc.stderr or proc.stdout).strip()[:DETAIL_MAX]
+        raise GithubError((stderr or stdout).strip()[:DETAIL_MAX]
                           or "gh failed")
-    return proc.stdout.strip()
+    return stdout.strip()
 
 
 def _loads(text: str, what: str) -> dict | list:
@@ -49,7 +51,7 @@ def _loads(text: str, what: str) -> dict | list:
 
 
 def repo_visibility(repo: str) -> str:
-    """The current visibility of one GitHub repository (``private`` expected)."""
+    """Read repository visibility."""
 
     data = _loads(_gh("repo", "view", repo, "--json", "visibility"), "repo view")
     visibility = str(data.get("visibility") or "").lower()
@@ -59,11 +61,7 @@ def repo_visibility(repo: str) -> str:
 
 
 def find_open_pr(repo: str, head: str, base: str) -> dict | None:
-    """The single open PR for one head/base pair, or None.
-
-    More than one match is an ambiguity the caller refuses instead of
-    guessing; callers reconcile an existing PR instead of opening a second.
-    """
+    """Return the sole open match or None. Refuse ambiguous matches."""
 
     rows = _loads(_gh("pr", "list", "--repo", repo, "--state", "open",
                       "--head", head, "--base", base, "--json",
@@ -81,19 +79,13 @@ def find_open_pr(repo: str, head: str, base: str) -> dict | None:
 
 def create_pr(repo: str, title: str, body: str, base: str, head: str,
               draft: bool = False) -> dict:
-    """Open one PR; the caller reconciles first so this never duplicates."""
+    """Create a reconciled PR."""
 
-    handle, path = tempfile.mkstemp(prefix="mirror-mr-body-", suffix=".md")
-    os.close(handle)
-    try:
-        Path(path).write_bytes(body.encode("utf-8"))
-        args = ["pr", "create", "--repo", repo, "--title", title,
-                "--body-file", path, "--base", base, "--head", head]
-        if draft:
-            args.append("--draft")
-        out = _gh(*args)
-    finally:
-        Path(path).unlink(missing_ok=True)
+    args = ["pr", "create", "--repo", repo, "--title", title,
+            "--body-file", "-", "--base", base, "--head", head]
+    if draft:
+        args.append("--draft")
+    out = _gh(*args, input_text=body)
     url = out.strip().splitlines()[-1] if out.strip() else ""
     if not url.startswith("https://"):
         raise GithubError(f"pr create returned no URL: {out[:DETAIL_MAX]}")
@@ -103,7 +95,7 @@ def create_pr(repo: str, title: str, body: str, base: str, head: str,
 
 
 def read_pr(url: str) -> dict:
-    """Read one PR back by URL: identity, state, branches, SHAs, and text."""
+    """Read a PR by URL."""
 
     data = _loads(_gh("pr", "view", url, "--json",
                       "url,number,state,title,body,isDraft,headRefName,"
@@ -118,7 +110,7 @@ def _require_pr_readback(record: dict, url: str, *, title: str | None = None,
                          head: str | None = None, draft: bool | None = None,
                          head_oid: str | None = None,
                          base_oid: str | None = None) -> dict:
-    """Validate one final PR read against the exact requested metadata."""
+    """Validate PR identity and requested metadata."""
 
     if not isinstance(record, dict):
         raise GithubError(f"PR readback for {url} is not an object")
@@ -144,23 +136,67 @@ def _require_pr_readback(record: dict, url: str, *, title: str | None = None,
     return record
 
 
+def _require_expected_pr_match(current: dict, expected_pr: dict,
+                               url: str) -> None:
+    """Check the snapshot before editing."""
+
+    if not isinstance(expected_pr, dict):
+        raise GithubError(f"expected PR snapshot for {url} is not an object")
+    if expected_pr.get("url") != url or current.get("url") != url:
+        raise GithubError(f"PR snapshot identity changed for {url}")
+    expected_number = _positive_int(
+        expected_pr.get("number"), "expected PR number")
+    current_number = _positive_int(
+        current.get("number"), "current PR number")
+    if current_number != expected_number:
+        raise GithubError(
+            f"{url} number changed from {expected_number} to {current_number}")
+    if str(expected_pr.get("state") or "").lower() not in ("open", "opened"):
+        raise GithubError(f"expected PR snapshot for {url} is not open")
+    expected_body = expected_pr.get("body")
+    current_body = current.get("body")
+    if not isinstance(expected_body, str) or not isinstance(current_body, str):
+        raise GithubError(f"{url} body is missing for snapshot verification")
+    expected_marker = expected_body.splitlines()[0] if expected_body else ""
+    current_marker = current_body.splitlines()[0] if current_body else ""
+    if not expected_marker or current_marker != expected_marker:
+        raise GithubError(f"{url} first-line marker changed before edit")
+    for field in ("headRefName", "baseRefName"):
+        expected_val = expected_pr.get(field)
+        if not isinstance(expected_val, str) or not expected_val:
+            raise GithubError(f"expected PR {field} is missing for {url}")
+        if current.get(field) != expected_val:
+            raise GithubError(f"{url} {field} changed before edit")
+    for field in ("headRefOid", "baseRefOid"):
+        expected_oid = expected_pr.get(field)
+        current_oid = current.get(field)
+        if not isinstance(expected_oid, str) or not expected_oid \
+                or not isinstance(current_oid, str) or not current_oid:
+            raise GithubError(f"{url} {field} is missing for snapshot check")
+        if current_oid.lower() != expected_oid.lower():
+            raise GithubError(f"{url} {field} changed before edit")
+
+
 def update_pr(repo: str, url: str, *, title: str | None = None,
               body: str | None = None, base: str | None = None,
               head: str | None = None, draft: bool | None = None,
               head_oid: str | None = None,
-              base_oid: str | None = None) -> dict:
-    """Update PR metadata/draft/base and return the readback record.
+              base_oid: str | None = None,
+              expected_pr: dict | None = None) -> dict:
+    """Verify the snapshot before edits and return the validated final read.
 
-    GitHub does not support changing a PR's head branch in place; a renamed
-    head refuses explicitly instead of silently leaving the PR on the wrong
-    branch.  ``head_oid``/``base_oid`` are readback expectations owned by the
-    caller; branch refs are pushed by the caller before this call.  The single
-    final read must confirm the open PR identity, branches, both OIDs, and
-    exact title/body/draft state; the same validated record is returned.
+    The caller pushes refs first. GitHub cannot rename a PR head in place.
     """
 
     current = read_pr(url)
-    _require_pr_readback(current, url)
+    if expected_pr is not None:
+        try:
+            _require_pr_readback(current, url)
+            _require_expected_pr_match(current, expected_pr, url)
+        except GithubError as error:
+            raise PrIdentityConflict(str(error)) from error
+    else:
+        _require_pr_readback(current, url)
     if head is not None and head != current.get("headRefName"):
         raise GithubError(
             "GitHub cannot change a PR head branch in place; "
@@ -170,13 +206,8 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
     if title is not None and title != current.get("title"):
         _gh("pr", "edit", url, "--repo", repo, "--title", title)
     if body is not None and body != current.get("body"):
-        handle, path = tempfile.mkstemp(prefix="mirror-mr-body-", suffix=".md")
-        os.close(handle)
-        try:
-            Path(path).write_bytes(body.encode("utf-8"))
-            _gh("pr", "edit", url, "--repo", repo, "--body-file", path)
-        finally:
-            Path(path).unlink(missing_ok=True)
+        _gh("pr", "edit", url, "--repo", repo, "--body-file", "-",
+            input_text=body)
     if draft is not None and bool(draft) != bool(current.get("isDraft")):
         if draft:
             _gh("pr", "ready", url, "--undo")
@@ -265,7 +296,7 @@ def _slurped_pages(text: str, what: str) -> list[dict]:
 
 
 def list_pr_comments(repo: str, pr_number: int) -> list[dict]:
-    """All PR review/issue comments visible to the mirror, in stable order."""
+    """List review and issue comments in stable order."""
 
     review = _slurped_pages(_gh(
         "api", "--paginate", "--slurp",
@@ -296,7 +327,7 @@ def create_discussion_comment(repo: str, pr_number: int, body: str, *,
                               commit_id: str | None = None,
                               outdated: bool = False,
                               side: str = "RIGHT") -> dict:
-    """Create a mirrored discussion root; returns ``thread_id``/``comment_id``."""
+    """Create a discussion root and return both IDs."""
 
     if path and line:
         side_value = str(side or "RIGHT").upper()
@@ -328,7 +359,7 @@ def create_discussion_comment(repo: str, pr_number: int, body: str, *,
 
 def reply_to_discussion_comment(repo: str, pr_number: int, thread_id: str,
                                 parent_comment_id: int, body: str) -> dict:
-    """Add a reply inside the existing GitHub thread."""
+    """Reply in an existing thread."""
 
     if str(thread_id).startswith("gh-thread-"):
         payload = {"body": body, "in_reply_to": int(parent_comment_id)}
@@ -365,14 +396,9 @@ def _thread_type(value: object) -> str | None:
 
 def _mutation_comment(repo: str, pr_number: int, comment_id: int,
                       thread_id: str | None) -> dict:
-    """Resolve one comment by numeric ID plus GitHub thread type.
+    """Select the comment namespace by thread prefix because numeric IDs overlap.
 
-    GitHub review and issue comment IDs live in separate namespaces and may
-    collide.  A supplied ``thread_id`` selects the expected ``gh-thread-`` or
-    ``issue-thread-`` namespace; only the type prefix is matched so issue
-    replies (which keep their parent thread ID in the map) still resolve by
-    their own numeric comment ID.  Missing or ambiguous identities fail closed
-    before any mutation.
+    Replies retain their parent thread ID. Reject missing or ambiguous matches.
     """
 
     expected = None

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dell_lan"))
@@ -180,6 +181,130 @@ def push_refs(mirror: Path, exported: dict, *,
     return observed
 
 
+def mirror_title(state: dict) -> str:
+    return state.get("title") or f"Mirror {state.get('mrUrl') or ''}"
+
+
+def mirror_body(state: dict) -> str:
+    head, base = state["sourceBranch"], state["targetBranch"]
+    return (f"Mirror of {state.get('mrUrl') or ''}\n\n"
+            f"Source: {head}@{state['sourceSha']}\n"
+            f"Target: {base}@{state['targetSha']}\n\n"
+            f"{state.get('description') or ''}").strip() + "\n"
+
+
+_SUPPORTED_PR_HOSTS = frozenset({"github.com", "github.fixture.invalid"})
+
+
+def _parse_pr_number(value: object, label: str) -> int:
+    """Parse a positive integer PR number or raise Stop."""
+    if isinstance(value, bool):
+        raise Stop("pr-conflict", detail=f"invalid {label} PR #{value!r}")
+    try:
+        num = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        raise Stop("pr-conflict", detail=f"invalid {label} PR #{value!r}")
+    if num <= 0:
+        raise Stop("pr-conflict", detail=f"invalid {label} PR #{value!r}")
+    return num
+
+
+def _parse_pr_url(url: str, mirror_repo: str) -> int:
+    """Validate exact scheme, host, repo path, and PR number; return PR number."""
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() != "https":
+        raise Stop("pr-conflict", detail=f"invalid PR URL scheme: {url}")
+    if parsed.netloc.lower() not in _SUPPORTED_PR_HOSTS:
+        raise Stop("pr-conflict", detail=f"unsupported PR host in {url}")
+    if parsed.query or parsed.fragment:
+        raise Stop("pr-conflict", detail=f"unexpected query/fragment in {url}")
+    parts = parsed.path.lstrip("/").rstrip("/").split("/")
+    if len(parts) != 4 or parts[2] != "pull":
+        raise Stop("pr-conflict", detail=f"invalid PR URL path: {url}")
+    repo_path = f"{parts[0]}/{parts[1]}"
+    if repo_path.lower() != mirror_repo.lower():
+        raise Stop("pr-conflict", detail=f"PR {url} is not in {mirror_repo}")
+    if not parts[3].isdigit() or int(parts[3]) <= 0:
+        raise Stop("pr-conflict", detail=f"invalid PR number in {url}")
+    return int(parts[3])
+
+
+def verify_pr_identity(mirror_repo: str, state: dict, existing: dict | None,
+                       target_url: str, record: dict, current: dict,
+                       *, mode: str) -> None:
+    """Fail-closed identity check before mutating an existing PR."""
+    mr_url = state.get("mrUrl")
+    if not mr_url:
+        raise Stop("pr-conflict", detail="missing mrUrl in state")
+    saved_url = str(state.get("prUrl") or "").rstrip("/")
+    saved_num = (
+        _parse_pr_number(state["prNumber"], "saved")
+        if state.get("prNumber") is not None else None
+    )
+    if saved_url:
+        saved_url_num = _parse_pr_url(saved_url, mirror_repo)
+        if saved_num is not None and saved_url_num != saved_num:
+            raise Stop("pr-conflict", detail=(
+                f"saved PR {saved_url} != saved #{saved_num}"))
+    if existing is not None:
+        ex_url = str(existing.get("url") or "").rstrip("/")
+        if ex_url:
+            ex_url_num = _parse_pr_url(ex_url, mirror_repo)
+            if saved_url and saved_url != ex_url:
+                raise Stop("pr-conflict", detail=(
+                    f"discovered PR {ex_url} != saved {saved_url}"))
+            if saved_num is not None and ex_url_num != saved_num:
+                raise Stop("pr-conflict", detail=(
+                    f"discovered PR {ex_url} != saved #{saved_num}"))
+        ex_num = (
+            _parse_pr_number(existing["number"], "discovered")
+            if existing.get("number") is not None else None
+        )
+        if saved_num is not None and ex_num is not None \
+                and saved_num != ex_num:
+            raise Stop("pr-conflict", detail=(
+                f"discovered PR #{ex_num} != saved #{saved_num}"))
+        if ex_url and ex_num is not None and ex_url_num != ex_num:
+            raise Stop("pr-conflict", detail=(
+                f"discovered PR {ex_url} != discovered #{ex_num}"))
+    rec_url = str(record.get("url") or "").rstrip("/")
+    tgt_url = str(target_url or "").rstrip("/")
+    if rec_url and tgt_url and rec_url != tgt_url:
+        raise Stop("pr-conflict", detail=(
+            f"readback PR {rec_url} != target {tgt_url}"))
+    check_url = rec_url or tgt_url
+    if not check_url:
+        raise Stop("pr-conflict", detail="missing PR URL")
+    check_url_num = _parse_pr_url(check_url, mirror_repo)
+    rec_num = (
+        _parse_pr_number(record["number"], "readback")
+        if record.get("number") is not None else None
+    )
+    if rec_num is not None and check_url_num != rec_num:
+        raise Stop("pr-conflict", detail=(
+            f"readback PR {check_url} != readback #{rec_num}"))
+    if saved_num is not None and (
+            rec_num is None or rec_num != saved_num):
+        raise Stop("pr-conflict", detail=(
+            f"readback PR #{rec_num} != saved #{saved_num}"))
+    if existing is not None and existing.get("number") is not None:
+        ex_num_val = _parse_pr_number(existing["number"], "discovered")
+        if rec_num is None or rec_num != ex_num_val:
+            raise Stop("pr-conflict", detail=(
+                f"readback PR #{rec_num} != discovered #{ex_num_val}"))
+    body_lines = (current.get("body") or "").splitlines()
+    first_line = body_lines[0] if body_lines else ""
+    if mode == "normal":
+        expected_marker = f"Mirror of {mr_url}"
+    elif mode == "history":
+        expected_marker = f"Review copy of {mr_url} (merged, historical)."
+    else:
+        raise ValueError(f"unknown mode: {mode}")
+    if first_line != expected_marker:
+        raise Stop("pr-conflict", detail=(
+            f"PR {check_url} does not carry expected MR marker"))
+
+
 def adopt_or_create(github, mirror: Path, mirror_repo: str, state: dict) -> dict:
     """Find the existing PR or open exactly one, then prove equivalence."""
 
@@ -188,22 +313,41 @@ def adopt_or_create(github, mirror: Path, mirror_repo: str, state: dict) -> dict
         existing = github.find_open_pr(mirror_repo, head, base)
     except github.GithubError as error:
         raise Stop("pr-unreadable", detail=str(error)[:DETAIL_MAX])
-    if existing is not None:
-        record = read_and_compare(github, mirror, existing["url"], state)
+    saved_url = state.get("prUrl")
+    if existing is not None and saved_url \
+            and existing["url"].rstrip("/") != saved_url.rstrip("/"):
+        raise Stop("pr-conflict", detail=(
+            f"discovered PR {existing['url']} != saved {saved_url}"))
+    target_url = existing["url"] if existing is not None else saved_url
+    if target_url:
+        record, current = _read_and_verify(github, mirror, target_url, state)
+        verify_pr_identity(mirror_repo, state, existing, target_url,
+                           record, current, mode="normal")
+        want_title = mirror_title(state)
+        want_body = mirror_body(state)
+        if (current.get("title") != want_title
+                or (current.get("body") or "") != want_body):
+            try:
+                github.update_pr(mirror_repo, record["url"],
+                                 title=want_title, body=want_body,
+                                 expected_pr=current)
+            except github.GithubError as error:
+                if getattr(error, "prewrite_conflict", False):
+                    raise Stop("pr-conflict", detail=str(error)[:DETAIL_MAX])
+                raise Stop("pr-write-unknown", verdict="unknown", code=3,
+                           detail=str(error)[:DETAIL_MAX])
+            record, updated = _read_and_verify(
+                github, mirror, record["url"], state)
+            if (updated.get("title") != want_title
+                    or (updated.get("body") or "") != want_body):
+                raise Stop("pr-conflict", detail=(
+                    "PR metadata readback did not match requested "
+                    "title/body"))
         record["reconciled"] = True
         return record
-    if state.get("prUrl"):
-        record = read_and_compare(github, mirror, state["prUrl"], state)
-        record["reconciled"] = True
-        return record
-    body = (f"Mirror of {state.get('mrUrl') or ''}\n\n"
-            f"Source: {head}@{state['sourceSha']}\n"
-            f"Target: {base}@{state['targetSha']}\n\n"
-            f"{state.get('description') or ''}").strip() + "\n"
     try:
-        created = github.create_pr(mirror_repo, state.get("title") or
-                                   f"Mirror {state.get('mrUrl') or ''}",
-                                   body, base, head)
+        created = github.create_pr(mirror_repo, mirror_title(state),
+                                   mirror_body(state), base, head)
     except github.GithubError as error:
         raise Stop("pr-write-unknown", verdict="unknown", code=3,
                    detail=str(error)[:DETAIL_MAX])
@@ -212,7 +356,8 @@ def adopt_or_create(github, mirror: Path, mirror_repo: str, state: dict) -> dict
     return record
 
 
-def read_and_compare(github, mirror: Path, url: str, state: dict) -> dict:
+def _read_and_verify(github, mirror: Path, url: str,
+                     state: dict) -> tuple[dict, dict]:
     try:
         record = github.read_pr(url)
     except github.GithubError as error:
@@ -233,4 +378,8 @@ def read_and_compare(github, mirror: Path, url: str, state: dict) -> dict:
             f"mirror {state['targetBranch']} is {base_head} "
             f"!= {state['targetSha'][:12]}"))
     return {"url": record.get("url") or url, "number": record.get("number"),
-            "comparison": "exact"}
+            "comparison": "exact"}, record
+
+
+def read_and_compare(github, mirror: Path, url: str, state: dict) -> dict:
+    return _read_and_verify(github, mirror, url, state)[0]

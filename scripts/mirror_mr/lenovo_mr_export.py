@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dell_lan"))
 from mirror_mr_common import (DETAIL_MAX, EXPORT_SCHEMA, REQUEST_SCHEMA, SHA_RE,
                               Stop, check_branch, parse_mr_url)
 from mirror_mr_utf8 import configure_stdio
+from export_output import emit_refused, emit_result
 from lenovo_mr_discussions import read_discussions  # noqa: E402
 from lenovo_mr_export_anchors import anchored_file_lines  # noqa: E402
 from mirror_mr_refresh_guards import (refresh_request_scope,
@@ -332,6 +333,7 @@ def export(request: dict, observed: dict) -> dict:
 
 
 def main(argv=None, transport=None) -> int:
+    configure_stdio()
     args = parse(argv)
     staged: list[Path] = []
     try:
@@ -385,19 +387,22 @@ def main(argv=None, transport=None) -> int:
                 path.unlink()
             except OSError:
                 pass
-        print(json.dumps({"schema": EXPORT_SCHEMA, "outcome": "refused",
-                          "reason": stop.reason, "detail": stop.detail},
-                         ensure_ascii=False, separators=(",", ":")))
-        print(f"mr export refused: {stop.reason}", file=sys.stderr)
+        emit_refused(EXPORT_SCHEMA, stop.reason, stop.detail, label="mr export")
         return stop.code
     except OSError as error:
-        print(json.dumps({"schema": EXPORT_SCHEMA, "outcome": "refused",
-                          "reason": "io-error",
-                          "detail": str(error)[:DETAIL_MAX]},
-                         ensure_ascii=False, separators=(",", ":")))
+        emit_refused(EXPORT_SCHEMA, "io-error", str(error)[:DETAIL_MAX],
+                     label="mr export")
         return 1
-    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-    return 0
+
+    def _cleanup_staged():
+        for path in staged:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    return emit_result(result, schema=EXPORT_SCHEMA,
+                       on_overflow=_cleanup_staged, label="mr export")
 
 
 if __name__ == "__main__":
