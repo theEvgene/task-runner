@@ -183,12 +183,17 @@ def adopt_or_create_history(github, mirror: Path, repo: str, state: dict,
         if (current.get("title") != want_title
                 or (current.get("body") or "") != want_body):
             try:
-                github.update_pr(record["url"], want_title, want_body)
+                github.update_pr(
+                    repo, record["url"], title=want_title, body=want_body)
             except github.GithubError as error:
                 raise Stop("pr-write-unknown", verdict="unknown", code=3,
                            detail=str(error)[:DETAIL_MAX])
-            record, _ = _read_and_verify(github, mirror, record["url"], state,
-                                         exported)
+            record, current = _read_and_verify(
+                github, mirror, record["url"], state, exported)
+            if (current.get("title") != want_title
+                    or (current.get("body") or "") != want_body):
+                raise Stop("pr-write-unknown", verdict="unknown", code=3,
+                           detail="PR title/body did not match after update")
         record["reconciled"] = True
         return record
     try:
