@@ -143,11 +143,53 @@ def _require_pr_readback(record: dict, url: str, *, title: str | None = None,
     return record
 
 
+def _require_expected_pr_match(current: dict, expected_pr: dict,
+                               url: str) -> None:
+    """Reject missing or changed PR identity/state before any edit."""
+
+    if not isinstance(expected_pr, dict):
+        raise GithubError(f"expected PR snapshot for {url} is not an object")
+    if expected_pr.get("url") != url or current.get("url") != url:
+        raise GithubError(f"PR snapshot identity changed for {url}")
+    expected_number = _positive_int(
+        expected_pr.get("number"), "expected PR number")
+    current_number = _positive_int(
+        current.get("number"), "current PR number")
+    if current_number != expected_number:
+        raise GithubError(
+            f"{url} number changed from {expected_number} to {current_number}")
+    if str(expected_pr.get("state") or "").lower() not in ("open", "opened"):
+        raise GithubError(f"expected PR snapshot for {url} is not open")
+    expected_body = expected_pr.get("body")
+    current_body = current.get("body")
+    if not isinstance(expected_body, str) or not isinstance(current_body, str):
+        raise GithubError(f"{url} body is missing for snapshot verification")
+    expected_marker = expected_body.splitlines()[0] if expected_body else ""
+    current_marker = current_body.splitlines()[0] if current_body else ""
+    if not expected_marker or current_marker != expected_marker:
+        raise GithubError(f"{url} first-line marker changed before edit")
+    for field in ("headRefName", "baseRefName"):
+        expected_val = expected_pr.get(field)
+        if not isinstance(expected_val, str) or not expected_val:
+            raise GithubError(f"expected PR {field} is missing for {url}")
+        if current.get(field) != expected_val:
+            raise GithubError(f"{url} {field} changed before edit")
+    for field in ("headRefOid", "baseRefOid"):
+        expected_oid = expected_pr.get(field)
+        current_oid = current.get(field)
+        if not isinstance(expected_oid, str) or not expected_oid \
+                or not isinstance(current_oid, str) or not current_oid:
+            raise GithubError(f"{url} {field} is missing for snapshot check")
+        if current_oid.lower() != expected_oid.lower():
+            raise GithubError(f"{url} {field} changed before edit")
+
+
 def update_pr(repo: str, url: str, *, title: str | None = None,
               body: str | None = None, base: str | None = None,
               head: str | None = None, draft: bool | None = None,
               head_oid: str | None = None,
-              base_oid: str | None = None) -> dict:
+              base_oid: str | None = None,
+              expected_pr: dict | None = None) -> dict:
     """Update PR metadata/draft/base and return the readback record.
 
     GitHub does not support changing a PR's head branch in place; a renamed
@@ -160,6 +202,8 @@ def update_pr(repo: str, url: str, *, title: str | None = None,
 
     current = read_pr(url)
     _require_pr_readback(current, url)
+    if expected_pr is not None:
+        _require_expected_pr_match(current, expected_pr, url)
     if head is not None and head != current.get("headRefName"):
         raise GithubError(
             "GitHub cannot change a PR head branch in place; "
