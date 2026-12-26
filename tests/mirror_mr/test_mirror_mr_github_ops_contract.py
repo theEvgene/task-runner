@@ -346,8 +346,9 @@ class StdinWriteTests(unittest.TestCase):
                 pages = ([[review_row]] if endpoint.endswith("/pulls/1/comments")
                          else [[]])
                 return subprocess.CompletedProcess(
-                    cmd, 0, json.dumps(pages), "")
-            payload = json.loads(kwargs["input"])
+                    cmd, 0, json.dumps(pages).encode("utf-8"), b"")
+            self.assertIsInstance(kwargs["input"], bytes)
+            payload = json.loads(kwargs["input"].decode("utf-8"))
             method = cmd[cmd.index("--method") + 1]
             endpoint = cmd[4]
             if method == "PATCH":
@@ -363,7 +364,8 @@ class StdinWriteTests(unittest.TestCase):
                            path=payload["path"], line=payload["line"],
                            original_line=payload["line"],
                            original_position=payload["line"])
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(row), "")
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps(row).encode("utf-8"), b"")
 
         with patch.object(github_ops.subprocess, "run", fake_run):
             root = github_ops.create_discussion_comment(
@@ -394,13 +396,18 @@ class StdinWriteTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--input") + 1], "-")
             self.assertNotIn(big, "".join(cmd))
             self.assertLess(sum(len(part) for part in cmd), 4096)
-            self.assertEqual(kwargs["encoding"], "utf-8")
-            self.assertEqual(kwargs["errors"], "strict")
-            payload = json.loads(kwargs["input"])
+            self.assertIsInstance(kwargs["input"], bytes)
+            payload = json.loads(kwargs["input"].decode("utf-8"))
             self.assertEqual(payload["body"], big)
-        self.assertEqual(json.loads(writes[0][1]["input"])["side"], "RIGHT")
-        self.assertEqual(json.loads(writes[1][1]["input"])["in_reply_to"], 21)
-        self.assertEqual(json.loads(writes[2][1]["input"]), {"body": big})
+        self.assertEqual(
+            json.loads(writes[0][1]["input"].decode("utf-8"))["side"],
+            "RIGHT")
+        self.assertEqual(
+            json.loads(writes[1][1]["input"].decode("utf-8"))["in_reply_to"],
+            21)
+        self.assertEqual(
+            json.loads(writes[2][1]["input"].decode("utf-8")),
+            {"body": big})
         for record in (root, reply, updated, issue_root, issue_reply):
             self.assertEqual(record["body"], big)
 
