@@ -164,3 +164,188 @@ test("transitionToStatus rejects after 1 POST when step 2 sole indirect transiti
   assert.equal(fake.writes, 1);
   assert.equal(fake.current, "10218");
 });
+
+test('planTransitionRoute rejects with 0 writes when sole indirect transition has statusCategory key "undefined"', async () => {
+  const fake = createRouteFake({
+    current: "10217",
+    statusNames: { 10217: "In Progress", 10997: "Mystery", 10001: "Done" },
+    statusCatalog: [
+      {
+        id: "10217",
+        name: "In Progress",
+        statusCategory: { key: "indeterminate" },
+      },
+      {
+        id: "10997",
+        name: "Mystery",
+        statusCategory: { key: "undefined" },
+      },
+      { id: "10001", name: "Done", statusCategory: { key: "done" } },
+    ],
+    flow: {
+      10217: [
+        {
+          id: 74,
+          name: "Advance",
+          targetStatus: "10997",
+          targetStatusName: "Mystery",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+  await assert.rejects(
+    () => planTransitionRoute(fake, { issueKey: "LEL-42", status: "10001" }),
+    (err) => err instanceof JiraProtocolError
+  );
+  assert.equal(fake.writes, 0);
+});
+
+test('transitionToStatus rejects after 1 POST when step 2 sole transition has statusCategory key "undefined"', async () => {
+  const fake = createRouteFake({
+    current: "10217",
+    statusNames: {
+      10217: "In Progress",
+      10218: "Review",
+      10203: "Trashed",
+      10998: "Duplicate",
+      10001: "Done",
+    },
+    statusCatalog: [
+      {
+        id: "10217",
+        name: "In Progress",
+        statusCategory: { key: "indeterminate" },
+      },
+      { id: "10218", name: "Review", statusCategory: { key: "indeterminate" } },
+      { id: "10203", name: "Trashed", statusCategory: { key: "done" } },
+      {
+        id: "10998",
+        name: "Duplicate",
+        statusCategory: { key: "undefined" },
+      },
+      { id: "10001", name: "Done", statusCategory: { key: "done" } },
+    ],
+    flow: {
+      10217: [
+        {
+          id: 71,
+          name: "Send to Review",
+          targetStatus: "10218",
+          targetStatusName: "Review",
+          hasTransitionView: false,
+        },
+        {
+          id: 72,
+          name: "Trash",
+          targetStatus: "10203",
+          targetStatusName: "Trashed",
+          hasTransitionView: false,
+        },
+      ],
+      10218: [
+        {
+          id: 73,
+          name: "Mark duplicate",
+          targetStatus: "10998",
+          targetStatusName: "Duplicate",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+  const preview = await planTransitionRoute(fake, {
+    issueKey: "LEL-42",
+    status: "10001",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+  await assert.rejects(
+    () =>
+      transitionToStatus(fake, {
+        issueKey: "LEL-42",
+        status: "10001",
+        confirm: preview.confirmation,
+      }),
+    (err) => err instanceof JiraProtocolError
+  );
+  assert.equal(fake.writes, 1);
+  assert.equal(fake.current, "10218");
+});
+
+test('transitionToStatus rejects after 1 POST when step 2 branches with Trash and Mark duplicate has statusCategory key "undefined"', async () => {
+  const fake = createRouteFake({
+    current: "10217",
+    statusNames: {
+      10217: "In Progress",
+      10218: "Review",
+      10203: "Trashed",
+      10998: "Duplicate",
+      10001: "Done",
+    },
+    statusCatalog: [
+      {
+        id: "10217",
+        name: "In Progress",
+        statusCategory: { key: "indeterminate" },
+      },
+      { id: "10218", name: "Review", statusCategory: { key: "indeterminate" } },
+      { id: "10203", name: "Trashed", statusCategory: { key: "done" } },
+      {
+        id: "10998",
+        name: "Duplicate",
+        statusCategory: { key: "undefined" },
+      },
+      { id: "10001", name: "Done", statusCategory: { key: "done" } },
+    ],
+    flow: {
+      10217: [
+        {
+          id: 71,
+          name: "Send to Review",
+          targetStatus: "10218",
+          targetStatusName: "Review",
+          hasTransitionView: false,
+        },
+        {
+          id: 72,
+          name: "Trash",
+          targetStatus: "10203",
+          targetStatusName: "Trashed",
+          hasTransitionView: false,
+        },
+      ],
+      10218: [
+        {
+          id: 72,
+          name: "Trash",
+          targetStatus: "10203",
+          targetStatusName: "Trashed",
+          hasTransitionView: false,
+        },
+        {
+          id: 73,
+          name: "Mark duplicate",
+          targetStatus: "10998",
+          targetStatusName: "Duplicate",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+  const preview = await planTransitionRoute(fake, {
+    issueKey: "LEL-42",
+    status: "10001",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+  await assert.rejects(
+    () =>
+      transitionToStatus(fake, {
+        issueKey: "LEL-42",
+        status: "10001",
+        confirm: preview.confirmation,
+      }),
+    (err) => err instanceof JiraProtocolError
+  );
+  assert.equal(fake.writes, 1);
+  assert.equal(fake.current, "10218");
+});

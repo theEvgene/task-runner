@@ -13,6 +13,15 @@ function normalizeStatusName(value) {
     .toLowerCase();
 }
 
+const KNOWN_STATUS_CATEGORIES = new Set(["new", "indeterminate", "done"]);
+
+export function normalizeStatusCategory(raw) {
+  const key = raw && typeof raw === "object" ? raw.key : raw;
+  if (typeof key !== "string") return null;
+  const lower = key.trim().toLowerCase();
+  return KNOWN_STATUS_CATEGORIES.has(lower) ? lower : null;
+}
+
 export function isConfirmedForwardMovement(
   currentStatusCategory,
   targetStatusCategory
@@ -34,9 +43,7 @@ export function buildStatusById(payload) {
       continue;
     map.set(String(entry.id), {
       name: typeof entry.name === "string" ? entry.name : "",
-      statusCategory: entry.statusCategory?.key
-        ? String(entry.statusCategory.key).toLowerCase()
-        : null,
+      statusCategory: normalizeStatusCategory(entry.statusCategory),
     });
   }
   return map;
@@ -55,8 +62,16 @@ export function pruneBackwardTransitions(
   usable,
   { target, visited, currentStatusCategory, targetStatusCategory, statusById }
 ) {
+  const normalizedCurrentCategory = normalizeStatusCategory(
+    currentStatusCategory
+  );
+  const normalizedTargetCategory =
+    normalizeStatusCategory(targetStatusCategory);
   if (
-    !isConfirmedForwardMovement(currentStatusCategory, targetStatusCategory)
+    !isConfirmedForwardMovement(
+      normalizedCurrentCategory,
+      normalizedTargetCategory
+    )
   ) {
     return usable;
   }
@@ -90,12 +105,12 @@ export function pruneBackwardTransitions(
       item.statusCategory ??
       catalogEntry?.statusCategory ??
       null;
-    const itemCategory = rawCategory ? String(rawCategory).toLowerCase() : null;
+    const itemCategory = normalizeStatusCategory(rawCategory);
     if (itemCategory === "done") {
       continue;
     }
     if (
-      targetStatusCategory !== "done" &&
+      normalizedTargetCategory !== "done" &&
       (/\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(
         transitionName
       ) ||
@@ -107,8 +122,8 @@ export function pruneBackwardTransitions(
       continue;
     }
     if (
-      targetStatusCategory === "done" &&
-      currentStatusCategory === "indeterminate"
+      normalizedTargetCategory === "done" &&
+      normalizedCurrentCategory === "indeterminate"
     ) {
       if (
         itemCategory === "new" ||

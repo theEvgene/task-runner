@@ -19,6 +19,7 @@ import {
   TRASHED_STATUS_ID,
   fetchStatusById,
   isConfirmedForwardMovement,
+  normalizeStatusCategory,
   pruneBackwardTransitions,
 } from "./route-pruning.mjs";
 
@@ -205,19 +206,21 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
       throw new JiraProtocolError(
         `no transition is currently available from status ${currentStatus}`
       );
-    let soleCategory =
+    let soleCategory = normalizeStatusCategory(
       rawUsable[0].targetStatusCategory?.key ??
-      rawUsable[0].targetStatusCategory ??
-      rawUsable[0].statusCategory?.key ??
-      rawUsable[0].statusCategory ??
-      null;
+        rawUsable[0].targetStatusCategory ??
+        rawUsable[0].statusCategory?.key ??
+        rawUsable[0].statusCategory ??
+        null
+    );
     if (soleCategory === null) {
       const statusById = await fetchStatusById(watched);
-      soleCategory =
+      soleCategory = normalizeStatusCategory(
         statusById.get(String(rawUsable[0].targetStatus))?.statusCategory ??
-        null;
+          null
+      );
     }
-    if (soleCategory === "done" || soleCategory === null)
+    if (soleCategory !== "new" && soleCategory !== "indeterminate")
       throw new JiraProtocolError(
         `refusing transition to non-target terminal status ${rawUsable[0].targetStatus}`
       );
@@ -422,21 +425,23 @@ export async function transitionToStatus(
         throw new JiraProtocolError(
           `route revisited status ${rawUsable[0].targetStatus}; refusing a possible loop`
         );
-      let soleCategory =
+      let soleCategory = normalizeStatusCategory(
         rawUsable[0].targetStatusCategory?.key ??
-        rawUsable[0].targetStatusCategory ??
-        rawUsable[0].statusCategory?.key ??
-        rawUsable[0].statusCategory ??
-        null;
+          rawUsable[0].targetStatusCategory ??
+          rawUsable[0].statusCategory?.key ??
+          rawUsable[0].statusCategory ??
+          null
+      );
       if (soleCategory === null) {
         if (!statusById) {
           statusById = await fetchStatusById(watched);
         }
-        soleCategory =
+        soleCategory = normalizeStatusCategory(
           statusById.get(String(rawUsable[0].targetStatus))?.statusCategory ??
-          null;
+            null
+        );
       }
-      if (soleCategory === "done" || soleCategory === null)
+      if (soleCategory !== "new" && soleCategory !== "indeterminate")
         throw new JiraProtocolError(
           `refusing transition to non-target terminal status ${rawUsable[0].targetStatus}`
         );
