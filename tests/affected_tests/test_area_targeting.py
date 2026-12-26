@@ -178,6 +178,19 @@ class AreaTargetingTests(unittest.TestCase):
                          {"tests/t_git/test_uses_bridge.py",
                           "tests/t_gitlab/test_uses_bridge.py"})
 
+    def test_mirror_mr_fixture_inputs_are_narrow(self):
+        self.write("scripts/mirror_mr/dell_mirror_publish.py", "VALUE = 1\n")
+        self.write("scripts/mirror_mr/github_ops.py", "VALUE = 1\n")
+        self.write("tests/mirror_mr/mirror_fixture.py", "import mirror_mr.dell_mirror_publish\n")
+        self.write("tests/mirror_mr/test_mirror_mr_open.py", "import mirror_fixture\n")
+        self.write("tests/mirror_mr/test_mirror_mr_skill.py", "import mirror_fixture\n")
+        self.write("tests/mirror_mr/test_mirror_mr_discussions.py", "import mirror_mr.github_ops\n")
+        self.write("tests/mirror_mr/test_mirror_mr_delete_unknown.py", "import test_mirror_mr_discussions\n")
+        self.assertEqual(self.selected("scripts/mirror_mr/dell_mirror_publish.py"),
+                         {"tests/mirror_mr/test_mirror_mr_open.py"})
+        self.assertEqual(self.selected("scripts/mirror_mr/github_ops.py"),
+                         {"tests/mirror_mr/test_mirror_mr_discussions.py"})
+
 
 if __name__ == "__main__":
     unittest.main()

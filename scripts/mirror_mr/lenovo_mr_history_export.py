@@ -31,6 +31,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dell_lan"))
 
 from mirror_mr_common import (DETAIL_MAX, REQUEST_SCHEMA, SHA_RE,
                               Stop, check_branch, parse_mr_url)
+from mirror_mr_utf8 import configure_stdio
+from export_output import emit_refused, emit_result
 from dell_lan_common import (git, git_ok, load_json, manifest_digest, now_iso,
                              safe_name, sha256_bytes, sha256_file,
                              write_json_atomic)  # noqa: E402
@@ -360,6 +362,7 @@ def export(request: dict, observed: dict) -> dict:
 
 
 def main(argv=None, transport=None) -> int:
+    configure_stdio()
     args = parse(argv)
     staged: list[Path] = []
     try:
@@ -405,20 +408,26 @@ def main(argv=None, transport=None) -> int:
                 path.unlink()
             except OSError:
                 pass
-        print(json.dumps({"schema": HISTORY_EXPORT_SCHEMA, "outcome": "refused",
-                          "reason": stop.reason, "detail": stop.detail},
-                         ensure_ascii=False, separators=(",", ":")))
-        print(f"mr history export refused: {stop.reason}", file=sys.stderr)
+        emit_refused(HISTORY_EXPORT_SCHEMA, stop.reason, stop.detail,
+                     label="mr history export")
         return stop.code
     except OSError as error:
-        print(json.dumps({"schema": HISTORY_EXPORT_SCHEMA, "outcome": "refused",
-                          "reason": "io-error",
-                          "detail": str(error)[:DETAIL_MAX]},
-                         ensure_ascii=False, separators=(",", ":")))
+        emit_refused(HISTORY_EXPORT_SCHEMA, "io-error",
+                     str(error)[:DETAIL_MAX], label="mr history export")
         return 1
-    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-    return 0
+
+    def _cleanup_staged():
+        for path in staged:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    return emit_result(result, schema=HISTORY_EXPORT_SCHEMA,
+                       on_overflow=_cleanup_staged,
+                       label="mr history export")
 
 
 if __name__ == "__main__":
+    configure_stdio()
     raise SystemExit(main())
