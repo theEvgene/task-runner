@@ -131,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     selected_suites = plan["selected_suites"]
-    max_workers = min(4, max(1, os.cpu_count() or 4))
+    max_workers = min(2, max(1, os.cpu_count() or 2))
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         results = list(executor.map(lambda s: _run_suite(root, s, args.python, args.node), selected_suites))
     all_ok = all(r["passed"] for r in results)

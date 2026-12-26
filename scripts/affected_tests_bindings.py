@@ -34,27 +34,27 @@ COMMAND_LITERAL_RE = re.compile(
 )
 
 
+def _collect_display_literals(value: ast.AST, literals: set[int]) -> None:
+    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+        literals.add(id(value))
+    elif isinstance(value, (ast.List, ast.Tuple)):
+        for item in value.elts:
+            _collect_display_literals(item, literals)
+    elif isinstance(value, ast.JoinedStr):
+        for item in value.values:
+            if isinstance(item, ast.Constant):
+                _collect_display_literals(item, literals)
+
+
 def _display_strings(tree: ast.AST) -> set[int]:
     literals: set[int] = set()
-
-    def collect(value: ast.AST) -> None:
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            literals.add(id(value))
-        elif isinstance(value, (ast.List, ast.Tuple)):
-            for item in value.elts:
-                collect(item)
-        elif isinstance(value, ast.JoinedStr):
-            for item in value.values:
-                if isinstance(item, ast.Constant):
-                    collect(item)
-
     for node in ast.walk(tree):
         if isinstance(node, ast.keyword) and node.arg in DISPLAY_FIELDS:
-            collect(node.value)
+            _collect_display_literals(node.value, literals)
         elif isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values):
                 if isinstance(key, ast.Constant) and key.value in DISPLAY_FIELDS:
-                    collect(value)
+                    _collect_display_literals(value, literals)
     return literals
 
 
@@ -296,6 +296,40 @@ def _resolve_py_imports(
     pkg_parts = rel.split("/")[:-1]
     anchors: dict[str, str] = dict(REPO_ANCHOR_NAMES)
     if tree is not None:
+        check_paths = not rel.startswith(("scripts/affected_tests", "tests/affected_tests/"))
+        non_runtime_strings: set[int] = set()
+        str_nodes: list[ast.Constant] = []
+        is_packing = rel == "scripts/t_lan/packing.py"
+        if check_paths:
+            for stmt in tree.body:
+                target_name: str | None = None
+                val_node: ast.AST | None = None
+                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                    target_name = stmt.targets[0].id
+                    val_node = stmt.value
+                elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+                    target_name = stmt.target.id
+                    val_node = stmt.value
+                if target_name and val_node is not None:
+                    resolved = _eval_repo_path(val_node, anchors, pkg_parts)
+                    if resolved is not None:
+                        anchors[target_name] = resolved
+                    elif target_name in anchors:
+                        anchors.pop(target_name, None)
+            advisory_names = _ADVISORY_ASSIGNMENTS.get(rel)
+            if advisory_names:
+                for stmt in tree.body:
+                    if isinstance(stmt, ast.Assign):
+                        targets, value = stmt.targets, stmt.value
+                    elif isinstance(stmt, ast.AnnAssign):
+                        targets, value = [stmt.target], stmt.value
+                    else:
+                        continue
+                    if any(isinstance(target, ast.Name) and target.id in advisory_names for target in targets):
+                        non_runtime_strings.update(
+                            id(n) for n in ast.walk(value) if _const_str(n) is not None
+                        )
+
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -335,40 +369,41 @@ def _resolve_py_imports(
                         hit = True
                 if not hit and node.level == 0 and mod:
                     deps.update(_match_leaf(mod.split(".")[0], rel, src, leaf_map))
-
-        if not rel.startswith(("scripts/affected_tests", "tests/affected_tests/")):
-            for stmt in tree.body:
-                target_name: str | None = None
-                val_node: ast.AST | None = None
-                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
-                    target_name = stmt.targets[0].id
-                    val_node = stmt.value
-                elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
-                    target_name = stmt.target.id
-                    val_node = stmt.value
-                if target_name and val_node is not None:
-                    resolved = _eval_repo_path(val_node, anchors, pkg_parts)
-                    if resolved is not None:
-                        anchors[target_name] = resolved
-                    elif target_name in anchors:
-                        anchors.pop(target_name, None)
-
-            docstrings = {
-                id(body[0].value)
-                for owner in ast.walk(tree)
-                if isinstance(owner, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                and (body := owner.body)
-                and isinstance(body[0], ast.Expr)
-                and isinstance(body[0].value, ast.Constant)
-                and isinstance(body[0].value.value, str)
-            }
-            non_runtime_strings = docstrings | _display_strings(tree) | _advisory_string_ids(rel, tree)
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.BinOp, ast.Call)):
+            elif check_paths:
+                if (
+                    isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                    and (body := node.body)
+                    and isinstance(body[0], ast.Expr)
+                    and isinstance(body[0].value, ast.Constant)
+                    and isinstance(body[0].value.value, str)
+                ):
+                    non_runtime_strings.add(id(body[0].value))
+                elif isinstance(node, ast.keyword) and node.arg in DISPLAY_FIELDS:
+                    _collect_display_literals(node.value, non_runtime_strings)
+                elif isinstance(node, ast.Dict):
+                    for key, value in zip(node.keys, node.values):
+                        if isinstance(key, ast.Constant) and key.value in DISPLAY_FIELDS:
+                            _collect_display_literals(value, non_runtime_strings)
+                elif isinstance(node, (ast.BinOp, ast.Call)):
+                    if (
+                        is_packing
+                        and isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id == "TLanError"
+                    ):
+                        non_runtime_strings.update(
+                            id(kw.value) for kw in node.keywords
+                            if kw.arg == "hint" and _const_str(kw.value) is not None
+                        )
                     cand = _eval_repo_path(node, anchors, pkg_parts)
                     if cand and cand in all_set and cand != rel:
                         deps.add(cand)
-                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in non_runtime_strings:
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    str_nodes.append(node)
+
+        if check_paths:
+            for node in str_nodes:
+                if id(node) not in non_runtime_strings:
                     value = node.value.replace("\\/", "/")
                     # Preserve exact paths, quoted paths in child programs,
                     # and executable shell literals. Prose such as "Use
