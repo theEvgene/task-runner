@@ -37,11 +37,18 @@ def _make_github_mock(pr: dict) -> tuple[SimpleNamespace, list[dict]]:
     def read_pr(url: str) -> dict:
         return dict(pr)
 
+    def mirror_refs(repo_dir: Path, remote: str = "origin") -> dict[str, str]:
+        return {
+            pr["headRefName"]: pr["headRefOid"].lower(),
+            pr["baseRefName"]: pr["baseRefOid"].lower(),
+        }
+
     gh = SimpleNamespace(
         GithubError=_GithubError,
         find_open_pr=find_open_pr,
         update_pr=update_pr,
         read_pr=read_pr,
+        mirror_refs=mirror_refs,
     )
     return gh, updates
 
