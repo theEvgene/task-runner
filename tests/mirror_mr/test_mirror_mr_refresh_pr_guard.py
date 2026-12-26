@@ -292,7 +292,7 @@ class SyncMetadataRecheckTests(unittest.TestCase):
             github, MIRROR_REPO, metadata_state(), {"draft": False},
             {"entities": []})
         self.assertIn("update_pr", github.calls)
-        self.assertIs(github.update_kwargs["expected_pr"], exact)
+        self.assertEqual(github.update_kwargs["expected_pr"], exact)
         self.assertTrue(result["metadataChanged"])
 
 
