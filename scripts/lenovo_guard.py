@@ -325,13 +325,40 @@ def staged_changed_lines(path: str, cwd: str | None = None) -> set[int] | None:
     return changed
 
 
+def _staged_blobs(paths: list[str], cwd: str) -> Iterable[tuple[str, str]]:
+    if not paths:
+        return
+    # Lowercase -z delimits requests only. Responses use byte lengths and LF.
+    proc = subprocess.run(
+        ["git", "cat-file", "--batch", "-z"],
+        input=b"".join(f":{path}\0".encode() for path in paths),
+        cwd=cwd,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode:
+        raise RuntimeError(proc.stderr.decode(errors="replace").strip() or "git cat-file failed")
+    stream = io.BytesIO(proc.stdout)
+    for path in paths:
+        header = re.fullmatch(rb"(?:[a-f0-9]{40}|[a-f0-9]{64}) blob ([0-9]{1,19})\n", stream.readline())
+        if not header:
+            raise RuntimeError(f"missing or invalid staged blob for {path}")
+        size = int(header[1])
+        if size >= len(proc.stdout) - stream.tell():
+            raise RuntimeError(f"truncated staged blob for {path}")
+        data = stream.read(size)
+        if stream.read(1) != b"\n":
+            raise RuntimeError(f"invalid staged blob delimiter for {path}")
+        yield path, data.decode(errors="replace")
+    if stream.read(1):
+        raise RuntimeError("unexpected data after staged blobs")
+
+
 def scan_staged(cwd: str | None = None) -> list[Violation]:
     root = _git(["rev-parse", "--show-toplevel"], cwd=cwd).strip()
     violations: list[Violation] = []
-    for path in staged_paths(cwd=root):
-        if is_excluded(path):
-            continue
-        blob = _git(["show", f":{path}"], cwd=root)
+    paths = [path for path in staged_paths(cwd=root) if not is_excluded(path)]
+    for path, blob in _staged_blobs(paths, root):
         if "\0" in blob:
             continue
         changed = staged_changed_lines(path, cwd=root)

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -61,6 +62,19 @@ class AnchorFileLinesTests(unittest.TestCase):
         _git(self.repo, "add", "-A")
         _git(self.repo, "commit", "-qm", message)
         return _git(self.repo, "rev-parse", "HEAD")
+
+    def test_one_batch_drains_missing_tree_and_invalid_utf8_before_next_blob(self):
+        (self.repo / "invalid").write_bytes(b"valid\n" + b"x" * 70000 + b"\xff")
+        path = "dir/- odd \u03bb.txt"
+        revision = self._commit({path: "x" * 65535 + "\u03bb\r\n\nlast\r"})
+        raw = _discussions(("missing\nsecond", 1, ""), ("dir", 1, ""),
+                           ("invalid", 1, ""), (path, 3, ""), (path, 2, ""),
+                           (path, 2, ""), (path, 4, ""))
+        with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as spawn:
+            result = export.anchored_file_lines(self.repo, revision, raw)
+        self.assertEqual(result, {path: {"2": "", "3": "last"}})
+        spawn.assert_called_once()
+        self.assertIn("--batch", spawn.call_args.args[0])
 
     def test_large_file_returns_only_referenced_line_with_compact_json(self) -> None:
         lines = [f"line {number:05d} " + "x" * 80
