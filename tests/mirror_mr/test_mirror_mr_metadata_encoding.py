@@ -108,7 +108,7 @@ class TestPublishMetadataSync(unittest.TestCase):
             "state": "open",
             "title": "stale title" if drift else dell_mr_history_publish.history_title(state),
             "body": (
-                f"Original MR: {state['mrUrl']} (status merged, !{state['mrIid']})\n\nstale body\n"
+                f"Review copy of {state['mrUrl']} (merged, historical).\n\nstale body\n"
                 if drift
                 else dell_mr_history_publish.history_body(state, exported)
             ),
@@ -164,11 +164,15 @@ class TestPublishMetadataSync(unittest.TestCase):
 
                     if mismatch == "wrong_marker":
                         if mode == "open":
-                            pr["body"] = "Mirror of https://gitlab.example/group/repo/-/merge_requests/999\n\nstale\n"
+                            pr["body"] = (
+                                "Mirror of https://gitlab.example/group/repo/-/merge_requests/999\n\n"
+                                f"Mirror of {state['mrUrl']}\nstale\n"
+                            )
                         else:
                             pr["body"] = (
-                                "Original MR: https://gitlab.example/group/repo/-/merge_requests/999 "
-                                "(status merged, !999)\n\nstale\n"
+                                "Review copy of https://gitlab.example/group/repo/-/merge_requests/999 "
+                                "(merged, historical).\n\n"
+                                f"Review copy of {state['mrUrl']} (merged, historical).\nstale\n"
                             )
                     elif mismatch == "wrong_number":
                         state["prNumber"] = 999
