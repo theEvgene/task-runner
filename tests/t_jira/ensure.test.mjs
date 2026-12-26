@@ -14,9 +14,17 @@ const ASSIGN = "/rest/api/2/issue/LEL-42/assignee";
 const TRANSITIONS = "/rest/api/2/issue/LEL-42/transitions";
 
 const STATUSES = {
-  10206: { id: "10206", name: "To Do" },
-  10217: { id: "10217", name: "Development" },
-  10300: { id: "10300", name: "Review" },
+  10206: { id: "10206", name: "To Do", statusCategory: { key: "new" } },
+  10217: {
+    id: "10217",
+    name: "Development",
+    statusCategory: { key: "indeterminate" },
+  },
+  10300: {
+    id: "10300",
+    name: "Review",
+    statusCategory: { key: "indeterminate" },
+  },
 };
 
 const TRANSITION_TABLE = {

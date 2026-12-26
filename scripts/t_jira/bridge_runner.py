@@ -135,7 +135,7 @@ def _fetch(request: dict, key: bytes, job_id: str) -> dict:
             key,
             job_id,
             timeout_seconds=_wait(request, "wait_seconds", 600.0),
-            poll_seconds=_wait(request, "poll_seconds", 30.0),
+            poll_seconds=_wait(request, "poll_seconds", 2.0),
         )
     except bridge.FetchTimeout as exc:
         # Keep the original signed id in the timeout envelope so the caller

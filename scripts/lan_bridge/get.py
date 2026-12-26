@@ -38,7 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--id", required=True)
     parser.add_argument("--window", type=float, default=60.0,
                         help="seconds per short observation window")
-    parser.add_argument("--poll", type=float, default=30.0,
+    parser.add_argument("--poll", type=float,
+                        default=bridge.DEFAULT_FETCH_POLL_SECONDS,
                         help="seconds between queue probes (owner default)")
     parser.add_argument("--max-windows", type=int, default=0,
                         help="window bound; 0 waits without a window bound")

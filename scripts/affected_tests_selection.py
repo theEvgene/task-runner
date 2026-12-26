@@ -25,7 +25,7 @@ from affected_tests_graph import (  # noqa: E402
     _resolve_py_imports,
 )
 from affected_tests_graph_helpers import _pair_same_stem  # noqa: E402
-from affected_tests_heavy import HEAVY_CHECKS, _JIRA_LAUNCHER  # noqa: E402
+from affected_tests_heavy import HEAVY_CHECKS, _JIRA_LAUNCHER, heavy_check_applies  # noqa: E402
 from affected_tests_timing import _TIMING_DOCS, _TIMING_SUITE_FILE, _timing_only_paths  # noqa: E402
 
 # Dynamic imports in the isolated child are invisible to static AST traversal.
@@ -48,6 +48,9 @@ RUNTIME_INPUTS = {
     # Direct copies only. _T_JIRA_COPY_FIXTURES excludes transitive imports.
     "tests/two_host_rollout/lenovo-revision-marker.test.mjs": {
         _JIRA_LAUNCHER, "scripts/t-jira-otpauth-vendor.mjs",
+    },
+    "tests/affected_tests/test_affected_tests.py": {
+        "package.json",
     },
 }
 
@@ -98,10 +101,11 @@ _T_JIRA_ROOT_MODULE = re.compile(r"scripts/t-jira[^/]*\.mjs\Z")
 _T_JIRA_PROTOCOL_MODULE = re.compile(r"scripts/jira_protocol/[^/]+\.mjs\Z")
 # Direct bridge runtime modules; copy fixtures need not inherit them.
 _T_JIRA_BRIDGE_MODULE = re.compile(r"scripts/t_jira/[^/]+\.(?:mjs|py)\Z")
+_T_JIRA_BRIDGE_MANIFEST_TEST = "tests/two_host_rollout/t-jira-bridge-manifest.test.mjs"
 _T_JIRA_PACKAGE_TESTS = frozenset({
     "tests/jira_protocol_skills/skill-contract.test.mjs",
     "tests/jira_protocol_skills/legacy-migration.test.mjs",
-    "tests/two_host_rollout/t-jira-bridge-manifest.test.mjs",
+    _T_JIRA_BRIDGE_MANIFEST_TEST,
 })
 _T_JIRA_PACKAGE_FIXED = frozenset({
     "skills/t-jira/SKILL.md",
@@ -232,26 +236,6 @@ def _build_graph(
             reverse[d].add(rel)
         for hub in direct_hubs:
             direct_reverse[hub].add(rel)
-
-    # Wire selector metadata files cleanly
-    for meta in (
-        "scripts/affected_tests.py",
-        "scripts/affected_tests_selection.py",
-        "scripts/affected_tests_dispatch.py",
-        "scripts/affected_tests_git.py",
-        "scripts/affected_tests_guards.py",
-        "scripts/affected_tests_heavy.py",
-        "scripts/affected_tests_timing.py",
-        "scripts/affected_tests_graph.py",
-        "scripts/affected_tests_graph_helpers.py",
-        "scripts/affected-tests.mjs",
-        "package.json",
-    ):
-        if meta in all_set:
-            for t in files:
-                if t.startswith("tests/affected_tests/") and t.endswith(".py"):
-                    forward[t].add(meta)
-                    reverse[meta].add(t)
 
     _pair_same_stem(files, all_set, forward, reverse)
 
@@ -399,7 +383,12 @@ def select_affected(
         for entry in selected_suites.values():
             entry["test_files"].sort()
 
-    heavy_selected = [h for h in HEAVY_CHECKS if include_heavy and h["tier"] == "heavy"]
+    heavy_selected = [
+        h for h in HEAVY_CHECKS
+        if include_heavy
+        and h["tier"] == "heavy"
+        and heavy_check_applies(h, normalized_changed, select_all=select_all)
+    ]
     heavy_skipped = [h for h in HEAVY_CHECKS if h not in heavy_selected]
 
     return {

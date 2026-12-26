@@ -30,3 +30,26 @@ HEAVY_CHECKS: list[dict[str, str]] = [
         "uncovered_risk": "Offline API doubles cannot verify live corporate GitLab server behavior, permission boundaries, or real Lenovo dp glab + SMB queue transport.",
     },
 ]
+
+_EVALS_PREFIXES = ("scripts/t_gitlab/", "tests/t_gitlab/")
+
+
+def heavy_check_applies(
+    check: dict[str, str],
+    normalized_changed: list[str],
+    select_all: bool = False,
+) -> bool:
+    """Return True when a heavy check is relevant to the changed files."""
+    if check.get("tier") != "heavy":
+        return False
+    if select_all:
+        return True
+    check_id = check.get("id")
+    if check_id == "evals":
+        return any(
+            p.startswith(_EVALS_PREFIXES) or p == "scripts/t-gitlab.py"
+            for p in normalized_changed
+        )
+    if check_id in ("token-guard", "lint-staged"):
+        return bool(normalized_changed)
+    return True

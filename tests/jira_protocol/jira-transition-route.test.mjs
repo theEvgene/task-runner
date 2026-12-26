@@ -19,6 +19,7 @@ const STATUS_NAMES = {
 const STATUS_CATALOG = Object.entries(STATUS_NAMES).map(([id, name]) => ({
   id: String(id),
   name,
+  statusCategory: { key: String(id) === "10206" ? "new" : "indeterminate" },
 }));
 
 class RouteFake {
@@ -74,6 +75,15 @@ class RouteFake {
             status: {
               id: this.current,
               name: STATUS_NAMES[this.current] ?? "?",
+              ...(this.statusCatalog.find(
+                (s) => String(s.id) === String(this.current)
+              )?.statusCategory
+                ? {
+                    statusCategory: this.statusCatalog.find(
+                      (s) => String(s.id) === String(this.current)
+                    ).statusCategory,
+                  }
+                : {}),
             },
             assignee: null,
             project: { id: "10848", key: "LEL" },
@@ -495,4 +505,195 @@ test("ambiguous named target stops with no write", async () => {
     /ambiguous status name/
   );
   assert.equal(transport.mutations().length, 0);
+});
+
+test("forward route to Done prunes backward and trash edges", async () => {
+  const transport = new RouteFake(
+    {
+      10217: [
+        hop(101, "Code Review", "10218"),
+        hop(102, "Trashed", "10999"),
+        hop(103, "Ready to Develop", "10206"),
+      ],
+      10218: [
+        hop(104, "Testing", "10204"),
+        hop(105, "Back to develop", "10217"),
+        hop(106, "Trashed", "10999"),
+      ],
+      10204: [
+        hop(107, "Done", "10001"),
+        hop(108, "In Progress", "10217"),
+        hop(109, "Back to develop", "10217"),
+      ],
+      10001: [],
+    },
+    {
+      statusCatalog: [
+        ...STATUS_CATALOG.map((item) =>
+          ["10217", "10218", "10204"].includes(item.id)
+            ? { ...item, statusCategory: { key: "indeterminate" } }
+            : item
+        ),
+        { id: "10001", name: "Done", statusCategory: { key: "done" } },
+      ],
+    }
+  );
+  transport.current = "10217";
+  const preview = await planTransitionRoute(transport, {
+    issueKey: "LEL-42",
+    status: "Done",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+  assert.equal(preview.firstStep.transitionId, 101);
+  assert.equal(preview.firstStep.targetStatus, "10218");
+  const done = await transitionToStatus(transport, {
+    issueKey: "LEL-42",
+    status: "Done",
+    confirm: preview.confirmation,
+  });
+  assert.equal(done.state, "Completed");
+  assert.equal(done.writes, 3);
+  assert.deepEqual(
+    done.steps.map((entry) => entry.toStatus),
+    ["10218", "10204", "10001"]
+  );
+});
+
+test("forward pruning fails closed when 2 genuine forward branches remain", async () => {
+  const transport = new RouteFake(
+    {
+      10217: [
+        hop(101, "Code Review", "10218"),
+        hop(102, "Testing", "10204"),
+        hop(103, "Trashed", "10999"),
+      ],
+    },
+    {
+      statusCatalog: [
+        ...STATUS_CATALOG.map((item) =>
+          ["10217", "10218", "10204"].includes(item.id)
+            ? { ...item, statusCategory: { key: "indeterminate" } }
+            : item
+        ),
+        { id: "10001", name: "Done", statusCategory: { key: "done" } },
+      ],
+    }
+  );
+  transport.current = "10217";
+  await assert.rejects(
+    planTransitionRoute(transport, { issueKey: "LEL-42", status: "Done" }),
+    /ambiguous next step/
+  );
+  assert.equal(transport.mutations().length, 0);
+});
+
+test("step 2 Trash without name stops after 1 POST", async () => {
+  const transport = new RouteFake(
+    {
+      10217: [hop(101, "Code Review", "10218")],
+      10218: [hop(105, "Back to develop", "10217"), hop(106, "Trash", "10203")],
+    },
+    {
+      statusCatalog: [
+        ...STATUS_CATALOG.map((item) =>
+          ["10217", "10218", "10204"].includes(item.id)
+            ? { ...item, statusCategory: { key: "indeterminate" } }
+            : item
+        ),
+        { id: "10001", name: "Done", statusCategory: { key: "done" } },
+      ],
+    }
+  );
+  transport.current = "10217";
+  const preview = await planTransitionRoute(transport, {
+    issueKey: "LEL-42",
+    status: "Done",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+  assert.equal(preview.firstStep.transitionId, 101);
+  await assert.rejects(
+    transitionToStatus(transport, {
+      issueKey: "LEL-42",
+      status: "Done",
+      confirm: preview.confirmation,
+    }),
+    /revisited|ambiguous next step|no.*route|not reachable/i
+  );
+  assert.equal(transport.mutations().length, 1);
+});
+
+test("backward route to To Do stops with ambiguity (1 POST)", async () => {
+  const transport = new RouteFake(
+    {
+      10204: [hop(201, "Review", "10218")],
+      10218: [hop(202, "Reopen", "10201"), hop(203, "Close", "10001")],
+    },
+    {
+      statusCatalog: [
+        { id: "10206", name: "To Do", statusCategory: { key: "new" } },
+        { id: "10204", name: "Testing" },
+        { id: "10217", name: "In Progress" },
+        {
+          id: "10218",
+          name: "Review",
+          statusCategory: { key: "indeterminate" },
+        },
+        { id: "10201", name: "Open" },
+        { id: "10001", name: "Done", statusCategory: { key: "done" } },
+      ],
+    }
+  );
+  transport.current = "10204";
+  const preview = await planTransitionRoute(transport, {
+    issueKey: "LEL-42",
+    status: "To Do",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+  assert.equal(preview.firstStep.transitionId, 201);
+  await assert.rejects(
+    transitionToStatus(transport, {
+      issueKey: "LEL-42",
+      status: "To Do",
+      confirm: preview.confirmation,
+    }),
+    /ambiguous next step/
+  );
+  assert.equal(transport.mutations().length, 1);
+});
+
+test("indeterminate target stops before Close -> Done (1 POST)", async () => {
+  const transport = new RouteFake(
+    {
+      10200: [hop(301, "To Do", "10206")],
+      10206: [hop(302, "Back to develop", "10200"), hop(303, "Close", "10001")],
+    },
+    {
+      statusCatalog: [
+        { id: "10200", name: "Intake", statusCategory: { key: "new" } },
+        { id: "10206", name: "To Do", statusCategory: { key: "new" } },
+        {
+          id: "10217",
+          name: "In Progress",
+          statusCategory: { key: "indeterminate" },
+        },
+        { id: "10001", name: "Done", statusCategory: { key: "done" } },
+      ],
+    }
+  );
+  transport.current = "10200";
+  const preview = await planTransitionRoute(transport, {
+    issueKey: "LEL-42",
+    status: "In Progress",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+  assert.equal(preview.firstStep.transitionId, 301);
+  await assert.rejects(
+    transitionToStatus(transport, {
+      issueKey: "LEL-42",
+      status: "In Progress",
+      confirm: preview.confirmation,
+    }),
+    /revisited|ambiguous next step|no.*route|not reachable/i
+  );
+  assert.equal(transport.mutations().length, 1);
 });

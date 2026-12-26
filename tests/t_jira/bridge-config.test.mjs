@@ -214,3 +214,19 @@ test("oversized rendered commands refuse before publishing", (t) => {
     (error) => error.code === "bridge_command_too_large"
   );
 });
+
+test("poll_seconds defaults to 2 and respects raw and env overrides", (t) => {
+  const dir = tempDir(t);
+  const path = writeConfig(dir, { poll_seconds: undefined });
+  const cfgDefault = loadBridgeConfig({ env: { T_JIRA_BRIDGE_CONFIG: path } });
+  assert.equal(cfgDefault.poll_seconds, 2);
+
+  const rawPath = writeConfig(dir, { poll_seconds: 5 });
+  const cfgRaw = loadBridgeConfig({ env: { T_JIRA_BRIDGE_CONFIG: rawPath } });
+  assert.equal(cfgRaw.poll_seconds, 5);
+
+  const cfgEnv = loadBridgeConfig({
+    env: { T_JIRA_BRIDGE_CONFIG: rawPath, T_JIRA_BRIDGE_POLL: "0.5" },
+  });
+  assert.equal(cfgEnv.poll_seconds, 0.5);
+});

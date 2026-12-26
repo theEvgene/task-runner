@@ -236,15 +236,23 @@ export function operationStore(root) {
         });
         return { op_id: id, ...route, targets, confirmation };
       }
-      const route = await planTransitionRoute(transport, {
-        issueKey: args.issueKey,
-        status: args.status,
-      });
+      const noDirect =
+        "No direct transition to target; to supply intermediates, use --via with numeric status IDs and a numeric --status";
+      let route;
+      try {
+        route = await planTransitionRoute(transport, {
+          issueKey: args.issueKey,
+          status: args.status,
+        });
+      } catch (err) {
+        if (
+          /no direct transition|refusing transition/i.test(err?.message ?? "")
+        )
+          throw new Error(noDirect);
+        throw err;
+      }
       if (route.state === "Completed") return await publishNoop(id, route);
-      if (route.routeResolution !== "direct")
-        throw new Error(
-          "No direct transition to target; to supply intermediates, use --via with numeric status IDs and a numeric --status"
-        );
+      if (route.routeResolution !== "direct") throw new Error(noDirect);
       const step = route.firstStep;
       const stepArgs = {
         issueKey: args.issueKey,
