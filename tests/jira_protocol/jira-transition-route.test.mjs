@@ -19,6 +19,7 @@ const STATUS_NAMES = {
 const STATUS_CATALOG = Object.entries(STATUS_NAMES).map(([id, name]) => ({
   id: String(id),
   name,
+  statusCategory: { key: String(id) === "10206" ? "new" : "indeterminate" },
 }));
 
 class RouteFake {
@@ -506,7 +507,7 @@ test("ambiguous named target stops with no write", async () => {
   assert.equal(transport.mutations().length, 0);
 });
 
-test("multi-hop forward route to Done prunes Trashed, Ready to Develop, Back to develop, and In Progress", async () => {
+test("forward route to Done prunes backward and trash edges", async () => {
   const transport = new RouteFake(
     {
       10217: [
@@ -586,7 +587,7 @@ test("forward pruning fails closed when 2 genuine forward branches remain", asyn
   assert.equal(transport.mutations().length, 0);
 });
 
-test("step 2 on route to Done with visited Back to develop and Trash without targetStatusName stops after 1 POST", async () => {
+test("step 2 Trash without name stops after 1 POST", async () => {
   const transport = new RouteFake(
     {
       10217: [hop(101, "Code Review", "10218")],
@@ -621,7 +622,7 @@ test("step 2 on route to Done with visited Back to develop and Trash without tar
   assert.equal(transport.mutations().length, 1);
 });
 
-test("backward route toward To Do does not prune Reopen or auto-select Close -> Done and stops with ambiguity after 1 POST", async () => {
+test("backward route to To Do stops with ambiguity (1 POST)", async () => {
   const transport = new RouteFake(
     {
       10204: [hop(201, "Review", "10218")],
@@ -632,7 +633,11 @@ test("backward route toward To Do does not prune Reopen or auto-select Close -> 
         { id: "10206", name: "To Do", statusCategory: { key: "new" } },
         { id: "10204", name: "Testing" },
         { id: "10217", name: "In Progress" },
-        { id: "10218", name: "Review" },
+        {
+          id: "10218",
+          name: "Review",
+          statusCategory: { key: "indeterminate" },
+        },
         { id: "10201", name: "Open" },
         { id: "10001", name: "Done", statusCategory: { key: "done" } },
       ],

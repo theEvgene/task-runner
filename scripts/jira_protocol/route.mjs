@@ -217,7 +217,7 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
         statusById.get(String(rawUsable[0].targetStatus))?.statusCategory ??
         null;
     }
-    if (soleCategory === "done")
+    if (soleCategory === "done" || soleCategory === null)
       throw new JiraProtocolError(
         `refusing transition to non-target terminal status ${rawUsable[0].targetStatus}`
       );
@@ -436,7 +436,7 @@ export async function transitionToStatus(
           statusById.get(String(rawUsable[0].targetStatus))?.statusCategory ??
           null;
       }
-      if (soleCategory === "done")
+      if (soleCategory === "done" || soleCategory === null)
         throw new JiraProtocolError(
           `refusing transition to non-target terminal status ${rawUsable[0].targetStatus}`
         );
