@@ -258,3 +258,141 @@ test("route to In Progress rejects after 1 POST when step 2 has visited Back to 
   );
   assert.equal(fake.writes, 1);
 });
+
+test("route to named Done rejects after 1 POST when step 2 has Trash -> 10203 and Reset -> 10206 (new)", async () => {
+  const statusNames = {
+    10217: "In Progress",
+    10218: "Review",
+    10203: "Trashed",
+    10206: "To Do",
+    10001: "Done",
+  };
+  const statusCatalog = [
+    {
+      id: "10217",
+      name: "In Progress",
+      statusCategory: { key: "indeterminate" },
+    },
+    { id: "10218", name: "Review", statusCategory: { key: "indeterminate" } },
+    { id: "10203", name: "Trashed", statusCategory: { key: "done" } },
+    { id: "10206", name: "To Do", statusCategory: { key: "new" } },
+    { id: "10001", name: "Done", statusCategory: { key: "done" } },
+  ];
+  const fake = createRouteFake({
+    current: "10217",
+    statusNames,
+    statusCatalog,
+    flow: {
+      10217: [
+        {
+          id: 41,
+          name: "Send to Review",
+          targetStatus: "10218",
+          targetStatusName: "Review",
+          hasTransitionView: false,
+        },
+      ],
+      10218: [
+        {
+          id: 42,
+          name: "Trash",
+          targetStatus: "10203",
+          targetStatusName: "Trashed",
+          hasTransitionView: false,
+        },
+        {
+          id: 43,
+          name: "Reset",
+          targetStatus: "10206",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+
+  const preview = await planTransitionRoute(fake, {
+    issueKey: "LEL-42",
+    status: "Done",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+
+  await assert.rejects(
+    () =>
+      transitionToStatus(fake, {
+        issueKey: "LEL-42",
+        status: "Done",
+        confirm: preview.confirmation,
+      }),
+    (err) => err instanceof JiraProtocolError
+  );
+  assert.equal(fake.writes, 1);
+});
+
+test("route to named In Progress rejects after 1 POST when step 2 has Trash -> 10203 and Advance -> 10001 (done)", async () => {
+  const statusNames = {
+    10200: "Intake",
+    10206: "To Do",
+    10203: "Trashed",
+    10217: "In Progress",
+    10001: "Done",
+  };
+  const statusCatalog = [
+    { id: "10200", name: "Intake", statusCategory: { key: "new" } },
+    { id: "10206", name: "To Do", statusCategory: { key: "new" } },
+    { id: "10203", name: "Trashed", statusCategory: { key: "done" } },
+    {
+      id: "10217",
+      name: "In Progress",
+      statusCategory: { key: "indeterminate" },
+    },
+    { id: "10001", name: "Done", statusCategory: { key: "done" } },
+  ];
+  const fake = createRouteFake({
+    current: "10200",
+    statusNames,
+    statusCatalog,
+    flow: {
+      10200: [
+        {
+          id: 51,
+          name: "Accept",
+          targetStatus: "10206",
+          targetStatusName: "To Do",
+          hasTransitionView: false,
+        },
+      ],
+      10206: [
+        {
+          id: 52,
+          name: "Trash",
+          targetStatus: "10203",
+          targetStatusName: "Trashed",
+          hasTransitionView: false,
+        },
+        {
+          id: 53,
+          name: "Advance",
+          targetStatus: "10001",
+          hasTransitionView: false,
+        },
+      ],
+    },
+  });
+
+  const preview = await planTransitionRoute(fake, {
+    issueKey: "LEL-42",
+    status: "In Progress",
+  });
+  assert.equal(preview.state, "AwaitingConfirmation");
+
+  await assert.rejects(
+    () =>
+      transitionToStatus(fake, {
+        issueKey: "LEL-42",
+        status: "In Progress",
+        confirm: preview.confirmation,
+      }),
+    (err) => err instanceof JiraProtocolError
+  );
+  assert.equal(fake.writes, 1);
+});

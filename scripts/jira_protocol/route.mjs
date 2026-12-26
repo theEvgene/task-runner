@@ -170,21 +170,17 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
       handoff: [],
     };
   }
-  const usable = discovered.transitions
-    .filter(isFormFreeTransition)
-    .filter(
-      (item) =>
-        String(item.targetStatus) !== TRASHED_STATUS_ID ||
-        target === TRASHED_STATUS_ID
-    );
-  const direct = usable.filter((item) => String(item.targetStatus) === target);
+  const rawUsable = discovered.transitions.filter(isFormFreeTransition);
+  const direct = rawUsable.filter(
+    (item) => String(item.targetStatus) === target
+  );
   let firstStep = null;
   let resolution = "live-stepwise";
   if (direct.length > 0) {
     if (direct.length > 1) throw ambiguousTarget(target, direct);
     firstStep = describeStep(direct[0]);
     resolution = "direct";
-  } else if (usable.length === 0) {
+  } else if (rawUsable.length === 0) {
     const formed = (
       Array.isArray(discovered.transitions) ? discovered.transitions : []
     ).filter((item) => item && item.hasTransitionView !== false);
@@ -195,8 +191,15 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
     throw new JiraProtocolError(
       `no transition is currently available from status ${currentStatus}`
     );
-  } else if (usable.length === 1) {
-    firstStep = describeStep(usable[0]);
+  } else if (rawUsable.length === 1) {
+    if (
+      String(rawUsable[0].targetStatus) === TRASHED_STATUS_ID &&
+      target !== TRASHED_STATUS_ID
+    )
+      throw new JiraProtocolError(
+        `no transition is currently available from status ${currentStatus}`
+      );
+    firstStep = describeStep(rawUsable[0]);
   } else {
     const currentStatusCategory = state.fields.status?.statusCategory?.key
       ? String(state.fields.status.statusCategory.key).toLowerCase()
@@ -208,7 +211,7 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
     )
       ? await fetchStatusById(watched)
       : null;
-    const filtered = pruneBackwardTransitions(usable, {
+    const filtered = pruneBackwardTransitions(rawUsable, {
       target,
       visited: new Set([currentStatus]),
       currentStatusCategory,
@@ -218,7 +221,7 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
     if (filtered.length === 1) {
       firstStep = describeStep(filtered[0]);
     } else {
-      const options = usable.map(
+      const options = rawUsable.map(
         (item) =>
           `${item.id} (${item.name ?? "unnamed"}) -> ${String(item.targetStatus)}`
       );
@@ -471,31 +474,32 @@ export async function transitionToStatus(
       watched,
       planned.operation.issueKey
     );
-    const usable = discovered.transitions
-      .filter(isFormFreeTransition)
-      .filter(
-        (item) =>
-          String(item.targetStatus) !== TRASHED_STATUS_ID ||
-          planned.target.statusId === TRASHED_STATUS_ID
-      );
-    const direct = usable.filter(
+    const rawUsable = discovered.transitions.filter(isFormFreeTransition);
+    const direct = rawUsable.filter(
       (item) => String(item.targetStatus) === planned.target.statusId
     );
     let next;
     if (direct.length === 1) next = direct[0];
     else if (direct.length > 1)
       throw ambiguousTarget(planned.target.statusId, direct);
-    else if (usable.length === 1) {
-      if (visited.has(String(usable[0].targetStatus)))
-        throw new JiraProtocolError(
-          `route revisited status ${usable[0].targetStatus}; refusing a possible loop`
-        );
-      next = usable[0];
-    } else if (usable.length === 0)
+    else if (rawUsable.length === 0)
       throw new JiraProtocolError(
         `route stalled: no transition is available from status ${current}`
       );
-    else {
+    else if (rawUsable.length === 1) {
+      if (
+        String(rawUsable[0].targetStatus) === TRASHED_STATUS_ID &&
+        planned.target.statusId !== TRASHED_STATUS_ID
+      )
+        throw new JiraProtocolError(
+          `route stalled: no transition is available from status ${current}`
+        );
+      if (visited.has(String(rawUsable[0].targetStatus)))
+        throw new JiraProtocolError(
+          `route revisited status ${rawUsable[0].targetStatus}; refusing a possible loop`
+        );
+      next = rawUsable[0];
+    } else {
       const currentStatusCategory = live.fields.status?.statusCategory?.key
         ? String(live.fields.status.statusCategory.key).toLowerCase()
         : null;
@@ -506,7 +510,7 @@ export async function transitionToStatus(
       ) {
         statusById = await fetchStatusById(watched);
       }
-      const filtered = pruneBackwardTransitions(usable, {
+      const filtered = pruneBackwardTransitions(rawUsable, {
         target: planned.target.statusId,
         visited,
         currentStatusCategory,
