@@ -41,7 +41,8 @@ def decoded_inner(command):
     if marker not in outer:
         return ""
     payload = outer.split(marker, 1)[1].split("')", 1)[0]
-    return base64.b64decode(payload).decode("utf-8")
+    decoder = outer.split("[Text.Encoding]::", 1)[1].split(".GetString", 1)[0]
+    return base64.b64decode(payload).decode({"UTF8": "utf-8", "Unicode": "utf-16le"}[decoder])
 
 
 def stub_truthful(command, **kwargs):
@@ -85,6 +86,20 @@ class LauncherDetectionTests(unittest.TestCase):
 
 
 class PropagationShapeTests(unittest.TestCase):
+    def test_compact_inner_encoding_fits_cmd_and_round_trips(self):
+        for value, decoder in [
+            ("a" * 1600, "UTF8"),
+            ("漢" * 800, "Unicode"),
+            ("漢" * 780 + "🚀é", "Unicode"),
+        ]:
+            with self.subTest(decoder=decoder, length=len(value)):
+                script = f"Write-Output '{value}'"
+                wrapped = truth.wrap_powershell(
+                    f'powershell -NoProfile -NonInteractive -Command "{script}"')
+                self.assertLessEqual(len(f'cmd.exe /c "{wrapped}"'), 8191)
+                self.assertIn(f"[Text.Encoding]::{decoder}.GetString", decoded_outer(wrapped))
+                self.assertEqual(decoded_inner(wrapped), script)
+
     def test_long_secondary_paths_fit_cmd_and_preserve_script(self):
         root = "C:/Worker Jobs/" + "long-directory/" * 12 + "O''Brien & 東京"
         script = "Write-Output " + ", ".join(
