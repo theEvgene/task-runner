@@ -50,18 +50,6 @@ def fixture_directory(prefix):
 
 @unittest.skipUnless(os.name == "nt", "native Windows Job Objects required")
 class NativeOperatorTests(unittest.TestCase):
-    def test_fixture_cleanup_reports_persistent_log_lock(self):
-        # Force the deadline while a real Windows handle denies deletion.
-        with self.assertRaises(PermissionError) as caught:
-            with patch.object(time, "monotonic", side_effect=[0, 5]):
-                with fixture_directory(prefix="operator-lock-220-") as tmp:
-                    root = Path(tmp)
-                    log = (root / "worker.log").open("ab")
-                    self.addCleanup(shutil.rmtree, root)
-                    self.addCleanup(log.close)
-        self.assertEqual(caught.exception.winerror, 32)
-        self.assertTrue((root / "worker.log").exists())
-
     def test_force_stop_pinned_nested_tree_and_refuse_changed_identity(self):
         with fixture_directory(prefix="operator-win-220-") as tmp:
             root = Path(tmp).resolve()
@@ -278,7 +266,50 @@ class NativeOperatorTests(unittest.TestCase):
                         _winapi.CloseHandle(handle)
 
     def test_spawn_refusal_can_retry_without_manual_marker_cleanup(self):
-        with fixture_directory(prefix="operator-retry-220-") as tmp:
+        self._exercise_retry()
+
+    def test_retry_cleanup_requires_exit_signal_and_surfaces_persistent_lock(self):
+        for persistent in (False, True):
+            with self.subTest(persistent=persistent):
+                api = Windows()
+                wait = api.k.WaitForSingleObject
+                stop = api.stop
+                locks = []
+
+                def stop_with_lock(root, role, spec):
+                    result = stop(root, role, spec)
+                    if result["state"] == "stopped":
+                        # Model an inherited log handle still open after Stop.
+                        locks.append((root / "worker.log").open("ab"))
+                    return result
+
+                def observe_exit(handle, timeout):
+                    status = wait(handle, timeout)
+                    if locks and timeout and status == 0 and not persistent:
+                        locks[0].close()
+                    return status
+
+                try:
+                    with patch.object(api, "stop", side_effect=stop_with_lock), \
+                            patch.object(api.k, "WaitForSingleObject", side_effect=observe_exit):
+                        if persistent:
+                            with self.assertRaises(PermissionError) as caught:
+                                self._exercise_retry(api)
+                            self.assertEqual(caught.exception.winerror, 32)
+                            self.assertEqual(Path(caught.exception.filename), Path(locks[0].name))
+                        else:
+                            self._exercise_retry(api)
+                            self.assertTrue(locks[0].closed)
+                            self.assertFalse(Path(locks[0].name).parent.exists())
+                finally:
+                    for lock in locks:
+                        lock.close()
+                        directory = Path(lock.name).parent
+                        if directory.exists():
+                            shutil.rmtree(directory)
+
+    def _exercise_retry(self, api=None):
+        with tempfile.TemporaryDirectory(prefix="operator-retry-220-") as tmp:
             root = Path(tmp).resolve()
             script = root / "role.py"
             script.write_text("import time; time.sleep(120)\n", encoding="utf-8")
@@ -286,7 +317,7 @@ class NativeOperatorTests(unittest.TestCase):
                     "command": [str(Path(sys.executable).resolve()), str(script)],
                     "binding": {"cwd": str(root)}}
             broken = {**spec, "command": [str(root / "missing-python.exe"), str(script)]}
-            api = Windows()
+            api = api or Windows()
             head = "a" * 40
             with self.assertRaisesRegex(Refused, "role-spawn-failed"):
                 api.start(root, "worker", broken, root, head)
@@ -294,8 +325,15 @@ class NativeOperatorTests(unittest.TestCase):
             self.assertFalse((root / "worker.pid").exists())
             self.assertEqual(api.stop(root, "worker", spec)["state"], "not-recorded")
             try:
-                self.assertEqual(api.start(root, "worker", spec, root, head)["state"], "started")
-                self.assertEqual(api.stop(root, "worker", spec)["state"], "stopped")
+                started = api.start(root, "worker", spec, root, head)
+                self.assertEqual(started["state"], "started")
+                record = json.loads((root / "worker.pid").read_text())
+                with api.process(started["pid"]) as handle:
+                    self.assertTrue(handle)
+                    self.assertEqual(api.created(handle), record["operator"]["created"])
+                    self.assertEqual(api.stop(root, "worker", spec)["state"], "stopped")
+                    # An empty job list doesn't synchronize handle rundown.
+                    self.assertEqual(api.k.WaitForSingleObject(handle, 5000), 0)
             finally:
                 api.stop(root, "worker", spec)
 
