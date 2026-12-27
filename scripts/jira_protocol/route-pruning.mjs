@@ -61,6 +61,38 @@ export async function fetchStatusById(watched) {
   return buildStatusById(payload);
 }
 
+// Category alone cannot order two workflow stages. Only automate known
+// forward pairs, with consistent live and catalog status names.
+const nextStages = new Map([
+  ["intake", ["to do"]],
+  ["assigned", ["in progress"]],
+  ["in progress", ["review", "code review", "internal review", "testing"]],
+  ["development", ["review", "code review", "internal review", "testing"]],
+  ["review", ["testing"]],
+  ["code review", ["testing"]],
+  ["internal review", ["testing"]],
+]);
+
+function hasForwardEvidence(current, currentCategory, item, catalog) {
+  const source = catalog.get(String(current.id));
+  const destination = catalog.get(String(item.targetStatus));
+  const category = normalizeStatusCategory(
+    item.targetStatusCategory ?? item.statusCategory ?? destination?.statusCategory
+  );
+  if (!currentCategory || !category ||
+      (source?.statusCategory && source.statusCategory !== currentCategory) ||
+      (destination?.statusCategory && destination.statusCategory !== category))
+    return false;
+  if (currentCategory !== category)
+    return isConfirmedForwardMovement(currentCategory, category);
+
+  const from = normalizeStatusName(source?.name);
+  const to = normalizeStatusName(destination?.name);
+  return nextStages.get(from)?.includes(to) &&
+    (!current.name || normalizeStatusName(current.name) === from) &&
+    (!item.targetStatusName || normalizeStatusName(item.targetStatusName) === to);
+}
+
 export async function uniqueIndirectCandidate(
   watched,
   catalog,
@@ -99,19 +131,26 @@ export async function uniqueIndirectCandidate(
     visited,
     currentStatusCategory,
     targetStatusCategory,
+    currentStatusName: statusById.get(String(current.id))?.name,
     forward: catalog.forward,
     statusById,
   });
+  const candidate = filtered.length === 1 ? filtered[0] : null;
+  if (candidate && catalog.forward &&
+      !hasForwardEvidence(current, currentStatusCategory, candidate, statusById))
+    throw new JiraProtocolError(
+      `refusing indirect transition to status ${candidate.targetStatus} without forward evidence`
+    );
   if (sole && !filtered.length)
     throw new JiraProtocolError(
       `refusing indirect transition to status ${sole.targetStatus} on route to ${target}`
     );
-  return filtered.length === 1 ? filtered[0] : null;
+  return candidate;
 }
 
 export function pruneBackwardTransitions(
   usable,
-  { target, visited, currentStatusCategory, targetStatusCategory, statusById, forward }
+  { target, visited, currentStatusCategory, currentStatusName, targetStatusCategory, statusById, forward }
 ) {
   const normalizedCurrentCategory = normalizeStatusCategory(
     currentStatusCategory
@@ -145,7 +184,9 @@ export function pruneBackwardTransitions(
       normalizeStatusName(catalogEntry?.name)];
     if (
       names.some((name) => BACKWARD_OR_TRASH_PATTERN.test(name) || RETURN_ACTION.test(name)) ||
-      (normalizedCurrentCategory === "indeterminate" && names.includes("in progress"))
+      (normalizedCurrentCategory === "indeterminate" &&
+        normalizeStatusName(currentStatusName) !== "assigned" &&
+        names.includes("in progress"))
     ) {
       continue;
     }
