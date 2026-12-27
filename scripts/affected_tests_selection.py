@@ -55,6 +55,9 @@ RUNTIME_INPUTS = {
     "tests/affected_tests/test_operation_timing_selection.py": {
         "scripts/affected_tests.py",
     },
+    "tests/affected_tests/test_selector_minimal.py": {
+        "scripts/t-gitlab.py",
+    },
 }
 
 # Paths appear in fixtures/quoted commands, not consumed; other edges still apply.

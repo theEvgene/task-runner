@@ -37,6 +37,13 @@ class SelectorMinimalTests(unittest.TestCase):
                 files = _selected_files(select_affected(ROOT, [path]))
                 self.assertIn("tests/affected_tests/test_operation_timing_selection.py", files)
 
+    def test_startup_probe_follows_launcher_and_imports(self) -> None:
+        probe = "tests/affected_tests/test_selector_minimal.py"
+        for path in ("scripts/t-gitlab.py", "scripts/t_gitlab/cli.py"):
+            with self.subTest(path=path):
+                self.assertIn(probe, _selected_files(select_affected(ROOT, [path])))
+        self.assertNotIn(probe, _selected_files(select_affected(ROOT, ["scripts/jira_protocol/route.mjs"])))
+
     def test_evals_follow_launcher_imports(self) -> None:
         for name in ("__init__.py", "gate.py", "gate_profile.py", "probe.py"):
             with self.subTest(name=name):
