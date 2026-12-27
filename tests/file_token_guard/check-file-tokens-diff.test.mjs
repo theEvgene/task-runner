@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -247,4 +247,29 @@ test("binary base replaced by oversized text HEAD fails as new violation", () =>
   assert.equal(result.status, 1);
   assert.match(result.stdout, /blob\.dat/);
   assert.match(result.stdout, /new in this range/);
+});
+
+test("mixed diff batches sizes and contents with byte-accurate framing", () => {
+  const repo = initRepo();
+  for (let i = 0; i < 16; i++) write(repo, i + ".txt", text(22004));
+  const base = commitAll(repo, "base");
+  for (let i = 0; i < 16; i++) write(repo, i + ".txt", text(22005, "y"));
+  write(repo, "allowed", text(22003));
+  write(repo, "invalid", Buffer.alloc(22004, 0xff));
+  write(repo, "new file", "é\n".repeat(7335));
+  write(repo, "zero", "");
+  const head = commitAll(repo, "mixed");
+  const trace = join(repo, "trace.json");
+  const result = spawnSync(process.execPath, [
+    CHECKER, "--base", base, "--head", head, "--cwd", repo,
+  ], { encoding: "utf8", env: { ...process.env, GIT_TRACE2_EVENT: trace } });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout.match(/grown from ~5501 tokens/g)?.length, 16);
+  assert.match(result.stdout, /new file \(~5501 tokens, new in this range\)/);
+  assert.doesNotMatch(result.stdout, /allowed|invalid|zero/);
+  const calls = readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line))
+    .filter(event => event.event === "start" && event.argv.includes("cat-file"));
+  assert.deepEqual(calls.map(call => call.argv.at(-1)), [
+    "--batch-check", "--batch", "--batch-check", "--batch",
+  ]);
 });

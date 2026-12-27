@@ -201,43 +201,73 @@ export function listChangedEntries({ base, head, cwd = process.cwd() }) {
   return { mergeBase, entries: parseNameStatusZ(output) };
 }
 
-function gitBlobSize({ rev, file, cwd }) {
-  // Size in bytes of <file> at <rev>, or null when the path is absent there
-  // (a file new at <head>, or gone before it). A lookup miss is an expected
-  // scope outcome, never a reason to pass or fail the whole check.
-  try {
-    const output = execFileSync("git", ["cat-file", "-s", `${rev}:${file}`], {
-      cwd,
-      encoding: "utf8",
-      maxBuffer: 4096,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const size = Number.parseInt(output.trim(), 10);
-    return Number.isSafeInteger(size) && size >= 0 ? size : null;
-  } catch {
-    return null;
+const MAX_BLOB_BYTES = 64 * 1024 * 1024;
+
+function lookupObjects(cwd, specs) {
+  const objects = new Map();
+  if (!specs.length) return objects;
+  // -z protects newlines in input. Git echoes missing specs verbatim on output.
+  const output = execFileSync("git", ["cat-file", "-z", "--batch-check"], {
+    cwd, input: specs.join("\0") + "\0", encoding: "utf8", maxBuffer: MAX_BLOB_BYTES,
+  });
+  let offset = 0;
+  for (const spec of specs) {
+    const missing = spec + " missing\n";
+    if (output.startsWith(missing, offset)) {
+      offset += missing.length;
+      continue;
+    }
+    const end = output.indexOf("\n", offset);
+    const [oid, type, raw] = output.slice(offset, end).split(" ");
+    const size = Number(raw);
+    if (end < 0 || !isCommitSha(oid) || !Number.isSafeInteger(size) || size < 0)
+      throw new Error("invalid git cat-file size response");
+    objects.set(spec, { oid, type, size, spec });
+    offset = end + 1;
   }
+  return objects;
 }
 
-function isBinaryBlob({ rev, file, cwd }) {
-  // Binary status of the blob itself at <rev>, matching staged/--all mode
-  // (NUL byte or non-UTF-8 sample). Inspects only the HEAD blob for the
-  // skip decision, so a binary base replaced by oversized text at HEAD is
-  // not skipped. Any git failure here is a broken scope, never a pass.
-  let buffer;
-  try {
-    buffer = execFileSync("git", ["cat-file", "-p", `${rev}:${file}`], {
-      cwd,
-      encoding: "buffer",
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "ignore"],
+function inspectObjects(cwd, objects) {
+  let batch = [];
+  let bytes = 0;
+  function flush() {
+    if (!batch.length) return;
+    const output = execFileSync("git", ["cat-file", "--batch"], {
+      cwd, input: batch.map(({ oid }) => oid + "\n").join(""),
+      maxBuffer: bytes,
     });
-  } catch {
-    throw new Error(`cannot inspect ${file} at ${rev}`);
+    let offset = 0;
+    for (const item of batch) {
+      const header = item.oid + " blob " + item.size + "\n";
+      if (output.toString("ascii", offset, offset + header.length) !== header)
+        throw new Error("invalid git cat-file content response");
+      offset += header.length;
+      const end = offset + item.size;
+      if (output[end] !== 10) throw new Error("truncated git cat-file response");
+      item.binary = isBinarySample(output.subarray(offset, Math.min(end, offset + BINARY_SAMPLE_BYTES)));
+      offset = end + 1;
+    }
+    batch = [];
+    bytes = 0;
   }
-  return isBinarySample(
-    buffer.subarray(0, Math.min(buffer.length, BINARY_SAMPLE_BYTES)),
-  );
+  for (const item of objects) {
+    if (item.type !== "blob") {
+      // Preserve pretty printing for tree-to-file changes.
+      const data = execFileSync("git", ["cat-file", "-p", item.oid], {
+        cwd, maxBuffer: MAX_BLOB_BYTES,
+      });
+      item.binary = isBinarySample(data.subarray(0, BINARY_SAMPLE_BYTES));
+      continue;
+    }
+    if (item.size > MAX_BLOB_BYTES) throw new Error("cannot inspect " + item.spec);
+    // Allow framing separately from the per-blob limit.
+    const cost = item.size + 128;
+    if (bytes + cost > 8 * 1024 * 1024) flush();
+    batch.push(item);
+    bytes += cost;
+  }
+  flush();
 }
 
 export function checkDiffFiles({
@@ -255,35 +285,25 @@ export function checkDiffFiles({
   const { mergeBase, entries } = listChangedEntries({ base, head, cwd });
   const violations = [];
   const baseline = [];
-  for (const { file, oldFile } of entries) {
-    if (isExcluded(file, excludes)) continue;
-    const headSize = gitBlobSize({ rev: head, file, cwd });
-    if (headSize === null) continue;
-    if (estimateTokens(headSize) <= MAX_TOKENS) continue;
-    if (isBinaryBlob({ rev: head, file, cwd })) continue;
-    // A binary at the base was skipped there, so it never counts as a
-    // pre-existing text exceedance: binary base to oversized text HEAD is a
-    // new violation, not a baseline entry.
-    let basePath = null;
-    let baseSize = gitBlobSize({ rev: mergeBase, file, cwd });
-    if (baseSize !== null) {
-      basePath = file;
-    } else if (oldFile) {
-      baseSize = gitBlobSize({ rev: mergeBase, file: oldFile, cwd });
-      if (baseSize !== null) basePath = oldFile;
-    }
-    if (baseSize === null) {
-      violations.push({
-        file,
-        tokens: estimateTokens(headSize),
-        status: "new",
-      });
-    } else if (isBinaryBlob({ rev: mergeBase, file: basePath, cwd })) {
-      violations.push({
-        file,
-        tokens: estimateTokens(headSize),
-        status: "new",
-      });
+  const selected = entries.filter(({ file }) => !isExcluded(file, excludes));
+  const heads = lookupObjects(cwd, selected.map(({ file }) => head + ":" + file));
+  const large = selected.filter(({ file }) =>
+    estimateTokens(heads.get(head + ":" + file)?.size) > MAX_TOKENS);
+  inspectObjects(cwd, large.map(({ file }) => heads.get(head + ":" + file)));
+  const candidates = large.filter(({ file }) => !heads.get(head + ":" + file).binary);
+  const atBase = (file) => mergeBase + ":" + file;
+  const bases = lookupObjects(cwd, candidates.flatMap(({ file, oldFile }) =>
+    oldFile ? [atBase(file), atBase(oldFile)] : [atBase(file)]));
+  const previous = ({ file, oldFile }) =>
+    bases.get(atBase(file)) ?? (oldFile && bases.get(atBase(oldFile)));
+  inspectObjects(cwd, new Set(candidates.map(previous).filter(Boolean)));
+  for (const entry of candidates) {
+    const { file } = entry;
+    const headSize = heads.get(head + ":" + file).size;
+    const prior = previous(entry);
+    const baseSize = prior?.size;
+    if (!prior || prior.binary) {
+      violations.push({ file, tokens: estimateTokens(headSize), status: "new" });
     } else if (headSize > baseSize) {
       violations.push({
         file,

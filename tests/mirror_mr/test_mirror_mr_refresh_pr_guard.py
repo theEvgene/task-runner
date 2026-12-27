@@ -270,6 +270,31 @@ class SyncMetadataRecheckTests(unittest.TestCase):
         self.assertIn("read_pr", github.calls)
         self.assertNotIn("update_pr", github.calls)
 
+    def test_sync_metadata_forwards_expected_pr_to_update_pr(self) -> None:
+        exact = existing_record()
+        updated = existing_record(
+            title="New title",
+            body=refresh.pr_body(metadata_state()),
+        )
+
+        class RecordingGithub(FakeGithub):
+            def __init__(self, record):
+                super().__init__(record)
+                self.update_kwargs = None
+
+            def update_pr(self, repo, url, **kwargs):
+                self.calls.append("update_pr")
+                self.update_kwargs = kwargs
+                return updated
+
+        github = RecordingGithub(exact)
+        result = refresh.sync_metadata(
+            github, MIRROR_REPO, metadata_state(), {"draft": False},
+            {"entities": []})
+        self.assertIn("update_pr", github.calls)
+        self.assertEqual(github.update_kwargs["expected_pr"], exact)
+        self.assertTrue(result["metadataChanged"])
+
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { redactSecrets } from "./jira_protocol/protocol.mjs";
 
@@ -33,21 +33,38 @@ export async function readChunk(root, id, offset) {
     !Number.isSafeInteger(Number(offset))
   )
     throw new Error("Invalid offset");
-  const bytes = await readFile(join(root, `${id}.json`));
   const start = Number(offset);
-  if (
-    start > bytes.length ||
-    (start < bytes.length && (bytes[start] & 0xc0) === 0x80)
-  )
+  const file = await open(join(root, `${id}.json`), "r");
+  let bytes, size;
+  try {
+    size = (await file.stat()).size;
+    if (start > size) throw new Error("Invalid UTF-8 offset");
+    // One byte beyond the page identifies a split UTF-8 sequence.
+    bytes = Buffer.alloc(Math.min(limit + 1, size - start));
+    let filled = 0;
+    while (filled < bytes.length) {
+      const { bytesRead } = await file.read(
+        bytes,
+        filled,
+        bytes.length - filled,
+        start + filled
+      );
+      if (!bytesRead) throw new Error("Unexpected EOF reading result");
+      filled += bytesRead;
+    }
+  } finally {
+    await file.close();
+  }
+  if (bytes.length && (bytes[0] & 0xc0) === 0x80)
     throw new Error("Invalid UTF-8 offset");
-  let end = Math.min(start + limit, bytes.length);
+  let end = Math.min(limit, bytes.length);
   while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
-  const next = end < bytes.length ? end : null;
+  const next = start + end < size ? start + end : null;
   return {
     ok: true,
     id,
     offset: start,
-    text: bytes.subarray(start, end).toString("utf8"),
+    text: bytes.subarray(0, end).toString("utf8"),
     next_offset: next,
     next_actions:
       next === null

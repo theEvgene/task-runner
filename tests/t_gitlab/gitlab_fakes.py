@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import sys
-from contextlib import redirect_stdout
+import tempfile
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -158,9 +161,29 @@ class FakeGitLab:
         return ""
 
 
+# Both the environment and redirected stdout are process-wide. Nested CLI
+# calls on the owning thread must still be able to enter the fixture.
+_TIMINGS_LOCK = RLock()
+
+
+@contextmanager
+def isolated_timings():
+    with _TIMINGS_LOCK, tempfile.TemporaryDirectory() as tmp:
+        key = "T_OPERATION_TIMINGS_FILE"
+        previous = os.environ.get(key)
+        os.environ[key] = str(Path(tmp) / "timings.jsonl")
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+
+
 def run_cli(argv: list[str], client: FakeGitLab | None = None) -> tuple[int, dict[str, Any]]:
     buffer = io.StringIO()
-    with redirect_stdout(buffer):
+    with isolated_timings(), redirect_stdout(buffer):
         code = main(argv, client=client)
     return code, json.loads(buffer.getvalue().strip())
 

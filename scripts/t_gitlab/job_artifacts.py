@@ -32,7 +32,7 @@ def _current(client, host, project, iid, sha):
     return parent["id"]
 
 
-def baseline_path(client, host, project, sha, hint, expected_digest):
+def baseline_path(client, host, project, sha, hint, expected_digest, *, verified=None):
     """Only explicit snapshot path + content identity at the reviewed SHA is proof.
 
     An expected attachment in test-results is not itself a baseline path.
@@ -47,12 +47,17 @@ def baseline_path(client, host, project, sha, hint, expected_digest):
         return None
     if not path.endswith(".png"):
         return None
+    key = (host, project, sha, path)
+    if verified is not None and key in verified:
+        return path if verified[key] == expected_digest else None
     try:
         data = client.get(host, f"/projects/{project}/repository/files/{quote(path, safe='')}?ref={sha}")
     except TGitlabError:
         return None
     if (isinstance(data, dict) and data.get("file_path") == path
             and data.get("content_sha256") == expected_digest and data.get("ref") == sha):
+        if verified is not None:
+            verified[key] = expected_digest
         return path
     return None
 
@@ -86,6 +91,7 @@ def export_job_artifacts(client, *, mr_url, expected_sha, job_id, chunk_dir=None
         out = Path(tempfile.mkdtemp(prefix="artifacts-", dir=root))
         try:
             pairs, unresolved = [], []
+            verified = {}
             total = 0
             for row in rows:
                 if row["reason"]:
@@ -101,7 +107,8 @@ def export_job_artifacts(client, *, mr_url, expected_sha, job_id, chunk_dir=None
                     filename = f"{len(pairs) + 1:04d}-{role}.png"
                     (out / filename).write_bytes(data)
                     images[role] = {"file": filename, "archive_path": name, **metadata}
-                path = baseline_path(client, host, project, sha, row["snapshot_hint"], images["expected"]["sha256"])
+                path = baseline_path(client, host, project, sha, row["snapshot_hint"],
+                                     images["expected"]["sha256"], verified=verified)
                 pairs.append({"test_id": row["test_id"], "attempt": row["attempt"], "source": row["source"],
                               "images": images, "baseline_path": path,
                               "baseline_mapping": "verified" if path else "unresolved"})

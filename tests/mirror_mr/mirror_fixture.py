@@ -16,7 +16,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -131,11 +130,17 @@ def fixture_worker_cwd(path: Path) -> str:
     return wire
 
 
+# Snapshot only synthetic Git trees, never keys, queue or service state.
+# Immutable bytes survive teardown and cannot share writable files with tests.
+_git_seed: tuple[str, str, tuple[Path, ...], tuple[tuple[Path, bytes], ...]] | None = None
+
+
 class Workspace:
     """GitLab origin, Lenovo checkout, signed queue, GitHub mirror."""
 
     def __init__(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix="mirror-mr-"))
+        self._temp = tempfile.TemporaryDirectory(prefix="mirror-mr-")
+        self.root = Path(self._temp.name)
         self.python = fixture_python(self.root)
         self.gitlab_origin = self.root / "gitlab-origin.git"
         self.lenovo = self.root / "lenovo-checkout"
@@ -154,9 +159,33 @@ class Workspace:
         self.extra_env: dict[str, str] = {}
 
     def build(self) -> "Workspace":
-        for path in (self.shared, self.lenovo, self.mirror):
-            path.mkdir(parents=True, exist_ok=True)
+        global _git_seed
+        self.shared.mkdir()
         self.key.write_bytes(self.key_bytes)
+        if _git_seed is None:
+            self._init_git()
+            directories, files = [], []
+            for repo in (self.gitlab_origin, self.lenovo, self.github_origin, self.mirror):
+                for parent, _, names in os.walk(repo):
+                    directory = Path(parent).relative_to(self.root)
+                    directories.append(directory)
+                    for name in names:
+                        files.append((directory / name, (Path(parent) / name).read_bytes()))
+            _git_seed = self.base, self.feature, tuple(directories), tuple(files)
+        else:
+            self.base, self.feature, directories, files = _git_seed
+            for directory in directories:
+                (self.root / directory).mkdir(parents=True)
+            for path, data in files:
+                (self.root / path).write_bytes(data)
+            git("remote", "set-url", "origin", str(self.gitlab_origin), cwd=self.lenovo)
+            git("remote", "set-url", "origin", str(self.github_origin), cwd=self.mirror)
+        self._write_state()
+        return self
+
+    def _init_git(self) -> None:
+        self.lenovo.mkdir()
+        self.mirror.mkdir()
         git("init", "-q", "--bare", "-b", BASE_BRANCH, str(self.gitlab_origin))
         git("init", "-q", "-b", BASE_BRANCH, cwd=self.lenovo)
         for name, value in (("user.email", "fixture@example.invalid"),
@@ -175,15 +204,6 @@ class Workspace:
         git("push", "-q", "origin", FEATURE_BRANCH, cwd=self.lenovo)
         self.base = git("rev-parse", "--verify", BASE_BRANCH, cwd=self.lenovo)
         self.feature = git("rev-parse", "--verify", FEATURE_BRANCH, cwd=self.lenovo)
-        self.gitlab_state.write_text(json.dumps({
-            "host": GITLAB_HOST, "project": PROJECT,
-            "mrs": {str(MR_IID): {
-                "status": "opened", "title": "Add the feature",
-                "description": "Review this change.",
-                "source_branch": FEATURE_BRANCH, "target_branch": BASE_BRANCH,
-                "source_sha": self.feature, "target_sha": self.base}},
-            "liveTips": {BASE_BRANCH: self.base},
-        }, indent=2), encoding="utf-8")
         self.github_origin.parent.mkdir(parents=True, exist_ok=True)
         git("init", "-q", "--bare", "-b", BASE_BRANCH, str(self.github_origin))
         git("init", "-q", "-b", BASE_BRANCH, cwd=self.mirror)
@@ -196,6 +216,17 @@ class Workspace:
         git("symbolic-ref", "HEAD", "refs/heads/_mirror_scratch",
             cwd=self.mirror)
         git("remote", "add", "origin", str(self.github_origin), cwd=self.mirror)
+
+    def _write_state(self) -> None:
+        self.gitlab_state.write_text(json.dumps({
+            "host": GITLAB_HOST, "project": PROJECT,
+            "mrs": {str(MR_IID): {
+                "status": "opened", "title": "Add the feature",
+                "description": "Review this change.",
+                "source_branch": FEATURE_BRANCH, "target_branch": BASE_BRANCH,
+                "source_sha": self.feature, "target_sha": self.base}},
+            "liveTips": {BASE_BRANCH: self.base},
+        }, indent=2), encoding="utf-8")
         self.github_state.write_text(json.dumps({
             "repo": MIRROR_REPO, "visibility": "private",
             "nextNumber": 1, "prs": {},
@@ -204,7 +235,6 @@ class Workspace:
             "version": "mirror-mapping/1",
             "mirrors": {f"{GITLAB_HOST}/{PROJECT}": MIRROR_REPO},
         }, indent=2), encoding="utf-8")
-        return self
 
     def env(self) -> dict:
         env = dict(os.environ)
@@ -318,4 +348,4 @@ class Workspace:
         return proc, data
 
     def teardown(self) -> None:
-        shutil.rmtree(self.root, ignore_errors=True)
+        self._temp.cleanup()

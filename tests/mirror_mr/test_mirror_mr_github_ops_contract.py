@@ -53,7 +53,7 @@ class PrGhServer:
         self.writes: list[tuple] = []
         self.body_files: list[bytes] = []
 
-    def __call__(self, *args: str, **kwargs) -> str:
+    def __call__(self, *args: str, input_text: str | None = None, **kwargs) -> str:
         del kwargs
         self.writes.append(args)
         if args[:2] == ("pr", "view"):
@@ -62,8 +62,11 @@ class PrGhServer:
             return json.dumps(self.reads.pop(0))
         if args[:2] == ("pr", "edit"):
             if "--body-file" in args:
-                self.body_files.append(
-                    Path(args[args.index("--body-file") + 1]).read_bytes())
+                body_target = args[args.index("--body-file") + 1]
+                if body_target == "-":
+                    self.body_files.append((input_text or "").encode("utf-8"))
+                else:
+                    self.body_files.append(Path(body_target).read_bytes())
             return ""
         if args[:2] == ("pr", "ready"):
             return ""
@@ -88,7 +91,7 @@ class UpdatePrReadbackTests(unittest.TestCase):
         body_call = next(call for call in server.writes
                          if call[:2] == ("pr", "edit")
                          and "--body-file" in call)
-        self.assertFalse(Path(body_call[body_call.index("--body-file") + 1]).exists())
+        self.assertEqual(body_call[body_call.index("--body-file") + 1], "-")
 
     def test_stale_or_unproven_final_readback_raises(self) -> None:
         desired = pr_record(title="new title", body="new body",
@@ -243,6 +246,85 @@ class CommentMetadataTests(unittest.TestCase):
 
 
 class StdinWriteTests(unittest.TestCase):
+    def test_read_pr_requests_body_field(self) -> None:
+        payload = pr_record(title="feat: заголовок", body="Описание\n\nстрока 2")
+        with patch.object(
+            github_ops, "_gh", return_value=json.dumps(payload, ensure_ascii=False)
+        ) as gh_mock:
+            record = github_ops.read_pr(URL)
+
+        self.assertEqual(record["body"], "Описание\n\nстрока 2")
+        args = gh_mock.call_args[0]
+        self.assertIn("--json", args)
+        self.assertIn("body", args[args.index("--json") + 1].split(","))
+
+    def test_create_pr_passes_body_via_utf8_stdin(self) -> None:
+        title = "feat(LEL-4421): поддержка кириллицы"
+        body = "Первая строка\r\n\n- пункт 1\r\n- пункт 2\n"
+        readback = pr_record(title=title, body=body)
+        calls: list[tuple[list[str], dict]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((list(cmd), dict(kwargs)))
+            out_text = (URL if cmd[1:3] == ["pr", "create"]
+                        else json.dumps(readback, ensure_ascii=False))
+            if kwargs.get("text"):
+                return subprocess.CompletedProcess(cmd, 0, out_text, "")
+            return subprocess.CompletedProcess(
+                cmd, 0, out_text.encode("utf-8"), b"")
+
+        with patch.object(github_ops.subprocess, "run", side_effect=fake_run):
+            record = github_ops.create_pr(REPO, title, body, "base", "feature")
+
+        self.assertEqual(record["url"], URL)
+        self.assertEqual(record["body"], body)
+        create_cmd, create_kwargs = calls[0]
+        self.assertEqual(create_cmd[:3], ["gh", "pr", "create"])
+        self.assertIn("--body-file", create_cmd)
+        self.assertEqual(create_cmd[create_cmd.index("--body-file") + 1], "-")
+        raw_input = create_kwargs.get("input")
+        stdin_bytes = (raw_input.encode("utf-8")
+                       if isinstance(raw_input, str) else raw_input)
+        self.assertEqual(stdin_bytes, body.encode("utf-8"))
+
+    def test_update_pr_passes_mixed_lf_crlf_body_via_utf8_stdin(self) -> None:
+        title = "feat(LEL-4421): обновление кириллицы"
+        body = "Первая строка\r\n\n- пункт 1\r\n- пункт 2\n"
+        initial = pr_record(title="old", body="old", isDraft=False)
+        final = pr_record(title=title, body=body, isDraft=False)
+        calls: list[tuple[list[str], dict]] = []
+        views = [initial, final]
+
+        def fake_run(cmd, **kwargs):
+            calls.append((list(cmd), dict(kwargs)))
+            if cmd[1:3] == ["pr", "view"]:
+                out_text = json.dumps(views.pop(0), ensure_ascii=False)
+            elif cmd[1:3] == ["pr", "edit"]:
+                out_text = ""
+            else:
+                raise AssertionError(f"unexpected gh cmd: {cmd!r}")
+            if kwargs.get("text"):
+                return subprocess.CompletedProcess(cmd, 0, out_text, "")
+            return subprocess.CompletedProcess(
+                cmd, 0, out_text.encode("utf-8"), b"")
+
+        with patch.object(github_ops.subprocess, "run", side_effect=fake_run):
+            record = github_ops.update_pr(
+                REPO, URL, title=title, body=body,
+                base="base", head="feature", draft=False,
+                head_oid=HEAD, base_oid=BASE)
+
+        self.assertEqual(record, final)
+        edit_calls = [(cmd, kw) for cmd, kw in calls
+                      if cmd[1:3] == ["pr", "edit"] and "--body-file" in cmd]
+        self.assertEqual(len(edit_calls), 1)
+        edit_cmd, edit_kwargs = edit_calls[0]
+        self.assertEqual(edit_cmd[edit_cmd.index("--body-file") + 1], "-")
+        raw_input = edit_kwargs.get("input")
+        stdin_bytes = (raw_input.encode("utf-8")
+                       if isinstance(raw_input, str) else raw_input)
+        self.assertEqual(stdin_bytes, body.encode("utf-8"))
+
     def test_large_multiline_root_reply_patch_use_bounded_utf8_stdin(self) -> None:
         big = ("Первая строка с «кавычками»  \n\n"
                + ("0123456789abcdef" * 12 + "\n") * 190
@@ -264,8 +346,9 @@ class StdinWriteTests(unittest.TestCase):
                 pages = ([[review_row]] if endpoint.endswith("/pulls/1/comments")
                          else [[]])
                 return subprocess.CompletedProcess(
-                    cmd, 0, json.dumps(pages), "")
-            payload = json.loads(kwargs["input"])
+                    cmd, 0, json.dumps(pages).encode("utf-8"), b"")
+            self.assertIsInstance(kwargs["input"], bytes)
+            payload = json.loads(kwargs["input"].decode("utf-8"))
             method = cmd[cmd.index("--method") + 1]
             endpoint = cmd[4]
             if method == "PATCH":
@@ -281,7 +364,8 @@ class StdinWriteTests(unittest.TestCase):
                            path=payload["path"], line=payload["line"],
                            original_line=payload["line"],
                            original_position=payload["line"])
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(row), "")
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps(row).encode("utf-8"), b"")
 
         with patch.object(github_ops.subprocess, "run", fake_run):
             root = github_ops.create_discussion_comment(
@@ -312,13 +396,18 @@ class StdinWriteTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--input") + 1], "-")
             self.assertNotIn(big, "".join(cmd))
             self.assertLess(sum(len(part) for part in cmd), 4096)
-            self.assertEqual(kwargs["encoding"], "utf-8")
-            self.assertEqual(kwargs["errors"], "strict")
-            payload = json.loads(kwargs["input"])
+            self.assertIsInstance(kwargs["input"], bytes)
+            payload = json.loads(kwargs["input"].decode("utf-8"))
             self.assertEqual(payload["body"], big)
-        self.assertEqual(json.loads(writes[0][1]["input"])["side"], "RIGHT")
-        self.assertEqual(json.loads(writes[1][1]["input"])["in_reply_to"], 21)
-        self.assertEqual(json.loads(writes[2][1]["input"]), {"body": big})
+        self.assertEqual(
+            json.loads(writes[0][1]["input"].decode("utf-8"))["side"],
+            "RIGHT")
+        self.assertEqual(
+            json.loads(writes[1][1]["input"].decode("utf-8"))["in_reply_to"],
+            21)
+        self.assertEqual(
+            json.loads(writes[2][1]["input"].decode("utf-8")),
+            {"body": big})
         for record in (root, reply, updated, issue_root, issue_reply):
             self.assertEqual(record["body"], big)
 

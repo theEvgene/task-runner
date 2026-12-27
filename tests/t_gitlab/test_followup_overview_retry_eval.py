@@ -11,6 +11,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -234,32 +235,29 @@ class FollowupOverviewRetryEvalTests(unittest.TestCase):
         self.assertNotEqual(native.returncode, 0)
         self.assertEqual(len(h.native_approve_posts), 1)
 
-    def test_ac5_eval_baseline_jsonl_last_run_legacy_and_errors(self) -> None:
+    def test_ac5_eval_compares_last_jsonl_run_and_appends_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             metrics = root / "eval-metrics.jsonl"
             log = ["--log-file", str(root / "l.jsonl")]
 
-            # Run actual eval twice -> JSONL with 2 lines + trailing blank line
-            c1, o1 = _cli(["eval", "--metrics-out", str(metrics), *log])
+            prior = [{"metrics": {"pass_rate": rate}} for rate in (0.5, 1.0)]
+            metrics.write_text("".join(json.dumps(row) + "\n" for row in prior) + "\n", encoding="utf-8")
+            c1, o1 = _cli(["eval", "--baseline", str(metrics), "--metrics-out", str(metrics), *log])
             self.assertEqual(c1, 0)
+            self.assertEqual(o1["baseline_comparison"]["baseline_pass_rate"], 1.0)
+            self.assertFalse(o1["baseline_comparison"]["regressed"])
+            rows = [json.loads(line) for line in metrics.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(rows, [*prior, o1])
             approve_eval = next(s for s in o1["scenarios"] if s["name"] == "approve_sha_pin_and_drift")
             self.assertTrue(approve_eval["passed"])
             self.assertTrue(next(s for s in o1["scenarios"] if s["name"] == "approve_noncorporate_blocked")["passed"])
-            c2, _ = _cli(["eval", "--metrics-out", str(metrics), *log])
-            self.assertEqual(c2, 0)
-            lines = [ln for ln in metrics.read_text(encoding="utf-8").splitlines() if ln.strip()]
-            self.assertEqual(len(lines), 2)
-            # First line lower rate (0.5), last line is real saved 1.0 -> proves last run is selected!
-            first_obj = json.loads(lines[0])
-            first_obj["metrics"]["pass_rate"] = 0.5
-            metrics.write_text(json.dumps(first_obj) + "\n" + lines[1] + "\n\n", encoding="utf-8")
 
-            c3, o3 = _cli(["eval", "--baseline", str(metrics), *log])
-            self.assertEqual(c3, 0)
-            self.assertEqual(o3["baseline_comparison"]["baseline_pass_rate"], 1.0)
-            self.assertFalse(o3["baseline_comparison"]["regressed"])
-
+    def test_ac5_invalid_baselines_skip_scenarios(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch("t_gitlab.evals.EvalGitLabHarness") as harness:
+            root = Path(tmp)
+            metrics = root / "metrics.jsonl"
+            log = ["--log-file", str(root / "l.jsonl"), "--metrics-out", str(metrics)]
             # Missing & malformed baselines fail explicitly with EXIT_INVALID
             c_miss, o_miss = _cli(["eval", "--baseline", str(root / "missing.jsonl"), *log])
             self.assertEqual(c_miss, EXIT_INVALID)
@@ -267,7 +265,7 @@ class FollowupOverviewRetryEvalTests(unittest.TestCase):
 
             for name, content in (
                 ("empty.jsonl", "\n   \n"),
-                ("bad_last.jsonl", lines[0] + "\n{truncated"),
+                ("bad_last.jsonl", json.dumps({"pass_rate": 0.5}) + "\n{truncated"),
                 ("missing_rate.json", json.dumps({"metrics": {}})),
                 ("bool_rate.json", json.dumps({"pass_rate": True})),
                 ("range_rate.json", json.dumps({"metrics": {"pass_rate": 1.5}})),
@@ -277,6 +275,8 @@ class FollowupOverviewRetryEvalTests(unittest.TestCase):
                 c_bad, o_bad = _cli(["eval", "--baseline", str(p), *log])
                 self.assertEqual(c_bad, EXIT_INVALID, msg=name)
                 self.assertEqual(o_bad["error"]["code"], "eval_baseline_malformed", msg=name)
+            harness.assert_not_called()
+            self.assertFalse(metrics.exists())
 
 
 if __name__ == "__main__":

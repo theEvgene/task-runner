@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dell_lan"))
 
 from mirror_mr_common import DETAIL_MAX, Stop, check_branch  # noqa: E402
 from dell_mirror_publish import (branch_checked_out, read_remote_refs,
+                                 verify_pr_identity,
                                  worktree_dirty)  # noqa: E402
 from dell_lan_common import git_ok, sha256_bytes  # noqa: E402
 
@@ -173,14 +174,36 @@ def adopt_or_create_history(github, mirror: Path, repo: str, state: dict,
         existing = github.find_open_pr(repo, head, base)
     except github.GithubError as error:
         raise Stop("pr-unreadable", detail=str(error)[:DETAIL_MAX])
-    if existing is not None:
-        record = read_and_compare(github, mirror, existing["url"], state,
-                                  exported)
-        record["reconciled"] = True
-        return record
-    if state.get("prUrl"):
-        record = read_and_compare(github, mirror, state["prUrl"], state,
-                                  exported)
+    saved_url = state.get("prUrl")
+    if existing is not None and saved_url \
+            and existing["url"].rstrip("/") != saved_url.rstrip("/"):
+        raise Stop("pr-conflict", detail=(
+            f"discovered PR {existing['url']} != saved {saved_url}"))
+    target_url = existing["url"] if existing is not None else saved_url
+    if target_url:
+        record, current = _read_and_verify(github, mirror, target_url, state,
+                                           exported)
+        verify_pr_identity(repo, state, existing, target_url,
+                           record, current, mode="history")
+        want_title = history_title(state)
+        want_body = history_body(state, exported)
+        if (current.get("title") != want_title
+                or (current.get("body") or "") != want_body):
+            try:
+                github.update_pr(
+                    repo, record["url"], title=want_title, body=want_body,
+                    expected_pr=current)
+            except github.GithubError as error:
+                if getattr(error, "prewrite_conflict", False):
+                    raise Stop("pr-conflict", detail=str(error)[:DETAIL_MAX])
+                raise Stop("pr-write-unknown", verdict="unknown", code=3,
+                           detail=str(error)[:DETAIL_MAX])
+            record, current = _read_and_verify(
+                github, mirror, record["url"], state, exported)
+            if (current.get("title") != want_title
+                    or (current.get("body") or "") != want_body):
+                raise Stop("pr-write-unknown", verdict="unknown", code=3,
+                           detail="PR title/body did not match after update")
         record["reconciled"] = True
         return record
     try:
@@ -194,8 +217,8 @@ def adopt_or_create_history(github, mirror: Path, repo: str, state: dict,
     return record
 
 
-def read_and_compare(github, mirror: Path, url: str, state: dict,
-                     exported: dict) -> dict:
+def _read_and_verify(github, mirror: Path, url: str, state: dict,
+                     exported: dict) -> tuple[dict, dict]:
     try:
         record = github.read_pr(url)
     except github.GithubError as error:
@@ -221,4 +244,9 @@ def read_and_compare(github, mirror: Path, url: str, state: dict,
         raise Stop("evidence-gap", detail=(
             "mirror history diff does not match the authoritative comparison"))
     return {"url": record.get("url") or url, "number": record.get("number"),
-            "comparison": "exact"}
+            "comparison": "exact"}, record
+
+
+def read_and_compare(github, mirror: Path, url: str, state: dict,
+                     exported: dict) -> dict:
+    return _read_and_verify(github, mirror, url, state, exported)[0]

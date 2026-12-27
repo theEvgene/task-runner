@@ -14,7 +14,7 @@ from unittest.mock import patch
 from bridge_target_fixtures import TargetFixture, parser_double, bridge
 from gitlab_fakes import FakeGitLab, COMPLETE, KEY1, SHA1, SHA2, URL1
 from t_gitlab.artifact_archive import checked_zip
-from t_gitlab.job_artifacts import export_job_artifacts, verify_shared_manifest
+from t_gitlab.job_artifacts import baseline_path, export_job_artifacts, verify_shared_manifest
 from t_gitlab.models import TGitlabError, EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN
 
 BASELINE = "tests/example.spec.ts-snapshots/shot.png"
@@ -42,10 +42,10 @@ def zip_bytes(entries):
     return data.getvalue()
 
 
-def fixture_zip():
+def fixture_zip(stable_count=2):
     entries, specs = [], []
     for test_id, actuals, message, baseline in [
-        ("stable", [ACTUAL, ACTUAL], "Error: expect(page).toHaveScreenshot()\n1 pixels (ratio 1) are different.", BASELINE),
+        ("stable", [ACTUAL] * stable_count, "Error: expect(page).toHaveScreenshot()\n1 pixels (ratio 1) are different.", BASELINE),
         ("unstable", [ACTUAL, OTHER], "Error: expect(page).toHaveScreenshot()\n1 pixels are different.", None),
         ("timeout", [ACTUAL], "TimeoutError: toHaveScreenshot timed out", BASELINE),
         ("functional", [ACTUAL], "Error: expect(value).toBe(42)", BASELINE),
@@ -111,6 +111,44 @@ class ArtifactTest(unittest.TestCase):
     def export(self, root=None):
         return export_job_artifacts(self.fake, mr_url=URL1, expected_sha=SHA1,
                                     job_id=24, chunk_dir=root or self.root)
+
+    def test_twenty_attempts_share_one_lookup_per_export(self):
+        self.fake.raw = fixture_zip(stable_count=20)
+        with patch.object(self.fake, "get", wraps=self.fake.get) as get:
+            for count in (1, 2):
+                receipt, _ = self.export()
+                self.assertEqual(receipt["pair_count"], 22)
+                self.assertEqual(receipt["unresolved_count"], 2)
+                self.assertEqual(sum("/repository/files/" in c.args[1] for c in get.call_args_list), count)
+
+    def test_only_verified_results_are_reused_and_digest_is_checked_each_time(self):
+        digest = hashlib.sha256(EXPECTED).hexdigest()
+        valid = {"file_path": BASELINE, "ref": SHA1, "content_sha256": digest}
+        responses = [TGitlabError("temporary", "retry", exit_code=EXIT_UNKNOWN),
+                     dict(valid, ref=SHA2), dict(valid, file_path="wrong.png"),
+                     dict(valid, content_sha256="0" * 64), valid, valid]
+        verified = {}
+
+        def lookup(hint=BASELINE, expected=digest):
+            return baseline_path(self.fake, "host", "project", SHA1, hint, expected, verified=verified)
+
+        with patch.object(self.fake, "get", side_effect=responses) as get:
+            for _ in range(4):
+                self.assertIsNone(lookup())
+            self.assertEqual(lookup(), BASELINE)
+            self.assertEqual(lookup("./" + BASELINE.replace("/", "\\")), BASELINE)
+            self.assertIsNone(lookup(expected="0" * 64))
+            self.assertIsNone(lookup("../" + BASELINE))
+            self.assertEqual(get.call_count, 5)
+            self.assertIsNone(lookup("other.png"))
+            self.assertEqual(get.call_count, 6)
+
+    def test_head_drift_after_snapshot_lookup_discards_export(self):
+        with patch("t_gitlab.job_artifacts._read_head", side_effect=[SHA1, SHA1, SHA2]):
+            with self.assertRaises(TGitlabError) as err:
+                self.export()
+        self.assertEqual(err.exception.code, "artifact_head_changed")
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_exact_pngs_retry_classification_and_unresolved_baseline(self):
         receipt, code = self.export()

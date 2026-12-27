@@ -66,7 +66,7 @@ def _is_discussion_resolved(notes: list[dict[str, Any]]) -> bool:
     return bool(resolvable) and all(n.get("resolved") is True for n in resolvable)
 
 
-def _fit_truncated_note(note: dict[str, Any], max_total_bytes: int, prefix: list[dict[str, Any]], shell: dict[str, Any]) -> dict[str, Any] | None:
+def _fit_truncated_note(note: dict[str, Any], available: int) -> dict[str, Any] | None:
     body = str(note.get("body") or "")
     suffix = "... [truncated]"
     hi = len(body)
@@ -75,8 +75,7 @@ def _fit_truncated_note(note: dict[str, Any], max_total_bytes: int, prefix: list
     while lo <= hi:
         mid = (lo + hi) // 2
         cand = {**note, "body": f"{body[:mid]}{suffix}", "body_truncated": True}
-        trial = [*prefix, {**shell, "notes": [*shell["notes"], cand]}]
-        if _json_size(trial) <= max_total_bytes:
+        if _json_size(cand) <= available:
             best = cand
             lo = mid + 1
         else:
@@ -86,29 +85,37 @@ def _fit_truncated_note(note: dict[str, Any], max_total_bytes: int, prefix: list
 
 def _bound_discussion_preview(discussions: list[dict[str, Any]], budget: int = DISCUSSION_PREVIEW_BYTE_BUDGET) -> tuple[list[dict[str, Any]], int, bool]:
     preview: list[dict[str, Any]] = []
+    # Compact JSON arrays already include both brackets. Each extra item costs one comma.
+    preview_bytes = _json_size([])
     included_notes = 0
     truncated = len(discussions) > DISCUSSION_PREVIEW_LIMIT
     for disc in discussions[:DISCUSSION_PREVIEW_LIMIT]:
         shell: dict[str, Any] = {**disc, "notes": []}
-        if "latest_note" in shell and _json_size([*preview, disc]) > budget:
+        thread_budget = budget - preview_bytes - int(bool(preview))
+        if "latest_note" in shell and _json_size(disc) > thread_budget:
             latest = shell["latest_note"]
             shell["latest_note"] = {**latest, "body": "", "body_truncated": bool(latest.get("body"))}
-        if _json_size([*preview, shell]) > budget:
+        thread_bytes = _json_size(shell)
+        if thread_bytes > thread_budget:
             truncated = True
             break
         for note in disc.get("notes") or []:
-            cand_thread = {**shell, "notes": [*shell["notes"], note]}
-            if _json_size([*preview, cand_thread]) <= budget:
-                shell["notes"].append(note)
-                included_notes += 1
-            else:
+            comma = int(bool(shell["notes"]))
+            available = thread_budget - thread_bytes - comma
+            note_bytes = _json_size(note)
+            if note_bytes > available:
                 truncated = True
-                clipped = _fit_truncated_note(note, budget, preview, shell)
+                clipped = _fit_truncated_note(note, available)
                 if clipped is not None:
                     shell["notes"].append(clipped)
+                    thread_bytes += comma + _json_size(clipped)
                     included_notes += 1
                 break
+            shell["notes"].append(note)
+            thread_bytes += comma + note_bytes
+            included_notes += 1
         if shell["notes"] or "latest_note" in shell:
+            preview_bytes += int(bool(preview)) + thread_bytes
             preview.append(shell)
         if len(shell["notes"]) < len(disc.get("notes") or []):
             truncated = True

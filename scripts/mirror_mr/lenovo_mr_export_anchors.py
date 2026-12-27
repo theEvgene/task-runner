@@ -2,32 +2,81 @@
 
 from __future__ import annotations
 
+import codecs
 import subprocess
+from typing import BinaryIO
 from pathlib import Path
 
 
-def _git_blob_lines(checkout: Path, revision: str, path: str) -> list[str] | None:
-    """Read one file's lines from the exact pinned commit object, or None."""
+def _sparse_blob(stream: BinaryIO, size: int, wanted: set[int] | None):
+    """Validate all UTF-8 while retaining only requested lines."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    result = {}
+    number = 1
+    parts = []
+    while size:
+        chunk = stream.read(min(size, 65536))
+        if not chunk:
+            raise EOFError
+        size -= len(chunk)
+        if wanted is None:
+            continue
+        try:
+            text = decoder.decode(chunk, final=not size)
+        except UnicodeDecodeError:
+            wanted = None
+            continue
+        segments = text.split("\n")
+        for index, segment in enumerate(segments):
+            last = index == len(segments) - 1
+            if number in wanted:
+                if segment:
+                    parts.append(segment)
+                if not last or (not size and parts):
+                    result[str(number)] = "".join(parts).removesuffix("\r")
+                    parts.clear()
+            if not last:
+                number += 1
+    if stream.read(1) != b"\n":
+        raise EOFError
+    return result if wanted is not None else None
 
+
+def _batch_lines(checkout: Path, revision: str, referenced: dict[str, set[int]]):
+    result = {}
+    if not referenced:
+        return result
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(checkout), "cat-file", "blob",
-             f"{revision}:{path}"],
-            capture_output=True, check=False)
-    except OSError:
-        return None
-    if proc.returncode != 0:
-        return None
-    try:
-        text = proc.stdout.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    if not text:
-        return []
-    lines = text.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    return [line[:-1] if line.endswith("\r") else line for line in lines]
+        # -z accepts embedded newlines even on Git versions predating -Z.
+        # Alternate requests and responses so neither pipe can fill up.
+        with subprocess.Popen(
+            ["git", "-C", str(checkout), "cat-file", "--batch", "-z"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as proc:
+            for path, wanted in referenced.items():
+                request = f"{revision}:{path}".encode("utf-8")
+                if b"\0" in request:
+                    continue
+                proc.stdin.write(request + b"\0")
+                proc.stdin.flush()
+                header = proc.stdout.readline()
+                # Missing responses echo the entire request, including newlines.
+                missing = request + b" missing\n"
+                if header and missing.startswith(header):
+                    tail = missing[len(header):]
+                    if proc.stdout.read(len(tail)) != tail:
+                        break
+                    continue
+                fields = header.split()
+                if len(fields) != 3 or not fields[2].isdigit():
+                    break
+                lines = _sparse_blob(proc.stdout, int(fields[2]),
+                                     wanted if fields[1] == b"blob" else None)
+                if lines is not None:
+                    result[path] = lines
+    except (OSError, EOFError):
+        pass
+    return result
 
 
 def anchored_file_lines(checkout: Path, revision: str,
@@ -60,17 +109,7 @@ def anchored_file_lines(checkout: Path, revision: str,
                 continue
             if line > 0:
                 wanted.add(line)
-    file_lines: dict[str, dict[str, str]] = {}
-    for path, wanted in referenced.items():
-        lines = _git_blob_lines(checkout, revision, path)
-        if lines is None:
-            continue
-        file_lines[path] = {
-            str(number): lines[number - 1]
-            for number in sorted(wanted)
-            if 1 <= number <= len(lines)
-        }
-    return file_lines
+    return _batch_lines(checkout, revision, referenced)
 
 
 __all__ = ["anchored_file_lines"]
