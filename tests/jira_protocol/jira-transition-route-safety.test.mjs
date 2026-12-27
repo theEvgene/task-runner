@@ -25,7 +25,7 @@ function edge(id, name, targetStatus) {
 
 async function runRoute(current, flow, {
   onRead, status = "10001", refusal, expectedPosts = [41, 42], finalStatus = status,
-  catalog = statuses, planRefusal, expectedReads = 2,
+  catalog = statuses, planRefusal, expectedReads = 2, resetAfterFirstStep,
 } = {}) {
   let reads = 0;
   const posts = [];
@@ -83,12 +83,37 @@ async function runRoute(current, flow, {
   const { confirmation } = await plan;
   assert.deepEqual(posts, []);
 
-  const run = transitionToStatus(transport, { ...options, confirm: confirmation });
+  const run = transitionToStatus(transport, {
+    ...options, confirm: confirmation,
+    afterStep({ index, toStatus }) {
+      if (index === 0 && resetAfterFirstStep) {
+        assert.equal(toStatus, "10221");
+        current = resetAfterFirstStep;
+      }
+    },
+  });
   if (refusal) await assert.rejects(run, refusal);
-  else await run;
+  else assert.equal((await run).state, "Completed");
   assert.deepEqual(posts, expectedPosts);
   assert.equal(current, finalStatus);
   assert.equal(reads, expectedReads);
+}
+
+for (const [scenario, reset, refusal] of [
+  ["new source", "10206", /route state changed after verified step/],
+  ["visited source", "10217", /route revisited status 10217/],
+  ["direct opportunity", "10204", /route state changed after verified step/],
+  ["goal reached", "10001", undefined],
+]) {
+  test(`external change after verified Code Review stops writes: ${scenario}`, async () => {
+    await runRoute("10217", {
+      10217: [edge(41, "Code Review", "10221")],
+      10206: [edge(42, "Code Review", "10221"), edge(43, "Trash", "10203")],
+      10204: [edge(44, "Finish", "10001")],
+    }, {
+      resetAfterFirstStep: reset, finalStatus: reset, refusal, expectedPosts: [41],
+    });
+  });
 }
 
 for (const name of ["Send back for fixes", "Rework", "Return for changes", "Continue"]) {

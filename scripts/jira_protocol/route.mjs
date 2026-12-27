@@ -396,6 +396,10 @@ export async function transitionToStatus(
       throw new JiraProtocolError(
         `route revisited status ${current}; refusing a possible loop`
       );
+    if (steps.length > 0 && current !== steps.at(-1).toStatus)
+      throw new JiraProtocolError(
+        "route state changed after verified step; re-plan before writing"
+      );
     visited.add(current);
     const discovered = await getIssueTransitions(
       watched,
