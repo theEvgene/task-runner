@@ -87,7 +87,9 @@ test("extract CLI uses real loopback transport and preserves complete and exit-6
           id: key.slice(4),
           key,
           self: `${origin}/rest/api/2/issue/${key}`,
-          fields,
+          fields: url.searchParams.get("fields") === "updated"
+            ? { updated: fields.updated }
+            : fields,
         })
       );
       return;
@@ -143,21 +145,18 @@ test("extract CLI uses real loopback transport and preserves complete and exit-6
     ),
     true
   );
-  for (const key of ["LEL-42", "LEL-43"]) {
-    const issueRequests = requests.filter((request) =>
-      request.url.startsWith(`/rest/api/2/issue/${key}?`)
-    );
-    assert.equal(issueRequests.length, 2);
-    for (const request of issueRequests) {
-      const url = new URL(request.url, origin);
-      assert.equal(url.searchParams.get("fields"), "*all");
-      assert.equal(url.searchParams.get("expand"), "names,schema");
-    }
-    const commentRequest = requests.find((request) =>
-      request.url.startsWith(`/rest/api/2/issue/${key}/comment?`)
-    );
-    const commentUrl = new URL(commentRequest.url, origin);
-    assert.equal(commentUrl.searchParams.get("startAt"), "0");
-    assert.equal(commentUrl.searchParams.get("maxResults"), "50");
-  }
+  assert.deepEqual(
+    requests.map(({ url }) => {
+      const parsed = new URL(url, origin);
+      return [parsed.pathname, [...parsed.searchParams]];
+    }),
+    ["LEL-42", "LEL-43"].flatMap((key) => {
+      const path = `/rest/api/2/issue/${key}`;
+      return [
+        [path, [["fields", "*all"], ["expand", "names,schema"]]],
+        [`${path}/comment`, [["startAt", "0"], ["maxResults", "50"]]],
+        [path, [["fields", "updated"]]],
+      ];
+    })
+  );
 });
