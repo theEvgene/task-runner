@@ -167,7 +167,9 @@ for (const reverse of [false, true]) {
           await runRoute("10200", { 10200: [start], 10217: [review] }, {
             ...stopped,
             status: "10222",
-            refusal: /ambiguous next step/,
+            refusal: read > 1 && destination === review.targetStatus
+              ? /several transitions reach status 10221:/
+              : /ambiguous next step/,
             onRead(current, count, items) {
               if (current !== "10217") return;
               observed = count;
