@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time  # operation-timings: monotonic stage timing
 from contextlib import ExitStack
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
@@ -72,6 +73,61 @@ def _is_proxy_refusal(text: str) -> bool:
     return bool(match and match.group(1) == "9" and ("refused" in lowered or "dial" in lowered))
 
 
+def _read_pipe(fd: int, remaining: float) -> bytes | None:
+    """Return one chunk, empty bytes for EOF, or None to recheck the deadline."""
+    size = 64 * 1024
+    if os.name == "nt":
+        # Windows select only handles sockets. We are the pipe's sole reader.
+        import _winapi
+        import msvcrt
+
+        try:
+            available, _ = _winapi.PeekNamedPipe(msvcrt.get_osfhandle(fd), 0)
+        except BrokenPipeError:
+            return b""
+        if not available:
+            time.sleep(min(remaining, 0.001))
+            return None
+        size = min(size, available)
+    else:
+        import select
+
+        if not select.select([fd], [], [], remaining)[0]:
+            return None
+    return os.read(fd, size)
+
+
+def _run_binary(argv, *, env, timeout, max_bytes):
+    # A descendant can inherit stdout and outlive dp. Bound both EOF and exit
+    # by one deadline, without a blocking reader to join during cleanup.
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=env, bufsize=0) as proc:
+        deadline = time.monotonic() + timeout
+        data = BytesIO()
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                chunk = _read_pipe(proc.stdout.fileno(), remaining)
+                if chunk is None:
+                    continue
+                if not chunk:
+                    break
+                # Drain excess so a failing dp still reports download_failed.
+                if not data.closed:
+                    if data.tell() + len(chunk) > max_bytes:
+                        data.close()
+                    else:
+                        data.write(chunk)
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
+            return subprocess.CompletedProcess(argv, proc.returncode, None if data.closed else data.getvalue())
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+
+
 class GitLabClient:
     """Wrapper over `dp glab api` with explicit pagination and injectable runner."""
 
@@ -85,7 +141,7 @@ class GitLabClient:
         *,
         env_overrides: dict[str, str] | None = None,
         strip_proxies: bool = False,
-        binary: bool = False,
+        binary_limit: int | None = None,
         timeout: float | None = None,
     ) -> subprocess.CompletedProcess:
         timeout = self.timeout if timeout is None else min(self.timeout, timeout)
@@ -104,6 +160,7 @@ class GitLabClient:
                 exit_code=EXIT_BLOCKED,
                 hint="Run GitLab operations on Lenovo via the signed LAN bridge",
             )
+        binary = binary_limit is not None
         run_fn = self._runner or subprocess.run
         timed_kind = None
         if argv[:3] == ["dp", "glab", "api"] and "--method" in argv:
@@ -113,15 +170,18 @@ class GitLabClient:
             timed_kind = (f"t-gitlab:dp-glab:{method}", path)
         started = time.monotonic()
         try:
-            result = run_fn(
-                [executable, *argv[1:]],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                **({"text": False} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}),
-                check=False,
-                timeout=timeout,
-                env=env,
-            )
+            if binary_limit is not None and self._runner is None:
+                result = _run_binary([executable, *argv[1:]], env=env, timeout=timeout, max_bytes=binary_limit)
+            else:
+                result = run_fn(
+                    [executable, *argv[1:]],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    **({"text": False} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}),
+                    check=False,
+                    timeout=timeout,
+                    env=env,
+                )
         except subprocess.TimeoutExpired as exc:
             if timed_kind is not None:
                 _record_timing(timed_kind[0], timed_kind[1], started, "timeout")
@@ -257,7 +317,7 @@ class GitLabClient:
     def get_binary(self, host: str, path: str, *, max_bytes: int) -> bytes:
         """Use the same authenticated dp client without Unicode/newline decoding."""
         argv = ["dp", "glab", "api", "--hostname", host, "--method", "GET", path]
-        proc = self._run_subprocess(argv, binary=True)
+        proc = self._run_subprocess(argv, binary_limit=max_bytes)
         if proc.returncode != 0:
             raise TGitlabError("artifact_download_failed", "GitLab binary artifact download failed",
                                exit_code=EXIT_BLOCKED)
