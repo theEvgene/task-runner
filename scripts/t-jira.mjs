@@ -12,6 +12,7 @@ import {
   managedAuthActions,
   managedWriteReceipt,
 } from "./t-jira-auth-core.mjs";
+import { withNativeOperation } from "./t-jira-auth-pipe.mjs";
 import { managedManager } from "./t-jira-auth-local.mjs";
 import { managedTransport } from "./t-jira-auth-auto.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
@@ -46,6 +47,11 @@ async function makeTransport(readOnly = false) {
   if (process.env.T_JIRA_HTTP_AUTH === "managed")
     return managedTransport(managedManager(), readOnly);
   return new JiraTransport(jiraSessionOptions());
+}
+
+function runRead(read) {
+  const run = async () => read(await createReadExecutor(() => makeTransport(true)));
+  return process.env.T_JIRA_HTTP_AUTH === "managed" ? withNativeOperation(run) : run();
 }
 
 function emit(value) {
@@ -365,8 +371,7 @@ try {
             : result
         );
       } else if (command === "search") {
-        const transport = await createReadExecutor(() => makeTransport(true));
-        result = await searchIssues(transport, validated);
+        result = await runRead((transport) => searchIssues(transport, validated));
         emit(
           await saveLargeResult(
             process.env.T_JIRA_CHUNK_DIR ??
@@ -375,11 +380,12 @@ try {
           )
         );
       } else if (command === "read-fields") {
-        const transport = await createReadExecutor(() => makeTransport(true));
-        result = await readCompactFields(transport, {
-          issueKey: validated.issueKey,
-          fields: validated.fields.join(","),
-        });
+        result = await runRead((transport) =>
+          readCompactFields(transport, {
+            issueKey: validated.issueKey,
+            fields: validated.fields.join(","),
+          })
+        );
         emit(result);
       } else if (command === "edit-meta") {
         const transport = await makeTransport(true);
