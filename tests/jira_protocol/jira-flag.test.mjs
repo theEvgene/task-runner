@@ -1,7 +1,10 @@
 ﻿import test from "node:test";
 import assert from "node:assert/strict";
 import { flagIssue } from "../../scripts/jira_protocol/operations.mjs";
-import { JiraAmbiguousOutcome } from "../../scripts/jira_protocol/protocol.mjs";
+import {
+  JiraAmbiguousOutcome,
+  JiraProtocolError,
+} from "../../scripts/jira_protocol/protocol.mjs";
 import {
   assertSingleMutation,
   createSequencedTransport,
@@ -107,6 +110,26 @@ test("flag reports an ambiguous outcome when the new comment is absent", async (
   );
   assert.equal(mutationCount(), 1);
   assertSingleMutation(calls);
+});
+
+test("flag stays ambiguous without retrying when issue readback fails after a successful POST", async () => {
+  const steps = flagSteps("add", { afterComments: [] });
+  steps[4] = { error: new JiraProtocolError("issue readback failed") };
+  const { transport, calls, requestOrder } = createSequencedTransport(steps);
+  const input = { issueKey: "LEL-1", action: "add", comment: "reason" };
+  const plan = await flagIssue(transport, input);
+  await assert.rejects(
+    flagIssue(transport, { ...input, confirm: plan.confirmation }),
+    JiraAmbiguousOutcome
+  );
+  assertSingleMutation(calls);
+  assert.deepEqual(requestOrder(), [
+    "GET /rest/api/2/issue/LEL-1",
+    "GET /rest/api/2/issue/LEL-1/comment",
+    "GET /secure/GHBulkCommentDialog.jspa",
+    "POST /rest/greenhopper/1.0/xboard/issue/flag/flag.json",
+    "GET /rest/api/2/issue/LEL-1",
+  ]);
 });
 
 function unreadableWriteTransport({
