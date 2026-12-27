@@ -24,19 +24,22 @@ function edge(id, name, targetStatus) {
 }
 
 async function runRoute(current, flow, {
-  status = "10001", refusal, expectedPosts = [41, 42], finalStatus = status,
+  onRead, status = "10001", refusal, expectedPosts = [41, 42], finalStatus = status,
 } = {}) {
   let reads = 0;
   const posts = [];
+  const snapshots = new Map();
   const transport = {
     async request({ method, path, json, body }) {
       if (path.endsWith("/issue/details.json")) {
         return { payload: { key: "LEL-42", id: 42, isSubtask: false } };
       }
       if (path.endsWith("/issue/transitions.json")) {
-        return {
-          payload: { issueId: 42, transitions: structuredClone(flow[current] ?? []) },
-        };
+        const count = (snapshots.get(current) ?? 0) + 1;
+        snapshots.set(current, count);
+        const transitions = structuredClone(flow[current] ?? []);
+        onRead?.(current, count, transitions);
+        return { payload: { issueId: 42, transitions } };
       }
       if (path === "/rest/api/2/status") {
         reads++;
@@ -133,3 +136,50 @@ test("backward route refuses a terminal catalog entry despite inline indetermina
     finalStatus: "10218",
   });
 });
+
+for (const reverse of [false, true]) {
+  const review = edge(42, "Code Review", "10221");
+  const testing = edge(43, "Testing", "10204");
+  const start = edge(41, "Start", "10217");
+  const stopped = { expectedPosts: [41], finalStatus: "10217" };
+
+  test(`conflicting Testing category cannot select Review (reverse=${reverse})`, async () => {
+    const conflict = { ...testing, targetStatusCategory: { key: "new" } };
+    await runRoute("10200", {
+      10200: [start],
+      10217: reverse ? [conflict, review] : [review, conflict],
+    }, { ...stopped, refusal: /conflicting status categories/ });
+  });
+
+  for (const [stage, read] of [["preview", 2], ["confirmation", 3]]) {
+    for (const [scenario, change, refusal] of [
+      ["branch", (items) => items.push(testing), /ambiguous next step/],
+      ["direct", (items) => items.push(edge(44, "Done", "10001")), /route step changed/],
+      ["duplicate id", (items) => items.push(edge(42, "Reset", "10206")), /route step changed/],
+      ["terminal", ([item]) => { item.targetStatusCategory = { key: "done" }; },
+        /non-target terminal status/],
+      ["identity", ([item]) => { item.targetStatus = testing.targetStatus; },
+        /route step changed/],
+      ["name", ([item]) => { item.name = "Changed"; }, /route step changed/],
+    ]) {
+      test(`${stage} refuses indirect ${scenario} drift (reverse=${reverse})`, async () => {
+        let observed = 0;
+        await runRoute("10200", {
+          10200: [start],
+          10217: [review],
+        }, {
+          ...stopped,
+          refusal,
+          onRead(current, count, items) {
+            if (current !== "10217") return;
+            observed = count;
+            if (count !== read) return;
+            change(items);
+            if (reverse) items.reverse();
+          },
+        });
+        assert.equal(observed, read);
+      });
+    }
+  }
+}

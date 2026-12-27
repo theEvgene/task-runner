@@ -120,6 +120,20 @@ export async function uniqueIndirectCandidate(
   const currentStatusCategory =
     normalizeStatusCategory(current.statusCategory) ??
     statusById.get(String(current.id))?.statusCategory;
+  const sourceCategory = statusById.get(String(current.id))?.statusCategory;
+  if (sourceCategory && sourceCategory !== currentStatusCategory)
+    throw new JiraProtocolError("conflicting status categories for current status");
+  for (const item of usable) {
+    const categories = new Set([
+      item.targetStatusCategory,
+      item.statusCategory,
+      statusById.get(String(item.targetStatus))?.statusCategory,
+    ].map(normalizeStatusCategory).filter(Boolean));
+    if (categories.size > 1)
+      throw new JiraProtocolError(categories.has("done")
+        ? `refusing transition to non-target terminal status ${item.targetStatus}`
+        : `conflicting status categories for status ${item.targetStatus}`);
+  }
   const targetStatusCategory = statusById.get(target)?.statusCategory;
   // Planning and execution share this route-local cache. Reaching the
   // target category does not end forward intent until the target is reached.

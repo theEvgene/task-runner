@@ -49,6 +49,7 @@ export async function planTransition(
     statusRoute = false,
     requireUniqueTarget = false,
     expectedTargetStatus,
+    validateChoice,
   }
 ) {
   const key = assertIssueKey(issueKey);
@@ -89,6 +90,7 @@ export async function planTransition(
     throw new JiraProtocolError(
       "transition is not currently available: Jira returned no valid target status id"
     );
+  if (statusRoute && validateChoice) await validateChoice(discovered, transition);
   const targetStatus = String(transition.targetStatus);
   let column = null;
   if (hasColumn) {

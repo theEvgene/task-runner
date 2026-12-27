@@ -308,6 +308,46 @@ function describeStep(transition) {
   };
 }
 
+async function chooseRouteStep(watched, catalog, transitions, target, source, visited) {
+  const current = String(source.id);
+  const rawUsable = transitions.filter(isFormFreeTransition);
+  const direct = rawUsable.filter(
+    (item) => String(item.targetStatus) === target
+  );
+  let next;
+  if (direct.length === 1) next = direct[0];
+  else if (direct.length > 1)
+    throw ambiguousTarget(target, direct);
+  else if (rawUsable.length === 0)
+    throw new JiraProtocolError(
+      `route stalled: no transition is available from status ${current}`
+    );
+  else {
+    if (rawUsable.length === 1) {
+      const destination = String(rawUsable[0].targetStatus);
+      if (destination === TRASHED_STATUS_ID)
+        throw new JiraProtocolError(
+          `route stalled: no transition is available from status ${current}`
+        );
+      if (visited.has(destination))
+        throw new JiraProtocolError(
+          `route revisited status ${destination}; refusing a possible loop`
+        );
+    }
+    next = await uniqueIndirectCandidate(watched, catalog, rawUsable, {
+      target,
+      current: source,
+      visited,
+    });
+    if (!next) {
+      throw new JiraProtocolError(
+        `route stalled: ambiguous next step from status ${current}`
+      );
+    }
+  }
+  return next;
+}
+
 // Confirmed multi-step executor. The confirmation digest binds the planned
 // first step; every later step is re-discovered live and verified by the
 // single-step transition readback before the next one starts. An unknown
@@ -367,41 +407,10 @@ export async function transitionToStatus(
       watched,
       planned.operation.issueKey
     );
-    const rawUsable = discovered.transitions.filter(isFormFreeTransition);
-    const direct = rawUsable.filter(
-      (item) => String(item.targetStatus) === planned.target.statusId
+    const choose = (transitions) => chooseRouteStep(
+      watched, catalog, transitions, planned.target.statusId, live.fields.status, visited
     );
-    let next;
-    if (direct.length === 1) next = direct[0];
-    else if (direct.length > 1)
-      throw ambiguousTarget(planned.target.statusId, direct);
-    else if (rawUsable.length === 0)
-      throw new JiraProtocolError(
-        `route stalled: no transition is available from status ${current}`
-      );
-    else {
-      if (rawUsable.length === 1) {
-        const destination = String(rawUsable[0].targetStatus);
-        if (destination === TRASHED_STATUS_ID)
-          throw new JiraProtocolError(
-            `route stalled: no transition is available from status ${current}`
-          );
-        if (visited.has(destination))
-          throw new JiraProtocolError(
-            `route revisited status ${destination}; refusing a possible loop`
-          );
-      }
-      next = await uniqueIndirectCandidate(watched, catalog, rawUsable, {
-        target: planned.target.statusId,
-        current: live.fields.status,
-        visited,
-      });
-      if (!next) {
-        throw new JiraProtocolError(
-          `route stalled: ambiguous next step from status ${current}`
-        );
-      }
-    }
+    const next = await choose(discovered.transitions);
     const step = describeStep(next);
     if (
       index === 0 &&
@@ -410,6 +419,22 @@ export async function transitionToStatus(
       throw new JiraProtocolError(
         "first route step changed after confirmation; re-plan before writing"
       );
+    // Indirect discovery populated the catalog. Reuse it and the two
+    // single-step snapshots so a new branch cannot bypass route selection.
+    const validateChoice = step.targetStatus === planned.target.statusId
+      ? undefined
+      : async ({ issue, transitions }, selected) => {
+          const choice = await choose(transitions);
+          const matchingIds = transitions.filter(
+            (item) => validStatusId(item?.id) && Number(item.id) === step.transitionId
+          );
+          if (matchingIds.length !== 1 || choice !== selected ||
+              String(issue.id) !== String(discovered.issue.id) ||
+              confirmationDigest(describeStep(choice)) !== confirmationDigest(step))
+            throw new JiraProtocolError(
+              "route step changed during planning; re-plan before writing"
+            );
+        };
     const from = current;
     if (beforeStep) await beforeStep({ index, step, fromStatus: from });
     let done;
@@ -420,6 +445,7 @@ export async function transitionToStatus(
         targetColumn: step.targetColumn,
         statusRoute: true,
         expectedTargetStatus: step.targetStatus,
+        validateChoice,
       });
       if (preview.state !== "AwaitingConfirmation")
         throw new JiraProtocolError("single-step transition refused to plan");
@@ -437,6 +463,7 @@ export async function transitionToStatus(
         targetColumn: step.targetColumn,
         statusRoute: true,
         expectedTargetStatus: step.targetStatus,
+        validateChoice,
         confirm: preview.confirmation,
       });
     } catch (error) {
