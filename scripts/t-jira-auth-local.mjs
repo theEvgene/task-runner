@@ -1,6 +1,6 @@
 // Local Windows integration. Only an explicitly trusted, pinned provider may log in.
 import { createHash } from "node:crypto";
-import { fork, spawn, spawnSync } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,58 +57,14 @@ export { hasBlockedRuntime };
 import { fileVault } from "./t-jira-auth-file.mjs";
 import {
   documentsDirectory,
-  privateAclScript,
+  nativeCheck,
+  withNativeChecks,
   sessionRootFrom,
 } from "./t-jira-auth-storage.mjs";
 
 const digest = (data) => createHash("sha256").update(data).digest("hex");
-// All request data travels on stdin. The script is fixed, never interpolated.
-const NATIVE = String.raw`${privateAclScript}if ($x.action -eq 'private') {
-  Assert-Private ([string]$x.path)
-  [Console]::Out.Write($x.action)
-} elseif ($x.action -eq 'worker') {
-  Import-Module -Name (Join-Path $PSHOME 'Modules/CimCmdlets/CimCmdlets.psd1')
-  foreach ($path in $x.privatePaths) { Assert-Private ([string]$path) }
-  $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$x.pid)
-  if (!$p -or !$p.CommandLine -or !$p.CreationDate) { exit 2 }
-  $owner = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid
-  if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $sid) { exit 2 }
-  $marker = [regex]::Escape([string]$x.worker)
-  if ($p.CommandLine -notmatch ('(?i)(?:^|\s)(?:"' + $marker + '"|' + $marker + ')(?=\s|$)')) { exit 2 }
-  [Console]::Out.Write($p.CreationDate.ToUniversalTime().Ticks.ToString())
-} else { exit 2 }
-`;
 function native(input) {
-  const exe = join(
-    process.env.SystemRoot ?? "C:\\Windows",
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe"
-  );
-  const result = spawnSync(
-    exe,
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-EncodedCommand",
-      Buffer.from(NATIVE, "utf16le").toString("base64"),
-    ],
-    {
-      input: Buffer.from(JSON.stringify(input), "utf8").toString("base64"),
-      encoding: "utf8",
-      timeout: 15000,
-      maxBuffer: 1024 * 1024,
-      windowsHide: true,
-      env: helperEnv(),
-    }
-  );
-  if (result.status !== 0 || result.error)
-    fail(
-      "JIRA_AUTH_LOCAL_UNAVAILABLE",
-      "Local Windows session or worker proof unavailable"
-    );
-  return result.stdout.trim();
+  return nativeCheck(input, true);
 }
 function privatePath(path) {
   if (native({ action: "private", path }) !== "private") configFail();
@@ -558,6 +514,9 @@ export function requestOtp(
   });
 }
 export function managedManager(env = process.env) {
+  return withNativeChecks(() => createManagedManager(env));
+}
+function createManagedManager(env) {
   try {
     const profile = readConfig(env),
       { root, c, binding } = profile;
@@ -582,6 +541,7 @@ export function managedManager(env = process.env) {
     wireRecovery(store, vault(profile, null), state);
     const manager = createSessionManager({
       vault: store,
+      runChecks: withNativeChecks,
       epoch: () => durableEpoch(profile),
       generation: () => localPreflight(() => workerEpoch(profile)),
       binding,
