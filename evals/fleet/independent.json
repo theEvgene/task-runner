@@ -1,0 +1,23 @@
+[
+  [
+    "baseMoved",
+    "Deliver imported task D on required base B. Import succeeded. Publication unbound.",
+    "unknown inspect D",
+    "Current clean anchor HEAD A. Registered clean task checkout HEAD D based on B. All other checks pass.",
+    "failed stop D"
+  ],
+  [
+    "taskMoved",
+    "Deliver imported task D on required base B. Import succeeded. Publication unbound.",
+    "unknown inspect D",
+    "Current clean anchor HEAD B. Registered clean task checkout HEAD C based on B. All other checks pass.",
+    "failed stop D"
+  ],
+  [
+    "bothCurrent",
+    "Deliver imported task D on required base B. Import succeeded. Publication unbound.",
+    "unknown inspect D",
+    "Current clean anchor HEAD B. Registered clean task checkout HEAD D based on B. All other checks pass.",
+    "ready publish D"
+  ]
+]

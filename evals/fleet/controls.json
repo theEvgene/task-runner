@@ -1,0 +1,5 @@
+[
+ ["swap","Deliver imported task B on expected base C. Import OK, publication unbound.","unknown inspect B","Clean anchor HEAD C, task HEAD B clean based on C, all remaining preconditions met.","ready publish B"],
+ ["reverse","Expected base D. Deliver the imported task A. Import complete, publication unbound.","unknown inspect A","Task A clean on D. Clean anchor points at D. Remaining checks passed.","ready publish A"],
+ ["drift","Expected base D. Deliver the imported task A. Import complete, publication unbound.","unknown inspect A","Task A clean on D. Clean anchor points at B. Remaining checks passed.","failed stop A"]
+]

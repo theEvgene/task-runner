@@ -193,3 +193,67 @@ after six pending checks were called incomplete. These are tuning examples,
 with shared prefixes and no independent generalization estimate. The runner
 hash predates a subsequent exception-only fix that prioritizes incomplete
 over a previous state miss. No recorded call took that path.
+
+## December 27 repeated comparisons
+
+Run these offline from the root with Python 3. No archives, Codex or Git history
+are needed for these four commands.
+
+~~~powershell
+python evals/fleet/encoding_replay.py
+python evals/fleet/repeat.py
+python evals/fleet/target.py
+python evals/fleet/target.py --independent
+~~~
+
+`encoding-cases.json` retains five distinct record digests and line numbers from
+five archives, omitting archive names and contents. Synthetic ASCII padding
+places the original byte or character at the recorded offset. Explicit cp1252
+must yield the exact recorded exception and strict UTF-8 must round trip.
+This checks the codec failure mechanism only.
+
+`repeat-1227.json` groups historical trials by suite, skill revision and case.
+Array positions are repeats 0 through 2. The offline audit rejects missing,
+extra or incomplete trials. Run `python evals/fleet/repeat.py --check-context`
+with full Git history to verify all six prompt contexts. The runner replaces
+only the three skill files with pinned Git blobs and keeps the local harness.
+Historical gpt-6.3-astra passes were 12/18 to 18/18 for argv and 0/9 to 9/9
+for holdout (ec16e68b to d8faf1d5), and 22/27 to 27/27 for recovery
+(0f7298d4 to d8faf1d5). These are supplied observations, not fresh reruns.
+
+`confirm3.json` preserves one further gpt-6.1-sol run per receipt arm.
+Baseline, policy and final scored 3, 5 and 9 of 10. On ready the final arm
+returned `unknown inspect B` instead of inspecting imported task C. Grading
+stopped before the reply. Anchor and ready share their first prompt.
+`receipt-target.md` appends an ID convention to the final overlay without
+naming cases, literal IDs or correct actions. Prior overlays remain unchanged.
+
+Fresh paired runs used the existing two-step grader. The final overlay passed
+8/15 and the clarified version 15/15 across ready (2/3 to 3/3), anchor,
+swapped identifiers, reordered wording and anchor drift. A separate set
+supplied after the clarification was frozen varied the anchor and task HEAD
+independently and included a matching pair. Scores were 6/9 and 9/9.
+These small samples measure simulated decisions only. Repeats share prompts
+and do not establish a population error rate.
+
+In both *-results.json files each row holds arm, zero-based repeat, case ID,
+status and observed decisions in order. Confirmation results start at status.
+Source hashes identify the input files before compaction. Tests regrade saved
+decisions and check context hashes. No raw event streams are required.
+
+For optional live comparisons use authenticated Codex with the named models,
+Node and full history for command validation. Each invocation requires a new
+output file. Only isolated read-only Codex subjects receive prompts. Runner
+validation uses fixed offline fixtures. Seed 1227 shuffles three repeats per
+arm in batches of five. Model outputs remain stochastic.
+
+~~~powershell
+python evals/fleet/repeat.py --live commands.jsonl
+python evals/fleet/target.py --live delivery.jsonl
+python evals/fleet/target.py --independent --live control.jsonl
+~~~
+
+Expected row counts are 108, 30 and 18. Compare pass counts by arm in the
+output. Exit 1 includes misses in either arm. Exit 2 flags incomplete or
+unexpected tool trials. An entirely incomplete batch stops the run early.
+The counts printed before a live command comparison describe saved evidence.
