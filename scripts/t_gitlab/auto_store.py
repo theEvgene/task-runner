@@ -28,6 +28,7 @@ from .auto_store_parts import (
     PauseResetRefused,
     ScopeChanged,
     _Event,
+    list_prefix,
     scope_for_config,
 )
 
@@ -407,6 +408,13 @@ class Store:
                 "SELECT url, data FROM auto_rows WHERE scope = ? ORDER BY url", (current_scope,)
             ).fetchall()
         return [self._decode_row(url, data) for url, data in found]
+
+    def list_rows(self, *, scope: str | None = None) -> tuple[list[dict[str, Any]], int]:
+        """Read the visible prefix and exact total from one SQLite snapshot."""
+        with self._connection() as conn, conn:
+            conn.execute("BEGIN")
+            found, total = list_prefix(conn, self._scoped(conn, scope))
+        return [self._decode_row(url, data) for url, data in found], total
 
     def reconcile(self, urls: Any, now: float, *, scope: str | None = None, expected_profile: str | None = None) -> None:
         """Reconcile tracked rows against the complete list of own open MR URLs."""

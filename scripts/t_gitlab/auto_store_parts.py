@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any
 
 ABSENT_TTL_SECONDS = 604800
@@ -75,3 +76,19 @@ def scope_for_config(config: dict[str, Any]) -> str:
     except (TypeError, ValueError):
         user_id = 0
     return json.dumps([host, project, user_id], ensure_ascii=False, separators=(",", ":"))
+
+
+def list_prefix(conn: sqlite3.Connection, scope: str) -> tuple[list[tuple[str, str]], int]:
+    """Probe one extra row so short lists need no separate count."""
+    from .auto_feedback import MAX_LIST_ROWS
+
+    rows = conn.execute(
+        "SELECT url, data FROM auto_rows WHERE scope = ? ORDER BY url LIMIT ?",
+        (scope, MAX_LIST_ROWS + 1),
+    ).fetchall()
+    if len(rows) <= MAX_LIST_ROWS:
+        return rows, len(rows)
+    total = conn.execute(
+        "SELECT COUNT(*) FROM auto_rows WHERE scope = ?", (scope,)
+    ).fetchone()[0]
+    return rows[:MAX_LIST_ROWS], total

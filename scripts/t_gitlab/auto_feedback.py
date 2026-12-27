@@ -264,13 +264,16 @@ def reset_stale(store: Any) -> bool:
         return False
 
 
-def bound_rows(rows: Any, limit: int = MAX_LIST_ROWS) -> tuple[list[Any], dict[str, Any]]:
+def bound_rows(
+    rows: Any, limit: int = MAX_LIST_ROWS, *, total: int | None = None
+) -> tuple[list[Any], dict[str, Any]]:
     """Bound list output while preserving total count and omission signal."""
     values = list(rows) if rows is not None else []
     cap = limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else MAX_LIST_ROWS
     cap = min(cap, MAX_LIST_ROWS)
     shown = values[:cap]
-    total = len(values)
+    if total is None:
+        total = len(values)
     omitted = total - len(shown)
     meta = {
         "count": total,
