@@ -64,12 +64,7 @@ function normalizeEnsureAssignee(raw) {
 
 function normalizeEnsureStatus(raw) {
   const text = String(raw ?? "").trim();
-  if (!text)
-    throw new JiraProtocolError(
-      "status must be a Jira status id or unambiguous status name"
-    );
-  if (/^[1-9]\d*$/.test(text)) return text;
-  if (/^[0-9.\s]+$/.test(text))
+  if (!text || (/^[0-9.\s]+$/.test(text) && !/^[1-9]\d*$/.test(text)))
     throw new JiraProtocolError(
       "status must be a Jira status id or unambiguous status name"
     );
@@ -95,13 +90,7 @@ export function ensurePlanConfirmation({ operation, assign, transition }) {
 
 export function matchesEnsurePlan(plan) {
   if (!plan || plan.kind !== "ensure") return false;
-  return (
-    ensurePlanConfirmation({
-      operation: plan.operation,
-      assign: plan.assign ?? null,
-      transition: plan.transition ?? null,
-    }) === plan.confirmation
-  );
+  return ensurePlanConfirmation(plan) === plan.confirmation;
 }
 
 function assertEnsureFinalReadback(plan, state) {

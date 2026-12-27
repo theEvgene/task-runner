@@ -185,7 +185,15 @@ class AffectedTestsSelectorTests(unittest.TestCase):
         # scripts/t_gitlab/diff_parser.py also reaches tests/t_git through
         # scripts/t_git/pair_adapter.py, and tests/epic_batch through
         # tests/epic_batch/test_mr_contract.py importing core_read.read_diff.
-        self.assertEqual(sorted(suites), ["tests/epic_batch", "tests/t_git", "tests/t_gitlab"])
+        # The isolated launcher probe imports core_read at startup.
+        self.assertEqual(
+            sorted(suites),
+            ["tests/affected_tests", "tests/epic_batch", "tests/t_git", "tests/t_gitlab"],
+        )
+        self.assertEqual(
+            suites["tests/affected_tests"]["test_files"],
+            ["tests/affected_tests/test_selector_minimal.py"],
+        )
         self.assertIn(
             "tests/epic_batch/test_mr_contract.py", suites["tests/epic_batch"]["test_files"]
         )

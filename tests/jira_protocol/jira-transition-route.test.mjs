@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { redactSecrets } from "../../scripts/jira_protocol/protocol.mjs";
-import { JiraProtocolError } from "../../scripts/jira_protocol/protocol.mjs";
+import { redactSecrets, JiraProtocolError } from "../../scripts/jira_protocol/protocol.mjs";
 import { assertHandoffClean } from "../../scripts/jira_protocol/handoff.mjs";
 import {
   ROUTE_MAX_STEPS,
@@ -67,6 +66,9 @@ class RouteFake {
     if (request.path === "/rest/api/2/issue/LEL-42") {
       if (this.writes > this.failReadsAfterWrites)
         throw new JiraProtocolError("fixture readback offline");
+      const status = this.statusCatalog.find(
+        (entry) => String(entry.id) === String(this.current)
+      );
       return {
         payload: {
           key: "LEL-42",
@@ -74,18 +76,8 @@ class RouteFake {
           fields: {
             status: {
               id: this.current,
-              name: STATUS_NAMES[this.current] ?? this.statusCatalog.find(
-                (entry) => String(entry.id) === this.current
-              )?.name ?? "?",
-              ...(this.statusCatalog.find(
-                (s) => String(s.id) === String(this.current)
-              )?.statusCategory
-                ? {
-                    statusCategory: this.statusCatalog.find(
-                      (s) => String(s.id) === String(this.current)
-                    ).statusCategory,
-                  }
-                : {}),
+              name: STATUS_NAMES[this.current] ?? status?.name ?? "?",
+              ...(status?.statusCategory ? { statusCategory: status.statusCategory } : {}),
             },
             assignee: null,
             project: { id: "10848", key: "LEL" },
