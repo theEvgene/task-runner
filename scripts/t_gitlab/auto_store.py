@@ -174,7 +174,12 @@ class Store:
         return scope_for_config(self._config_row(conn))
 
     def _scoped(self, conn: sqlite3.Connection, expected: str | None, expected_profile: str | None = None) -> str:
-        current_cfg = self._config_row(conn)
+        return self._validated_scope(self._config_row(conn), expected, expected_profile)
+
+    @staticmethod
+    def _validated_scope(
+        current_cfg: dict[str, Any], expected: str | None, expected_profile: str | None
+    ) -> str:
         current = scope_for_config(current_cfg)
         if expected is not None and current != expected:
             raise ScopeChanged("Auto-merge configuration scope changed during tick")
@@ -200,8 +205,8 @@ class Store:
         **updates: Any,
     ) -> dict[str, Any]:
         def apply(conn: sqlite3.Connection) -> dict[str, Any]:
-            self._scoped(conn, expected_scope, expected_profile)
             current = self._config_row(conn)
+            self._validated_scope(current, expected_scope, expected_profile)
             for key, value in updates.items():
                 if key in ("enabled", "observe_only", "resolve_discussions"):
                     current[key] = bool(value)
@@ -268,7 +273,7 @@ class Store:
             conn.execute("BEGIN")
             try:
                 cfg = self._config_row(conn)
-                current_scope = self._scoped(conn, scope, expected_profile)
+                current_scope = self._validated_scope(cfg, scope, expected_profile)
                 row = conn.execute(
                     "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (current_scope, url)
                 ).fetchone()
@@ -281,8 +286,9 @@ class Store:
         clean_fields = {k: v for k, v in fields.items() if k != "url"}
 
         def apply(conn: sqlite3.Connection) -> dict[str, Any]:
-            current_scope = self._scoped(conn, scope, expected_profile)
-            if require_enabled and self._config_row(conn).get("enabled") is not True:
+            cfg = self._config_row(conn)
+            current_scope = self._validated_scope(cfg, scope, expected_profile)
+            if require_enabled and cfg.get("enabled") is not True:
                 raise ScopeChanged("Auto-merge disabled before SHA refresh")
             row = conn.execute(
                 "SELECT data FROM auto_rows WHERE scope = ? AND url = ?", (current_scope, url)
