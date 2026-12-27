@@ -264,15 +264,25 @@ def resolve(request: dict, observed: dict) -> dict:
     checkout = Path(request["lenovoCheckout"])
     if not checkout.is_dir():
         raise Stop("checkout-unavailable", detail=str(checkout)[:DETAIL_MAX])
+    requested = {f"refs/heads/{branch}": branch for branch in
+                 (observed["sourceBranch"], observed["targetBranch"])}
+    ok, output = git_ok(checkout, "ls-remote", "--heads", "origin", *requested)
+    if not ok:
+        raise Stop("remote-unreadable", detail=output[:DETAIL_MAX])
     refs: dict[str, str] = {}
-    for branch in (observed["sourceBranch"], observed["targetBranch"]):
-        ok, output = git_ok(checkout, "ls-remote", "origin", f"refs/heads/{branch}")
-        if not ok:
-            raise Stop("remote-unreadable", detail=output[:DETAIL_MAX])
-        lines = [line.split()[0].lower() for line in output.splitlines() if line.strip()]
-        if not lines:
-            raise Stop("branch-missing", detail=f"origin has no refs/heads/{branch}")
-        refs[branch] = lines[0]
+    for line in output.splitlines():
+        # Git patterns also match slash-delimited tails of unrelated refs.
+        oid, _, name = line.partition("\t")
+        if name not in requested:
+            continue
+        branch = requested[name]
+        oid = oid.lower()
+        if not SHA_RE.fullmatch(oid) or (branch in refs and refs[branch] != oid):
+            raise Stop("remote-unreadable", detail=f"invalid tip for {name}"[:DETAIL_MAX])
+        refs[branch] = oid
+    for name, branch in requested.items():
+        if branch not in refs:
+            raise Stop("branch-missing", detail=f"origin has no {name}")
     if refs[observed["sourceBranch"]] != observed["sourceSha"] \
             or refs[observed["targetBranch"]] != observed["targetSha"]:
         raise Stop("mr-moved", detail=(

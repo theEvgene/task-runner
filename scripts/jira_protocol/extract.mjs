@@ -62,11 +62,18 @@ function validateIssueSelf(payload, expectedOrigin, key) {
   return "validated";
 }
 
-export async function getIssueResource(transport, issueKey) {
+export function getIssueResource(transport, issueKey) {
+  return readValidatedIssue(transport, issueKey, {
+    fields: "*all",
+    expand: "names,schema",
+  });
+}
+
+async function readValidatedIssue(transport, issueKey, query) {
   const key = assertIssueKey(issueKey);
   const { payload } = await transport.request({
     path: `/rest/api/2/issue/${key}`,
-    query: { fields: "*all", expand: "names,schema" },
+    query,
   });
   if (!object(payload) || payload.key !== key || !object(payload.fields))
     throw new JiraProtocolError(
@@ -387,7 +394,7 @@ async function extractOne(transport, issueKey, options) {
   );
   const issueLinks = issueLinkInventory(first.payload.fields);
   const parent = parentInventory(first.payload.fields);
-  const final = await getIssueResource(transport, key);
+  const final = await readValidatedIssue(transport, key, { fields: "updated" });
   const firstUpdated = first.payload.fields.updated;
   const finalUpdated = final.payload.fields.updated;
   const snapshot =
