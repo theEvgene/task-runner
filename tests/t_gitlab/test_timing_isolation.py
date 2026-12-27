@@ -4,7 +4,9 @@ import json
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 if __package__:
@@ -59,3 +61,46 @@ class TimingIsolationTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             run([])
                     self.assertNotIn(KEY, os.environ)
+
+    def test_overlapping_runners_restore_after_nested_failure(self):
+        started, entered = Event(), Event()
+        paths = []
+
+        def nested(*args, **kwargs):
+            paths.append(os.environ[KEY])
+            raise RuntimeError("nested failure")
+
+        def first(*args, **kwargs):
+            paths.append(os.environ[KEY])
+            self.assertTrue(started.wait(5))
+            self.assertFalse(entered.wait(0.1))
+            self.assertEqual(os.environ[KEY], paths[0])
+            auto_cli_fixtures._cli([])
+
+        def second(*args, **kwargs):
+            entered.set()
+            paths.append(os.environ[KEY])
+            print("{}")
+            return 0
+
+        def compete():
+            started.set()
+            return test_slice_discussions_reply._run_cli([])
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
+            outer = Path(tmp) / "outer.jsonl"
+            os.environ[KEY] = str(outer)
+            with (patch.object(gitlab_fakes, "main", first),
+                  patch.object(auto_cli_fixtures, "main", nested),
+                  patch.object(test_slice_discussions_reply, "main", second),
+                  ThreadPoolExecutor(max_workers=1) as pool):
+                with gitlab_fakes.isolated_timings():
+                    enclosing = os.environ[KEY]
+                    future = pool.submit(compete)
+                    with self.assertRaisesRegex(RuntimeError, "nested failure"):
+                        gitlab_fakes.run_cli([])
+                    self.assertEqual(os.environ[KEY], enclosing)
+                self.assertEqual(future.result(timeout=5), (0, {}))
+            self.assertEqual(os.environ[KEY], str(outer))
+            self.assertEqual(len(set(paths + [enclosing, str(outer)])), 5)
+            self.assertFalse(outer.exists())

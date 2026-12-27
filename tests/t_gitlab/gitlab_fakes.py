@@ -10,6 +10,7 @@ import sys
 import tempfile
 from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -160,11 +161,16 @@ class FakeGitLab:
         return ""
 
 
+# Both the environment and redirected stdout are process-wide. Nested CLI
+# calls on the owning thread must still be able to enter the fixture.
+_TIMINGS_LOCK = RLock()
+
+
 @contextmanager
 def isolated_timings():
-    key = "T_OPERATION_TIMINGS_FILE"
-    previous = os.environ.get(key)
-    with tempfile.TemporaryDirectory() as tmp:
+    with _TIMINGS_LOCK, tempfile.TemporaryDirectory() as tmp:
+        key = "T_OPERATION_TIMINGS_FILE"
+        previous = os.environ.get(key)
         os.environ[key] = str(Path(tmp) / "timings.jsonl")
         try:
             yield
