@@ -5,6 +5,10 @@ description: Run generic signed short jobs and caller-owned pipelines from Dell;
 
 # t-lan
 
+For queue inspection use `diagnose --target <name>` or `diagnose --all-targets`
+for every configured queue. Worker verification is a separate command.
+Check its arguments with `worker-verify --help --json`.
+
 Use the installed task-runner checkout on Dell. Locate it from the installed
 `~/.agents/skills/t-lan` junction target, then resolve `scripts/t-lan.py` from
 that checkout root. Use a Python interpreter from that installation environment:
