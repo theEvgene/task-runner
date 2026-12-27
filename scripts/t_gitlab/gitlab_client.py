@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import tempfile
 import time  # operation-timings: monotonic stage timing
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
@@ -72,6 +74,33 @@ def _is_proxy_refusal(text: str) -> bool:
     return bool(match and match.group(1) == "9" and ("refused" in lowered or "dial" in lowered))
 
 
+def _run_binary(argv, *, env, timeout, max_bytes):
+    # Drain excess bytes so a failing dp still reports download_failed. Never
+    # retain diagnostics, which may contain secrets or be arbitrarily large.
+    def drain(stream):
+        data = BytesIO()
+        while chunk := stream.read(64 * 1024):
+            if data.tell() + len(chunk) > max_bytes:
+                data.close()
+                while stream.read(64 * 1024):
+                    pass
+                return None
+            data.write(chunk)
+        return data.getvalue()
+
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=env) as proc:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                output = pool.submit(drain, proc.stdout)
+                proc.wait(timeout=timeout)
+                return subprocess.CompletedProcess(argv, proc.returncode, output.result())
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
+
+
 class GitLabClient:
     """Wrapper over `dp glab api` with explicit pagination and injectable runner."""
 
@@ -85,7 +114,7 @@ class GitLabClient:
         *,
         env_overrides: dict[str, str] | None = None,
         strip_proxies: bool = False,
-        binary: bool = False,
+        binary_limit: int | None = None,
         timeout: float | None = None,
     ) -> subprocess.CompletedProcess:
         timeout = self.timeout if timeout is None else min(self.timeout, timeout)
@@ -104,6 +133,7 @@ class GitLabClient:
                 exit_code=EXIT_BLOCKED,
                 hint="Run GitLab operations on Lenovo via the signed LAN bridge",
             )
+        binary = binary_limit is not None
         run_fn = self._runner or subprocess.run
         timed_kind = None
         if argv[:3] == ["dp", "glab", "api"] and "--method" in argv:
@@ -113,15 +143,18 @@ class GitLabClient:
             timed_kind = (f"t-gitlab:dp-glab:{method}", path)
         started = time.monotonic()
         try:
-            result = run_fn(
-                [executable, *argv[1:]],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                **({"text": False} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}),
-                check=False,
-                timeout=timeout,
-                env=env,
-            )
+            if binary_limit is not None and self._runner is None:
+                result = _run_binary([executable, *argv[1:]], env=env, timeout=timeout, max_bytes=binary_limit)
+            else:
+                result = run_fn(
+                    [executable, *argv[1:]],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    **({"text": False} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}),
+                    check=False,
+                    timeout=timeout,
+                    env=env,
+                )
         except subprocess.TimeoutExpired as exc:
             if timed_kind is not None:
                 _record_timing(timed_kind[0], timed_kind[1], started, "timeout")
@@ -257,7 +290,7 @@ class GitLabClient:
     def get_binary(self, host: str, path: str, *, max_bytes: int) -> bytes:
         """Use the same authenticated dp client without Unicode/newline decoding."""
         argv = ["dp", "glab", "api", "--hostname", host, "--method", "GET", path]
-        proc = self._run_subprocess(argv, binary=True)
+        proc = self._run_subprocess(argv, binary_limit=max_bytes)
         if proc.returncode != 0:
             raise TGitlabError("artifact_download_failed", "GitLab binary artifact download failed",
                                exit_code=EXIT_BLOCKED)
