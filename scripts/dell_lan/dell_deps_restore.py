@@ -17,6 +17,7 @@ import json
 import shutil
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -52,6 +53,11 @@ def refused_inside(candidate: Path, root: Path, what: str) -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    with ExitStack() as resources:
+        return _restore(argv, resources)
+
+
+def _restore(argv: list[str] | None, resources: ExitStack) -> int:
     parser = argparse.ArgumentParser(prog="dell_deps_restore",
                                      description=__doc__.splitlines()[0])
     parser.add_argument("--project", required=True)
@@ -201,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     stub = lib.LocalStub({}, args.stub_port if buckets["private"] else 0)
     if buckets["private"]:
         stub.start()
+        resources.callback(stub.stop)
     rewrite_map = {n["resolved"]: f"http://127.0.0.1:{stub.port}"
                    f"{lib.stub_path(n['name'], n['version'])}"
                    for n in buckets["private"]}
@@ -232,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
             if probe_verdict == "cache-miss" else []
 
     transfer: dict = {"attempted": False}
-    verified: dict[str, bytes] = {}
+    verified: dict[str, lib.Snapshot] = {}
     if probe_verdict == "failed":
         stub.stop()
         return done("failed", 1, {
@@ -276,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 transfer, verified, batch_failure = transfer_mod.run_batch(
                     args, lock_sha=lock_sha, manifest_sha=manifest_sha,
-                    wanted=wanted)
+                    wanted=wanted, resources=resources)
             except FileExistsError as error:
                 stub.stop()
                 return fail(str(error))
@@ -312,6 +319,7 @@ def main(argv: list[str] | None = None) -> int:
         stub.stop()
         stub = lib.LocalStub(serve, args.stub_port)
         stub.start()
+        resources.callback(stub.stop)
         for need in buckets["private"]:
             label = f"{need['name']}@{need['version']}"
             if label in verified:

@@ -17,7 +17,11 @@ import re
 import shutil
 import socketserver
 import subprocess
+import tempfile
 import threading
+from contextlib import ExitStack
+from dataclasses import dataclass
+from typing import BinaryIO
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -264,8 +268,30 @@ def stub_path(name: str, version: str) -> str:
     return f"/{name}/-/{stub_file(name, version)}"
 
 
+_CHUNK = 128 * 1024
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """Range in a private batch file. TCPServer handles one GET at a time."""
+
+    _file: BinaryIO
+    offset: int
+    size: int
+
+    def send(self, output: BinaryIO) -> None:
+        self._file.seek(self.offset)
+        remaining = self.size
+        while remaining:
+            chunk = self._file.read(min(remaining, _CHUNK))
+            if not chunk:
+                raise EOFError("short dependency snapshot")
+            output.write(chunk)
+            remaining -= len(chunk)
+
+
 class _StubHandler(http.server.BaseHTTPRequestHandler):
-    files: dict[str, bytes] = {}
+    files: dict[str, bytes | Snapshot] = {}
     log: list[str] = []
 
     def do_GET(self) -> None:  # noqa: N802
@@ -276,9 +302,12 @@ class _StubHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(body) if isinstance(body, bytes) else body.size))
         self.end_headers()
-        self.wfile.write(body)
+        if isinstance(body, bytes):
+            self.wfile.write(body)
+        else:
+            body.send(self.wfile)
 
     def log_message(self, *args: object) -> None:
         pass
@@ -287,7 +316,7 @@ class _StubHandler(http.server.BaseHTTPRequestHandler):
 class LocalStub:
     """A disposable localhost-only server for verified tarballs (serves bytes)."""
 
-    def __init__(self, files: dict[str, bytes], port: int = 0) -> None:
+    def __init__(self, files: dict[str, bytes | Snapshot], port: int = 0) -> None:
         self.files = files
         self.wanted_port = port
         self.port = 0
@@ -297,14 +326,16 @@ class LocalStub:
         self.requests: list[str] = []
 
     def start(self) -> int:
-        _StubHandler.files = dict(self.files)
-        _StubHandler.log = []
+        class Handler(_StubHandler):
+            files = dict(self.files)
+            log = []
+
         try:
             self.server = socketserver.TCPServer(("127.0.0.1", self.wanted_port),
-                                                 _StubHandler)
+                                                 Handler)
             self.stable = self.wanted_port != 0
         except OSError:
-            self.server = socketserver.TCPServer(("127.0.0.1", 0), _StubHandler)
+            self.server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
             self.stable = False
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -317,7 +348,9 @@ class LocalStub:
             self.server.server_close()
         if self.thread is not None:
             self.thread.join(timeout=10)
-        self.requests = list(_StubHandler.log)
+            self.requests = list(self.server.RequestHandlerClass.log)
+            self.thread = None
+            self.server = None
         return self.requests
 
 
@@ -411,52 +444,57 @@ def _safe_share_name(value: object) -> bool:
             and not value.startswith("."))
 
 
-def verify_export_files(shared: Path, export: dict,
-                        wanted: list[dict]) -> dict[str, bytes] | None:
-    """Re-verify every transferred tarball against the lock (transport-untrusted).
-
-    The tarball field is a single contained file name: anything else
-    (traversal, absolute path, symlink escape from the share) refuses the
-    whole batch. The read goes through the resolved path that passed the
-    containment check.
-    """
-
-    import hashlib as _hashlib
+def verify_export_files(shared: Path, export: dict, wanted: list[dict], *,
+                        resources: ExitStack) -> dict[str, Snapshot] | None:
+    """Keep only verified ranges alive until the caller closes resources."""
 
     by_need = {(n["name"], n["version"]): n for n in wanted}
+    verified = {}
     try:
-        shared_root = (shared).resolve()
+        shared_root = shared.resolve()
+        with ExitStack() as staging:
+            batch = staging.enter_context(tempfile.TemporaryFile())
+            for item in export.get("files") or []:
+                if not isinstance(item, dict):
+                    return None
+                need = by_need.get((item.get("name"), item.get("version")))
+                tarball = item.get("tarball")
+                if not need or not _safe_share_name(tarball):
+                    return None
+                resolved = (shared / tarball).resolve()
+                if shared_root not in resolved.parents:
+                    return None
+                snapshot = _stage_file(resolved, batch, item, need["integrity"])
+                if snapshot is None:
+                    return None
+                verified[f"{need['name']}@{need['version']}"] = snapshot
+            if len(verified) != len(wanted):
+                return None
+            batch.flush()
+            resources.enter_context(staging.pop_all())
+            return verified
     except OSError:
         return None
-    verified: dict[str, bytes] = {}
-    for item in export.get("files") or []:
-        if not isinstance(item, dict):
-            return None
-        need = by_need.get((item.get("name"), item.get("version")))
-        tarball = item.get("tarball")
-        if not need or not _safe_share_name(tarball):
-            return None
-        try:
-            resolved = (shared / str(tarball)).resolve()
-        except OSError:
-            return None
-        if resolved != shared_root and shared_root not in resolved.parents:
-            return None
-        try:
-            data = resolved.read_bytes()
-        except OSError:
-            return None
-        if not data:
-            return None
-        if not isinstance(item.get("sha256"), str):
-            return None
-        if _hashlib.sha256(data).hexdigest() != item.get("sha256"):
-            return None
-        if not check_integrity_bytes(data, need["integrity"]):
-            return None
-        if not check_integrity_bytes(data, str(item.get("integrity") or "")):
-            return None
-        verified[f"{need['name']}@{need['version']}"] = data
-    if len(verified) != len(wanted):
+
+
+def _stage_file(path: Path, batch: BinaryIO, item: dict,
+                integrity: str) -> Snapshot | None:
+    lock = INTEGRITY_RE.fullmatch(integrity or "")
+    advertised = INTEGRITY_RE.fullmatch(str(item.get("integrity") or ""))
+    if not lock or not advertised or not isinstance(item.get("sha256"), str):
         return None
-    return verified
+    algorithms = {"sha256", lock[1], advertised[1]}
+    hashes = {name: hashlib.new(name) for name in algorithms}
+    offset = batch.tell()
+    with path.open("rb") as source:
+        while chunk := source.read(_CHUNK):
+            batch.write(chunk)
+            for digest in hashes.values():
+                digest.update(chunk)
+    size = batch.tell() - offset
+    if not size or hashes["sha256"].hexdigest() != item["sha256"]:
+        return None
+    for match in (lock, advertised):
+        if base64.b64encode(hashes[match[1]].digest()).decode("ascii") != match[2]:
+            return None
+    return Snapshot(batch, offset, size)
