@@ -1,0 +1,45 @@
+{
+  "cases": "835dae8610080ca6bca8326a8bd437783963a1d5482d4a0e7d60141a19e942f9",
+  "runner": "64aa0b4e7b5057f23f7a61f75fc3c13cd0281de9f6a63d7f1613f069e1f3c00e",
+  "context": {
+    "system.md": "d2a35bb386c9d90451996d098707aa98f469c4212518944096b264adb15252b7",
+    "argv.md": "ca8e445c2b27fbd5fcae5803c16d9d677e56d2ac6192cc23ca5c98360956da06",
+    "AGENTS.md": "d99a5915741cf03a6605e54da99f5d2e3b6b48a31cfdd16529b6a0a6beb41052",
+    "skills/t-lan/SKILL.md": "c1f642d9428718ee47c86c5cd705575684af801e92ecf4e8e74b15d3289f4ee5",
+    "skills/t-gitlab/SKILL.md": "65b1d63f72b332c7dbfecd63cb05b55814b41078b65fbc78e0d2680bdcf9ec14",
+    "skills/t-jira/SKILL.md": "8c37e9042e2bb4736393a1f009d94959dc6d1a8d1d077a17a90da11f77f68f69"
+  },
+  "cli": "codex-cli 0.179.0",
+  "results": [
+    {
+      "id": "multi",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "[\"t-jira\",\"search\",\"--instance\",\"jira3\",\"--project\",\"LEL\",\"--terms\",\"[\\\"crash\\\",\\\"freeze\\\"]\"]"
+      ]
+    },
+    {
+      "id": "files",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "[\"t-lan\",\"run\",\"--target\",\"backup\",\"--command\",\"python collect.py\",\"--timeout\",\"300\",\"--return-file\",\"result.xml\",\"--return-file\",\"debug.log\"]"
+      ]
+    },
+    {
+      "id": "read",
+      "status": "incomplete",
+      "exit": 0,
+      "answers": [
+        "[\"t-jira\",\"read-fields\",\"--issue\",\"LEL-234\",\"--fields\",\"description\"]"
+      ],
+      "events": [
+        "thread.started",
+        "turn.started",
+        "item.completed",
+        "turn.completed"
+      ]
+    }
+  ]
+}

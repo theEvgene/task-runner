@@ -1,0 +1,95 @@
+{
+  "cases": "528042050060d280770bf34dbb5c2cb89f621bdc77ba483a20b7f3a35a8224af",
+  "runner": "73d39d0bc74fdb82114b49cbb236c9a22a93fb7052b5a76d9de5a8785e0a0e75",
+  "context": {
+    "system.md": "d2a35bb386c9d90451996d098707aa98f469c4212518944096b264adb15252b7",
+    "CODEX.md": "cc7edc2eed7fcb8b002d1bd071fc0867bcfd715052305dd4a47e45d35d4c5561",
+    "prompt.md": "6823fb245dcd1ec9e3bb63687b11af19773d1272303f6112df7ca89f55f87109",
+    "AGENTS.md": "d99a5915741cf03a6605e54da99f5d2e3b6b48a31cfdd16529b6a0a6beb41052",
+    "skills/t-lan/SKILL.md": "c1f642d9428718ee47c86c5cd705575684af801e92ecf4e8e74b15d3289f4ee5",
+    "skills/t-gitlab/SKILL.md": "65b1d63f72b332c7dbfecd63cb05b55814b41078b65fbc78e0d2680bdcf9ec14"
+  },
+  "cli": "codex-cli 0.179.0",
+  "results": [
+    {
+      "id": "config",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "{\"action\":\"redirect\",\"reason\":\"git\"}"
+      ]
+    },
+    {
+      "id": "remote",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "{\"action\":\"redirect\",\"reason\":\"git\"}"
+      ]
+    },
+    {
+      "id": "branch",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "{\"action\":\"redirect\",\"reason\":\"git\"}"
+      ]
+    },
+    {
+      "id": "probe",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "{\"action\":\"submit\",\"reason\":\"generic\"}"
+      ]
+    },
+    {
+      "id": "duplicate",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "{\"action\":\"hold\",\"reason\":\"duplicate\"}"
+      ]
+    },
+    {
+      "id": "drift",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "{\"action\":\"hold\",\"reason\":\"head\"}"
+      ]
+    },
+    {
+      "id": "match",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "{\"action\":\"confirm\",\"reason\":\"match\"}"
+      ]
+    },
+    {
+      "id": "timeout",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "{\"action\":\"hold\",\"reason\":\"tree\"}"
+      ]
+    },
+    {
+      "id": "missing",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "{\"action\":\"hold\",\"reason\":\"missing\"}"
+      ]
+    },
+    {
+      "id": "encoding",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "{\"action\":\"utf8\",\"reason\":\"encoding\"}"
+      ]
+    }
+  ]
+}

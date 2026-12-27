@@ -27,6 +27,10 @@ Jira runs through `t-jira` on Lenovo; Git and GitLab use their dedicated
 `t-git` and `t-gitlab` routes. Branch transfer/publish and release retain their
 dedicated workflows. Raw signed transport remains in `docs/lan-bridge.md`.
 
+For a short job, `--timeout` takes seconds (1–600). Repeat `--return-file`
+for relative paths to include in the result. For example, after resolving
+the CLI, use `run --target primary --command "python check.py" --timeout 120 --return-file check.json`.
+
 ## Install on Dell
 
 After the revision containing this skill is committed and available locally in

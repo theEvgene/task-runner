@@ -19,6 +19,14 @@ For bulk discovery, run root help once and reuse `$catalog.commands` for all Jir
 Use `& $jira search --help --json` for command-specific `usage` and `& $jira workflows` for sequences.
 The root `routing` entry is a summary. Run `& $jira routing --help --json` for the routing guard's subcommands and flags.
 
+Compact issue reads use `read-fields --issue <KEY> --fields summary,assignee`.
+The command already returns compact fields. Omit `--compact`.
+
+Search accepts a JSON array of strings in a single `--terms` argument.
+For example, the logical argv for a bounded search is
+`t-jira search --instance jira3 --project LEL --terms '["login"]' --page-size 10 --max-pages 3`.
+Use the installed launcher and preserve the JSON quotes.
+
 ## Hosts and modes
 
 - The installed launcher is the Dell entry: by default it adds `--mode bridge` and runs the same CLI on Lenovo through `%USERPROFILE%\.config\task-runner\lan-bridge.json`. Inherited cookies never select a route.
