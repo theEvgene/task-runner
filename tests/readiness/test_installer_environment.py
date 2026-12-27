@@ -278,6 +278,8 @@ class GateTests(unittest.TestCase):
         self.fail("fake worker received no job")
 
     def _worker(self, env: list[dict]) -> threading.Thread:
+        (self.queue / "results").mkdir(exist_ok=True)
+
         def run() -> None:
             for job_id in self._wait_job_ids():
                 raw = bridge.read(self.queue / "jobs", job_id)
