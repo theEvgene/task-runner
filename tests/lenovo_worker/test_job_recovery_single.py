@@ -28,7 +28,7 @@ sys.path.insert(0, str(WORKER_DIR))
 import job_lifecycle  # noqa: E402
 import job_ownership  # noqa: E402
 import lan_bridge  # noqa: E402
-import proc  # noqa: E402
+from recovery_fixture import dead_pid  # noqa: E402
 
 JOB1 = "ee" * 16
 
@@ -47,13 +47,6 @@ def last_receipt(completed: subprocess.CompletedProcess[str]) -> dict:
             except ValueError:
                 continue
     return {}
-
-
-def dead_pid() -> int:
-    started = subprocess.Popen([sys.executable, "-c", "pass"])
-    started.wait(timeout=60)
-    assert not proc.is_alive(started.pid)
-    return started.pid
 
 
 @unittest.skipUnless(EXE.exists(), "recovery exe not built")
@@ -79,8 +72,8 @@ class SingleExeTests(unittest.TestCase):
         lan_bridge.publish(str(queue / "jobs"), job_id, sealed)
         resources = ["exclusive:global",
                      job_lifecycle.resource_identity(os.fspath(workdir))]
-        owner = {"instance": "fixture-owner", "pid": dead_pid()}
-        child = dead_pid()
+        owner = {"instance": "fixture-owner", "pid": dead_pid(self)}
+        child = dead_pid(self)
         generation = hashlib.sha256(job_id.encode()).hexdigest()[:32]
         claim = {"schema": job_ownership.CLAIM_SCHEMA, "kind": "claim",
                  "id": job_id, "owner": owner, "generation": generation,
@@ -181,7 +174,7 @@ class SingleExeTests(unittest.TestCase):
                            lan_bridge.seal(claim, self.key))
         start = {"schema": job_ownership.START_SCHEMA, "kind": "start",
                  "id": job_id, "owner": live_owner, "generation": generation,
-                 "child_pid": dead_pid(),
+                 "child_pid": dead_pid(self),
                  "started_at": "2026-01-01T00:00:01+00:00",
                  "resources": resources,
                  "job_envelope_sha256": hashlib.sha256(sealed).hexdigest()}
