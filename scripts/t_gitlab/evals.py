@@ -263,6 +263,7 @@ def run_evals(
     """Run all standalone offline agent eval scenarios with call/error/extra-action metrics."""
     from .cli import main as cli_main
 
+    base_rate = _load_baseline_pass_rate(baseline_path) if baseline_path else None
     harness = EvalGitLabHarness()
     client = GitLabClient(runner=harness)
     scenarios: list[dict[str, Any]] = []
@@ -398,8 +399,7 @@ def run_evals(
     baseline_comparison: dict[str, Any] | None = None
     regressed = False
 
-    if baseline_path:
-        base_rate = _load_baseline_pass_rate(baseline_path)
+    if base_rate is not None:
         regressed = pass_rate < base_rate
         baseline_comparison = {
             "baseline_pass_rate": base_rate,
