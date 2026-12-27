@@ -126,6 +126,10 @@ publishes a replacement job for a timed-out or lost response.
 
 ## Workflows
 
+To validate selected fields before reading, run
+`t-jira validate --issue LEL-1 --fields summary,status`. Use the same issue
+and field list with `read-fields`.
+
 1. **Read**: `read-fields --issue LEL-1 --fields summary,status` (also
    `extract`, `siblings`, `search`). Results that exceed the envelope are stored
    as chunks; with both shared folders configured, `read-chunk` reads the same
