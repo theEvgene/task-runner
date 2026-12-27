@@ -71,6 +71,7 @@ const nextStages = new Map([
   ["review", ["testing"]],
   ["code review", ["testing"]],
   ["internal review", ["testing"]],
+  ["testing", ["ready to release"]],
 ]);
 
 function hasForwardEvidence(current, currentCategory, item, catalog) {
@@ -136,6 +137,14 @@ export async function uniqueIndirectCandidate(
     statusById,
   });
   const candidate = filtered.length === 1 ? filtered[0] : null;
+  if (candidate && [
+    candidate.targetStatusCategory,
+    candidate.statusCategory,
+    statusById.get(String(candidate.targetStatus))?.statusCategory,
+  ].some((value) => normalizeStatusCategory(value) === "done"))
+    throw new JiraProtocolError(
+      `refusing transition to non-target terminal status ${candidate.targetStatus}`
+    );
   if (candidate && catalog.forward &&
       !hasForwardEvidence(current, currentStatusCategory, candidate, statusById))
     throw new JiraProtocolError(

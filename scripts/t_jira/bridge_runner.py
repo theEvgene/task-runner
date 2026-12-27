@@ -130,12 +130,16 @@ def _wait(request: dict, name: str, default: float) -> float:
 
 def _fetch(request: dict, key: bytes, job_id: str) -> dict:
     try:
+        # Omit the keyword to preserve the bridge's adaptive default.
+        options = {}
+        if "poll_seconds" in request:
+            options["poll_seconds"] = _wait(request, "poll_seconds", 2.0)
         return bridge.fetch_result(
             _absolute(request, "queue_dir"),
             key,
             job_id,
             timeout_seconds=_wait(request, "wait_seconds", 600.0),
-            poll_seconds=_wait(request, "poll_seconds", 2.0),
+            **options,
         )
     except bridge.FetchTimeout as exc:
         # Keep the original signed id in the timeout envelope so the caller

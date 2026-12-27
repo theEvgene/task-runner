@@ -6,12 +6,14 @@ seals canned stdout. No live host, network, Jira session, or queue is touched.
 import base64
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "scripts" / "t_jira" / "bridge_runner.py"
@@ -55,6 +57,23 @@ class BridgeTransportTests(unittest.TestCase):
         }
         body.update(overrides)
         return body
+
+    def test_fetch_poll_schedule(self):
+        fetch = runpy.run_path(str(HELPER))["_fetch"]
+        for interval in (None, 2, 30):
+            with self.subTest(interval=interval):
+                request = self.request([], wait_seconds=600)
+                if interval is None:
+                    del request["poll_seconds"]
+                else:
+                    request["poll_seconds"] = interval
+                with patch.object(bridge, "_require_queue", return_value=self.queue), \
+                     patch.object(bridge, "read", side_effect=[None] * 4 + [b"result"]), \
+                     patch.object(bridge, "open_envelope", return_value={}), \
+                     patch.object(bridge.time, "sleep") as sleep:
+                    fetch(request, self.key, self.job_id)
+                expected = [0.25, 0.5, 1, 2] if interval is None else [interval] * 4
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], expected)
 
     def start(self, request):
         process = subprocess.Popen(

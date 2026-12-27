@@ -59,7 +59,7 @@ Bridge mode requires, with absolute paths:
   alias is refused rather than turned into a URL.
 
 Optional: `shared_dell_dir` / `shared_lenovo_dir` (file staging and shared
-result chunks), `wait_seconds` (600), `poll_seconds` (30),
+result chunks), `wait_seconds` (600), `poll_seconds` (adaptive by default, starting at 0.25 s and doubling up to 2 s, fixed when explicitly set),
 `status_probe_seconds` (15), `job_timeout_seconds` (1..600, default 300 or
 600 for `create-subtask --file` and its recorded confirm/resume), and
 `max_output_bytes` (262144). Owner-provided values are never invented: a missing

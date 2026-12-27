@@ -182,8 +182,7 @@ export function loadBridgeConfig({ env = process.env } = {}) {
     ),
     poll_seconds: positiveNumber(
       env.T_JIRA_BRIDGE_POLL ?? raw.poll_seconds,
-      "poll_seconds",
-      2
+      "poll_seconds"
     ),
     status_probe_seconds: positiveNumber(
       env.T_JIRA_STATUS_PROBE ?? raw.status_probe_seconds,

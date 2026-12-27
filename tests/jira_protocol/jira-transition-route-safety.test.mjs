@@ -13,6 +13,9 @@ const statuses = [
   ["10219", "Development", "indeterminate"],
   ["10220", "Assigned", "indeterminate"],
 
+  ["10221", "Code Review", "indeterminate"],
+  ["10204", "Testing", "indeterminate"],
+  ["10222", "Ready To Release", "indeterminate"],
   ["10001", "Done", "done"],
 ].map(([id, name, key]) => ({ id, name, statusCategory: { key } }));
 
@@ -20,7 +23,9 @@ function edge(id, name, targetStatus) {
   return { id, name, targetStatus, hasTransitionView: false };
 }
 
-async function runRoute(current, flow, blocked) {
+async function runRoute(current, flow, {
+  status = "10001", refusal, expectedPosts = [41, 42], finalStatus = status,
+} = {}) {
   let reads = 0;
   const posts = [];
   const transport = {
@@ -62,20 +67,15 @@ async function runRoute(current, flow, blocked) {
       throw new Error(`Unexpected request: ${method} ${path}`);
     },
   };
-  const options = { issueKey: "LEL-42", status: "10001" };
+  const options = { issueKey: "LEL-42", status };
   const { confirmation } = await planTransitionRoute(transport, options);
   assert.deepEqual(posts, []);
 
   const run = transitionToStatus(transport, { ...options, confirm: confirmation });
-  if (blocked) {
-    await assert.rejects(run, /without forward evidence/);
-    assert.deepEqual(posts, [39]);
-    assert.equal(current, "10218");
-  } else {
-    await run;
-    assert.deepEqual(posts, [41, 42]);
-    assert.equal(current, "10001");
-  }
+  if (refusal) await assert.rejects(run, refusal);
+  else await run;
+  assert.deepEqual(posts, expectedPosts);
+  assert.equal(current, finalStatus);
   assert.equal(reads, 2);
 }
 
@@ -89,7 +89,11 @@ for (const name of ["Send back for fixes", "Rework", "Return for changes", "Cont
           edge(41, name, "10219"),
         ],
         10219: [edge(42, "Finish", "10001")],
-      }, true);
+      }, {
+        refusal: /without forward evidence/,
+        expectedPosts: [39],
+        finalStatus: "10218",
+      });
     });
   }
 }
@@ -98,5 +102,34 @@ test("Assigned can advance to In Progress on the way to Done", async () => {
   await runRoute("10220", {
     10220: [edge(41, "Start", "10217")],
     10217: [edge(42, "Finish", "10001")],
-  }, false);
+  });
+});
+
+for (const trash of [false, true]) {
+  test(`one confirmation reaches Done through Testing and Ready To Release (trash=${trash})`, async () => {
+    await runRoute("10217", {
+      10217: [edge(31, "Code Review", "10221")],
+      10221: [edge(32, "Testing", "10204")],
+      10204: [
+        ...(trash ? [edge(35, "Trash", "10203")] : []),
+        edge(33, "Ready To Release", "10222"),
+      ],
+      10222: [edge(34, "Done", "10001")],
+    }, { expectedPosts: [31, 32, 33, 34] });
+  });
+}
+
+test("backward route refuses a terminal catalog entry despite inline indeterminate", async () => {
+  await runRoute("10204", {
+    10204: [edge(201, "Review", "10218")],
+    10218: [{
+      ...edge(203, "Close", "10001"),
+      targetStatusCategory: { key: "indeterminate" },
+    }],
+  }, {
+    status: "10206",
+    refusal: /non-target terminal status 10001/,
+    expectedPosts: [201],
+    finalStatus: "10218",
+  });
 });
