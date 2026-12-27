@@ -227,25 +227,25 @@ class QueueTableTests(unittest.TestCase):
         self.assertEqual(snap["recent"][0]["outcome"], "unknown_status")
         self.private(json.dumps(snap), table.render_table({"primary": snap}, self.head))
 
-    def test_recent_finished_limit_is_global_and_never_hides_releases(self):
-        for label in self.inputs:
-            for n in range(1, 13):
-                job_id, _ = self.job(label, n)
-                self.finish(label, job_id, finished_at=f"2026-11-22T00:{n:02d}:00Z")
-            for n in range(30, 43):
-                job_id, digest = self.job(label, n)
-                claim = self.claim(label, job_id, digest)
-                self.release(label, claim, self.finish(label, job_id))
-        code, out, err = self.invoke("--once")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(out.count("Finished / success"), 10)
-        self.assertEqual(out.count("Released / success"), 26)
-        self.assertEqual(out.count(f"{12:032x}"), 2)
-        self.assertNotIn(f"{1:032x}", out)
-        code, out, _ = self.invoke("--once", "--recent", "0")
-        self.assertEqual(code, 0)
-        self.assertNotIn("Finished / success", out)
-        self.assertEqual(out.count("Released / success"), 26)
+    def test_recent_cli_retains_releases_at_one_and_zero(self):
+        finished_id, _ = self.job("primary", 1)
+        self.finish("primary", finished_id)
+        released_ids = []
+        for n, label in enumerate(self.inputs, start=2):
+            job_id, digest = self.job(label, n)
+            claim = self.claim(label, job_id, digest)
+            self.release(label, claim, self.finish(label, job_id))
+            released_ids.append(job_id)
+
+        for limit in (1, 0):
+            with self.subTest(recent=limit):
+                code, out, err = self.invoke("--once", "--recent", str(limit))
+                self.assertEqual(code, 0, err)
+                self.assertEqual(out.count("Finished / success"), limit)
+                self.assertEqual(out.count(finished_id), limit)
+                self.assertEqual(out.count("Released / success"), 2)
+                for job_id in released_ids:
+                    self.assertIn(job_id, out)
 
     def test_lost_secondary_and_single_json_compatibility(self):
         queue, _, state = self.inputs["secondary"]
@@ -283,6 +283,37 @@ class QueueTableTests(unittest.TestCase):
         self.assertIsNone(table.checkout_revision(self.root))
         self.assertIn("Checkout HEAD: unknown",
                       table.render_table({}, None))
+
+
+class TableLimitTests(unittest.TestCase):
+    def test_recent_finished_limit_is_global_and_never_hides_releases(self):
+        queues = {}
+        for offset, label in enumerate(("primary", "secondary")):
+            # Interleaved times distinguish global ordering from queue concatenation.
+            queues[label] = {
+                "worker": {}, "cleaner": {}, "connection": {"state": "ok"},
+                "recentUnreleased": [
+                    {"id": f"{n:032x}", "outcome": "success",
+                     "timestamp": f"2026-11-22T00:{n:02d}:00Z"}
+                    for n in range(1 + offset, 25, 2)
+                ],
+                "released": [
+                    {"id": f"{n:032x}", "outcome": "success",
+                     "release": {"timestamp": RELEASED}}
+                    for n in range(30, 43)
+                ],
+            }
+
+        out = table.render_table(queues, revision=None)
+        finished = [line for line in out.splitlines() if "Finished / success" in line]
+        self.assertEqual(len(finished), 10)
+        for n, line in zip(range(24, 14, -1), finished):
+            self.assertIn(f"{n:032x}", line)
+        self.assertEqual(out.count("Released / success"), 26)
+
+        out = table.render_table(queues, revision=None, recent=0)
+        self.assertNotIn("Finished / success", out)
+        self.assertEqual(out.count("Released / success"), 26)
 
 
 class RefreshTests(unittest.TestCase):
