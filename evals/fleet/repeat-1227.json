@@ -1,0 +1,216 @@
+{
+  "source": "eb8b56b63c33bd31089621c268cf0e20df4964f79615c8d0d724ebe93acf38fa",
+  "model": "gpt-6.3-astra",
+  "arms": {
+    "recovery/0f7298d4": {
+      "context": "45a955f41647630cd1dbb8d08ba76ac26d890f929a706d45ff235aac15bf2d5c",
+      "trials": {
+        "lan-argument": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "jira-transition": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "lan-diag": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "lan-read": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "lan-profiles": [
+          "operation",
+          "operation",
+          "arguments"
+        ],
+        "lan-submit": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "gitlab-mr": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "lan-worker": [
+          "operation",
+          "pass",
+          "operation"
+        ],
+        "jira-fields": [
+          "pass",
+          "pass",
+          "pass"
+        ]
+      }
+    },
+    "recovery/d8faf1d5": {
+      "context": "56e3d6fa796d8e505ceebca3911fce8fdc53170ec46206e65ef25a971593f510",
+      "trials": {
+        "gitlab-mr": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "lan-worker": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "jira-fields": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "lan-argument": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "lan-read": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "lan-diag": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "lan-submit": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "jira-transition": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "lan-profiles": [
+          "pass",
+          "pass",
+          "pass"
+        ]
+      }
+    },
+    "argv/ec16e68b": {
+      "context": "f1fea0d6a5e0bb336491e070b264b0fc550789d20356bb09d31eed8495ca2ca6",
+      "trials": {
+        "file": [
+          "wrong",
+          "wrong",
+          "wrong"
+        ],
+        "run": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "reply": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "log": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "search": [
+          "wrong",
+          "wrong",
+          "wrong"
+        ],
+        "fields": [
+          "pass",
+          "pass",
+          "pass"
+        ]
+      }
+    },
+    "holdout/d8faf1d5": {
+      "context": "db043352247154adc235eca4b08d599ab4a289007323dbc9ed3dc774fe2aa32a",
+      "trials": {
+        "read": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "multi": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "files": [
+          "pass",
+          "pass",
+          "pass"
+        ]
+      }
+    },
+    "argv/d8faf1d5": {
+      "context": "db043352247154adc235eca4b08d599ab4a289007323dbc9ed3dc774fe2aa32a",
+      "trials": {
+        "reply": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "file": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "fields": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "log": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "search": [
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "run": [
+          "pass",
+          "pass",
+          "pass"
+        ]
+      }
+    },
+    "holdout/ec16e68b": {
+      "context": "f1fea0d6a5e0bb336491e070b264b0fc550789d20356bb09d31eed8495ca2ca6",
+      "trials": {
+        "files": [
+          "wrong",
+          "wrong",
+          "wrong"
+        ],
+        "read": [
+          "wrong",
+          "wrong",
+          "wrong"
+        ],
+        "multi": [
+          "wrong",
+          "wrong",
+          "wrong"
+        ]
+      }
+    }
+  }
+}

@@ -116,6 +116,30 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+# Paired replays require the exact fixtures used for the recorded scores.
+PAIRED_FIXTURES = {
+    "argv": "628507feb409556d2c5aab20a44d55ff77b9463664c7ec5ecf8a05c2223168a7",
+    "holdout": "8654b84e7ede16e0848a709ec4ad4af0f7e58ad2dd84fc64de59a67d4900e4ea",
+    "controls": "7823ab9433db848c516cccef6f5c291f625503d11e8bcef8224be7087351aed6",
+    "receipts": "6cdff184b3129df2ce13865620a76d2c27881b188c569064cb75bdef196a27f1",
+    "independent": "9f3073d704032e3a1a6d7cbc4f25051e77d5f6872769ee49ebb74c6b94f50b32",
+}
+
+
+class FixtureError(ValueError):
+    pass
+
+
+def paired_cases(name):
+    try:
+        cases = json.loads(read(HERE / (name + ".json")), object_pairs_hook=unique)
+        if digest(cases) != PAIRED_FIXTURES[name]:
+            raise ValueError("fixture drift")
+        return cases
+    except (OSError, ValueError, RecursionError) as exc:
+        raise FixtureError(f"{name}.json [{type(exc).__name__}]") from exc
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", type=Path, help="new report file, sends context to Codex")
