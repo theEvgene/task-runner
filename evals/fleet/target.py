@@ -19,13 +19,14 @@ def cases(independent=False):
             if case[0] in ("ready", "anchor", "swap", "reverse", "drift")]
 
 
-def context(arm):
-    files = replay.context(True)
+def context(arm, *, historical=False):
+    files = replay.historical() if historical else replay.context(True)
+    read = replay.archived if historical else lambda name: replay.read(replay.HERE / name)
     del files["argv.md"]
-    files["format"] = replay.read(replay.HERE / "receipt-format.md")
-    files["overlay"] = replay.read(replay.HERE / "receipt-final.md")
+    files["format"] = read("receipt-format.md")
+    files["overlay"] = read("receipt-final.md")
     if arm == "target":
-        files["overlay"] += "\n" + replay.read(replay.HERE / "receipt-target.md")
+        files["overlay"] += "\n" + read("receipt-target.md")
     return files
 
 

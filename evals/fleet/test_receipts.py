@@ -58,12 +58,13 @@ class Receipts(unittest.TestCase):
             report = json.loads(replay.read(replay.HERE / ("receipts-" + arm + ".json")))
             self.assertEqual(report["cases"], replay.digest(cases))
             self.assertEqual(len(report["rows"]), len(cases))
-            context = replay.context(True)
+            context = replay.historical()
             del context["argv.md"]
-            context["format"] = replay.read(replay.HERE / "receipt-format.md")
+            context["format"] = replay.archived("receipt-format.md")
             if arm != "before":
                 name = "receipt-policy.md" if arm == "after" else "receipt-final.md"
-                context["overlay"] = replay.read(replay.HERE / name)
+                context["overlay"] = replay.archived(name)
+            self.assertEqual(report["context"], {k: replay.digest(v) for k, v in context.items()})
             for case, row in zip(cases, report["rows"]):
                 answers = iter(step["answer"] for step in row["steps"])
                 self.assertEqual(row, receipts.exercise(case, context, lambda *_: next(answers)))

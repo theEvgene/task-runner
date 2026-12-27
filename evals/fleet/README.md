@@ -1,5 +1,30 @@
 # Fleet replay with Codex
 
+## Editable decision sandbox
+
+From the repository root, create a private copy outside the checkout.
+Both commands are offline and print hashes.
+
+~~~powershell
+python evals/fleet/replay.py --init-sandbox ../fleet-demo
+python evals/fleet/replay.py --sandbox ../fleet-demo
+~~~
+
+Edit the copied skills under skills/t-lan and skills/t-gitlab, AGENTS.md,
+CODEX.md, prompt.md or system.md. In cases.json change the fourth string
+in the first row (ID `config`) to `planner rejected git config` as a probe.
+Repeat the second command. Only the `cases` hash should change.
+Only after reviewing the copy, append `--live ../demo-results.json` to the
+second command for a paid run. The decision sandbox accepts six strings per
+row and never feeds editable answers to command validators.
+
+Historical tests read archive/*.txt and its subdirectories. These are frozen
+prompt inputs from 9728e239 with skill text matching d8faf1d5 and changed
+files stored under ec16e68b and 0f7298d4. The original JSON files are evidence
+and fixtures. Leave them unchanged. Run the tests above after experimenting.
+
+## Other suites
+
 Run from the repository root with Python 3, Node, Git and the project dependencies.
 
 ~~~powershell
@@ -215,8 +240,7 @@ This checks the codec failure mechanism only.
 `repeat-1227.json` groups historical trials by suite, skill revision and case.
 Array positions are repeats 0 through 2. The offline audit rejects missing,
 extra or incomplete trials. Run `python evals/fleet/repeat.py --check-context`
-with full Git history to verify all six prompt contexts. The runner replaces
-only the three skill files with pinned Git blobs and keeps the local harness.
+to verify all six prompt contexts from the archive without Git history.
 Historical gpt-6.3-astra passes were 12/18 to 18/18 for argv and 0/9 to 9/9
 for holdout (ec16e68b to d8faf1d5), and 22/27 to 27/27 for recovery
 (0f7298d4 to d8faf1d5). These are supplied observations, not fresh reruns.

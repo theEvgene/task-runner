@@ -2,6 +2,7 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
+import repeat
 import recovery
 import replay
 
@@ -23,7 +24,10 @@ class RecoveryTests(unittest.TestCase):
                          ["skills/t-lan/SKILL.md"])
         with ThreadPoolExecutor(5) as pool:
             fixtures = list(pool.map(recovery.prepare, recovery.CASES))
-        for run in (before, after):
+        for run, version in ((before, "0f7298d4"), (after, "d8faf1d5")):
+            files = replay.historical(version=version)
+            files["argv.md"] = repeat.RECOVERY
+            self.assertEqual(run["context"], {k: replay.digest(v) for k, v in files.items()})
             for row, (key, _, broken, error, expected) in zip(run["rows"], fixtures, strict=True):
                 self.assertEqual((row["id"], row["previous"], row["error"]), (key, broken, error))
                 self.assertEqual(recovery.score(row["argv"], expected), row["status"])
