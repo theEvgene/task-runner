@@ -145,6 +145,23 @@ class BaseEngineTest(unittest.TestCase):
 
 
 class DisabledObserveDiscoveryTests(BaseEngineTest):
+    def test_config_change_after_locked_row_read_prevents_inspection(self):
+        for change in ({"enabled": False}, {"observe_only": True}):
+            with self.subTest(change=change):
+                self.store.configure(enabled=True, observe_only=False)
+                get = self.store.get
+
+                def change_after_get(*args, **kwargs):
+                    row = get(*args, **kwargs)
+                    self.store.configure(**change)
+                    return row
+
+                with patch.object(self.store, "get", change_after_get):
+                    self.tick()
+                self.assertTrue(self.lock_calls)
+                self.assertEqual(self.provider.inspect_calls, [])
+                self.assertEqual(self.provider.perform_calls, [])
+
     def test_disabled_does_no_reads_writes_or_reconcile(self):
         self.store.configure(enabled=False)
         summary = self.tick()

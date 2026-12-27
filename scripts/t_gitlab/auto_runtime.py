@@ -38,8 +38,11 @@ except ImportError:  # pragma: no cover
     Provider = None  # type: ignore[assignment]
 try:
     from .auto_store import Store
+    from .auto_store_parts import scope_for_config
 except ImportError:  # pragma: no cover
     Store = None  # type: ignore[assignment]
+
+_CanonicalStore = Store
 
 from .auto_scheduler import (
     TASK_INTERVAL,
@@ -405,6 +408,16 @@ def _tick_payload(action: str, result: Any, **extra: Any) -> tuple[dict[str, Any
     return payload, code
 
 
+def _tick_guards(store: Any) -> tuple[str | None, str | None]:
+    if type(store) is _CanonicalStore:
+        config = store.config()
+        return scope_for_config(config), auto_feedback.profile_fingerprint(config)
+    # Custom stores may supply an independent scope or only one accessor.
+    scope = store.scope() if hasattr(store, "scope") else None
+    profile = auto_feedback.profile_fingerprint(store.config()) if hasattr(store, "config") else None
+    return scope, profile
+
+
 def _sync(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
     if tick is None:
         raise _error("engine_unavailable", "Auto-merge engine is unavailable", exit_code=EXIT_BLOCKED)
@@ -416,8 +429,7 @@ def _sync(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
     if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
         raise _error("invalid_params", "now must be epoch seconds", exit_code=EXIT_INVALID)
     stamp = int(now)
-    scope = store.scope() if hasattr(store, "scope") else None
-    profile = auto_feedback.profile_fingerprint(store.config()) if hasattr(store, "config") else None
+    scope, profile = _tick_guards(store)
     try:
         result = tick(store, Provider(), stamp)
     except Exception as exc:
@@ -444,8 +456,7 @@ def tick_once(store_path: Path | str | None = None, now: int | None = None, prov
     if active_provider is None:
         raise _error("provider_unavailable", "Auto-merge provider is unavailable", exit_code=EXIT_BLOCKED)
     stamp = int(time.time() if now is None else now)
-    scope = store.scope() if hasattr(store, "scope") else None
-    profile = auto_feedback.profile_fingerprint(store.config()) if hasattr(store, "config") else None
+    scope, profile = _tick_guards(store)
     try:
         result = tick(store, active_provider, stamp)
     except Exception as exc:
