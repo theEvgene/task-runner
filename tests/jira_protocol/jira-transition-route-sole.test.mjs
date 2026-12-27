@@ -10,6 +10,7 @@ function createRouteFake({ current, flow, statusNames, statusCatalog }) {
   const fake = {
     current,
     writes: 0,
+    catalogReads: 0,
     async request(req) {
       if (req.path.endsWith("/issue/details.json")) {
         return { payload: { key: "LEL-42", id: 42, isSubtask: false } };
@@ -23,6 +24,7 @@ function createRouteFake({ current, flow, statusNames, statusCatalog }) {
         };
       }
       if (req.path === "/rest/api/2/status") {
+        fake.catalogReads += 1;
         return { payload: structuredClone(statusCatalog) };
       }
       if (req.path === "/rest/api/2/issue/LEL-42") {
@@ -348,4 +350,72 @@ test('transitionToStatus rejects after 1 POST when step 2 branches with Trash an
   );
   assert.equal(fake.writes, 1);
   assert.equal(fake.current, "10218");
+});
+
+function resetRoute(current) {
+  const statuses = [
+    ["10217", "In Progress", "indeterminate"],
+    ["10218", "Review", "indeterminate"],
+    ["10203", "Trashed", "done"],
+    ["10206", "To Do", "new"],
+    ["10207", "Ready to Develop", "new"],
+    ["10001", "Done", "done"],
+  ];
+  const edge = (id, name, targetStatus) => ({
+    id,
+    name,
+    targetStatus,
+    hasTransitionView: false,
+  });
+  return createRouteFake({
+    current,
+    statusNames: Object.fromEntries(statuses),
+    statusCatalog: statuses.map(([id, name, key]) => ({
+      id,
+      name,
+      statusCategory: { key },
+    })),
+    flow: {
+      10217: [
+        edge(41, "Review", "10218"),
+        edge(42, "Trash", "10203"),
+        edge(43, "Ready to Develop", "10207"),
+      ],
+      10218: [edge(44, "Reset", "10206")],
+    },
+  });
+}
+
+test("planning refuses a sole Reset on the way to Done", async () => {
+  const fake = resetRoute("10218");
+  await assert.rejects(
+    planTransitionRoute(fake, { issueKey: "LEL-42", status: "10001" }),
+    /refusing indirect transition to status 10206/
+  );
+  assert.equal(fake.writes, 0);
+  assert.equal(fake.catalogReads, 1);
+});
+
+test("confirmed route to Done posts Review once and refuses Reset", async () => {
+  const fake = resetRoute("10217");
+  const options = { issueKey: "LEL-42", status: "Done" };
+  const { confirmation } = await planTransitionRoute(fake, options);
+  assert.equal(fake.catalogReads, 1);
+  await assert.rejects(
+    transitionToStatus(fake, { ...options, confirm: confirmation }),
+    /refusing indirect transition to status 10206/
+  );
+  assert.equal(fake.writes, 1);
+  assert.equal(fake.current, "10218");
+  assert.equal(fake.catalogReads, 2);
+});
+
+test("explicit To Do target allows Reset without a catalog read", async () => {
+  const fake = resetRoute("10218");
+  const options = { issueKey: "LEL-42", status: "10206" };
+  const { confirmation } = await planTransitionRoute(fake, options);
+  await transitionToStatus(fake, { ...options, confirm: confirmation });
+  assert.equal(fake.writes, 1);
+  assert.equal(fake.current, "10206");
+  assert.equal(fake.catalogReads, 0);
 });

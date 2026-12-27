@@ -58,6 +58,45 @@ export async function fetchStatusById(watched) {
   return buildStatusById(payload);
 }
 
+export async function indirectCandidates(
+  watched,
+  catalog,
+  usable,
+  { target, current, visited }
+) {
+  const sole = usable.length === 1 ? usable[0] : null;
+  const category = normalizeStatusCategory(
+    sole?.targetStatusCategory ?? sole?.statusCategory
+  );
+  if (category === "done")
+    throw new JiraProtocolError(
+      `refusing transition to non-target terminal status ${sole.targetStatus}`
+    );
+
+  const statusById = (catalog.byId ??= await fetchStatusById(watched));
+  if (sole && !category) {
+    const fallback = statusById.get(String(sole.targetStatus))?.statusCategory;
+    if (fallback !== "new" && fallback !== "indeterminate")
+      throw new JiraProtocolError(
+        `refusing transition to non-target terminal status ${sole.targetStatus}`
+      );
+  }
+  const filtered = pruneBackwardTransitions(usable, {
+    target,
+    visited,
+    currentStatusCategory:
+      normalizeStatusCategory(current.statusCategory) ??
+      statusById.get(String(current.id))?.statusCategory,
+    targetStatusCategory: statusById.get(target)?.statusCategory,
+    statusById,
+  });
+  if (sole && !filtered.length)
+    throw new JiraProtocolError(
+      `refusing indirect transition to status ${sole.targetStatus} on route to ${target}`
+    );
+  return filtered;
+}
+
 export function pruneBackwardTransitions(
   usable,
   { target, visited, currentStatusCategory, targetStatusCategory, statusById }

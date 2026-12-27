@@ -17,10 +17,8 @@ import {
 import { toHandoffEvidence } from "./handoff.mjs";
 import {
   TRASHED_STATUS_ID,
-  fetchStatusById,
-  isConfirmedForwardMovement,
-  normalizeStatusCategory,
-  pruneBackwardTransitions,
+  buildStatusById,
+  indirectCandidates,
 } from "./route-pruning.mjs";
 
 export const ROUTE_MAX_STEPS = 10;
@@ -69,7 +67,7 @@ function normalizeStatusName(value) {
 // prove whether it is reachable. A name resolves against the full live status
 // catalog, never against board membership, and must be unique after trimming,
 // collapsing whitespace, and case-folding.
-async function resolveTargetStatus(watched, rawStatus) {
+async function resolveTargetStatus(watched, rawStatus, catalog) {
   const input = String(rawStatus ?? "").trim();
   if (!input)
     throw new JiraProtocolError(
@@ -90,6 +88,7 @@ async function resolveTargetStatus(watched, rawStatus) {
   });
   if (!Array.isArray(payload))
     throw new JiraProtocolError("status catalog returned an unsupported body");
+  catalog.byId = buildStatusById(payload);
   const matched = payload.filter(
     (entry) =>
       entry &&
@@ -128,7 +127,11 @@ async function resolveTargetStatus(watched, rawStatus) {
 // single-step `transition --target-column` path. Returns a Completed receipt
 // when already in the target status, a plannable first step otherwise, and
 // throws fail-closed when the route is unavailable or ambiguous.
-export async function planTransitionRoute(transport, { issueKey, status }) {
+export async function planTransitionRoute(transport, options) {
+  return planRoute(transport, options, {});
+}
+
+async function planRoute(transport, { issueKey, status }, catalog) {
   const key = assertIssueKey(issueKey);
   const rawTarget = String(status ?? "").trim();
   if (!rawTarget)
@@ -146,7 +149,7 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
   if (!validStatusId(rawCurrentStatus))
     throw new JiraProtocolError("issue state did not report a status id");
   const currentStatus = String(rawCurrentStatus);
-  const resolved = await resolveTargetStatus(watched, rawTarget);
+  const resolved = await resolveTargetStatus(watched, rawTarget, catalog);
   const target = resolved.id;
   const operation = {
     kind: "transition-to-status",
@@ -198,62 +201,18 @@ export async function planTransitionRoute(transport, { issueKey, status }) {
     throw new JiraProtocolError(
       `no transition is currently available from status ${currentStatus}`
     );
-  } else if (rawUsable.length === 1) {
+  } else {
     if (
-      String(rawUsable[0].targetStatus) === TRASHED_STATUS_ID &&
-      target !== TRASHED_STATUS_ID
+      rawUsable.length === 1 &&
+      String(rawUsable[0].targetStatus) === TRASHED_STATUS_ID
     )
       throw new JiraProtocolError(
         `no direct transition to status ${target}; only non-target trash transition is available from status ${currentStatus}`
       );
-    let soleCategory = normalizeStatusCategory(
-      rawUsable[0].targetStatusCategory?.key ??
-        rawUsable[0].targetStatusCategory ??
-        rawUsable[0].statusCategory?.key ??
-        rawUsable[0].statusCategory ??
-        null
-    );
-    if (soleCategory === null) {
-      const statusById = await fetchStatusById(watched);
-      soleCategory = normalizeStatusCategory(
-        statusById.get(String(rawUsable[0].targetStatus))?.statusCategory ??
-          null
-      );
-    }
-    if (soleCategory !== "new" && soleCategory !== "indeterminate")
-      throw new JiraProtocolError(
-        `refusing transition to non-target terminal status ${rawUsable[0].targetStatus}`
-      );
-    firstStep = describeStep(rawUsable[0]);
-  } else {
-    let currentStatusCategory = state.fields.status?.statusCategory?.key
-      ? String(state.fields.status.statusCategory.key).toLowerCase()
-      : null;
-    let targetStatusCategory = resolved.statusCategory ?? null;
-    let statusById = null;
-    if (targetStatusCategory === null || currentStatusCategory === null) {
-      statusById = await fetchStatusById(watched);
-      if (targetStatusCategory === null) {
-        targetStatusCategory =
-          statusById.get(String(target))?.statusCategory ?? null;
-      }
-      if (currentStatusCategory === null) {
-        currentStatusCategory =
-          statusById.get(String(currentStatus))?.statusCategory ?? null;
-      }
-    }
-    if (
-      !statusById &&
-      isConfirmedForwardMovement(currentStatusCategory, targetStatusCategory)
-    ) {
-      statusById = await fetchStatusById(watched);
-    }
-    const filtered = pruneBackwardTransitions(rawUsable, {
+    const filtered = await indirectCandidates(watched, catalog, rawUsable, {
       target,
+      current: state.fields.status,
       visited: new Set([currentStatus]),
-      currentStatusCategory,
-      targetStatusCategory,
-      statusById,
     });
     if (filtered.length === 1) {
       firstStep = describeStep(filtered[0]);
@@ -357,7 +316,8 @@ export async function transitionToStatus(
     afterStep = null,
   }
 ) {
-  const planned = await planTransitionRoute(transport, { issueKey, status });
+  const catalog = {};
+  const planned = await planRoute(transport, { issueKey, status }, catalog);
   if (planned.state === "Completed") return planned;
   if (confirm !== planned.confirmation)
     return { state: "AwaitingConfirmation", ...planned };
@@ -370,7 +330,6 @@ export async function transitionToStatus(
   const visited = new Set([planned.current.statusId]);
   const stepObserved = new Map();
   const watched = observingTransport(transport, stepObserved);
-  let statusById = null;
   for (let index = 0; index < limit; index += 1) {
     const live = await getIssueState(watched, planned.operation.issueKey);
     const liveStatus = live.fields.status?.id;
@@ -413,70 +372,22 @@ export async function transitionToStatus(
       throw new JiraProtocolError(
         `route stalled: no transition is available from status ${current}`
       );
-    else if (rawUsable.length === 1) {
-      if (
-        String(rawUsable[0].targetStatus) === TRASHED_STATUS_ID &&
-        planned.target.statusId !== TRASHED_STATUS_ID
-      )
-        throw new JiraProtocolError(
-          `route stalled: no transition is available from status ${current}`
-        );
-      if (visited.has(String(rawUsable[0].targetStatus)))
-        throw new JiraProtocolError(
-          `route revisited status ${rawUsable[0].targetStatus}; refusing a possible loop`
-        );
-      let soleCategory = normalizeStatusCategory(
-        rawUsable[0].targetStatusCategory?.key ??
-          rawUsable[0].targetStatusCategory ??
-          rawUsable[0].statusCategory?.key ??
-          rawUsable[0].statusCategory ??
-          null
-      );
-      if (soleCategory === null) {
-        if (!statusById) {
-          statusById = await fetchStatusById(watched);
-        }
-        soleCategory = normalizeStatusCategory(
-          statusById.get(String(rawUsable[0].targetStatus))?.statusCategory ??
-            null
-        );
+    else {
+      if (rawUsable.length === 1) {
+        const destination = String(rawUsable[0].targetStatus);
+        if (destination === TRASHED_STATUS_ID)
+          throw new JiraProtocolError(
+            `route stalled: no transition is available from status ${current}`
+          );
+        if (visited.has(destination))
+          throw new JiraProtocolError(
+            `route revisited status ${destination}; refusing a possible loop`
+          );
       }
-      if (soleCategory !== "new" && soleCategory !== "indeterminate")
-        throw new JiraProtocolError(
-          `refusing transition to non-target terminal status ${rawUsable[0].targetStatus}`
-        );
-      next = rawUsable[0];
-    } else {
-      let currentStatusCategory = live.fields.status?.statusCategory?.key
-        ? String(live.fields.status.statusCategory.key).toLowerCase()
-        : null;
-      let targetStatusCategory = planned.target.statusCategory ?? null;
-      if (targetStatusCategory === null || currentStatusCategory === null) {
-        if (!statusById) {
-          statusById = await fetchStatusById(watched);
-        }
-        if (targetStatusCategory === null) {
-          targetStatusCategory =
-            statusById.get(String(planned.target.statusId))?.statusCategory ??
-            null;
-        }
-        if (currentStatusCategory === null) {
-          currentStatusCategory =
-            statusById.get(String(current))?.statusCategory ?? null;
-        }
-      }
-      if (
-        !statusById &&
-        isConfirmedForwardMovement(currentStatusCategory, targetStatusCategory)
-      ) {
-        statusById = await fetchStatusById(watched);
-      }
-      const filtered = pruneBackwardTransitions(rawUsable, {
+      const filtered = await indirectCandidates(watched, catalog, rawUsable, {
         target: planned.target.statusId,
+        current: live.fields.status,
         visited,
-        currentStatusCategory,
-        targetStatusCategory,
-        statusById,
       });
       if (filtered.length === 1) {
         next = filtered[0];
