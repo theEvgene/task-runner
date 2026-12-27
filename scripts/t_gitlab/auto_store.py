@@ -326,9 +326,24 @@ class Store:
         allowed_reasons: Any = UNPAUSE_REASONS,
     ) -> dict[str, Any]:
         """Atomically reset one scoped paused row and append its unpause audit event."""
+        row, _ = self.reset_paused_with_reason(
+            url, now, scope=scope, expected_profile=expected_profile, allowed_reasons=allowed_reasons,
+        )
+        return row
+
+    def reset_paused_with_reason(
+        self,
+        url: str,
+        now: float,
+        *,
+        scope: str | None = None,
+        expected_profile: str | None = None,
+        allowed_reasons: Any = UNPAUSE_REASONS,
+    ) -> tuple[dict[str, Any], Any]:
+        """Return the committed row and the reason cleared in the same transaction."""
         allowed = frozenset(allowed_reasons)
 
-        def apply(conn: sqlite3.Connection) -> dict[str, Any]:
+        def apply(conn: sqlite3.Connection) -> tuple[dict[str, Any], Any]:
             current_scope = self._scoped(conn, scope, expected_profile)
             stored = conn.execute(
                 "SELECT data FROM auto_rows WHERE scope = ? AND url = ?",
@@ -373,7 +388,7 @@ class Store:
                 (self._encode_row(current), current_scope, url),
             )
             self._append_history(conn, current_scope, url, "unpaused", now)
-            return current
+            return current, reason
 
         return self._run_write(apply)
 
