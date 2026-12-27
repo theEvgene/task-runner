@@ -107,7 +107,7 @@ def read(directory: str | os.PathLike, job_id: str,
     if max_bytes < 0:
         raise ValueError("max_bytes must be non-negative int")
     _validate_job_id(job_id)
-    final_path = _safe_join(Path(directory).resolve(), f"{job_id}.json")
+    final_path = _safe_join(directory, f"{job_id}.json")
     try:
         size = final_path.stat().st_size
     except OSError as e:

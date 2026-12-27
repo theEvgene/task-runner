@@ -109,6 +109,7 @@ def summarize_mrs(
             overview, overview_code = read_overview(
                 client,
                 mr_url=canonical,
+                include_advisory=False,
                 chunk_dir=chunk_dir,
                 handle_prefix=f"{handle_prefix or 'summary'}-{index}",
             )
@@ -158,6 +159,7 @@ def summarize_mrs(
                 gate, gate_code = pipeline_verify(
                     client,
                     mr_url=canonical,
+                    include_diagnosis=False,
                     expected_sha=observed,
                     profile_file=profile_file,
                     profile_sha256=profile_sha256,
