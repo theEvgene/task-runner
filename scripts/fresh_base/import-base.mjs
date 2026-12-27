@@ -27,6 +27,7 @@ import {
   SHA_RE,
   SHA256_RE,
   TOKEN_RE,
+  bundleMetadata,
   fail,
   isInside,
   parseArgs,
@@ -257,12 +258,10 @@ receipt.bundle = {
 const bundlePath = join(resolve(opts["--shared"]), exported.bundleName);
 if (!existsSync(bundlePath))
   finish(1, "mismatch", "artifact-missing", exported.bundleName);
-const bytes = readFileSync(bundlePath);
-if (bytes.length !== exported.bytes)
+const metadata = bundleMetadata(bundlePath);
+if (metadata.bytes !== exported.bytes)
   finish(1, "mismatch", "artifact-mismatch", "byte count differs");
-if (
-  createHash("sha256").update(bytes).digest("hex") !== receipt.bundle.sha256
-) {
+if (metadata.sha256 !== receipt.bundle.sha256) {
   finish(
     1,
     "mismatch",

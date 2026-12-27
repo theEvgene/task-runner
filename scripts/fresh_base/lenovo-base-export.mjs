@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  bundleMetadata,
   fail,
   parseArgs,
   safeName,
@@ -123,9 +124,8 @@ try {
   removeDir(fetched.repoDir);
 }
 
-const data = readFileSync(bundlePath);
-const sha256 = createHash("sha256").update(data).digest("hex");
-const files = [{ path: request.bundleName, sha256, bytes: data.length }];
+const { sha256, bytes } = bundleMetadata(bundlePath);
+const files = [{ path: request.bundleName, sha256, bytes }];
 const manifestDigest = createHash("sha256")
   .update(Buffer.from(JSON.stringify(files), "utf8"))
   .digest("hex");
@@ -164,7 +164,7 @@ console.log(
     bundleName: request.bundleName,
     manifestName: request.manifestName,
     sha256,
-    bytes: data.length,
+    bytes,
     manifestDigest,
     remotes,
   })
