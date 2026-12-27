@@ -562,9 +562,24 @@ export async function reconcileEnsure(
         message:
           "Transition outcome is unknown; never replay a transition without readback proof.",
       };
+    // A new route loses the confirmed route's direction and visited statuses.
+    // Resume can only finish directly at the digest-bound goal.
+    const goal = operation.status.targetStatusId;
+    const needsApproval = {
+      ...local,
+      next_actions: [],
+      message: "Create and confirm a new ensure operation for this route.",
+    };
+    const lastStep = stepResults.at(-1);
+    if (
+      plan.transition.targetStatusId !== goal ||
+      highestStepIndex + 1 >= ROUTE_MAX_STEPS ||
+      (lastStep && lastStep.toStatus !== live.statusId)
+    )
+      return needsApproval;
     let requestedStatus = plan.transition.requestedStatus;
     let confirmation = plan.transition.confirmation;
-    if (live.statusId !== plan.transition.current.statusId) {
+    if (lastStep || live.statusId !== plan.transition.current.statusId) {
       const fresh = await planTransitionRoute(transport, {
         issueKey: key,
         status: plan.transition.targetStatusId,
@@ -595,15 +610,24 @@ export async function reconcileEnsure(
           message:
             "Status route could not be re-planned from the current status.",
         };
-      requestedStatus = plan.transition.targetStatusId;
+      if (
+        fresh.current.statusId !== live.statusId ||
+        fresh.firstStep.targetStatus !== goal
+      )
+        return needsApproval;
+      requestedStatus = goal;
       confirmation = fresh.confirmation;
-    }
+    } else if (plan.transition.firstStep.targetStatus !== goal)
+      return needsApproval;
     const stepBase = highestStepIndex + 1;
     const result = await transitionToStatus(transport, {
       issueKey: key,
       status: requestedStatus,
       confirm: confirmation,
+      maxSteps: 1,
       beforeStep: async ({ index, step, fromStatus }) => {
+        if (step.targetStatus !== goal)
+          throw new JiraProtocolError(needsApproval.message);
         await record(`ensure-step-${stepBase + index}-intent`, {
           index: stepBase + index,
           fromStatus,
