@@ -88,7 +88,7 @@ for (const target of ["10300", "10001"]) {
 
   for (const [scenario, choices, expected, failure] of [
     ["sole cycle", [cycle], [39], /possible loop/],
-    ["sole rollback", [rollback], [39], /ambiguous next step/],
+    ["sole rollback", [rollback], [39], /refusing indirect transition to status 10217/],
     ["no survivor", [cycle, rollback, reset], [39], /ambiguous next step/],
     ["direct priority", [cycle, rollback, reset, direct], [39, 44]],
   ]) {

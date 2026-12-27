@@ -209,6 +209,13 @@ async function planRoute(transport, { issueKey, status }, catalog) {
       throw new JiraProtocolError(
         `no direct transition to status ${target}; only non-target trash transition is available from status ${currentStatus}`
       );
+    if (
+      rawUsable.length === 1 &&
+      String(rawUsable[0].targetStatus) === currentStatus
+    )
+      throw new JiraProtocolError(
+        `no direct transition to status ${target}; route revisited status ${currentStatus}; refusing a possible loop`
+      );
     const candidate = await uniqueIndirectCandidate(watched, catalog, rawUsable, {
       target,
       current: state.fields.status,

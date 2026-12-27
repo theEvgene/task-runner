@@ -246,7 +246,9 @@ export function operationStore(root) {
         });
       } catch (err) {
         if (
-          /no direct transition|refusing transition/i.test(err?.message ?? "")
+          /no direct transition|refusing (?:indirect )?transition/i.test(
+            err?.message ?? ""
+          )
         )
           throw new Error(noDirect);
         throw err;
