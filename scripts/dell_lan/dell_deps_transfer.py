@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import ExitStack
 from pathlib import Path
 
 import dell_deps_lib as lib
@@ -24,11 +25,11 @@ SCHEMA_EXPORT = "dell-deps-export/1"
 
 
 def run_batch(args, *, lock_sha: str, manifest_sha: str,
-              wanted: list[dict]) -> tuple[dict, dict | None, dict | None]:
+              wanted: list[dict], resources: ExitStack) -> tuple[dict, dict | None, dict | None]:
     """Submit one batch and verify it. Returns (transfer, verified, failure).
 
     ``failure`` is a ``done()`` payload (verdict + fields) when the batch
-    must stop the run, else None. ``verified`` maps ``name@version`` to bytes.
+    must stop the run, else None. ``verified`` maps ``name@version`` to snapshots owned by resources.
     Raises Stop/FailClosed only for programmer errors handled by the caller.
     """
 
@@ -100,7 +101,8 @@ def run_batch(args, *, lock_sha: str, manifest_sha: str,
     bound = (isinstance(export, dict) and export.get("schema") == SCHEMA_EXPORT
              and export.get("token") == token
              and export.get("lockSha256") == lock_sha)
-    verified = lib.verify_export_files(shared, export, wanted) if bound else None
+    verified = lib.verify_export_files(
+        shared, export, wanted, resources=resources) if bound else None
     if verified is None:
         verdict = "integrity-mismatch" if bound else "transfer-refused"
         return transfer, None, {"verdict": verdict, "code": 1,
