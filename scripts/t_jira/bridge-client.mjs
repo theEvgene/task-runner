@@ -48,7 +48,9 @@ export function callBridgeHelper({
 }) {
   const helper = helperPath(env);
   const budgetMs = Math.ceil((Number(cfg.wait_seconds) + 120) * 1000);
-  const result = spawn(String(cfg.dell_python), [helper], {
+  // The bundled runner is stdlib-only and adds its own sibling imports.
+  const args = helper === DEFAULT_HELPER ? ["-I", "-S", helper] : [helper];
+  const result = spawn(String(cfg.dell_python), args, {
     input: JSON.stringify(request),
     encoding: "utf8",
     timeout: budgetMs,

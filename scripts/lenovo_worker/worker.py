@@ -511,18 +511,19 @@ def main(argv: list[str] | None = None) -> int:
     previous = None
     while True:
         iteration = time.monotonic()
-        counts = run_once(queue, key, args.max_active, previous)
-        finished = time.monotonic()
-        done += counts["sealed"]
-        if counts.get("unknown"):
-            return 3
-        if args.max_jobs and (
-                counts.get("owned") or counts.get("unknown")
-                or counts.get("refused") or counts.get("failed")):
-            return job_ownership.batch_exit(counts)
-        if args.max_jobs and done >= args.max_jobs:
-            break
-        time.sleep(float(args.poll))
+        with job_ownership.watch_jobs(queue / "jobs") as wait:
+            counts = run_once(queue, key, args.max_active, previous)
+            finished = time.monotonic()
+            done += counts["sealed"]
+            if counts.get("unknown"):
+                return 3
+            if args.max_jobs and (
+                    counts.get("owned") or counts.get("unknown")
+                    or counts.get("refused") or counts.get("failed")):
+                return job_ownership.batch_exit(counts)
+            if args.max_jobs and done >= args.max_jobs:
+                break
+            wait(float(args.poll))
         previous = (int((finished - iteration) * 1000),
                     int((time.monotonic() - finished) * 1000))
     if args.max_jobs:
