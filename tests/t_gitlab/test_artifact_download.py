@@ -1,6 +1,7 @@
 """Exercise the real binary transport against offline Python children."""
 import subprocess
 import sys
+import time
 import tracemalloc
 import unittest
 from pathlib import Path
@@ -17,6 +18,19 @@ class BinaryDownloadTests(unittest.TestCase):
 
         def spawn(argv, **kwargs):
             proc = popen([sys.executable, "-c", "import sys; " + source], **kwargs)
+            # Exclude OS process startup and reaping latency from pipe timing.
+            wait = proc.wait
+            self.wait_seconds = 0
+
+            def timed_wait(*args, **kwargs):
+                start = time.perf_counter()
+                try:
+                    return wait(*args, **kwargs)
+                finally:
+                    self.wait_seconds += time.perf_counter() - start
+
+            proc.wait = timed_wait
+            self.spawned_at = time.perf_counter()
             children.append(proc)
             return proc
 
@@ -62,3 +76,17 @@ class BinaryDownloadTests(unittest.TestCase):
             self.download("import time; print('secret', flush=True); time.sleep(30)", 1, timeout=0.25)
         self.assertEqual(caught.exception.code, "gitlab_timeout")
         self.assertNotIn("secret", str(caught.exception))
+
+    def test_inherited_stdout_deadline_after_exit_and_kill(self):
+        for parent_sleep in (0, 10):
+            with self.subTest(parent_sleep=parent_sleep):
+                source = (
+                    "import subprocess, time; "
+                    "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'], "
+                    "stdout=sys.stdout); "
+                    f"time.sleep({parent_sleep})"
+                )
+                with self.assertRaises(client.TGitlabError) as caught:
+                    self.download(source, 1, timeout=0.8)
+                self.assertEqual(caught.exception.code, "gitlab_timeout")
+                self.assertLess(time.perf_counter() - self.spawned_at - self.wait_seconds, 2.5)

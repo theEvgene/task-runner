@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import tempfile
 import time  # operation-timings: monotonic stage timing
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from io import BytesIO
 from pathlib import Path
@@ -74,31 +73,59 @@ def _is_proxy_refusal(text: str) -> bool:
     return bool(match and match.group(1) == "9" and ("refused" in lowered or "dial" in lowered))
 
 
-def _run_binary(argv, *, env, timeout, max_bytes):
-    # Drain excess bytes so a failing dp still reports download_failed. Never
-    # retain diagnostics, which may contain secrets or be arbitrarily large.
-    def drain(stream):
-        data = BytesIO()
-        while chunk := stream.read(64 * 1024):
-            if data.tell() + len(chunk) > max_bytes:
-                data.close()
-                while stream.read(64 * 1024):
-                    pass
-                return None
-            data.write(chunk)
-        return data.getvalue()
+def _read_pipe(fd: int, remaining: float) -> bytes | None:
+    """Return one chunk, empty bytes for EOF, or None to recheck the deadline."""
+    size = 64 * 1024
+    if os.name == "nt":
+        # Windows select only handles sockets. We are the pipe's sole reader.
+        import _winapi
+        import msvcrt
 
+        try:
+            available, _ = _winapi.PeekNamedPipe(msvcrt.get_osfhandle(fd), 0)
+        except BrokenPipeError:
+            return b""
+        if not available:
+            time.sleep(min(remaining, 0.001))
+            return None
+        size = min(size, available)
+    else:
+        import select
+
+        if not select.select([fd], [], [], remaining)[0]:
+            return None
+    return os.read(fd, size)
+
+
+def _run_binary(argv, *, env, timeout, max_bytes):
+    # A descendant can inherit stdout and outlive dp. Bound both EOF and exit
+    # by one deadline, without a blocking reader to join during cleanup.
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env=env) as proc:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            try:
-                output = pool.submit(drain, proc.stdout)
-                proc.wait(timeout=timeout)
-                return subprocess.CompletedProcess(argv, proc.returncode, output.result())
-            except BaseException:
-                proc.kill()
-                proc.wait()
-                raise
+                          stderr=subprocess.DEVNULL, env=env, bufsize=0) as proc:
+        deadline = time.monotonic() + timeout
+        data = BytesIO()
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                chunk = _read_pipe(proc.stdout.fileno(), remaining)
+                if chunk is None:
+                    continue
+                if not chunk:
+                    break
+                # Drain excess so a failing dp still reports download_failed.
+                if not data.closed:
+                    if data.tell() + len(chunk) > max_bytes:
+                        data.close()
+                    else:
+                        data.write(chunk)
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
+            return subprocess.CompletedProcess(argv, proc.returncode, None if data.closed else data.getvalue())
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
 
 
 class GitLabClient:
