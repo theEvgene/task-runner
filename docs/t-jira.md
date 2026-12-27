@@ -5,8 +5,22 @@ operation state, input files and chunks local) and is the Dell entry to that
 same CLI through the existing signed LAN queue. Dell never receives a Jira
 session: it sends one rendered command and reads the authenticated receipt.
 
-Use `--help --json`, per-command help, and `workflows` to discover the current
-surface. To validate selected fields before reading an issue, use `validate`; help, `workflows`, and
+For bulk discovery, parse root help once and look up each Jira command by name.
+Run this PowerShell example from the repository root.
+
+```powershell
+$catalog = node scripts/t-jira.mjs --help --json | ConvertFrom-Json
+$catalog.commands.search.options
+$catalog.commands.'create-subtask'.required_options
+```
+
+Each Jira spec matches the corresponding entry in command help. For a specific
+`usage` line, run `node scripts/t-jira.mjs search --help --json`. Root help only
+summarizes `routing`. Run `node scripts/t-jira.mjs routing --help --json` for
+the delegated routing guard's subcommands and flags.
+
+Use `workflows` to discover sequences and `validate` to check fields before
+reading an issue. Help, `workflows`, and
 `validate` are offline and never need auth or bridge settings.
 
 ## Modes
@@ -35,11 +49,11 @@ Read `%USERPROFILE%\.config\task-runner\lan-bridge.json` (override path with
 `T_JIRA_BRIDGE_CONFIG`; see [shared LAN bridge settings](lan-bridge-config.md)).
 Bridge mode requires, with absolute paths:
 
-- `queue_dir`, `key_file`, `key_format` (`raw` or `base64`) — the existing
+- `queue_dir`, `key_file`, `key_format` (`raw` or `base64`) вЂ” the existing
   signed queue. The key is loaded by the transport helper and is never printed.
-- `dell_python` — the absolute Dell interpreter that runs the transport helper.
-- `lenovo_jira_working_dir` — the installed t-jira skill directory on Lenovo.
-- `jira_instance` — named instance `jira3` or a full bare host such as
+- `dell_python` вЂ” the absolute Dell interpreter that runs the transport helper.
+- `lenovo_jira_working_dir` вЂ” the installed t-jira skill directory on Lenovo.
+- `jira_instance` вЂ” named instance `jira3` or a full bare host such as
   `jira3.tcsbank.ru`, used only to build canonical `https://<host>/browse/<KEY>`
   links. A named instance resolves to its canonical host; an unknown short
   alias is refused rather than turned into a URL.

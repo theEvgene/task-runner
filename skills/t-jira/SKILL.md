@@ -9,10 +9,15 @@ Discover and run the installed skill from any PowerShell cwd. Set `T_JIRA_NODE` 
 
 ```powershell
 $link = Get-Item (Join-Path $env:USERPROFILE '.agents\skills\t-jira') -Force -ErrorAction Stop
-& (Join-Path $link.FullName 'scripts\resolve.ps1') --help --json
+$jira = Join-Path $link.FullName 'scripts\resolve.ps1'
+$catalog = & $jira --help --json | ConvertFrom-Json
+$catalog.commands.search
+$catalog.commands.'read-fields'
 ```
 
-Invoke `resolve.ps1 <command> ...`. Use `--help --json`, command help, and `workflows` to discover current arguments and sequences.
+For bulk discovery, run root help once and reuse `$catalog.commands` for all Jira specs.
+Use `& $jira search --help --json` for command-specific `usage` and `& $jira workflows` for sequences.
+The root `routing` entry is a summary. Run `& $jira routing --help --json` for the routing guard's subcommands and flags.
 
 ## Hosts and modes
 
