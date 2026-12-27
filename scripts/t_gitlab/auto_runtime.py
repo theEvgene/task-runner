@@ -366,11 +366,7 @@ def _unpause(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
                 exit_code=EXIT_BLOCKED,
             )
         try:
-            before = store.get(url, scope=scope) if scope is not None else store.get(url)
-            if scope is not None:
-                row = store.reset_paused(url, stamp, scope=scope)
-            else:
-                row = store.reset_paused(url, stamp)
+            row, previous_reason = store.reset_paused_with_reason(url, stamp, scope=scope)
         except ScopeChanged as exc:
             raise _error(
                 "scope_changed",
@@ -379,7 +375,6 @@ def _unpause(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
             ) from exc
         except PauseResetRefused as exc:
             raise _error(exc.code, exc.message, exit_code=EXIT_INVALID, details=exc.details) from exc
-    previous_reason = before.get("paused_reason") if isinstance(before, dict) else None
     return _payload(
         "unpause",
         url=url,
