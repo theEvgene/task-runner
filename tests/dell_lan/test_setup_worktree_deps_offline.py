@@ -38,33 +38,37 @@ def last_json(text: str) -> dict:
 @unittest.skipUnless(os.name == "nt" and POWERSHELL and NPM,
                      "Windows PowerShell and npm are required for the offline fixture")
 class OfflineProvisionTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.pkg = self.root / "pkg"
-        self.proj = self.root / "proj"
-        self.cache = self.root / "npm-cache"
-        for path in (self.pkg, self.proj, self.cache):
+    @classmethod
+    def setUpClass(cls) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.seed = Path(tmp.name)
+        pkg = cls.seed / "pkg"
+        proj = cls.seed / "proj"
+        cache = cls.seed / "npm-cache"
+        for path in (pkg, proj, cache):
             path.mkdir(parents=True, exist_ok=True)
-        (self.pkg / "package.json").write_text(
+        (pkg / "package.json").write_text(
             json.dumps({"name": "fixture-pkg", "version": "1.0.0",
                         "main": "index.js"}), encoding="utf-8")
-        (self.pkg / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
-        packed = subprocess.run([NPM, "pack", "--silent"], cwd=str(self.pkg),
+        (pkg / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
+        packed = subprocess.run([NPM, "pack", "--silent"], cwd=str(pkg),
                                 capture_output=True, text=True, check=False)
-        self.assertEqual(packed.returncode, 0, packed.stderr)
-        tarball = self.pkg / packed.stdout.strip().splitlines()[-1].strip()
+        if packed.returncode:
+            raise AssertionError(packed.stderr)
+        tarball = pkg / packed.stdout.strip().splitlines()[-1].strip()
         seeded = subprocess.run([NPM, "cache", "add", str(tarball),
-                                 "--cache", str(self.cache), "--offline"],
-                                cwd=str(self.root), capture_output=True, text=True,
+                                 "--cache", str(cache), "--offline"],
+                                cwd=str(cls.seed), capture_output=True, text=True,
                                 check=False)
-        self.assertEqual(seeded.returncode, 0, seeded.stderr)
+        if seeded.returncode:
+            raise AssertionError(seeded.stderr)
         digest = base64.b64encode(
             hashlib.sha512(tarball.read_bytes()).digest()).decode("ascii")
-        (self.proj / "package.json").write_text(
+        (proj / "package.json").write_text(
             json.dumps({"name": "fixture", "version": "1.0.0",
                         "dependencies": {"fixture-pkg": "1.0.0"}}), encoding="utf-8")
-        (self.proj / "package-lock.json").write_text(json.dumps({
+        (proj / "package-lock.json").write_text(json.dumps({
             "name": "fixture", "version": "1.0.0", "lockfileVersion": 3,
             "requires": True,
             "packages": {
@@ -78,8 +82,14 @@ class OfflineProvisionTests(unittest.TestCase):
             },
         }), encoding="utf-8")
 
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.proj = self.root / "proj"
+        self.cache = self.root / "npm-cache"
+        shutil.copytree(self.seed / "proj", self.proj)
+        shutil.copytree(self.seed / "npm-cache", self.cache)
 
     def run_script(self, *args) -> tuple[int, dict]:
         receipt = self.root / "receipt.json"
