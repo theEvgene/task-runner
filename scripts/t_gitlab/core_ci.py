@@ -69,6 +69,7 @@ def read_overview(
     *,
     mr_url: str,
     chunk_dir: str | Path | None = None,
+    include_advisory: bool = True,
     handle_prefix: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Return compact MR summary, approvals, pinned CI pipeline, and unresolved thread count (no bodies)."""
@@ -331,20 +332,21 @@ def read_overview(
             "hint": "Inspect completeness.reasons",
             "details": completeness,
         }
-    from . import mr_advisory
+    if include_advisory:
+        from . import mr_advisory
 
-    diagnostics = mr_advisory.collect(
-        client,
-        canonical,
-        mr_after if isinstance(mr_after, dict) else mr,
-        approvals=approvals_raw,
-        discussions=disc_paged["items"],
-        discussions_completeness=disc_paged["completeness"],
-        pipeline=latest_pipe,
-        pipeline_completeness=pipe_paged["completeness"],
-    )
-    if diagnostics is not None:
-        payload["diagnostics"] = diagnostics
+        diagnostics = mr_advisory.collect(
+            client,
+            canonical,
+            mr_after if isinstance(mr_after, dict) else mr,
+            approvals=approvals_raw,
+            discussions=disc_paged["items"],
+            discussions_completeness=disc_paged["completeness"],
+            pipeline=latest_pipe,
+            pipeline_completeness=pipe_paged["completeness"],
+        )
+        if diagnostics is not None:
+            payload["diagnostics"] = diagnostics
     return payload, exit_code
 
 

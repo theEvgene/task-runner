@@ -47,6 +47,7 @@ def pipeline_verify(
     profile_sha256: str | None = None,
     profile: dict[str, Any] | None = None,
     plan_only: bool = False,
+    include_diagnosis: bool = True,
 ) -> tuple[dict[str, Any], int]:
     want = validate_sha(expected_sha or "")
     canonical = parse_mr_url(mr_url or "")["url"]
@@ -169,7 +170,7 @@ def pipeline_verify(
         if status.get(key) is not None:
             base[key] = status.get(key)
     failed = status.get("failed_job") or {}
-    if isinstance(failed, dict) and failed.get("id") is not None:
+    if include_diagnosis and isinstance(failed, dict) and failed.get("id") is not None:
         project = failed.get("project") or status.get("project")
         trace = None
         try:
