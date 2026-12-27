@@ -5,6 +5,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { buildHelp } from "../../scripts/t-jira-help.mjs";
+import { REGISTRY } from "../../scripts/t-jira-registry.mjs";
 
 const cli = "scripts/t-jira.mjs";
 
@@ -55,6 +57,15 @@ function runCliAsync(args, env) {
     });
   });
 }
+
+test("root help includes every Jira command spec and a separate routing summary", () => {
+  const { routing, ...commands } = buildHelp().commands;
+  assert.ok(routing);
+  assert.deepEqual(Object.keys(commands).sort(), Object.keys(REGISTRY).sort());
+  for (const name of Object.keys(REGISTRY)) {
+    assert.deepEqual(buildHelp(name).commands, { [name]: commands[name] }, name);
+  }
+});
 
 test("root help, command help, and workflows work offline with authoritative schema", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "t-jira-help-"));
