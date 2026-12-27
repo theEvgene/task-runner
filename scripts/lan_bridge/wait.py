@@ -306,7 +306,10 @@ def stage_timings(payload: dict) -> dict:
     raw = payload.get("worker_stages")
     stages = {}
     if isinstance(raw, dict):
-        for name in ("process_setup_ms", "process_wait_ms", "return_collection_ms"):
+        for name in (
+                "pending_scan_ms", "batch_prepare_ms", "admission_wait_ms",
+                "claim_ms", "previous_iteration_ms", "poll_delay_ms",
+                "process_setup_ms", "process_wait_ms", "return_collection_ms"):
             if type(raw.get(name)) is int and raw[name] >= 0:
                 stages[name] = raw[name]
     started = _same_clock_mark(payload.get("started_at"))

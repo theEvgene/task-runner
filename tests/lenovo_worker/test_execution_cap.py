@@ -97,6 +97,23 @@ class WorkerExecutionCapTests(unittest.TestCase):
                                results._payload_size(original)):
             self.assertEqual(results.fit_payload(payload), original)
 
+    def test_batch_and_loop_boundaries(self):
+        job_id = "78" * 16
+        key_file = self.root / "key"
+        key_file.write_bytes(self.key)
+        with mock.patch.object(worker, "time") as clock, mock.patch.object(
+                worker.job_ownership, "pending", side_effect=[[], [job_id]]), mock.patch.object(
+                worker, "_prepare_job", return_value=self.prepare(job_id, 45)), mock.patch.object(
+                worker, "_claim_job", return_value="claimed"), mock.patch.object(
+                worker, "_run_prepared", return_value="sealed") as run:
+            clock.monotonic.side_effect = [0, 1, 2, 3, 10, 16, 17, 18, 19, 21, 24, 28, 29]
+            self.assertEqual(worker.main(["--queue", str(self.queue), "--key-file",
+                                          str(key_file), "--max-jobs", "1"]), 0)
+        self.assertEqual(run.call_args.args[-1], {
+            "previous_iteration_ms": 10000, "poll_delay_ms": 6000,
+            "pending_scan_ms": 1000, "batch_prepare_ms": 2000,
+            "admission_wait_ms": 3000, "claim_ms": 4000})
+
     def test_signed_worker_stages(self):
         job_id = "77" * 16
         self.prepare(job_id, 45)

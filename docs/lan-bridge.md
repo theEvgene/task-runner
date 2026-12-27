@@ -396,3 +396,19 @@ rounded down). Missing fields mean unavailable. Older results stay unchanged.
 
 These intervals need not sum to `exec_s`. They do not measure queue or
 delivery time and are discarded first under payload size pressure.
+
+Batch diagnostics use the same units and worker clock.
+
+- `pending_scan_ms` measures pending discovery. `batch_prepare_ms` then
+  covers preparation of every candidate, including refusals.
+- `admission_wait_ms` runs from the end of batch preparation to this
+  claim attempt. It can overlap earlier claims and other jobs' execution.
+  `claim_ms` measures this successful claim operation.
+- Continuous workers include `previous_iteration_ms` (the preceding full
+  batch, including execution) and `poll_delay_ms` (its completion through
+  loop bookkeeping and actual sleep). Both are absent on the first
+  iteration after restart and in one-shot mode.
+
+Shared batch intervals repeat across jobs. A job may arrive partway through
+the previous iteration or poll. These durations cannot establish its age,
+startup time before the first scan, or a client-to-worker queue latency.
