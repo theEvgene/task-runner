@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,7 +29,7 @@ sys.path.insert(0, str(WORKER_DIR))
 import job_lifecycle  # noqa: E402
 import job_ownership  # noqa: E402
 import lan_bridge  # noqa: E402
-import proc  # noqa: E402
+from recovery_fixture import dead_pid  # noqa: E402
 
 JOB1 = "aa" * 16
 JOB2 = "bb" * 16
@@ -46,13 +47,6 @@ def receipt_of(completed: subprocess.CompletedProcess[str]) -> dict:
     return json.loads(lines[-1])
 
 
-def dead_pid() -> int:
-    started = subprocess.Popen([sys.executable, "-c", "pass"])
-    started.wait(timeout=60)
-    assert not proc.is_alive(started.pid)
-    return started.pid
-
-
 @unittest.skipUnless(EXE.exists(), "recovery exe not built")
 class JobRecoveryExeTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -63,7 +57,7 @@ class JobRecoveryExeTests(unittest.TestCase):
         self.key_file = self.root / "key.bin"
         self.key_file.write_bytes(self.key)
 
-    def make_queue(self, job_id: str) -> tuple[Path, str, dict, int]:
+    def make_queue(self, job_id: str, *, child=None) -> tuple[Path, str, dict, int]:
         queue = self.root / ("queue-" + job_id[:2])
         (queue / "jobs").mkdir(parents=True)
         (queue / "results").mkdir()
@@ -76,8 +70,9 @@ class JobRecoveryExeTests(unittest.TestCase):
         lan_bridge.publish(str(queue / "jobs"), job_id, sealed)
         resources = ["exclusive:global",
                      job_lifecycle.resource_identity(os.fspath(workdir))]
-        owner = {"instance": "fixture-owner", "pid": dead_pid()}
-        child = dead_pid()
+        owner = {"instance": "fixture-owner", "pid": dead_pid(self)}
+        if child is None:
+            child = dead_pid(self)
         generation = hashlib.sha256(job_id.encode()).hexdigest()[:32]
         claim = {"schema": job_ownership.CLAIM_SCHEMA, "kind": "claim",
                  "id": job_id, "owner": owner, "generation": generation,
@@ -133,6 +128,54 @@ class JobRecoveryExeTests(unittest.TestCase):
         self.assertEqual(bad.returncode, 2, bad.stderr[-500:])
         self.assertEqual(receipt_of(bad).get("reason"), "job-id-invalid")
 
+    def test_fixture_excludes_existing_parent_links_before_signing(self) -> None:
+        import job_tree
+
+        inventory = job_tree.descendants
+        inspected = []
+
+        def snapshot(pid):
+            inspected.append(pid)
+            return [os.getpid()] if len(inspected) == 1 else inventory(pid)
+
+        with patch.object(job_tree, "descendants", side_effect=snapshot):
+            selected = dead_pid(self)
+        self.assertNotEqual(selected, inspected[0])
+        self.assertEqual(selected, inspected[-1])
+        self.assertEqual(inventory(selected), [])
+
+    def test_dead_root_with_live_descendant_refuses_recovery(self) -> None:
+        import _winapi
+        import proc
+
+        # The descendant keeps reading our pipe after its parent exits.
+        launcher = (
+            "import subprocess, sys\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], "
+            "stdin=sys.stdin, stdout=subprocess.DEVNULL)\n"
+            "print(child.pid)\n"
+        )
+        with subprocess.Popen([sys.executable, "-c", launcher], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as parent:
+            self.assertEqual(parent.wait(timeout=60), 0)
+            self.assertFalse(proc.is_alive(parent.pid))
+            handle = _winapi.OpenProcess(0x100000, False, int(parent.stdout.readline()))
+            try:
+                queue, _, _, _ = self.make_queue(JOB1, child=parent.pid)
+                proof = self.root / "blocked.json"
+                result = run_exe("--config", str(self.config_for(queue, "blocked-cfg.json")),
+                                 "--job-id", JOB1, "--proof-out", str(proof))
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertEqual(receipt_of(result).get("reason"), "tree-active")
+                self.assertFalse(proof.exists())
+                self.assertFalse((queue / "results" / (JOB1 + ".json")).exists())
+            finally:
+                parent.stdin.close()
+                try:
+                    self.assertEqual(_winapi.WaitForSingleObject(handle, 5000), 0)
+                finally:
+                    _winapi.CloseHandle(handle)
+
     def test_verify_and_dry_run_settle_canonically(self) -> None:
         queue, generation, owner, child = self.make_queue(JOB1)
         cfg = self.config_for(queue, "config1.json")
@@ -141,14 +184,14 @@ class JobRecoveryExeTests(unittest.TestCase):
         verify = run_exe("--config", os.fspath(cfg), "--job-id", JOB1,
                          "--proof-out", os.fspath(proof), "--verify-only")
         receipt = receipt_of(verify)
-        self.assertEqual(verify.returncode, 0, verify.stderr[-500:])
+        self.assertEqual(verify.returncode, 0, verify.stderr[-500:] + str(receipt))
         self.assertEqual(receipt.get("outcome"), "ready-to-reconcile")
         self.assertNotIn(os.fspath(queue), verify.stdout)
         self.assertNotIn("keyFile", verify.stdout)
 
         dry = run_exe("--config", os.fspath(cfg), "--job-id", JOB1,
                       "--proof-out", os.fspath(proof))
-        self.assertEqual(dry.returncode, 0, dry.stderr[-500:])
+        self.assertEqual(dry.returncode, 0, dry.stderr[-500:] + str(receipt_of(dry)))
         self.assertTrue(proof.exists())
 
         opened = lan_bridge.open_envelope(
@@ -308,7 +351,7 @@ class JobRecoveryExeTests(unittest.TestCase):
                            lan_bridge.seal(claim, self.key))
         start = {"schema": job_ownership.START_SCHEMA, "kind": "start",
                  "id": job_id, "owner": live_owner, "generation": generation,
-                 "child_pid": dead_pid(),
+                 "child_pid": dead_pid(self),
                  "started_at": "2026-01-01T00:00:01+00:00",
                  "resources": resources,
                  "job_envelope_sha256": hashlib.sha256(sealed).hexdigest()}

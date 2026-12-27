@@ -50,6 +50,18 @@ def fixture_directory(prefix):
 
 @unittest.skipUnless(os.name == "nt", "native Windows Job Objects required")
 class NativeOperatorTests(unittest.TestCase):
+    def test_fixture_cleanup_reports_persistent_log_lock(self):
+        # Force the deadline while a real Windows handle denies deletion.
+        with self.assertRaises(PermissionError) as caught:
+            with patch.object(time, "monotonic", side_effect=[0, 5]):
+                with fixture_directory(prefix="operator-lock-220-") as tmp:
+                    root = Path(tmp)
+                    log = (root / "worker.log").open("ab")
+                    self.addCleanup(shutil.rmtree, root)
+                    self.addCleanup(log.close)
+        self.assertEqual(caught.exception.winerror, 32)
+        self.assertTrue((root / "worker.log").exists())
+
     def test_force_stop_pinned_nested_tree_and_refuse_changed_identity(self):
         with fixture_directory(prefix="operator-win-220-") as tmp:
             root = Path(tmp).resolve()
@@ -266,7 +278,7 @@ class NativeOperatorTests(unittest.TestCase):
                         _winapi.CloseHandle(handle)
 
     def test_spawn_refusal_can_retry_without_manual_marker_cleanup(self):
-        with tempfile.TemporaryDirectory(prefix="operator-retry-220-") as tmp:
+        with fixture_directory(prefix="operator-retry-220-") as tmp:
             root = Path(tmp).resolve()
             script = root / "role.py"
             script.write_text("import time; time.sleep(120)\n", encoding="utf-8")
