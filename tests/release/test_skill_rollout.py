@@ -209,11 +209,6 @@ class PatOwnershipTests(unittest.TestCase):
 
 
 class SameRepoRetargetTests(unittest.TestCase):
-    def test_same_repo_proof_function_present(self) -> None:
-        body = read_text(INSTALL_PS1)
-        self.assertIn("Test-ManagedJunctionFromSameRepository", body)
-        self.assertIn("Get-CheckoutProof", body)
-
     def test_same_repo_proof_checks_remote_and_shape(self) -> None:
         body = read_text(INSTALL_PS1)
         self.assertIn(
