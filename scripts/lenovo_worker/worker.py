@@ -420,47 +420,9 @@ def run_once(queue: Path, key: bytes, max_active: int = 1,
              previous: tuple[int, int] | None = None) -> dict:
     """Run one bounded batch."""
 
-    if isinstance(max_active, bool) or not 1 <= int(max_active) <= 2:
-        raise ValueError("max_active must be 1 or 2")
-    counts = {"sealed": 0, "skipped": 0, "refused": 0, "failed": 0}
-    waiting: list[job_ownership.PreparedJob] = []
-    scanning = time.monotonic()
-    pending = job_ownership.pending(queue)
-    preparing = time.monotonic()
-    for job_id in pending:
-        prepared = _prepare_job(queue, key, job_id)
-        if isinstance(prepared, str):
-            counts[prepared] += 1
-        else:
-            waiting.append(prepared)
-
-    admitting = time.monotonic()
-    batch = {"pending_scan_ms": int((preparing - scanning) * 1000),
-             "batch_prepare_ms": int((admitting - preparing) * 1000)}
-    if previous is not None:
-        batch["previous_iteration_ms"], batch["poll_delay_ms"] = previous
-    owner_id = uuid.uuid4().hex
-    claims = {}
-
-    def claim(prepared: job_ownership.PreparedJob) -> str:
-        generation = uuid.uuid4().hex
-        claiming = time.monotonic()
-        outcome = _claim_job(
-            queue, prepared, key, owner_id, generation)
-        if outcome == "claimed":
-            claims[prepared.job_id] = (generation, {
-                **batch, "admission_wait_ms": int((claiming - admitting) * 1000),
-                "claim_ms": int((time.monotonic() - claiming) * 1000)})
-        return outcome
-
-    outcomes = job_ownership.run_bounded(
-        waiting, int(max_active),
-        claim,
-        lambda prepared: _run_prepared(
-            queue, key, prepared, *claims[prepared.job_id]))
-    for outcome, count in outcomes.items():
-        counts[outcome] = counts.get(outcome, 0) + count
-    return counts
+    return job_ownership.run_batch(
+        queue, key, max_active, previous, _prepare_job, _claim_job, _run_prepared,
+        time.monotonic)
 
 
 def build_parser() -> argparse.ArgumentParser:

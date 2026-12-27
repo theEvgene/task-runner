@@ -303,3 +303,50 @@ def watch_jobs(jobs: Path):
         yield wait_for_job
     finally:
         close(handle)
+
+
+def run_batch(queue: Path, key: bytes, max_active: int,
+              previous: tuple[int, int] | None,
+              prepare_job, claim_job_fn, run_prepared, monotonic) -> dict:
+    """Scan, prepare and admit one batch with per-claim timing and generation."""
+    if isinstance(max_active, bool) or not 1 <= int(max_active) <= 2:
+        raise ValueError("max_active must be 1 or 2")
+    counts = {"sealed": 0, "skipped": 0, "refused": 0, "failed": 0}
+    waiting: list[PreparedJob] = []
+    scanning = monotonic()
+    job_ids = pending(queue)
+    preparing = monotonic()
+    for job_id in job_ids:
+        prepared = prepare_job(queue, key, job_id)
+        if isinstance(prepared, str):
+            counts[prepared] += 1
+        else:
+            waiting.append(prepared)
+
+    admitting = monotonic()
+    batch = {"pending_scan_ms": int((preparing - scanning) * 1000),
+             "batch_prepare_ms": int((admitting - preparing) * 1000)}
+    if previous is not None:
+        batch["previous_iteration_ms"], batch["poll_delay_ms"] = previous
+    owner_id = uuid.uuid4().hex
+    claims = {}
+
+    def claim(prepared: PreparedJob) -> str:
+        generation = uuid.uuid4().hex
+        claiming = monotonic()
+        outcome = claim_job_fn(
+            queue, prepared, key, owner_id, generation)
+        if outcome == "claimed":
+            claims[prepared.job_id] = (generation, {
+                **batch, "admission_wait_ms": int((claiming - admitting) * 1000),
+                "claim_ms": int((monotonic() - claiming) * 1000)})
+        return outcome
+
+    outcomes = run_bounded(
+        waiting, int(max_active),
+        claim,
+        lambda prepared: run_prepared(
+            queue, key, prepared, *claims[prepared.job_id]))
+    for outcome, count in outcomes.items():
+        counts[outcome] = counts.get(outcome, 0) + count
+    return counts
