@@ -109,3 +109,43 @@ requests are synthetic. No real job, issue or discussion is targeted.
   and LAN 64/33. Unknown commands appeared in five LAN and three Jira
   threads. GitLab and LAN each had two with unrecognized arguments.
   Mixed commands prevent attributing failures from these counts alone.
+
+## Free CLI recovery v2
+
+From the repository root, run `python evals/fleet/recovery.py` for offline
+preflight. Add `--live fresh.json` for nine paid Codex calls, up to five at
+once. To reproduce the baseline in a disposable copy, restore only
+`skills/t-lan/SKILL.md` from 0f7298d41dad6922f8c7a96bf3b77edd7bb04893.
+Keep the runner and requests fixed. The original v1 suites remain separate.
+
+The three sanitized fleet reports (lan2, gl2 and jira2) supplied six LAN
+errors, one GitLab command error and two missing Jira options respectively.
+The saved previous argv and error identify each source pattern. These are
+reconstructions with synthetic values. We omitted shell discovery, routing,
+auth and quoting failures outside the parser and a duplicate split payload.
+The split LAN payload is reproduced under validate for offline safety.
+Only fixed fixture commands go to the CLIs. Unknown verbs must fail with
+the expected message. Reference answers must pass help or validation.
+Validation alone can ignore options such as all-targets, so scoring also
+requires the exact requested operation and option pairs in any order.
+Equivalent nonminimal answers may lose credit.
+
+Each isolated Codex process receives the v1 project AGENTS excerpt, all
+three skills, a request, failed argv and actual parser message. It proposes
+one JSON argv without choices or tools. The runner retains only tokens
+present in the fixture, replacing others with <other>. The saved rows have
+descriptive IDs assigned after collection. No raw transcripts are saved.
+
+On 27 December 2026, Codex CLI 0.179.0 with default model selection scored
+7/9 in recovery-before.json and 9/9 in recovery-after.json. The two wrong
+operations were worker help and inspection across queues. Only the LAN
+skill changed between arms. This is one paired development sample with
+unpinned model selection and no independent holdout. It measures first
+correction of a supplied error, not end-to-end execution or reliability.
+
+Live exit codes are 0 for all passes, 1 for any scored miss and 2 for
+incomplete preflight or runs, including unexpected tool use. The original
+baseline runner exited zero on misses. The paired test regrades both saved
+runs. Current offline probes add `--help --json` to bare unknown commands
+(diag and profiles) to keep them harmless if those verbs become supported.
+The model still sees the original failed argv and matching error message.
