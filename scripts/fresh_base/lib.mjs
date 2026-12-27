@@ -4,7 +4,16 @@
 // bundles, and worktrees. Trust always arrives inside a MAC-sealed queue
 // result verified by the existing lan_bridge.py client before use.
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -13,6 +22,24 @@ export const SHA256_RE = /^[0-9a-f]{64}$/i;
 export const JOB_RE = /^[0-9a-f]{32}$/;
 export const TOKEN_RE = /^[0-9a-f]{16}$/;
 export const BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
+
+// Count exactly the bytes hashed, including a possible short final read.
+export function bundleMetadata(path) {
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  let bytes = 0;
+  const fd = openSync(path, "r");
+  try {
+    let count;
+    while ((count = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, count));
+      bytes += count;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return { sha256: hash.digest("hex"), bytes };
+}
 
 export function fail(message) {
   process.stderr.write(`fresh-base: ${message}\n`);

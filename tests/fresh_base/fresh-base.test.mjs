@@ -3,7 +3,12 @@
 // (lenovo-base-export) -> import-base -> create-worktree. Dell never touches
 // the remote; every SHA arrives inside a MAC-verified sealed result.
 import { deepStrictEqual, equal, ok } from "node:assert";
-import { readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -302,7 +307,6 @@ test("swapped bundle bytes refuse without importing", () => {
   });
   // Swap the bundle on the share after the sealed export: the sealed
   // SHA-256 no longer matches, so import must refuse.
-  const { appendFileSync, readdirSync } = process.getBuiltinModule("node:fs");
   const bundleName = readdirSync(w.share).find((n) => n.endsWith(".bundle"));
   appendFileSync(join(w.share, bundleName), "tampered");
   const r = cli(scriptPath("import-base.mjs"), [
@@ -470,7 +474,6 @@ test("receipt inside the copy is refused on any separator spelling (F2)", () => 
 test("shared directory inside the checkout is refused on any separator spelling (F2)", () => {
   const w = makeWorld();
   const inside = join(w.dellHome, "share");
-  const { mkdirSync } = process.getBuiltinModule("node:fs");
   mkdirSync(inside, { recursive: true });
   const r = cli(scriptPath("request-base.mjs"), [
     "--shared",
@@ -497,7 +500,6 @@ test("shared directory inside the checkout is refused on any separator spelling 
 
 test("PowerShell-unsafe characters in the signed command are refused (F2)", () => {
   const w = makeWorld();
-  const { mkdirSync } = process.getBuiltinModule("node:fs");
   const evil = join(w.root, "sh$are");
   mkdirSync(evil, { recursive: true });
   const r = cli(scriptPath("request-base.mjs"), [
