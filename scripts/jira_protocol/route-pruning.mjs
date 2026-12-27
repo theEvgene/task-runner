@@ -4,7 +4,10 @@ import { validStatusId } from "./operations-shared.mjs";
 export const TRASHED_STATUS_ID = "10203";
 
 const BACKWARD_OR_TRASH_PATTERN =
-  /^(?:trash|trashed|cancelled|canceled|won't do|back to develop|ready to develop|reopen|rejected)$/i;
+  /^(?:trash|trashed|cancelled|canceled|won't do|ready to develop(?:ment)?|reopen|rejected)$/i;
+
+const RETURN_ACTION =
+  /^(?:(?:go |send |move |roll )?back to|return to|revert to|reset|reopen|reject)\b/;
 
 function normalizeStatusName(value) {
   return String(value ?? "")
@@ -58,7 +61,7 @@ export async function fetchStatusById(watched) {
   return buildStatusById(payload);
 }
 
-export async function indirectCandidates(
+export async function uniqueIndirectCandidate(
   watched,
   catalog,
   usable,
@@ -103,7 +106,7 @@ export async function indirectCandidates(
     throw new JiraProtocolError(
       `refusing indirect transition to status ${sole.targetStatus} on route to ${target}`
     );
-  return filtered;
+  return filtered.length === 1 ? filtered[0] : null;
 }
 
 export function pruneBackwardTransitions(
@@ -138,12 +141,11 @@ export function pruneBackwardTransitions(
     if (visited && visited.has(itemTarget)) continue;
     const catalogEntry = statusById?.get(itemTarget);
     const transitionName = normalizeStatusName(item.name);
-    const targetName = normalizeStatusName(
-      item.targetStatusName || catalogEntry?.name || ""
-    );
+    const names = [transitionName, normalizeStatusName(item.targetStatusName),
+      normalizeStatusName(catalogEntry?.name)];
     if (
-      BACKWARD_OR_TRASH_PATTERN.test(transitionName) ||
-      (targetName && BACKWARD_OR_TRASH_PATTERN.test(targetName))
+      names.some((name) => BACKWARD_OR_TRASH_PATTERN.test(name) || RETURN_ACTION.test(name)) ||
+      (normalizedCurrentCategory === "indeterminate" && names.includes("in progress"))
     ) {
       continue;
     }
@@ -163,26 +165,11 @@ export function pruneBackwardTransitions(
     }
     if (
       normalizedTargetCategory !== "done" &&
-      (/\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(
-        transitionName
-      ) ||
-        (targetName &&
-          /\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(
-            targetName
-          )))
+      names.some((name) =>
+        /\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(name)
+      )
     ) {
       continue;
-    }
-    if (
-      normalizedTargetCategory === "done" &&
-      normalizedCurrentCategory === "indeterminate"
-    ) {
-      if (
-        transitionName === "in progress" ||
-        targetName === "in progress"
-      ) {
-        continue;
-      }
     }
     if (itemCategory === null) {
       return [];

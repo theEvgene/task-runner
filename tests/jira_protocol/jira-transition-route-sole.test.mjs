@@ -442,3 +442,56 @@ for (const multiple of [false, true]) {
     assert.equal(fake.catalogReads, 2);
   });
 }
+
+function reviewRollbackRoute(rollback) {
+  const statuses = [
+    ["10200", "Intake", "new"],
+    ["10203", "Trashed", "done"],
+    ["10206", "To Do", "new"],
+    ["10217", "In Progress", "indeterminate"],
+    ["10218", "Internal Review", "indeterminate"],
+    ["10300", "Review", "indeterminate"],
+  ];
+  const statusNames = Object.fromEntries(statuses);
+  const edge = (id, name, targetStatus) => ({
+    id,
+    name,
+    targetStatus,
+    targetStatusName: statusNames[targetStatus],
+    hasTransitionView: false,
+  });
+  return createRouteFake({
+    current: "10200",
+    statusNames,
+    statusCatalog: statuses.map(([id, name, key]) => ({
+      id,
+      name,
+      statusCategory: { key },
+    })),
+    flow: {
+      10200: [edge(51, "Start", "10218"), edge(52, "Trash", "10203")],
+      10218: [edge(53, "Reset", "10206"), edge(54, rollback, "10217")],
+      10217: [edge(55, "Return to Internal Review", "10218")],
+    },
+  });
+}
+
+for (const rollback of [
+  "Back to development",
+  "Back to develop",
+  "Back to In Progress",
+  "Return to development",
+]) {
+  test(`confirmed route to Review stops before Reset or ${rollback}`, async () => {
+    const fake = reviewRollbackRoute(rollback);
+    const options = { issueKey: "LEL-42", status: "10300" };
+    const { confirmation } = await planTransitionRoute(fake, options);
+    assert.equal(fake.writes, 0);
+    await assert.rejects(
+      transitionToStatus(fake, { ...options, confirm: confirmation }),
+      JiraProtocolError
+    );
+    assert.equal(fake.writes, 1);
+    assert.equal(fake.current, "10218");
+  });
+}

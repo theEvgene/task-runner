@@ -18,7 +18,7 @@ import { toHandoffEvidence } from "./handoff.mjs";
 import {
   TRASHED_STATUS_ID,
   buildStatusById,
-  indirectCandidates,
+  uniqueIndirectCandidate,
 } from "./route-pruning.mjs";
 
 export const ROUTE_MAX_STEPS = 10;
@@ -209,13 +209,13 @@ async function planRoute(transport, { issueKey, status }, catalog) {
       throw new JiraProtocolError(
         `no direct transition to status ${target}; only non-target trash transition is available from status ${currentStatus}`
       );
-    const filtered = await indirectCandidates(watched, catalog, rawUsable, {
+    const candidate = await uniqueIndirectCandidate(watched, catalog, rawUsable, {
       target,
       current: state.fields.status,
       visited: new Set([currentStatus]),
     });
-    if (filtered.length === 1) {
-      firstStep = describeStep(filtered[0]);
+    if (candidate) {
+      firstStep = describeStep(candidate);
     } else {
       const options = rawUsable.map(
         (item) =>
@@ -384,14 +384,12 @@ export async function transitionToStatus(
             `route revisited status ${destination}; refusing a possible loop`
           );
       }
-      const filtered = await indirectCandidates(watched, catalog, rawUsable, {
+      next = await uniqueIndirectCandidate(watched, catalog, rawUsable, {
         target: planned.target.statusId,
         current: live.fields.status,
         visited,
       });
-      if (filtered.length === 1) {
-        next = filtered[0];
-      } else {
+      if (!next) {
         throw new JiraProtocolError(
           `route stalled: ambiguous next step from status ${current}`
         );
