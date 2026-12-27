@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import codecs
+import io
 import os
 import queue
 import signal
@@ -213,15 +215,22 @@ class OwnedProcess:
                     f"start record unproven ({error})") from error
 
     def _drain(self, index, stream) -> None:
-        # TextIOWrapper carries split UTF-8 sequences and CRLF across reads.
+        # read1 returns short writes even when a descendant holds the pipe.
+        # Match TextIOWrapper decoding across split UTF-8 and CRLF pairs.
         # Keep a sentinel character for the receipt's strict > comparison.
         error = None
         try:
             with stream:
-                while chunk := stream.read(32768):
+                decoder = io.IncrementalNewlineDecoder(
+                    codecs.getincrementaldecoder("utf-8")("replace"), True)
+                while True:
+                    data = stream.buffer.read1(32768)
                     remaining = self.output_limit + 1 - len(self._prefixes[index])
                     if remaining > 0:
+                        chunk = decoder.decode(data, final=not data)
                         self._prefixes[index] += chunk[:remaining]
+                    if not data:
+                        break
         except Exception as exc:
             error = exc
         finally:
@@ -233,13 +242,20 @@ class OwnedProcess:
         deadline = time.monotonic() + timeout
         # A timeout leaves the same readers draining until stop proves
         # termination. Never start a competing read on either pipe.
-        if not self._readers:
+        if not self._readers and self._read_error is None:
             for index, stream in enumerate((proc.stdout, proc.stderr)):
                 if stream is None:
                     continue
-                reader = threading.Thread(target=self._drain,
-                                          args=(index, stream), daemon=True)
-                reader.start()
+                try:
+                    reader = threading.Thread(
+                        target=self._drain, args=(index, stream), daemon=True)
+                    reader.start()
+                except Exception as error:
+                    self._read_error = error
+                    self._abandon_pipes()
+                    if not stopping:
+                        raise
+                    break
                 self._readers.append(reader)
                 self._pending += 1
         while self._pending:

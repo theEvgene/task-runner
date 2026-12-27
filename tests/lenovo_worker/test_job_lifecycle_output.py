@@ -5,6 +5,7 @@ import shlex
 import subprocess
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "lenovo_worker"))
@@ -53,3 +54,43 @@ class OutputTests(unittest.TestCase):
         self.assertTrue(result["output_truncated"])
         self.assertEqual(result["stdout"], "a"*64)
         self.assertEqual(result["stderr"], ("timed out on the worker after 2s\n"+"b"*64)[:64])
+
+    def test_second_reader_start_failure_closes_both_pipes(self):
+        owned = job_lifecycle.OwnedProcess(
+            command("import time; time.sleep(20)"), os.getcwd())
+        owned.start()
+        original = job_lifecycle.threading.Thread.start
+
+        def start(reader):
+            if owned._readers:
+                raise RuntimeError("injected second start failure")
+            original(reader)
+
+        with mock.patch.object(job_lifecycle.threading.Thread, "start", start):
+            with self.assertRaises(job_lifecycle.TreeTerminationUnknown):
+                owned.wait(5)
+        self.assertEqual(len(owned._readers), 1)
+        self.assertFalse(owned._readers[0].is_alive())
+        self.assertTrue(owned.process.stdout.closed)
+        self.assertTrue(owned.process.stderr.closed)
+        self.assertIsNotNone(owned.process.poll())
+
+    def test_short_write_visible_before_held_writer_closes(self):
+        owned = job_lifecycle.OwnedProcess("unused", os.getcwd())
+        owned.process = mock.Mock()
+        writers = []
+        for name in ("stdout", "stderr"):
+            read_fd, write_fd = os.pipe()
+            writers.append(write_fd)
+            setattr(owned.process, name, os.fdopen(read_fd, encoding="utf-8"))
+            os.write(write_fd, name.encode() + b"\r\n")
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                owned._collect(0.5, stopping=True)
+            self.assertEqual(caught.exception.output, "stdout\n")
+            self.assertEqual(caught.exception.stderr, "stderr\n")
+        finally:
+            for writer in writers:
+                os.close(writer)
+            owned._collect(5, stopping=True)
+        self.assertFalse(any(reader.is_alive() for reader in owned._readers))

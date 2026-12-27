@@ -257,7 +257,7 @@ class Correction2Tests(unittest.TestCase):
             spawned.append(int(child_proc.pid))
             if not kwargs.get("shell"):
                 return child_proc
-            original = child_proc.stdout.read
+            original = child_proc.stdout.buffer.read1
             state = {"failed": False}
 
             def read(*call_args, **call_kwargs):
@@ -266,7 +266,7 @@ class Correction2Tests(unittest.TestCase):
                     raise OSError("injected read failure")
                 return original(*call_args, **call_kwargs)
 
-            child_proc.stdout.read = read  # type: ignore[method-assign]
+            child_proc.stdout.buffer.read1 = read  # type: ignore[method-assign]
             return child_proc
 
         with mock.patch.object(job_lifecycle.subprocess, "Popen",
