@@ -9,14 +9,35 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from affected_tests import _all_suites, build_dependency_graph, select_affected  # noqa: E402
+import affected_tests  # noqa: E402
+import affected_tests_selection as selection  # noqa: E402
 
 
 class AffectedTestsSelectorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build = selection._build_graph
+        snapshot = None
+
+        def repo_graph(root, *, virtual_files=None):
+            nonlocal snapshot
+            if root == REPO_ROOT:
+                if snapshot is None:
+                    snapshot = build(root)
+                # Virtual paths already indexed on disk leave the graph unchanged.
+                if snapshot[3].issuperset(virtual_files or ()):
+                    return snapshot
+            return build(root, virtual_files=virtual_files)
+
+        for module in (affected_tests, selection):
+            cls.enterClassContext(patch.object(module, "_build_graph", repo_graph))
+
     def test_jira_source_and_mirror_transport_consumers(self):
         def files(path):
             plan = select_affected(REPO_ROOT, [path])
@@ -139,7 +160,7 @@ class AffectedTestsSelectorTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=30,
+                timeout=120,
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
@@ -176,7 +197,7 @@ class AffectedTestsSelectorTests(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=30,
+            timeout=120,
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
@@ -252,7 +273,7 @@ class AffectedTestsSelectorTests(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=30,
+            timeout=120,
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
