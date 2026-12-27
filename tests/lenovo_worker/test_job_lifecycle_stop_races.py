@@ -182,7 +182,7 @@ class StopRaceTests(unittest.TestCase):
         with mock.patch.object(
                 job_lifecycle.OwnedProcess, "SETTLE_SECONDS", 0.5):
             with mock.patch.object(
-                    owned.process, "communicate",
+                    owned, "_collect",
                     side_effect=subprocess.TimeoutExpired(
                         ["cmd"], 0.5, output="partial-out",
                         stderr="partial-err")):

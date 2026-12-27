@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import codecs
+import io
 import os
+import queue
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -132,6 +136,12 @@ class OwnedProcess:
     SETTLE_SECONDS = 3.0
 
     def __init__(self, command: str, working_directory: str) -> None:
+        self.output_limit = 65536
+        self._readers: list[threading.Thread] = []
+        self._finished = queue.Queue()
+        self._prefixes = ["", ""]
+        self._pending = 0
+        self._read_error: Exception | None = None
         self.command = command
         self.working_directory = working_directory
         self.process: subprocess.Popen[str] | None = None
@@ -204,12 +214,72 @@ class OwnedProcess:
                 raise TreeTerminationUnknown(
                     f"start record unproven ({error})") from error
 
+    def _drain(self, index, stream) -> None:
+        # read1 returns short writes even when a descendant holds the pipe.
+        # Match TextIOWrapper decoding across split UTF-8 and CRLF pairs.
+        # Keep a sentinel character for the receipt's strict > comparison.
+        error = None
+        try:
+            with stream:
+                decoder = io.IncrementalNewlineDecoder(
+                    codecs.getincrementaldecoder("utf-8")("replace"), True)
+                while True:
+                    data = stream.buffer.read1(32768)
+                    remaining = self.output_limit + 1 - len(self._prefixes[index])
+                    if remaining > 0:
+                        chunk = decoder.decode(data, final=not data)
+                        self._prefixes[index] += chunk[:remaining]
+                    if not data:
+                        break
+        except Exception as exc:
+            error = exc
+        finally:
+            self._finished.put(error)
+
+    def _collect(self, timeout: float, *, stopping: bool = False) -> tuple[str, str]:
+        proc = self.process
+        assert proc is not None
+        deadline = time.monotonic() + timeout
+        # A timeout leaves the same readers draining until stop proves
+        # termination. Never start a competing read on either pipe.
+        if not self._readers and self._read_error is None:
+            for index, stream in enumerate((proc.stdout, proc.stderr)):
+                if stream is None:
+                    continue
+                try:
+                    reader = threading.Thread(
+                        target=self._drain, args=(index, stream), daemon=True)
+                    reader.start()
+                except Exception as error:
+                    self._read_error = error
+                    self._abandon_pipes()
+                    if not stopping:
+                        raise
+                    break
+                self._readers.append(reader)
+                self._pending += 1
+        while self._pending:
+            try:
+                remaining = max(0, deadline - time.monotonic())
+                error = self._finished.get(timeout=remaining)
+            except queue.Empty:
+                raise subprocess.TimeoutExpired(
+                    self.command, timeout, *self._prefixes) from None
+            self._pending -= 1
+            if error is not None:
+                self._read_error = error
+                if not stopping:
+                    raise TreeTerminationUnknown("output read failed") from error
+        for reader in self._readers:
+            reader.join()
+        proc.wait(timeout=max(0, deadline - time.monotonic()))
+        return self._prefixes[0], self._prefixes[1]
+
     def wait(self, timeout_seconds: float) -> tuple[str, str, int]:
         if self.process is None:
             raise RuntimeError("process not started")
         try:
-            stdout, stderr = self.process.communicate(
-                timeout=timeout_seconds)
+            stdout, stderr = self._collect(timeout_seconds)
         except subprocess.TimeoutExpired:
             raise
         except Exception as error:
@@ -258,7 +328,9 @@ class OwnedProcess:
 
     def _abandon_pipes(self) -> None:
         assert self.process is not None
-        for stream in (self.process.stdout, self.process.stderr):
+        # Closing a TextIOWrapper from another thread can block behind
+        # its read lock. Active readers own and close their own handles.
+        for stream in (self.process.stdout, self.process.stderr)[len(self._readers):]:
             if stream is not None:
                 try:
                     stream.close()
@@ -374,7 +446,7 @@ class OwnedProcess:
                     "terminal result refused")
         self._close_job()
         try:
-            stdout, stderr = proc.communicate(timeout=self.SETTLE_SECONDS)
+            stdout, stderr = self._collect(self.SETTLE_SECONDS, stopping=True)
         except subprocess.TimeoutExpired as error:
             # The tree kill is already proven above; a settle timeout is
             # still terminal only if the root actually exited and no
@@ -400,6 +472,8 @@ class OwnedProcess:
         else:
             # The tree kill above must leave no detached survivor behind.
             job_tree.reap_descendants(int(proc.pid), self.SETTLE_SECONDS)
+        if self._read_error is not None:
+            raise TreeTerminationUnknown("output read failed") from self._read_error
         code = int(proc.returncode)
         signal_name = None
         if os.name != "nt" and code < 0:
@@ -427,6 +501,7 @@ def execute(command: str, working_directory: str, timeout_seconds: int,
     # runs after containment but before the suspended child is resumed;
     # a hook failure terminates the still-suspended child and seals
     # nothing.
+    owned.output_limit = output_limit
     owned.start(on_start)
     try:
         stdout, stderr, code = owned.wait(effective_timeout)
