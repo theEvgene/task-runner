@@ -21,7 +21,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 import os
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -35,6 +38,10 @@ sys.path.insert(0, str(DELL_LAN))
 from mirror_mr_common import Stop, parse_mirror_command  # noqa: E402
 from mirror_fixture import fixture_python  # noqa: E402
 
+# The CLI prepends its script directories at import time.
+with patch.object(sys, "path", sys.path.copy()):
+    from dell_mirror_request import main as request_main
+
 TOKEN = "0123456789abcdef"
 DIGEST = "ab" * 32
 
@@ -47,19 +54,20 @@ def run_request(*extra: str, shared: Path, root: Path,
         "mirrors": {"gitlab.fixture.invalid/group/project": "owner/private-mirror"},
     }), encoding="utf-8")
     command_file = root / f"cmd-{mode}.txt"
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / "dell_mirror_request.py"),
-         "--mr-url", "https://gitlab.fixture.invalid/group/project/-/merge_requests/7",
-         "--mapping-file", str(mapping), "--token", TOKEN,
-         "--shared", str(shared), "--lenovo-checkout", checkout,
-         "--python", python, "--mode", mode,
-         "--request-name", f"mirror-request-{TOKEN}.json",
-         "--command-file", str(command_file)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        check=False)
-    if proc.returncode != 0:
-        raise AssertionError(f"request refused: {proc.stderr.strip()}")
-    return json.loads(proc.stdout)
+    argv = [
+        "--mr-url", "https://gitlab.fixture.invalid/group/project/-/merge_requests/7",
+        "--mapping-file", str(mapping), "--token", TOKEN,
+        "--shared", str(shared), "--lenovo-checkout", checkout,
+        "--python", python, "--mode", mode,
+        "--request-name", f"mirror-request-{TOKEN}.json",
+        "--command-file", str(command_file),
+    ]
+    stdout, stderr = StringIO(), StringIO()
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        code = request_main(argv)
+    if code != 0:
+        raise AssertionError(f"request refused: {stderr.getvalue().strip()}")
+    return json.loads(stdout.getvalue())
 
 
 def make_wrapper(python: str, driver: str, request_path: str,
