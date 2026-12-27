@@ -81,13 +81,22 @@ export async function indirectCandidates(
         `refusing transition to non-target terminal status ${sole.targetStatus}`
       );
   }
+  const currentStatusCategory =
+    normalizeStatusCategory(current.statusCategory) ??
+    statusById.get(String(current.id))?.statusCategory;
+  const targetStatusCategory = statusById.get(target)?.statusCategory;
+  // Planning and execution share this route-local cache. Reaching the
+  // target category does not end forward intent until the target is reached.
+  catalog.forward ||= isConfirmedForwardMovement(
+    currentStatusCategory,
+    targetStatusCategory
+  );
   const filtered = pruneBackwardTransitions(usable, {
     target,
     visited,
-    currentStatusCategory:
-      normalizeStatusCategory(current.statusCategory) ??
-      statusById.get(String(current.id))?.statusCategory,
-    targetStatusCategory: statusById.get(target)?.statusCategory,
+    currentStatusCategory,
+    targetStatusCategory,
+    forward: catalog.forward,
     statusById,
   });
   if (sole && !filtered.length)
@@ -99,7 +108,7 @@ export async function indirectCandidates(
 
 export function pruneBackwardTransitions(
   usable,
-  { target, visited, currentStatusCategory, targetStatusCategory, statusById }
+  { target, visited, currentStatusCategory, targetStatusCategory, statusById, forward }
 ) {
   const normalizedCurrentCategory = normalizeStatusCategory(
     currentStatusCategory
@@ -107,6 +116,7 @@ export function pruneBackwardTransitions(
   const normalizedTargetCategory =
     normalizeStatusCategory(targetStatusCategory);
   if (
+    !forward &&
     !isConfirmedForwardMovement(
       normalizedCurrentCategory,
       normalizedTargetCategory
@@ -145,7 +155,10 @@ export function pruneBackwardTransitions(
       catalogEntry?.statusCategory ??
       null;
     const itemCategory = normalizeStatusCategory(rawCategory);
-    if (itemCategory === "done") {
+    if (
+      itemCategory === "done" ||
+      (normalizedCurrentCategory === "indeterminate" && itemCategory === "new")
+    ) {
       continue;
     }
     if (
@@ -165,7 +178,6 @@ export function pruneBackwardTransitions(
       normalizedCurrentCategory === "indeterminate"
     ) {
       if (
-        itemCategory === "new" ||
         transitionName === "in progress" ||
         targetName === "in progress"
       ) {

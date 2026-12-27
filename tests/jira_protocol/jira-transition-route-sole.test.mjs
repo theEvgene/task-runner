@@ -352,10 +352,12 @@ test('transitionToStatus rejects after 1 POST when step 2 branches with Trash an
   assert.equal(fake.current, "10218");
 });
 
-function resetRoute(current) {
+function resetRoute(current, multiple = false) {
   const statuses = [
-    ["10217", "In Progress", "indeterminate"],
-    ["10218", "Review", "indeterminate"],
+    ["10200", "Intake", "new"],
+    ["10300", "Review", "indeterminate"],
+    ["10217", "Development", "indeterminate"],
+    ["10218", "Internal Review", "indeterminate"],
     ["10203", "Trashed", "done"],
     ["10206", "To Do", "new"],
     ["10207", "Ready to Develop", "new"],
@@ -376,11 +378,17 @@ function resetRoute(current) {
       statusCategory: { key },
     })),
     flow: {
-      10217: [
-        edge(41, "Review", "10218"),
-        edge(42, "Trash", "10203"),
-        edge(43, "Ready to Develop", "10207"),
-      ],
+      10200: [edge(39, "Start", "10217"), edge(40, "Trash", "10203")],
+      10217: current === "10200"
+        ? [
+            edge(45, "Reset", "10206"),
+            ...(multiple ? [edge(46, "Continue", "10218")] : []),
+          ]
+        : [
+            edge(41, "Review", "10218"),
+            edge(42, "Trash", "10203"),
+            edge(43, "Ready to Develop", "10207"),
+          ],
       10218: [edge(44, "Reset", "10206")],
     },
   });
@@ -419,3 +427,18 @@ test("explicit To Do target allows Reset without a catalog read", async () => {
   assert.equal(fake.current, "10206");
   assert.equal(fake.catalogReads, 0);
 });
+
+for (const multiple of [false, true]) {
+  test(`route to Review excludes Reset (multiple=${multiple})`, async () => {
+    const fake = resetRoute("10200", multiple);
+    const options = { issueKey: "LEL-42", status: "10300" };
+    const { confirmation } = await planTransitionRoute(fake, options);
+    await assert.rejects(
+      transitionToStatus(fake, { ...options, confirm: confirmation }),
+      /refusing indirect transition to status 10206/
+    );
+    assert.equal(fake.writes, multiple ? 2 : 1);
+    assert.equal(fake.current, multiple ? "10218" : "10217");
+    assert.equal(fake.catalogReads, 2);
+  });
+}
