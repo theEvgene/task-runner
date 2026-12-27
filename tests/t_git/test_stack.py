@@ -1,4 +1,4 @@
-"""Stack contracts proven with disposable Git histories and source readback."""
+"""Disposable Git stacks."""
 
 from __future__ import annotations
 
@@ -21,9 +21,10 @@ from t_git.stack import inspect, plan, prepare, verify_artifact
 from t_git.stack_git import Git
 
 
-class StackTests(unittest.TestCase):
+class StackFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.repo = self.root / "source with spaces"
         self.repo.mkdir()
@@ -35,6 +36,49 @@ class StackTests(unittest.TestCase):
         self.run_git("init", "--quiet", "-b", "main")
         self.base = self.commit("base.txt", "base\n", "base")
         self.run_git("checkout", "--quiet", "-b", "parent")
+
+    def run_git(self, *args, repo=None, data=None):
+        proc = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false",
+                               "-c", f"core.hooksPath={os.devnull}", "-C", str(repo or self.repo), *args],
+                              input=data, capture_output=True, env=self.env, check=True)
+        return proc.stdout.decode("utf-8").strip()
+
+    def commit(self, path, content, message):
+        target = self.repo / path
+        target.write_bytes(content.encode("utf-8"))
+        self.run_git("add", "--", path)
+        self.run_git("commit", "--quiet", "-m", message)
+        return self.run_git("rev-parse", "HEAD")
+
+
+class StackByteTests(StackFixture):
+    def test_binary_and_crlf_deltas_are_preserved_byte_for_byte(self):
+        binary = b"\x00\x01binary\xff\xfe\r\n"
+        text = b"first\r\nsecond\r\n"
+        (self.repo / "binary.dat").write_bytes(binary)
+        (self.repo / "crlf.txt").write_bytes(text)
+        self.run_git("add", "--", "binary.dat", "crlf.txt")
+        self.run_git("commit", "--quiet", "-m", "binary and CRLF payloads")
+        head = self.run_git("rev-parse", "HEAD")
+        self.run_git("checkout", "--quiet", "main")
+        fresh = self.commit("new-base.txt", "fresh\n", "advance base")
+        cfg = {
+            "schema": "t-git-stack-config/1", "repo": str(self.repo),
+            "base": {"ref": "refs/heads/main", "sha": fresh},
+            "branches": [{"ref": "refs/heads/parent", "head_sha": head,
+                          "parent_ref": "refs/heads/main", "parent_sha": self.base}],
+            "rewrite": {"kind": "rebase", "refs": ["refs/heads/parent"]},
+        }
+        result = prepare(cfg, self.root / "artifact")
+        staged = Git(Path(result["artifact"]["repo"]))
+        tip = result["artifact"]["updates"][0]["new_sha"]
+        self.assertEqual(staged.run("show", f"{tip}:binary.dat")[1], binary)
+        self.assertEqual(staged.run("show", f"{tip}:crlf.txt")[1], text)
+
+
+class StackTests(StackFixture):
+    def setUp(self):
+        super().setUp()
         self.a = self.commit("a.txt", "A\n", "first")
         self.b = self.commit("b.txt", "B\n", "second")
         self.c = self.commit("c.txt", "C\n", "third, unselected suffix")
@@ -50,22 +94,6 @@ class StackTests(unittest.TestCase):
                  "parent_ref": "refs/heads/main", "parent_sha": self.base},
             ],
         }
-
-    def tearDown(self):
-        self.temp.cleanup()
-
-    def run_git(self, *args, repo=None, data=None):
-        proc = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false",
-                               "-c", f"core.hooksPath={os.devnull}", "-C", str(repo or self.repo), *args],
-                              input=data, capture_output=True, env=self.env, check=True)
-        return proc.stdout.decode("utf-8").strip()
-
-    def commit(self, path, content, message):
-        target = self.repo / path
-        target.write_bytes(content.encode("utf-8"))
-        self.run_git("add", "--", path)
-        self.run_git("commit", "--quiet", "-m", message)
-        return self.run_git("rev-parse", "HEAD")
 
     def squash(self, descendants=None):
         cfg = copy.deepcopy(self.config)
@@ -289,28 +317,6 @@ class StackTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(before, self.source_state())
         self.assertFalse((self.root / "foreign-index").exists())
-
-    def test_binary_and_crlf_deltas_are_preserved_byte_for_byte(self):
-        self.run_git("checkout", "--quiet", "parent")
-        binary = b"\x00\x01binary\xff\xfe\r\n"
-        text = b"first\r\nsecond\r\n"
-        (self.repo / "binary.dat").write_bytes(binary)
-        (self.repo / "crlf.txt").write_bytes(text)
-        self.run_git("add", "--", "binary.dat", "crlf.txt")
-        self.run_git("commit", "--quiet", "-m", "binary and CRLF payloads")
-        head = self.run_git("rev-parse", "HEAD")
-        self.run_git("checkout", "--quiet", "main")
-        fresh = self.commit("new-base.txt", "fresh\n", "advance base")
-        cfg = self.rebase()
-        cfg["base"]["sha"] = fresh
-        cfg["branches"] = [{"ref": "refs/heads/parent", "head_sha": head,
-                            "parent_ref": "refs/heads/main", "parent_sha": self.base}]
-        cfg["rewrite"]["refs"] = ["refs/heads/parent"]
-        result = prepare(cfg, self.root / "artifact")
-        staged = Git(Path(result["artifact"]["repo"]))
-        tip = result["artifact"]["updates"][0]["new_sha"]
-        self.assertEqual(staged.run("show", f"{tip}:binary.dat")[1], binary)
-        self.assertEqual(staged.run("show", f"{tip}:crlf.txt")[1], text)
 
     def test_rebase_tolerates_shifted_hunk_positions_in_same_text_file(self):
         self.run_git("checkout", "--quiet", "main")
