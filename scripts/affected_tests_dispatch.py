@@ -29,6 +29,7 @@ _PROCESS_CALL_NAMES = frozenset({
 _SCRIPT_SUFFIXES = (".py", ".mjs", ".js", ".ps1", ".sh", ".cmd", ".bat", ".exe")
 
 _TOKEN_RE = re.compile(r"""(?:[^\s"'`]+|"[^"]*"|'[^']*'|`[^`]*`)""")
+_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 _EXECUTABLE_TOKENS = frozenset({
     "bash", "cmd", "env", "node", "npm", "npx", "pwsh", "py", "python",
     "powershell", "sh", "t-gitlab", "t-gitlab.mjs", "t-gitlab.py",
@@ -116,18 +117,17 @@ def _is_executable(token: str) -> bool:
     return lowered.endswith(_SCRIPT_SUFFIXES)
 
 
-def _literal_uses_command(value: str, command: str) -> bool:
+def _extract_literal_commands(value: str) -> set[str]:
     stripped = value.strip()
     if not stripped:
-        return False
-    if stripped == command:
-        return True
+        return set()
+    found: set[str] = {stripped}
     for line in stripped.splitlines():
         tokens = [_token_value(match.group(0)) for match in _TOKEN_RE.finditer(line)]
         index = 0
         while index < len(tokens):
             token = tokens[index]
-            if token in {"&", "&&"} or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", token):
+            if token in {"&", "&&"} or _ENV_ASSIGN_RE.fullmatch(token):
                 index += 1
                 continue
             break
@@ -137,20 +137,25 @@ def _literal_uses_command(value: str, command: str) -> bool:
                 index += 1
         if index >= len(tokens):
             continue
-        if tokens[index] == command:
-            remaining = tokens[index + 1 :]
-            if not remaining or any(token.startswith("-") for token in remaining):
-                return True
-            continue
-        if not _is_executable(tokens[index]):
-            continue
-        for pos in range(index + 1, len(tokens)):
-            if tokens[pos] != command:
-                continue
-            remaining = tokens[pos + 1 :]
-            if not remaining or any(token.startswith("-") for token in remaining):
-                return True
-    return False
+        last_flag = -1
+        for i in range(len(tokens) - 1, index, -1):
+            if tokens[i].startswith("-"):
+                last_flag = i
+                break
+        head = tokens[index]
+        if index == len(tokens) - 1 or last_flag > index:
+            found.add(head)
+        if _is_executable(head):
+            for pos in range(index + 1, len(tokens)):
+                if pos == len(tokens) - 1 or last_flag > pos:
+                    found.add(tokens[pos])
+    return found
+
+
+def _literal_uses_command(value: str, command: str) -> bool:
+    if command not in value:
+        return False
+    return command in _extract_literal_commands(value)
 
 
 def _shell_script_args(tokens: list[str], *, module_flag: bool) -> list[str]:
@@ -174,6 +179,8 @@ def _shell_script_args(tokens: list[str], *, module_flag: bool) -> list[str]:
 
 def _shell_uses_command(value: str, command: str) -> bool:
     """Match a real shell invocation with command at the subcommand position."""
+    if command not in value:
+        return False
     stripped = value.strip()
     if not stripped or stripped == command:
         return False
@@ -182,7 +189,7 @@ def _shell_uses_command(value: str, command: str) -> bool:
         index = 0
         while index < len(tokens):
             token = tokens[index]
-            if token in {"&", "&&"} or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", token):
+            if token in {"&", "&&"} or _ENV_ASSIGN_RE.fullmatch(token):
                 index += 1
                 continue
             break
@@ -311,6 +318,16 @@ def _argv_command_tokens(
 
 def _python_argv_tokens(tree: ast.Module) -> set[str]:
     """Return command tokens that appear in real CLI/process argv contexts."""
+    assign_nodes: list[ast.AST] = []
+    call_return_dict_nodes: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.NamedExpr, ast.For, ast.AsyncFor)) or (
+            isinstance(node, ast.AnnAssign) and node.value is not None
+        ):
+            assign_nodes.append(node)
+        elif isinstance(node, (ast.Return, ast.Dict, ast.Call)):
+            call_return_dict_nodes.append(node)
+
     bindings: dict[str, set[str]] = {}
     path_names: set[str] = set()
     changed = True
@@ -318,7 +335,7 @@ def _python_argv_tokens(tree: ast.Module) -> set[str]:
         changed = False
         next_bindings = {name: set(values) for name, values in bindings.items()}
         next_path_names = set(path_names)
-        for node in ast.walk(tree):
+        for node in assign_nodes:
             assignments: list[tuple[ast.AST, ast.AST]] = []
             if isinstance(node, ast.Assign):
                 assignments = [(target, node.value) for target in node.targets]
@@ -352,7 +369,7 @@ def _python_argv_tokens(tree: ast.Module) -> set[str]:
             changed = True
 
     tokens: set[str] = set()
-    for node in ast.walk(tree):
+    for node in call_return_dict_nodes:
         if isinstance(node, ast.Return) and isinstance(node.value, (ast.List, ast.Tuple)):
             tokens.update(_argv_head_values(node.value, bindings))
         if isinstance(node, ast.Dict):
@@ -418,47 +435,73 @@ def _source_used_commands(rel: str, root: Path, commands: set[str]) -> set[str]:
         return set()
     literals: list[str] = []
     argv_tokens: set[str] = set()
-    tree: ast.Module | None = None
+    tree_symbols: set[str] | None = None
     if rel.endswith(".py"):
         try:
             tree = ast.parse(src, filename=rel)
         except SyntaxError:
             literals = [src]
         else:
-            docstrings = {
-                id(body[0].value)
-                for owner in ast.walk(tree)
-                if isinstance(owner, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                and (body := owner.body)
-                and isinstance(body[0], ast.Expr)
-                and isinstance(body[0].value, ast.Constant)
-                and isinstance(body[0].value.value, str)
-            }
-            literals = [
-                node.value
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                and id(node) not in docstrings
-            ]
+            docstrings: set[int] = set()
+            str_nodes: list[ast.Constant] = []
+            symbols: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    body = node.body
+                    if (
+                        body
+                        and isinstance(body[0], ast.Expr)
+                        and isinstance(body[0].value, ast.Constant)
+                        and isinstance(body[0].value.value, str)
+                    ):
+                        docstrings.add(id(body[0].value))
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    str_nodes.append(node)
+                elif isinstance(node, ast.Name):
+                    symbols.add(node.id)
+                elif isinstance(node, ast.Attribute):
+                    symbols.add(node.attr)
+                elif isinstance(node, ast.alias):
+                    symbols.add(node.name)
+            literals = [node.value for node in str_nodes if id(node) not in docstrings]
+            tree_symbols = symbols
             argv_tokens = _python_argv_tokens(tree)
     elif rel.endswith((".js", ".mjs")):
         code = _strip_js_comments(src)
-        literals = [value for _, value, _ in _js_string_literals(code)]
-        argv_tokens = _js_command_tokens(code)
+        js_lits = _js_string_literals(code)
+        literals = [value for _, value, _ in js_lits]
+        argv_tokens = {
+            value for start, value, _ in js_lits if code[:start].rstrip().endswith("[")
+        }
     else:
         return set()
     used: set[str] = set()
+    contextual_cmds: list[str] = []
+    plain_cmds: set[str] = set()
     for command in commands:
         if command in _SURFACE_SYMBOLS:
-            if tree is not None and _tree_uses_symbols(tree, _SURFACE_SYMBOLS[command]):
+            if tree_symbols is not None and (tree_symbols & _SURFACE_SYMBOLS[command]):
                 used.add(command)
         elif command in _CONTEXTUAL_COMMANDS:
-            if command in argv_tokens or any(
-                _shell_uses_command(value, command) for value in literals
-            ):
+            if command in argv_tokens:
                 used.add(command)
-        elif any(_literal_uses_command(value, command) for value in literals):
-            used.add(command)
+            else:
+                contextual_cmds.append(command)
+        else:
+            plain_cmds.add(command)
+    if contextual_cmds:
+        for value in literals:
+            for command in contextual_cmds:
+                if command not in used and command in value and _shell_uses_command(value, command):
+                    used.add(command)
+    if plain_cmds:
+        for value in literals:
+            if not plain_cmds:
+                break
+            matched = _extract_literal_commands(value) & plain_cmds
+            if matched:
+                used.update(matched)
+                plain_cmds -= matched
     return used
 
 

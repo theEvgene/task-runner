@@ -14,9 +14,19 @@ const ASSIGN = "/rest/api/2/issue/LEL-42/assignee";
 const TRANSITIONS = "/rest/api/2/issue/LEL-42/transitions";
 
 const STATUSES = {
-  10206: { id: "10206", name: "To Do" },
-  10217: { id: "10217", name: "Development" },
-  10300: { id: "10300", name: "Review" },
+  10200: { id: "10200", name: "Open", statusCategory: { key: "new" } },
+  10203: { id: "10203", name: "Trashed", statusCategory: { key: "done" } },
+  10206: { id: "10206", name: "To Do", statusCategory: { key: "new" } },
+  10217: {
+    id: "10217",
+    name: "Development",
+    statusCategory: { key: "indeterminate" },
+  },
+  10300: {
+    id: "10300",
+    name: "Review",
+    statusCategory: { key: "indeterminate" },
+  },
 };
 
 const TRANSITION_TABLE = {
@@ -36,7 +46,11 @@ function json(body, status = 200) {
   });
 }
 
-function managedFixture({ assignee = "old.user", statusId = "10206" } = {}) {
+function managedFixture({
+  assignee = "old.user",
+  statusId = "10206",
+  transitions = TRANSITION_TABLE,
+} = {}) {
   const state = {
     assignee,
     statusId,
@@ -47,6 +61,7 @@ function managedFixture({ assignee = "old.user", statusId = "10206" } = {}) {
     applyThenTimeoutTransition: false,
     puts: 0,
     posts: 0,
+    postedIds: [],
     mutations: 0,
     urls: [],
   };
@@ -62,7 +77,7 @@ function managedFixture({ assignee = "old.user", statusId = "10206" } = {}) {
     if (path === "/rest/greenhopper/1.0/xboard/issue/transitions.json") {
       if (state.failReadTransitionsAtStatus === state.statusId)
         return json({ errorMessages: ["read failed"] }, 500);
-      return json({ transitions: TRANSITION_TABLE[state.statusId] ?? [] });
+      return json({ transitions: transitions[state.statusId] ?? [] });
     }
     if (path === ISSUE) {
       return json({
@@ -89,10 +104,11 @@ function managedFixture({ assignee = "old.user", statusId = "10206" } = {}) {
     if (method === "POST" && path === TRANSITIONS) {
       state.mutations += 1;
       state.posts += 1;
+      const body = JSON.parse(init.body);
+      state.postedIds.push(Number(body.transition.id));
       if (state.mode === "timeoutTransitionBefore")
         throw new Error("fixture transport timeout");
-      const body = JSON.parse(init.body);
-      const options = TRANSITION_TABLE[state.statusId] ?? [];
+      const options = transitions[state.statusId] ?? [];
       const chosen = options.find(
         (item) => String(item.id) === String(body.transition?.id)
       );
@@ -296,6 +312,45 @@ test("ensure partial failure stays Unknown and resume continues only unattempted
   }
 });
 
+for (const initial of ["10206", "10200"]) {
+  test(`ensure from ${initial} never resumes through Reset to 10206`, async () => {
+    const { store, cleanup } = await mkStore("ensure-reset-");
+    try {
+      const { state, transport } = managedFixture({
+        statusId: initial,
+        transitions: {
+          [initial]: [
+            ...TRANSITION_TABLE[10206],
+            { id: 40, name: "Trash", targetStatus: 10203, hasTransitionView: false },
+          ],
+          10217: [
+            { id: 45, name: "Reset", targetStatus: 10206, hasTransitionView: false },
+          ],
+        },
+      });
+      const id = "ensure-reset";
+      const plan = await store.planEnsure(id, transport, {
+        issueKey: "LEL-42",
+        status: "Review",
+      });
+      const confirmed = await store.confirm(id, plan.confirmation, transport);
+      assert.equal(confirmed.state, "Unknown");
+      assert.equal(confirmed.steps.length, 1);
+      assert.equal(state.statusId, "10217");
+      assert.deepEqual(state.postedIds, [41]);
+      for (const observed of ["10217", "10217", initial]) {
+        state.statusId = observed;
+        const resumed = await store.resume(id, () => transport);
+        assert.equal(resumed.state, "Unknown");
+        assert.match(resumed.message, /confirm a new ensure operation/);
+        assert.deepEqual(state.postedIds, [41]);
+      }
+    } finally {
+      await cleanup();
+    }
+  });
+}
+
 test("ensure resume reconciles already applied state with writes 0 and no replay", async () => {
   const { store, cleanup } = await mkStore("ensure-reconcile-");
   try {
@@ -348,9 +403,12 @@ test("ensure pending transition intent is never replayed on resume", async () =>
     assert.equal(state.statusId, "10206");
 
     state.mode = "ok";
-    const resumed = await store.resume("ensure-pending", () => transport);
-    assert.equal(resumed.state, "Unknown");
-    assert.match(resumed.message, /never replay a transition/);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const resumed = await store.resume("ensure-pending", () => transport);
+      assert.equal(resumed.state, "Unknown");
+      assert.match(resumed.message, /never replay a transition/);
+      assert.deepEqual(state.postedIds, [41]);
+    }
     assert.equal(state.puts, 1);
     assert.equal(state.posts, 1);
   } finally {

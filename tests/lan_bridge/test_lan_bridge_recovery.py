@@ -38,16 +38,16 @@ def run_cli(*argv):
 
 
 class WaitDefaultsTests(unittest.TestCase):
-    def test_api_and_cli_defaults_coordinated_240_30(self):
+    def test_api_and_cli_defaults_coordinated_240_2(self):
         self.assertEqual(bridge.DEFAULT_FETCH_TIMEOUT_SECONDS, 240.0)
-        self.assertEqual(bridge.DEFAULT_FETCH_POLL_SECONDS, 30.0)
+        self.assertEqual(bridge.DEFAULT_FETCH_POLL_SECONDS, 2.0)
         self.assertEqual(bridge.fetch_result.__defaults__,
-                         (240.0, 30.0))
+                         (240.0, 2.0))
         parser = bridge.build_parser()
         args = parser.parse_args(["fetch", "--queue", "q", "--key-file", "k",
                                   "--id", "a" * 32])
         self.assertEqual(args.timeout, 240.0)
-        self.assertEqual(args.poll, 30.0)
+        self.assertEqual(args.poll, 2.0)
 
     def test_explicit_short_and_long_overrides_stay_allowed(self):
         self.assertEqual(

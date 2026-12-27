@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 LAUNCHER_NAMES = {"powershell", "powershell.exe", "pwsh", "pwsh.exe"}
 _OUTER_SCRIPT = """$ErrorActionPreference='Stop'
 try {
-    $innerText = [Text.Encoding]::Unicode.GetString(
+    $innerText = [Text.Encoding]::__ENCODING__.GetString(
         [Convert]::FromBase64String('__INNER_SCRIPT__'))
     $inner = [ScriptBlock]::Create($innerText)
     & $inner
@@ -453,12 +453,23 @@ def wrap_powershell(command: str) -> str:
     _, inner = _split_script(command, flag_end)
 
     # The outer program must already be valid before PowerShell sees user
-    # text.  Treat the inner script as UTF-16LE/base64 data, parse it with
+    # text.  UTF-8 keeps path-heavy inner scripts compact under cmd.exe's
+    # line limit before the mandatory UTF-16LE outer encoding. Parse with
     # ScriptBlock.Create inside the established try/catch, and only then
     # invoke it.  Encoding the fixed outer program also avoids introducing
     # cmd.exe quoting or metacharacter behavior at the worker shell boundary.
-    inner_payload = base64.b64encode(inner.encode("utf-16le")).decode("ascii")
-    outer = _OUTER_SCRIPT.replace("__INNER_SCRIPT__", inner_payload)
+    inner_bytes = inner.encode("utf-8")
+    decoder = "UTF8"
+    # BMP-heavy scripts can be smaller in UTF-16LE. On equal base64
+    # lengths keep the shorter UTF8 decoder name in the outer script.
+    if not inner.isascii():
+        unicode_bytes = inner.encode("utf-16le")
+        if (len(unicode_bytes) + 2) // 3 < (len(inner_bytes) + 2) // 3:
+            inner_bytes = unicode_bytes
+            decoder = "Unicode"
+    inner_payload = base64.b64encode(inner_bytes).decode("ascii")
+    outer = _OUTER_SCRIPT.replace("__ENCODING__", decoder).replace(
+        "__INNER_SCRIPT__", inner_payload)
     outer_payload = base64.b64encode(outer.encode("utf-16le")).decode("ascii")
     return command[:flag_start] + "-EncodedCommand " + outer_payload
 

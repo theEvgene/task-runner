@@ -108,6 +108,8 @@ class ReadinessTests(unittest.TestCase):
                 count: int = 1, result_changes: dict | None = None,
                 result_removals: tuple[str, ...] = (),
                 schema: str = "lenovo-readiness-probe/2") -> threading.Thread:
+        (self.queue / "results").mkdir(exist_ok=True)
+
         def run() -> None:
             for job_id in self._wait_job_ids(count):
                 raw = bridge.read(self.queue / "jobs", job_id)

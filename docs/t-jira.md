@@ -59,7 +59,7 @@ Bridge mode requires, with absolute paths:
   alias is refused rather than turned into a URL.
 
 Optional: `shared_dell_dir` / `shared_lenovo_dir` (file staging and shared
-result chunks), `wait_seconds` (600), `poll_seconds` (30),
+result chunks), `wait_seconds` (600), `poll_seconds` (adaptive by default, starting at 0.25 s and doubling up to 2 s, fixed when explicitly set),
 `status_probe_seconds` (15), `job_timeout_seconds` (1..600, default 300 or
 600 for `create-subtask --file` and its recorded confirm/resume), and
 `max_output_bytes` (262144). Owner-provided values are never invented: a missing
@@ -125,6 +125,10 @@ publishes a replacement job for a timed-out or lost response.
   recovery reports `bridge_route_changed`.
 
 ## Workflows
+
+To validate selected fields before reading, run
+`t-jira validate --issue LEL-1 --fields summary,status`. Use the same issue
+and field list with `read-fields`.
 
 1. **Read**: `read-fields --issue LEL-1 --fields summary,status` (also
    `extract`, `siblings`, `search`). Results that exceed the envelope are stored

@@ -56,7 +56,7 @@ def decoded_inner(command):
     if marker not in outer:
         return ""
     payload = outer.split(marker, 1)[1].split("')", 1)[0]
-    return base64.b64decode(payload).decode("utf-16le")
+    return base64.b64decode(payload).decode("utf-8")
 
 
 def legacy_parse_backend(command, **kwargs):

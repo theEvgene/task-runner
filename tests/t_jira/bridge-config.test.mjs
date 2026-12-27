@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fetchBridgeJob, runBridgeJob } from "../../scripts/t_jira/bridge-client.mjs";
 
 import {
   BridgeRouteError,
@@ -213,4 +214,31 @@ test("oversized rendered commands refuse before publishing", (t) => {
       }),
     (error) => error.code === "bridge_command_too_large"
   );
+});
+
+test("poll_seconds defaults to adaptive polling and respects raw and env overrides", (t) => {
+  const dir = tempDir(t);
+  const path = writeConfig(dir, { poll_seconds: undefined });
+  const cfgDefault = loadBridgeConfig({ env: { T_JIRA_BRIDGE_CONFIG: path } });
+  assert.equal(cfgDefault.poll_seconds, undefined);
+
+  for (const interval of [undefined, 2, 30]) {
+    const file = writeConfig(dir, { poll_seconds: interval });
+    const cfg = loadBridgeConfig({ env: { T_JIRA_BRIDGE_CONFIG: file } });
+    for (const send of [runBridgeJob, fetchBridgeJob]) {
+      const spawn = (_, __, { input }) => ({ status: 0, stdout: input });
+      const { body } = send({ cfg, spawn });
+      assert.equal(Object.hasOwn(body, "poll_seconds"), interval !== undefined);
+      assert.equal(body.poll_seconds, interval);
+    }
+  }
+
+  const rawPath = writeConfig(dir, { poll_seconds: 5 });
+  const cfgRaw = loadBridgeConfig({ env: { T_JIRA_BRIDGE_CONFIG: rawPath } });
+  assert.equal(cfgRaw.poll_seconds, 5);
+
+  const cfgEnv = loadBridgeConfig({
+    env: { T_JIRA_BRIDGE_CONFIG: rawPath, T_JIRA_BRIDGE_POLL: "0.5" },
+  });
+  assert.equal(cfgEnv.poll_seconds, 0.5);
 });

@@ -76,6 +76,8 @@ class RealRepoAutoMergeSelectionTests(unittest.TestCase):
         self.assertEqual(
             self.selected("scripts/t_gitlab/auto_reconcile.py"),
             {
+                # cli_exec imports cli_resume before command dispatch.
+                "tests/affected_tests/test_selector_minimal.py",
                 "tests/t_gitlab/test_auto_cli_recovery.py",
                 "tests/t_gitlab/test_auto_redaction.py",
                 "tests/t_gitlab/test_auto_resume.py",

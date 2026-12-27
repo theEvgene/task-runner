@@ -44,11 +44,18 @@ from job_payload import (
 
 MAX_ENVELOPE_BYTES = 2 * 1024 * 1024
 KEY_BYTES = 32
-# Owner wait defaults (#12/#13): fetch waits up to 240 s, checking every
-# 30 s. Explicit --timeout/--poll stay allowed (shorter or longer). This is
+# Owner wait defaults (#12/#13): fetch waits up to 240 s, backing off
+# from 0.25 s to 2 s. Explicit --timeout/--poll stay allowed (shorter or longer). This is
 # the *result wait*; `submit --timeout` separately limits remote execution.
 DEFAULT_FETCH_TIMEOUT_SECONDS = 240.0
-DEFAULT_FETCH_POLL_SECONDS = 30.0
+DEFAULT_FETCH_POLL_SECONDS = 2.0
+
+
+class _AdaptivePoll(float):
+    """Keep the numeric API and parser default distinct from explicit --poll 2."""
+
+
+_DEFAULT_POLL = _AdaptivePoll(DEFAULT_FETCH_POLL_SECONDS)
 
 
 def _is_hex32(value: str) -> bool:
@@ -277,7 +284,7 @@ def _require_queue(queue_dir: str) -> str:
 
 def fetch_result(queue_dir: str, key: bytes, job_id: str,
                  timeout_seconds: float = DEFAULT_FETCH_TIMEOUT_SECONDS,
-                 poll_seconds: float = DEFAULT_FETCH_POLL_SECONDS) -> dict:
+                 poll_seconds: float = _DEFAULT_POLL) -> dict:
     """Wait for the sealed result; verify MAC + id binding.
 
     Never publishes (same-id re-read); expiry is "unknown", never "running".
@@ -288,6 +295,8 @@ def fetch_result(queue_dir: str, key: bytes, job_id: str,
     deadline = time.monotonic() + float(timeout_seconds)
     results_dir = _require_queue(queue_dir)
     polls = 0
+    adaptive = isinstance(poll_seconds, _AdaptivePoll)
+    interval = 0.25 if adaptive else float(poll_seconds)
     while True:
         try:
             raw = read(results_dir, job_id)
@@ -303,7 +312,9 @@ def fetch_result(queue_dir: str, key: bytes, job_id: str,
                 f"timeout waiting for {job_id} "
                 f"({polls} polls): outcome unknown, not running; "
                 f"re-read the SAME id, do not resubmit")
-        time.sleep(min(float(poll_seconds), remaining))
+        time.sleep(min(interval, remaining))
+        if adaptive:
+            interval = min(interval * 2.0, DEFAULT_FETCH_POLL_SECONDS)
 
 
 def _read_command_file(path: str) -> str:
@@ -341,7 +352,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     try:
         key = load_key(args.key_file, args.key_format, args.queue)
         payload = fetch_result(args.queue, key, args.id,
-                               float(args.timeout), float(args.poll))
+                               float(args.timeout), args.poll)
     except FetchTimeout as e:
         print(f"TIMEOUT waiting for {args.id}: {e}", file=sys.stderr)
         return 3
@@ -418,7 +429,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--timeout", type=float,
                          default=DEFAULT_FETCH_TIMEOUT_SECONDS)
     p_fetch.add_argument("--poll", type=float,
-                         default=DEFAULT_FETCH_POLL_SECONDS)
+                         default=_DEFAULT_POLL,
+                         help="fixed seconds between probes (default: adaptive up to 2 s)")
     p_fetch.add_argument("--receipt-out", default=None)
     p_fetch.set_defaults(func=cmd_fetch)
     return parser
