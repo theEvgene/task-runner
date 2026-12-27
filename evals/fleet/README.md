@@ -149,3 +149,47 @@ baseline runner exited zero on misses. The paired test regrades both saved
 runs. Current offline probes add `--help --json` to bare unknown commands
 (diag and profiles) to keep them harmless if those verbs become supported.
 The model still sees the original failed argv and matching error message.
+
+## Two-step receipt replay
+
+From evals/fleet, run python receipts.py for offline hashes. Only the following
+explicit live commands send project guidance and synthetic inputs to Codex.
+Use new output names. Each arm takes up to 20 ephemeral calls, five at once.
+
+```
+python receipts.py --live baseline.json
+python receipts.py --overlay receipt-policy.md --live policy.json
+python receipts.py --overlay receipt-final.md --live final.json
+```
+
+Edit receipts.json rows as [local label, request, first expected triple,
+simulated reply, final expected triple]. Keep labels and triples private from
+the subject. Only the matching action and ID unlock the reply. A fresh subject
+receives its previous decision and that reply. A wrong state still counts as a
+miss. Exit 0 requires both triples everywhere, 1 means model misses including
+format, 2 signals incomplete evidence or unexpected tools. No simulated
+action executes. Reports retain vocabulary-only answers and prompt hashes.
+The offline paired test regrades stored decisions against the current suite
+and prompts, so regenerate all three reports when changing the benchmark.
+
+The timeout review projections supplied the expired read, uncertain Jira
+writes and missing MR receipt. Delivery readbacks supplied the two distinct
+anchor/base/task triples. PowerShell traces supplied the exit-zero exception
+and clipped range markers. Clean controls are synthetic. Scoring models a
+single reconciliation budget and distinguishes pending evidence from known
+gaps. It does not check literal CLI exit codes or receipt retention.
+
+On 2026-12-27 Codex CLI 0.179.0 requested gpt-6.1-sol. One run per arm gave
+
+| receipts report | Both actions and IDs | Both exact triples |
+|---|---:|---:|
+| before, no overlay | 8/10 | 2/10 |
+| after, receipt-policy.md | 10/10 | 4/10 |
+| final, receipt-final.md | 10/10 | 10/10 |
+
+The baseline repeated reconciliation and observed a missing MR receipt.
+The policy corrected those choices. The final overlay clarified state names
+after six pending checks were called incomplete. These are tuning examples,
+with shared prefixes and no independent generalization estimate. The runner
+hash predates a subsequent exception-only fix that prioritizes incomplete
+over a previous state miss. No recorded call took that path.
