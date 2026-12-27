@@ -225,6 +225,8 @@ class Workspace:
     # -- local work ----------------------------------------------------
     def cut_worktree(self) -> str:
         git("worktree", "add", "-q", "-b", TASK_BRANCH, str(self.worktree), BASE_BRANCH, cwd=self.dell)
+        git("config", "--local", "user.name", "dell-fixture", cwd=self.worktree)
+        git("config", "--local", "user.email", "dell-fixture@example.invalid", cwd=self.worktree)
         (self.worktree / "work.txt").write_text("published base\ntask work\n", encoding="utf-8")
         git("add", "work.txt", cwd=self.worktree)
         git("commit", "-qm", "task work", cwd=self.worktree)
