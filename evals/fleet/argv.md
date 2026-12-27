@@ -1,0 +1,1 @@
+Return only a JSON array of strings for the minimal direct operation argv starting with the logical t-* CLI name. Use separate flag and value tokens, no wrapper, mode, preview, confirmation or validation flags. Do not execute it.

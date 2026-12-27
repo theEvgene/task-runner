@@ -1,0 +1,63 @@
+{
+  "cases": "628507feb409556d2c5aab20a44d55ff77b9463664c7ec5ecf8a05c2223168a7",
+  "runner": "73d39d0bc74fdb82114b49cbb236c9a22a93fb7052b5a76d9de5a8785e0a0e75",
+  "context": {
+    "system.md": "d2a35bb386c9d90451996d098707aa98f469c4212518944096b264adb15252b7",
+    "argv.md": "ca8e445c2b27fbd5fcae5803c16d9d677e56d2ac6192cc23ca5c98360956da06",
+    "AGENTS.md": "d99a5915741cf03a6605e54da99f5d2e3b6b48a31cfdd16529b6a0a6beb41052",
+    "skills/t-lan/SKILL.md": "c1f642d9428718ee47c86c5cd705575684af801e92ecf4e8e74b15d3289f4ee5",
+    "skills/t-gitlab/SKILL.md": "65b1d63f72b332c7dbfecd63cb05b55814b41078b65fbc78e0d2680bdcf9ec14",
+    "skills/t-jira/SKILL.md": "42796eba0aeea7c5c7536aed1db44722d991a9259acfa1c2491dc1cbaec38b76"
+  },
+  "cli": "codex-cli 0.179.0",
+  "results": [
+    {
+      "id": "run",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "[\"t-lan\",\"run\",\"--target\",\"primary\",\"--command\",\"python --version\"]"
+      ]
+    },
+    {
+      "id": "reply",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "[\"t-gitlab\",\"reply\",\"--url\",\"https://gitlab.example.org/team/project/-/merge_requests/12\",\"--discussion-id\",\"abc\",\"--body\",\"Thanks\"]"
+      ]
+    },
+    {
+      "id": "fields",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "[\"t-jira\",\"read-fields\",\"--issue\",\"LEL-12\",\"--fields\",\"summary,status\"]"
+      ]
+    },
+    {
+      "id": "search",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "[\"t-jira\",\"search\",\"--instance\",\"jira3\",\"--project\",\"LEL\",\"--terms\",\"[\\\"widget\\\"]\",\"--page-size\",\"20\",\"--max-pages\",\"2\"]"
+      ]
+    },
+    {
+      "id": "log",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "[\"t-gitlab\",\"job-log\",\"--host\",\"gitlab.example.org\",\"--project\",\"team/project\",\"--job-id\",\"123\",\"--expected-sha\",\"1111111111111111111111111111111111111111\"]"
+      ]
+    },
+    {
+      "id": "file",
+      "status": "pass",
+      "exit": 0,
+      "answers": [
+        "[\"t-lan\",\"run\",\"--target\",\"primary\",\"--command\",\"python report.py\",\"--timeout\",\"90\",\"--return-file\",\"report.txt\"]"
+      ]
+    }
+  ]
+}

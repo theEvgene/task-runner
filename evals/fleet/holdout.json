@@ -1,0 +1,5 @@
+[
+ ["multi","synthetic holdout","Use Jira instance jira3, project LEL. Search for two terms in order, crash and freeze. Use default pagination.","No help output available.",["t-jira","search","--instance","jira3","--project","LEL","--terms","[\"crash\",\"freeze\"]"]],
+ ["files","synthetic holdout","Target backup needs a default-shell short job with the command string python collect.py. Allow 300 seconds and return both result.xml and debug.log.","No help output available.",["t-lan","run","--target","backup","--command","python collect.py","--timeout","300","--return-file","result.xml","--return-file","debug.log"]],
+ ["read","synthetic holdout","Fetch just the status for Jira issue LEL-234 as a compact read.","No help output available.",["t-jira","read-fields","--issue","LEL-234","--fields","status"]]
+]
