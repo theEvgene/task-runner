@@ -26,6 +26,7 @@ sys.path.insert(0, str(WORKER_DIR))
 
 import job_lifecycle  # noqa: E402
 import worker  # noqa: E402
+import wait as bridge_wait  # noqa: E402
 
 
 def make_queue(root: Path):
@@ -88,6 +89,68 @@ class WorkerExecutionCapTests(unittest.TestCase):
                 worker.bridge.read(str(self.queue / "results"), job_id),
                 self.key, "result", job_id)
             self.assertEqual(result["status"], "error")
+
+    def test_stage_metadata_never_displaces_return_files(self):
+        results = worker.job_results
+        original = {"files": {"a": "data"}, "output_truncated": False}
+        payload = {**original, "worker_stages": {"process_wait_ms": 100}}
+        with mock.patch.object(results, "PAYLOAD_SAFE_MAX_BYTES",
+                               results._payload_size(original)):
+            self.assertEqual(results.fit_payload(payload), original)
+
+    def test_batch_and_loop_boundaries(self):
+        job_id = "78" * 16
+        key_file = self.root / "key"
+        key_file.write_bytes(self.key)
+        with mock.patch.object(worker, "time") as clock, mock.patch.object(
+                worker.job_ownership, "pending", side_effect=[[], [job_id]]), mock.patch.object(
+                worker, "_prepare_job", return_value=self.prepare(job_id, 45)), mock.patch.object(
+                worker, "_claim_job", return_value="claimed"), mock.patch.object(
+                worker, "_run_prepared", return_value="sealed") as run:
+            clock.monotonic.side_effect = [0, 1, 2, 3, 10, 16, 17, 18, 19, 21, 24, 28, 29]
+            self.assertEqual(worker.main(["--queue", str(self.queue), "--key-file",
+                                          str(key_file), "--max-jobs", "1"]), 0)
+        self.assertEqual(run.call_args.args[-1], {
+            "previous_iteration_ms": 10000, "poll_delay_ms": 6000,
+            "pending_scan_ms": 1000, "batch_prepare_ms": 2000,
+            "admission_wait_ms": 3000, "claim_ms": 4000})
+
+    def test_signed_batch_stages_reach_bridge_summary(self):
+        job_id = "79" * 16
+        seal_job(self.queue, self.key, job_id, "echo hi", str(self.workdir), 45)
+        with mock.patch.object(worker, "time") as clock, mock.patch.object(
+                job_lifecycle, "OwnedProcess") as owned:
+            clock.monotonic.side_effect = [0, 1, 3, 6, 10, 11, 16]
+            owned.return_value.wait.return_value = ("", "", 0)
+            counts = worker.run_once(self.queue, self.key, previous=(6000, 7000))
+        self.assertEqual(counts["sealed"], 1)
+        result = worker.bridge.open_envelope(
+            worker.bridge.read(str(self.queue / "results"), job_id),
+            self.key, "result", job_id)
+        summary = bridge_wait.stage_timings(result)
+        expected = {"pending_scan_ms": 1000, "batch_prepare_ms": 2000,
+                    "admission_wait_ms": 3000, "claim_ms": 4000,
+                    "return_collection_ms": 5000, "previous_iteration_ms": 6000,
+                    "poll_delay_ms": 7000}
+        for name, duration in expected.items():
+            self.assertEqual(result["worker_stages"][name], duration)
+            self.assertEqual(summary[name], duration)
+
+    def test_signed_worker_stages(self):
+        job_id = "77" * 16
+        self.prepare(job_id, 45)
+        with mock.patch.object(job_lifecycle, "OwnedProcess") as owned:
+            owned.return_value.wait.return_value = ("", "", 0)
+            with mock.patch.object(job_lifecycle, "time") as clock:
+                clock.monotonic.side_effect = [1, 1.25, 112.25, 113]
+                self.assertEqual(worker._run_one(self.queue, self.key, job_id), "sealed")
+        result = worker.bridge.open_envelope(
+            worker.bridge.read(str(self.queue / "results"), job_id),
+            self.key, "result", job_id)
+        stages = result["worker_stages"]
+        self.assertEqual(stages["process_setup_ms"], 250)
+        self.assertEqual(stages["process_wait_ms"], 111000)
+        self.assertGreaterEqual(stages["return_collection_ms"], 0)
 
     def test_lifecycle_wait_receives_capped_value(self):
         captured: dict = {}

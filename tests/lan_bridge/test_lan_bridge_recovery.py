@@ -234,6 +234,15 @@ class TimingsTests(unittest.TestCase):
         self.assertEqual(numeric["exec_s"], 2.5)
         self.assertEqual(numeric["queue_s"], "unknown")
 
+    def test_worker_stages_are_optional_and_filtered(self):
+        legacy = waitmod.stage_timings({})
+        for invalid in (True, -1, "secret", {}, float("inf"), None):
+            raw = {"process_setup_ms": invalid, "process_wait_ms": 111000,
+                   "return_collection_ms": 0, "secret": 42}
+            self.assertEqual(waitmod.stage_timings({"worker_stages": raw}),
+                             {**legacy, "process_wait_ms": 111000,
+                              "return_collection_ms": 0})
+
     def test_found_report_carries_status_and_bounded_polls(self):
         job_id = bridge.submit_job(self.queue, self.key, "cmd", "C:\\s")
         bridge.publish(os.path.join(self.queue, "results"), job_id,

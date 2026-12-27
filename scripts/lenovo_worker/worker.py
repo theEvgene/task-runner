@@ -353,7 +353,7 @@ def _claim_job(queue: Path, prepared: job_ownership.PreparedJob,
 
 def _run_prepared(queue: Path, key: bytes,
                   prepared: job_ownership.PreparedJob,
-                  generation: str) -> str:
+                  generation: str, stages=None) -> str:
     """Execute an already claimed job and settle it with one signed result."""
 
     def _record_start(child_pid: int) -> None:
@@ -380,9 +380,11 @@ def _run_prepared(queue: Path, key: bytes,
                        :prepared.output_limit],
                    "started_at": _now(), "timed_out": False,
                    "output_truncated": False}
+    collecting = time.monotonic()
     try:
         returned, files_truncated = job_results.collect_return_files(
             prepared.return_files)
+        outcome["return_collection_ms"] = int((time.monotonic() - collecting) * 1000)
         outcome["files"] = returned
         outcome["output_truncated"] = (
             outcome.get("output_truncated", False) or files_truncated
@@ -393,7 +395,7 @@ def _run_prepared(queue: Path, key: bytes,
         outcome["stderr"] = (str(outcome.get("stderr") or "")
                              + "\nreturn-files skipped")[
                                  :prepared.output_limit]
-    sealed = _seal_result(queue, key, prepared.job_id, **outcome)
+    sealed = _seal_result(queue, key, prepared.job_id, **outcome, **(stages or {}))
     if sealed not in ("sealed", "skipped"):
         return sealed
     return job_reconciliation.publish_release(
@@ -414,36 +416,48 @@ def _run_one(queue: Path, key: bytes, job_id: str) -> str:
     return _run_prepared(queue, key, prepared, generation)
 
 
-def run_once(queue: Path, key: bytes, max_active: int = 1) -> dict:
+def run_once(queue: Path, key: bytes, max_active: int = 1,
+             previous: tuple[int, int] | None = None) -> dict:
     """Run one bounded batch."""
 
     if isinstance(max_active, bool) or not 1 <= int(max_active) <= 2:
         raise ValueError("max_active must be 1 or 2")
     counts = {"sealed": 0, "skipped": 0, "refused": 0, "failed": 0}
     waiting: list[job_ownership.PreparedJob] = []
-    for job_id in job_ownership.pending(queue):
+    scanning = time.monotonic()
+    pending = job_ownership.pending(queue)
+    preparing = time.monotonic()
+    for job_id in pending:
         prepared = _prepare_job(queue, key, job_id)
         if isinstance(prepared, str):
             counts[prepared] += 1
         else:
             waiting.append(prepared)
 
+    admitting = time.monotonic()
+    batch = {"pending_scan_ms": int((preparing - scanning) * 1000),
+             "batch_prepare_ms": int((admitting - preparing) * 1000)}
+    if previous is not None:
+        batch["previous_iteration_ms"], batch["poll_delay_ms"] = previous
     owner_id = uuid.uuid4().hex
-    generations: dict[str, str] = {}
+    claims = {}
 
     def claim(prepared: job_ownership.PreparedJob) -> str:
         generation = uuid.uuid4().hex
+        claiming = time.monotonic()
         outcome = _claim_job(
             queue, prepared, key, owner_id, generation)
         if outcome == "claimed":
-            generations[prepared.job_id] = generation
+            claims[prepared.job_id] = (generation, {
+                **batch, "admission_wait_ms": int((claiming - admitting) * 1000),
+                "claim_ms": int((time.monotonic() - claiming) * 1000)})
         return outcome
 
     outcomes = job_ownership.run_bounded(
         waiting, int(max_active),
         claim,
         lambda prepared: _run_prepared(
-            queue, key, prepared, generations[prepared.job_id]))
+            queue, key, prepared, *claims[prepared.job_id]))
     for outcome, count in outcomes.items():
         counts[outcome] = counts.get(outcome, 0) + count
     return counts
@@ -494,8 +508,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"schema": WORKER_SCHEMA, "mode": "once", **counts}))
         return job_ownership.batch_exit(counts)
     done = 0
+    previous = None
     while True:
-        counts = run_once(queue, key, args.max_active)
+        iteration = time.monotonic()
+        counts = run_once(queue, key, args.max_active, previous)
+        finished = time.monotonic()
         done += counts["sealed"]
         if counts.get("unknown"):
             return 3
@@ -506,6 +523,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.max_jobs and done >= args.max_jobs:
             break
         time.sleep(float(args.poll))
+        previous = (int((finished - iteration) * 1000),
+                    int((time.monotonic() - finished) * 1000))
     if args.max_jobs:
         return job_ownership.batch_exit(counts)
     return 0

@@ -27,6 +27,9 @@ def fit_payload(payload: dict) -> dict:
 
     if _payload_size(payload) <= PAYLOAD_SAFE_MAX_BYTES:
         return payload
+    if payload.pop("worker_stages", None) is not None:
+        if _payload_size(payload) <= PAYLOAD_SAFE_MAX_BYTES:
+            return payload
     if payload.get("files"):
         payload["files"] = {}
         payload["output_truncated"] = True

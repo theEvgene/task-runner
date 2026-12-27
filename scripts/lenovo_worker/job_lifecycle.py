@@ -503,9 +503,12 @@ def execute(command: str, working_directory: str, timeout_seconds: int,
     # nothing.
     owned.output_limit = output_limit
     owned.start(on_start)
+    waiting = time.monotonic()
+    stages = {"process_setup_ms": int((waiting - started) * 1000)}
     try:
         stdout, stderr, code = owned.wait(effective_timeout)
     except subprocess.TimeoutExpired:
+        stages["process_wait_ms"] = int((time.monotonic() - waiting) * 1000)
         stdout, stderr, process_code, signal_name = owned.stop()
         detail = f"timed out on the worker after {effective_timeout}s"
         if stderr:
@@ -517,11 +520,12 @@ def execute(command: str, working_directory: str, timeout_seconds: int,
             "stderr": detail[:output_limit], "timed_out": True,
             "output_truncated": (len(stdout) > output_limit
                                  or len(detail) > output_limit),
-            "elapsed_seconds": time.monotonic() - started,
+            **stages, "elapsed_seconds": time.monotonic() - started,
         }
     # A normal shell exit seals nothing until the whole tree is proven
     # absent; a detached survivor is killed here, or the job stays
     # owned/unknown instead of sealing a false success.
+    stages["process_wait_ms"] = int((time.monotonic() - waiting) * 1000)
     owned.settle_tree()
     return {
         "status": "ok" if code == 0 else "error", "exit_code": code,
@@ -530,5 +534,5 @@ def execute(command: str, working_directory: str, timeout_seconds: int,
         "timed_out": False,
         "output_truncated": (len(stdout) > output_limit
                              or len(stderr) > output_limit),
-        "elapsed_seconds": time.monotonic() - started,
+        **stages, "elapsed_seconds": time.monotonic() - started,
     }

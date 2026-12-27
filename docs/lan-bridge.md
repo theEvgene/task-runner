@@ -380,3 +380,35 @@ See [local fixture measurements](lan-bridge-delay-diagnosis.md).
 The offline fixtures cover signed results and claims, execution limits,
 same-ID recovery, refusals, timing, and syntax gates. The fake worker seals
 canned results; no second host is reached.
+
+### Worker timing diagnostics
+
+Signed results may include `worker_stages`. Bridge wait summaries copy only
+these nonnegative integer durations into `stages` (monotonic milliseconds,
+rounded down). Missing fields mean unavailable. Older results stay unchanged.
+
+- `process_setup_ms` covers process construction through start, including
+  containment and the signed start hook.
+- `process_wait_ms` covers the wait including output pipe drain until return
+  or timeout. It excludes timeout cleanup and subsequent tree settlement.
+- `return_collection_ms` covers completed return-file collection, including
+  reading and encoding, before payload fitting, signing and publication.
+
+These intervals need not sum to `exec_s`. They do not measure queue or
+delivery time and are discarded first under payload size pressure.
+
+Batch diagnostics use the same units and worker clock.
+
+- `pending_scan_ms` measures pending discovery. `batch_prepare_ms` then
+  covers preparation of every candidate, including refusals.
+- `admission_wait_ms` runs from the end of batch preparation to this
+  claim attempt. It can overlap earlier claims and other jobs' execution.
+  `claim_ms` measures this successful claim operation.
+- Continuous workers include `previous_iteration_ms` (the preceding full
+  batch, including execution) and `poll_delay_ms` (its completion through
+  loop bookkeeping and actual sleep). Both are absent on the first
+  iteration after restart and in one-shot mode.
+
+Shared batch intervals repeat across jobs. A job may arrive partway through
+the previous iteration or poll. These durations cannot establish its age,
+startup time before the first scan, or a client-to-worker queue latency.
