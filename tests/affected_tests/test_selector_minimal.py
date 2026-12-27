@@ -7,13 +7,15 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from affected_tests import _run_suite, select_affected
 from affected_tests_graph import _resolve_js_imports
-from affected_tests_heavy import HEAVY_CHECKS, heavy_check_applies
+from affected_tests_heavy import GITLAB_STARTUP_FILES, HEAVY_CHECKS, heavy_check_applies
+from affected_tests_selection import _build_graph
 
 
 def _heavy_names(plan: dict) -> set[str]:
@@ -37,13 +39,6 @@ class SelectorMinimalTests(unittest.TestCase):
                 files = _selected_files(select_affected(ROOT, [path]))
                 self.assertIn("tests/affected_tests/test_operation_timing_selection.py", files)
 
-    def test_startup_probe_follows_launcher_and_imports(self) -> None:
-        probe = "tests/affected_tests/test_selector_minimal.py"
-        for path in ("scripts/t-gitlab.py", "scripts/t_gitlab/cli.py"):
-            with self.subTest(path=path):
-                self.assertIn(probe, _selected_files(select_affected(ROOT, [path])))
-        self.assertNotIn(probe, _selected_files(select_affected(ROOT, ["scripts/jira_protocol/route.mjs"])))
-
     def test_evals_follow_launcher_imports(self) -> None:
         for name in ("__init__.py", "gate.py", "gate_profile.py", "probe.py"):
             with self.subTest(name=name):
@@ -51,7 +46,7 @@ class SelectorMinimalTests(unittest.TestCase):
                 plan = select_affected(ROOT, [path], include_heavy=True)
                 self.assertIn("evals", _heavy_names(plan))
 
-    def test_evals_cover_observed_startup_imports(self) -> None:
+    def test_fast_probe_and_evals_cover_observed_startup_imports(self) -> None:
         # A fresh interpreter avoids imports from test discovery. Load the
         # launcher under a non-main name so no command is dispatched.
         inspect = """
@@ -69,9 +64,23 @@ for module in tuple(sys.modules.values()):
         ).splitlines()
         self.assertIn("scripts/t_gitlab/cli.py", paths)
         check = next(item for item in HEAVY_CHECKS if item["id"] == "evals")
-        for path in set(paths):
-            with self.subTest(path=path):
-                self.assertTrue(heavy_check_applies(check, [path]))
+        observed = {"scripts/t-gitlab.py", *paths}
+        self.assertIn("scripts/pipeline_observer/__init__.py", observed)
+        self.assertEqual(observed, GITLAB_STARTUP_FILES)
+        probe = "tests/affected_tests/test_selector_minimal.py"
+        # All paths exist on disk, so singleton changes share the same graph.
+        with patch("affected_tests_selection._build_graph", return_value=_build_graph(ROOT)):
+            for path in sorted(observed):
+                with self.subTest(path=path):
+                    self.assertTrue(heavy_check_applies(check, [path]))
+                    self.assertIn(probe, _selected_files(select_affected(ROOT, [path])))
+            for path in (
+                "scripts/jira_protocol/route.mjs",
+                "scripts/t_gitlab/transfer_review_exec.py",
+                "scripts/lan_bridge/queue_metrics.py",
+            ):
+                with self.subTest(path=path):
+                    self.assertNotIn(probe, _selected_files(select_affected(ROOT, [path])))
 
     def test_evals_requires_t_gitlab_change(self) -> None:
         jira_plan = select_affected(

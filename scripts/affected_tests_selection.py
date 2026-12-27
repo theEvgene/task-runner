@@ -25,11 +25,14 @@ from affected_tests_graph import (  # noqa: E402
     _resolve_py_imports,
 )
 from affected_tests_graph_helpers import _pair_same_stem  # noqa: E402
-from affected_tests_heavy import HEAVY_CHECKS, _JIRA_LAUNCHER, heavy_check_applies  # noqa: E402
+from affected_tests_heavy import (  # noqa: E402
+    GITLAB_STARTUP_FILES, HEAVY_CHECKS, _JIRA_LAUNCHER, heavy_check_applies,
+)
 from affected_tests_timing import _TIMING_DOCS, _TIMING_SUITE_FILE, _timing_only_paths  # noqa: E402
 
 # Dynamic imports in the isolated child are invisible to static AST traversal.
 RUNTIME_INPUTS = {
+    "tests/affected_tests/test_selector_minimal.py": GITLAB_STARTUP_FILES,
     # Launcher/transport boundary fixture; no session loader or Jira credential.
     "tests/lan_bridge/test_t_jira_bridge_transport.py": {
         "skills/t-jira/scripts/resolve.ps1",
@@ -54,9 +57,6 @@ RUNTIME_INPUTS = {
     },
     "tests/affected_tests/test_operation_timing_selection.py": {
         "scripts/affected_tests.py",
-    },
-    "tests/affected_tests/test_selector_minimal.py": {
-        "scripts/t-gitlab.py",
     },
 }
 
@@ -157,6 +157,8 @@ def _is_t_jira_code_module(path: str) -> bool:
 
 # Text-read tests: direct changes select them, but transitive imports do not propagate.
 DIRECT_READ_INPUTS = {
+    # The isolated startup probe stops before lazy command dispatch.
+    "tests/affected_tests/test_selector_minimal.py": GITLAB_STARTUP_FILES,
     "tests/lenovo_hosted_scripts/bridge-route.test.mjs": {
         "scripts/jira_protocol/operations.mjs",
     },

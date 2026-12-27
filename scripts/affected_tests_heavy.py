@@ -32,8 +32,8 @@ HEAVY_CHECKS: list[dict[str, str]] = [
 ]
 
 _EVALS_PREFIXES = ("scripts/t_gitlab/", "tests/t_gitlab/")
-# Launcher and imports outside t_gitlab loaded before command dispatch.
-_EVALS_STARTUP_FILES = {
+# Launcher and eager imports, including implicit package initializers.
+GITLAB_STARTUP_FILES = {
     "scripts/t-gitlab.py",
     "scripts/dell_lan/mr_commit_prepare.py",
     "scripts/dell_lan/shell_command.py",
@@ -48,6 +48,66 @@ _EVALS_STARTUP_FILES = {
     "scripts/pipeline_observer/gate.py",
     "scripts/pipeline_observer/gate_profile.py",
     "scripts/pipeline_observer/probe.py",
+    "scripts/t_gitlab/__init__.py",
+    "scripts/t_gitlab/apply_commit.py",
+    "scripts/t_gitlab/apply_source_import.py",
+    "scripts/t_gitlab/attempt_summary.py",
+    "scripts/t_gitlab/auto_lock.py",
+    "scripts/t_gitlab/auto_merge_cli.py",
+    "scripts/t_gitlab/auto_merge_spec.py",
+    "scripts/t_gitlab/auto_reconcile.py",
+    "scripts/t_gitlab/bridge_finalize.py",
+    "scripts/t_gitlab/bridge_readback.py",
+    "scripts/t_gitlab/bridge_reconcile.py",
+    "scripts/t_gitlab/bridge_route.py",
+    "scripts/t_gitlab/bridge_runner.py",
+    "scripts/t_gitlab/bridge_stage.py",
+    "scripts/t_gitlab/chunks.py",
+    "scripts/t_gitlab/ci_retry.py",
+    "scripts/t_gitlab/cli.py",
+    "scripts/t_gitlab/cli_exec.py",
+    "scripts/t_gitlab/cli_parser.py",
+    "scripts/t_gitlab/cli_resume.py",
+    "scripts/t_gitlab/common_spec.py",
+    "scripts/t_gitlab/core_approval.py",
+    "scripts/t_gitlab/core_ci.py",
+    "scripts/t_gitlab/core_ci_wait.py",
+    "scripts/t_gitlab/core_gate.py",
+    "scripts/t_gitlab/core_merge.py",
+    "scripts/t_gitlab/core_mr.py",
+    "scripts/t_gitlab/core_mr_update.py",
+    "scripts/t_gitlab/core_read.py",
+    "scripts/t_gitlab/core_rebase.py",
+    "scripts/t_gitlab/core_reconcile.py",
+    "scripts/t_gitlab/core_source_identity.py",
+    "scripts/t_gitlab/core_summary.py",
+    "scripts/t_gitlab/core_write.py",
+    "scripts/t_gitlab/devplatform.py",
+    "scripts/t_gitlab/diff_parser.py",
+    "scripts/t_gitlab/discussion_selection.py",
+    "scripts/t_gitlab/discussion_validate.py",
+    "scripts/t_gitlab/eval_approval.py",
+    "scripts/t_gitlab/eval_auto_merge.py",
+    "scripts/t_gitlab/eval_reply.py",
+    "scripts/t_gitlab/evals.py",
+    "scripts/t_gitlab/gitlab_client.py",
+    "scripts/t_gitlab/logging_jsonl.py",
+    "scripts/t_gitlab/models.py",
+    "scripts/t_gitlab/overview_readiness.py",
+    "scripts/t_gitlab/reconcile_result.py",
+    "scripts/t_gitlab/remediation_spec.py",
+    "scripts/t_gitlab/render_help.py",
+    "scripts/t_gitlab/routing_spec.py",
+    "scripts/t_gitlab/search_cli.py",
+    "scripts/t_gitlab/spec.py",
+    "scripts/t_gitlab/state.py",
+    "scripts/t_gitlab/status_metrics.py",
+    "scripts/t_gitlab/status_monitor.py",
+    "scripts/t_gitlab/transfer_review_spec.py",
+    "scripts/t_gitlab/validate.py",
+    "scripts/t_gitlab/validate_result.py",
+    "scripts/t_gitlab/workflows.py",
+    "scripts/t_gitlab/write_baseline.py",
     "scripts/t_lan/__init__.py",
     "scripts/t_lan/queue_metrics_view.py",
 }
@@ -66,7 +126,7 @@ def heavy_check_applies(
     check_id = check.get("id")
     if check_id == "evals":
         return any(
-            p.startswith(_EVALS_PREFIXES) or p in _EVALS_STARTUP_FILES
+            p.startswith(_EVALS_PREFIXES) or p in GITLAB_STARTUP_FILES
             for p in normalized_changed
         )
     if check_id in ("token-guard", "lint-staged"):
