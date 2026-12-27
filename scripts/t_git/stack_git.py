@@ -6,12 +6,15 @@ import hashlib
 import os
 import re
 import subprocess
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
 from .errors import EXIT_BLOCKED, EXIT_CONFLICT, EXIT_INVALID, TGitError
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+BATCH_TIMEOUT = 60
 MAX_COMMITS = 256
 MAX_OUTPUT = 8 * 1024 * 1024
 _IDENTITY = re.compile(rb"(.+) <([^<>\r\n]+)> ([0-9]+ [+-][0-9]{4})\Z")
@@ -34,21 +37,26 @@ class Git:
     def __init__(self, repo: Path):
         self.repo = repo
 
-    def run(self, *args: str, data: bytes | None = None,
-            identity: dict[str, str] | None = None,
-            allowed: tuple[int, ...] = (0,)) -> tuple[int, bytes]:
+    def _command(self, *args: str) -> tuple[list[str], dict[str, str]]:
         env = {key: value for key, value in os.environ.items()
                if not key.startswith("GIT_")}
         env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                     "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
                     "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull})
-        env.update(identity or {})
+        env["GIT_NO_LAZY_FETCH"] = "1"
         argv = ["git", "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false",
                 "-c", f"core.hooksPath={os.devnull}", "-c", "init.templateDir=",
                 "-c", "commit.gpgSign=false", "-c", "rerere.enabled=false",
                 "-c", "submodule.recurse=false",
                 "-c", "protocol.allow=never", "-c", "protocol.file.allow=always",
                 "-c", "core.quotePath=true", "-C", str(self.repo), *args]
+        return argv, env
+
+    def run(self, *args: str, data: bytes | None = None,
+            identity: dict[str, str] | None = None,
+            allowed: tuple[int, ...] = (0,)) -> tuple[int, bytes]:
+        argv, env = self._command(*args)
+        env.update(identity or {})
         try:
             proc = subprocess.run(argv, input=data, capture_output=True,
                                   timeout=60, check=False, env=env)
@@ -84,6 +92,10 @@ class Git:
     def commit(self, oid: str) -> dict[str, Any]:
         sha(oid, "commit")
         raw = self.run("cat-file", "commit", oid)[1]
+        return self._parse_commit(oid, raw)
+
+    @staticmethod
+    def _parse_commit(oid: str, raw: bytes) -> dict[str, Any]:
         object_id = hashlib.sha1(b"commit " + str(len(raw)).encode("ascii") + b"\0" + raw).hexdigest()
         if object_id != oid:
             fail("stack-object-mismatch", "Commit content does not match the pinned SHA.",
@@ -125,13 +137,56 @@ class Git:
                 "signed": "gpgsig" in fields or "gpgsig-sha256" in fields}
 
     def linear(self, base: str, head: str) -> list[str]:
+        if base == head:
+            return []
+        sha(head, "commit")
+        argv, env = self._command("cat-file", "--batch")
+        try:
+            # Keep diagnostics out of the protocol and avoid a full stderr pipe.
+            with tempfile.TemporaryFile() as errors, subprocess.Popen(
+                argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=errors,
+            ) as proc:
+                expired = threading.Event()
+
+                def abort() -> None:
+                    expired.set()
+                    proc.kill()
+
+                timer = threading.Timer(BATCH_TIMEOUT, abort)
+                try:
+                    timer.start()
+                    result = self._walk(proc, base, head)
+                    proc.stdin.close()
+                    if proc.stdout.read(1):
+                        _refused()
+                    status = proc.wait()
+                    if status:
+                        _refused(status)
+                    return result
+                finally:
+                    timer.cancel()
+                    if timer.ident is not None:
+                        timer.join()
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait()
+                    if expired.is_set():
+                        raise subprocess.TimeoutExpired(argv, BATCH_TIMEOUT)
+                    if os.fstat(errors.fileno()).st_size > MAX_OUTPUT:
+                        _output_limit()
+        except (OSError, subprocess.SubprocessError) as error:
+            fail("stack-git-unavailable", "Local Git operation did not complete.",
+                 exit_code=EXIT_BLOCKED, operation="cat-file", cause=type(error).__name__)
+
+    def _walk(self, proc: subprocess.Popen, base: str, head: str) -> list[str]:
         result = []
         tip = head
         while tip != base:
             if len(result) >= MAX_COMMITS:
                 fail("stack-range-limit", "Rewrite range exceeds the commit limit.",
                      exit_code=EXIT_BLOCKED, max_commits=MAX_COMMITS)
-            commit = self.commit(tip)
+            commit = self._parse_commit(tip, _batch_read(proc, tip))
             if len(commit["parents"]) != 1:
                 fail("stack-nonlinear-range", "Rewrite requires a linear anchored range.",
                      exit_code=EXIT_CONFLICT, commit=tip, expected_base=base)
@@ -164,3 +219,30 @@ class Git:
                 continue
             lines.append(b"@@" if line.startswith(b"@@ ") else line)
         return hashlib.sha256(b"\n".join(lines)).hexdigest()
+
+
+def _refused(status: int | None = None) -> None:
+    fail("stack-git-refused", "Local Git operation refused.",
+         exit_code=EXIT_BLOCKED, operation="cat-file", git_exit=status)
+
+
+def _output_limit() -> None:
+    fail("stack-output-limit", "Local Git evidence exceeded its byte limit.",
+         exit_code=EXIT_BLOCKED, operation="cat-file")
+
+
+def _batch_read(proc: subprocess.Popen, oid: str) -> bytes:
+    expected = oid.encode("ascii")
+    proc.stdin.write(expected + b"\n")
+    proc.stdin.flush()
+    header = proc.stdout.readline(128)
+    match = re.fullmatch(rb"([0-9a-f]{40}) commit ([0-9]+)\n", header)
+    if not match or match[1] != expected:
+        _refused()
+    size = int(match[2])
+    if size > MAX_OUTPUT:
+        _output_limit()
+    raw = proc.stdout.read(size)
+    if len(raw) != size or proc.stdout.read(1) != b"\n":
+        _refused()
+    return raw
