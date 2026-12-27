@@ -21,11 +21,37 @@ Run only the checks that exist:
   affected-test selector; walks static Python AST and JS/MJS import/path
   dependencies and defaults to `fast-unit` checks only).
 
-Inspect the file-level plan with `--files <paths...> --dry-run --json`; execution
-uses exactly its `test_files`, without expanding an empty or deleted selection
-to the surrounding suite. A selected file that disappears requires a new plan.
-Git range mode requires both `--base` and `--head`; NUL-delimited Git output
-preserves Unicode names and both source and destination of renames.
+### Routine verification
+
+Run the selector once with all changed paths. For example, in PowerShell:
+
+```powershell
+python scripts/affected_tests.py --files tests/affected_tests/test_exact_selection.py --json > "$env:TEMP/affected-$PID.json"
+$affectedExit = $LASTEXITCODE
+```
+
+Read the saved JSON and propagate the captured exit code to the caller. Execution
+already returns the plan (`selected_suites` and their `test_files`) alongside
+`results`. Reserve `--dry-run --json` for inspecting scope before deciding
+whether to run. Following a preview with execution builds the graph twice.
+For a Git range replace `--files ...` with both `--base` and `--head`.
+NUL-delimited Git output preserves Unicode names and both sides of renames.
+
+On failure, retain the command, revision and changed paths with the JSON outside
+the checkout before another run overwrites it. Inspect each failed result's
+`id`, `runner`, `test_files`, `exit_code` and `output_tail`. The tail covers
+only the last 15 lines. If it omits the cause, capture full output from the
+smallest failing file or case with its native runner, for example:
+
+```powershell
+python -m unittest discover -s tests/affected_tests -p test_exact_selection.py -v
+```
+
+Use that focused check while fixing the failure. Run required gates on the
+final change. If selection fails or misses a known consumer, run the relevant
+area directly, or use `--all` for uncertain cross-area impact. An empty or
+deleted selection runs no surrounding suite and proves no tests passed.
+Recompute selection if a selected file disappears.
 
 Literal help/hint/description/guide text and prose links are presentation, not
 content dependencies. Tests that actually read a document still run for that
