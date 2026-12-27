@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from affected_tests import _run_suite, select_affected
 from affected_tests_graph import _resolve_js_imports
+from affected_tests_heavy import HEAVY_CHECKS, heavy_check_applies
 
 
 def _heavy_names(plan: dict) -> set[str]:
@@ -36,10 +38,33 @@ class SelectorMinimalTests(unittest.TestCase):
                 self.assertIn("tests/affected_tests/test_operation_timing_selection.py", files)
 
     def test_evals_follow_launcher_imports(self) -> None:
-        gate = select_affected(ROOT, ["scripts/pipeline_observer/gate.py"], include_heavy=True)
-        self.assertIn("evals", _heavy_names(gate))
-        probe = select_affected(ROOT, ["scripts/pipeline_observer/probe.py"], include_heavy=True)
-        self.assertNotIn("evals", _heavy_names(probe))
+        for name in ("__init__.py", "gate.py", "gate_profile.py", "probe.py"):
+            with self.subTest(name=name):
+                path = f"scripts/pipeline_observer/{name}"
+                plan = select_affected(ROOT, [path], include_heavy=True)
+                self.assertIn("evals", _heavy_names(plan))
+
+    def test_evals_cover_observed_startup_imports(self) -> None:
+        # A fresh interpreter avoids imports from test discovery. Load the
+        # launcher under a non-main name so no command is dispatched.
+        inspect = """
+import runpy, sys
+from pathlib import Path
+root = Path.cwd()
+runpy.run_path("scripts/t-gitlab.py")
+for module in tuple(sys.modules.values()):
+    filename = getattr(module, "__file__", None)
+    if filename and (path := Path(filename).resolve()).is_relative_to(root / "scripts"):
+        print(path.relative_to(root).as_posix())
+"""
+        paths = subprocess.check_output(
+            [sys.executable, "-I", "-B", "-c", inspect], cwd=ROOT, text=True
+        ).splitlines()
+        self.assertIn("scripts/t_gitlab/cli.py", paths)
+        check = next(item for item in HEAVY_CHECKS if item["id"] == "evals")
+        for path in set(paths):
+            with self.subTest(path=path):
+                self.assertTrue(heavy_check_applies(check, [path]))
 
     def test_evals_requires_t_gitlab_change(self) -> None:
         jira_plan = select_affected(

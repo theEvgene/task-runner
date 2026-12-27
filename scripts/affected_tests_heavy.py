@@ -32,9 +32,25 @@ HEAVY_CHECKS: list[dict[str, str]] = [
 ]
 
 _EVALS_PREFIXES = ("scripts/t_gitlab/", "tests/t_gitlab/")
-# cli imports validate before command dispatch. Its gate import runs even for
-# eval, whereas core_gate loads pipeline_observer.probe only inside a function.
-_EVALS_STARTUP_FILES = {"scripts/t-gitlab.py", "scripts/pipeline_observer/gate.py"}
+# Launcher and imports outside t_gitlab loaded before command dispatch.
+_EVALS_STARTUP_FILES = {
+    "scripts/t-gitlab.py",
+    "scripts/dell_lan/mr_commit_prepare.py",
+    "scripts/dell_lan/shell_command.py",
+    "scripts/lan_bridge/bridge_errors.py",
+    "scripts/lan_bridge/file_queue.py",
+    "scripts/lan_bridge/job_claim.py",
+    "scripts/lan_bridge/job_payload.py",
+    "scripts/lan_bridge/lan_bridge.py",
+    "scripts/lan_bridge/syntax.py",
+    "scripts/lan_bridge/wait.py",
+    "scripts/pipeline_observer/__init__.py",
+    "scripts/pipeline_observer/gate.py",
+    "scripts/pipeline_observer/gate_profile.py",
+    "scripts/pipeline_observer/probe.py",
+    "scripts/t_lan/__init__.py",
+    "scripts/t_lan/queue_metrics_view.py",
+}
 
 
 def heavy_check_applies(
