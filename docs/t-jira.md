@@ -49,11 +49,11 @@ Read `%USERPROFILE%\.config\task-runner\lan-bridge.json` (override path with
 `T_JIRA_BRIDGE_CONFIG`; see [shared LAN bridge settings](lan-bridge-config.md)).
 Bridge mode requires, with absolute paths:
 
-- `queue_dir`, `key_file`, `key_format` (`raw` or `base64`) вЂ” the existing
+- `queue_dir`, `key_file`, `key_format` (`raw` or `base64`) — the existing
   signed queue. The key is loaded by the transport helper and is never printed.
-- `dell_python` вЂ” the absolute Dell interpreter that runs the transport helper.
-- `lenovo_jira_working_dir` вЂ” the installed t-jira skill directory on Lenovo.
-- `jira_instance` вЂ” named instance `jira3` or a full bare host such as
+- `dell_python` — the absolute Dell interpreter that runs the transport helper.
+- `lenovo_jira_working_dir` — the installed t-jira skill directory on Lenovo.
+- `jira_instance` — named instance `jira3` or a full bare host such as
   `jira3.tcsbank.ru`, used only to build canonical `https://<host>/browse/<KEY>`
   links. A named instance resolves to its canonical host; an unknown short
   alias is refused rather than turned into a URL.
