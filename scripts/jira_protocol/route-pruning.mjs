@@ -44,9 +44,17 @@ export function buildStatusById(payload) {
   for (const entry of payload) {
     if (!entry || typeof entry !== "object" || !validStatusId(entry.id))
       continue;
-    map.set(String(entry.id), {
-      name: typeof entry.name === "string" ? entry.name : "",
-      statusCategory: normalizeStatusCategory(entry.statusCategory),
+    const id = String(entry.id);
+    const previous = map.get(id);
+    const name = typeof entry.name === "string" ? normalizeStatusName(entry.name) : "";
+    const category = normalizeStatusCategory(entry.statusCategory);
+    map.set(id, {
+      name: name || previous?.name || "",
+      statusCategory: category ?? previous?.statusCategory ?? null,
+      nameConflict: previous?.nameConflict ||
+        Boolean(name && previous?.name && previous.name !== name),
+      categoryConflict: previous?.categoryConflict ||
+        Boolean(category && previous?.statusCategory && previous.statusCategory !== category),
     });
   }
   return map;
@@ -89,9 +97,10 @@ function hasForwardEvidence(current, currentCategory, item, catalog) {
 
   const from = normalizeStatusName(source?.name);
   const to = normalizeStatusName(destination?.name);
+  const inlineName = normalizeStatusName(item.targetStatusName);
   return nextStages.get(from)?.includes(to) &&
     (!current.name || normalizeStatusName(current.name) === from) &&
-    (!item.targetStatusName || normalizeStatusName(item.targetStatusName) === to);
+    (!inlineName || inlineName === to);
 }
 
 export async function uniqueIndirectCandidate(
@@ -123,16 +132,30 @@ export async function uniqueIndirectCandidate(
   const sourceCategory = statusById.get(String(current.id))?.statusCategory;
   if (sourceCategory && sourceCategory !== currentStatusCategory)
     throw new JiraProtocolError("conflicting status categories for current status");
+  // Actions can have distinct labels while describing the same destination.
+  // Check all of their evidence before any action can be discarded.
+  const destinations = new Map();
   for (const item of usable) {
-    const categories = new Set([
-      item.targetStatusCategory,
-      item.statusCategory,
-      statusById.get(String(item.targetStatus))?.statusCategory,
-    ].map(normalizeStatusCategory).filter(Boolean));
-    if (categories.size > 1)
-      throw new JiraProtocolError(categories.has("done")
-        ? `refusing transition to non-target terminal status ${item.targetStatus}`
-        : `conflicting status categories for status ${item.targetStatus}`);
+    const id = String(item.targetStatus);
+    const entry = statusById.get(id);
+    const evidence = destinations.get(id) ?? {
+      name: entry?.name,
+      category: entry?.statusCategory,
+    };
+    const name = normalizeStatusName(item.targetStatusName);
+    if (entry?.nameConflict || (name && evidence.name && evidence.name !== name))
+      throw new JiraProtocolError(`conflicting status names for status ${id}`);
+    evidence.name ||= name;
+    for (const raw of [item.targetStatusCategory, item.statusCategory]) {
+      const category = normalizeStatusCategory(raw);
+      if (entry?.categoryConflict ||
+          (category && evidence.category && evidence.category !== category))
+        throw new JiraProtocolError(category === "done" || evidence.category === "done"
+          ? `refusing transition to non-target terminal status ${id}`
+          : `conflicting status categories for status ${id}`);
+      evidence.category ||= category;
+    }
+    destinations.set(id, evidence);
   }
   const targetStatusCategory = statusById.get(target)?.statusCategory;
   // Planning and execution share this route-local cache. Reaching the

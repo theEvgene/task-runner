@@ -25,6 +25,7 @@ function edge(id, name, targetStatus) {
 
 async function runRoute(current, flow, {
   onRead, status = "10001", refusal, expectedPosts = [41, 42], finalStatus = status,
+  catalog = statuses,
 } = {}) {
   let reads = 0;
   const posts = [];
@@ -43,7 +44,7 @@ async function runRoute(current, flow, {
       }
       if (path === "/rest/api/2/status") {
         reads++;
-        return { payload: structuredClone(statuses) };
+        return { payload: structuredClone(catalog) };
       }
       if (path === "/rest/api/2/issue/LEL-42") {
         return {
@@ -142,6 +143,64 @@ for (const reverse of [false, true]) {
   const testing = edge(43, "Testing", "10204");
   const start = edge(41, "Start", "10217");
   const stopped = { expectedPosts: [41], finalStatus: "10217" };
+  const conflict = { ...testing, targetStatusName: "Trashed" };
+
+  test(`direct wins despite contradictory rival (reverse=${reverse})`, async () => {
+    const direct = edge(42, "Finish", "10001");
+    await runRoute("10200", {
+      10200: [start],
+      10217: reverse ? [conflict, direct] : [direct, conflict],
+    });
+  });
+
+  test(`normalized destination agrees independently of action (reverse=${reverse})`, async () => {
+    const advance = { ...review, name: "Submit", targetStatusName: " CODE   review " };
+    const reset = edge(44, "Reset", "10206");
+    await runRoute("10200", {
+      10200: [start],
+      10217: reverse ? [reset, advance] : [advance, reset],
+      10221: [edge(45, "Finish", "10001")],
+    }, { expectedPosts: [41, 42, 45] });
+  });
+
+  test(`duplicate catalog names conflict (reverse=${reverse})`, async () => {
+    const catalog = [...statuses, { id: "10204", name: "Trashed" }];
+    await runRoute("10200", {
+      10200: [start],
+      10217: [review, testing],
+    }, { ...stopped, catalog: reverse ? catalog.reverse() : catalog,
+      refusal: /conflicting status names/ });
+  });
+
+  for (const [stage, read] of [["discovery", 1], ["preview", 2], ["confirmation", 3]]) {
+    for (const [scenario, rivals, refusal] of [
+      ["catalog name", [conflict], /conflicting status names/],
+      ["repeated destination name", [
+        { ...edge(44, "Reset", "10999"), targetStatusName: "Testing" },
+        { ...edge(45, "Continue", "10999"), targetStatusName: "Trashed" },
+      ], /conflicting status names/],
+      ["repeated destination category", [
+        { ...edge(44, "Reset", "10999"), targetStatusCategory: "indeterminate" },
+        { ...edge(45, "Continue", "10999"), statusCategory: "new" },
+      ], /conflicting status categories/],
+    ]) {
+      test(`${stage} refuses conflicting ${scenario} (reverse=${reverse})`, async () => {
+        let observed = 0;
+        await runRoute("10200", { 10200: [start], 10217: [review] }, {
+          ...stopped,
+          refusal,
+          onRead(current, count, items) {
+            if (current !== "10217") return;
+            observed = count;
+            if (count < read) return;
+            items.push(...rivals);
+            if (reverse) items.reverse();
+          },
+        });
+        assert.equal(observed, read);
+      });
+    }
+  }
 
   test(`conflicting Testing category cannot select Review (reverse=${reverse})`, async () => {
     const conflict = { ...testing, targetStatusCategory: { key: "new" } };
