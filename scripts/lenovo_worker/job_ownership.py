@@ -8,6 +8,7 @@ import sys
 import uuid
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 import job_lifecycle
@@ -51,21 +52,42 @@ class PreparedJob:
     envelope_sha256: str
 
 
-def pending(queue: Path) -> list[str]:
+def _job_name(name: str) -> bool:
+    return (len(name) == 32 + len(ID_SUFFIX) and name.endswith(ID_SUFFIX)
+            and all(c in "0123456789abcdef" for c in name[:32]))
+
+
+def _completed(results: Path, names: set[str]) -> set[str]:
+    # Only trust exact regular-file hits for this scan. Path.exists below
+    # retains filesystem case rules and follows links for everything else.
     try:
-        names = sorted(path.name for path in (queue / "jobs").iterdir()
-                       if path.is_file() and path.name.endswith(ID_SUFFIX))
-    except OSError as error:
-        print(f"worker: cannot list jobs ({error})", file=sys.stderr)
+        with os.scandir(results) as entries:
+            # Bound enumeration when old results vastly outnumber jobs.
+            return {entry.name for entry in islice(entries, 2 * len(names))
+                    if entry.name in names and entry.is_file(follow_symlinks=False)}
+    except OSError:
+        return set()
+
+
+def pending(queue: Path) -> list[str]:
+    jobs = queue / "jobs"
+    try:
+        with os.scandir(jobs) as entries:
+            names = {entry.name for entry in entries
+                     if _job_name(entry.name) and entry.is_file()}
+    except OSError:
+        try:
+            names = {path.name for path in jobs.iterdir()
+                     if _job_name(path.name) and path.is_file()}
+        except OSError as error:
+            print(f"worker: cannot list jobs ({error})", file=sys.stderr)
+            return []
+    if not names:
         return []
-    result = []
-    for name in names:
-        job_id = name[:-len(ID_SUFFIX)]
-        if (len(job_id) == 32
-                and all(c in "0123456789abcdef" for c in job_id)
-                and not (queue / "results" / name).exists()):
-            result.append(job_id)
-    return result
+    results = queue / "results"
+    completed = _completed(results, names)
+    return [name[:-len(ID_SUFFIX)] for name in sorted(names - completed)
+            if not (results / name).exists()]
 
 
 def batch_exit(counts: dict) -> int:
