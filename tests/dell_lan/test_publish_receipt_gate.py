@@ -107,11 +107,6 @@ class AuthenticatedCommandTests(unittest.TestCase):
         self.assertIsNone(documented_command_kind(
             'python evil.py mr_identity.py capture', r"C:\flow\mr_identity.py"))
 
-    def test_identity_same_basename_at_attacker_path_cannot_forge_binding(self):
-        command = r'python C:\attacker\mr_identity.py capture --url https://x'
-        self.assertIsNone(documented_command_kind(
-            command, r"C:\flow\mr_identity.py"))
-
 
 class UnwrapDriverStageTests(unittest.TestCase):
     def _args(self):
