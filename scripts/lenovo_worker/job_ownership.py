@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import sys
 import uuid
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -16,6 +17,7 @@ import job_lifecycle
 CLAIM_SCHEMA = "lenovo-job-claim/1"
 START_SCHEMA = "lenovo-job-start/1"
 ID_SUFFIX = ".json"
+_JOB_NAME = re.compile(r"[0-9a-f]{32}" + re.escape(ID_SUFFIX))
 
 _CLAIM_SHAPE = None
 
@@ -53,8 +55,7 @@ class PreparedJob:
 
 
 def _job_name(name: str) -> bool:
-    return (len(name) == 32 + len(ID_SUFFIX) and name.endswith(ID_SUFFIX)
-            and all(c in "0123456789abcdef" for c in name[:32]))
+    return _JOB_NAME.fullmatch(name) is not None
 
 
 def _completed(results: Path, names: set[str]) -> set[str]:

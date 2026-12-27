@@ -25,6 +25,14 @@ class PendingTests(unittest.TestCase):
     def scan(self):
         return ownership.pending(self.queue)
 
+    def test_job_name_requires_exact_ascii_hex_and_literal_suffix(self):
+        stem = "0123456789abcdef" * 2
+        self.assertIs(ownership._job_name(stem + ".json"), True)
+        for name in (stem + "0.json", stem + "xjson", stem + ".json\n",
+                     "\u0660" + stem[1:] + ".json", stem[:-1] + "F.json"):
+            with self.subTest(name=name):
+                self.assertIs(ownership._job_name(name), False)
+
     def test_exact_hits_and_order(self):
         for name in ("bad.json", "f" * 31 + ".json", "A" * 32 + ".json",
                      "g" * 32 + ".json", "d" * 32 + ".JSON"):
