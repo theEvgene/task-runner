@@ -20,7 +20,7 @@ from pathlib import Path
 
 from dell_lan_common import (
     BASE_EXPORT_SCHEMA, BASE_REQUEST_SCHEMA, DETAIL_MAX, Stop, git, git_ok,
-    load_json, manifest_digest, now_iso, safe_name, sha256_bytes, write_json_atomic,
+    load_json, manifest_digest, now_iso, safe_name, sha256_bytes, sha256_file_and_size, write_json_atomic,
 )
 
 
@@ -70,8 +70,8 @@ def export(request: dict) -> dict:
     heads = [line.split()[0].lower() for line in listed.splitlines() if line.strip()]
     if tip not in heads:
         raise Stop("bundle-tip-mismatch", detail=", ".join(heads)[:DETAIL_MAX])
-    data = bundle.read_bytes()
-    files = [{"path": bundle.name, "sha256": sha256_bytes(data), "bytes": len(data)}]
+    digest, size = sha256_file_and_size(bundle)
+    files = [{"path": bundle.name, "sha256": digest, "bytes": size}]
     manifest = {
         "version": "git-bundle-manifest/1",
         "revs": ref_full,

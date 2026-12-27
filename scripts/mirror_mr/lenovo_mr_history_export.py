@@ -34,7 +34,7 @@ from mirror_mr_common import (DETAIL_MAX, REQUEST_SCHEMA, SHA_RE,
 from mirror_mr_utf8 import configure_stdio
 from export_output import emit_refused, emit_result
 from dell_lan_common import (git, git_ok, load_json, manifest_digest, now_iso,
-                             safe_name, sha256_bytes, sha256_file,
+                             safe_name, sha256_bytes, sha256_file_and_size,
                              write_json_atomic)  # noqa: E402
 from urllib.parse import quote as _quote
 
@@ -330,9 +330,9 @@ def export(request: dict, observed: dict) -> dict:
             if want not in heads:
                 raise Stop("bundle-tip-mismatch",
                            detail=f"{want[:12]} not in bundle")
-        data = bundle.read_bytes()
-        bundle_files = [{"path": bundle.name, "sha256": sha256_bytes(data),
-                         "bytes": len(data)}]
+        bundle_digest, size = sha256_file_and_size(bundle)
+        bundle_files = [{"path": bundle.name, "sha256": bundle_digest,
+                         "bytes": size}]
         manifest = {"version": "git-bundle-manifest/1",
                     "revs": " ".join(revs),
                     "bundle": bundle.name, "files": bundle_files,
@@ -344,7 +344,7 @@ def export(request: dict, observed: dict) -> dict:
         write_json_atomic(manifest_path, manifest)
         ok, base_out = git_ok(checkout, "merge-base", base, head)
         return {"bundle": bundle, "manifestPath": manifest_path,
-                "sha256": bundle_files[0]["sha256"], "bytes": len(data),
+                "sha256": bundle_files[0]["sha256"], "bytes": size,
                 "manifestDigest": manifest["manifestDigest"],
                 "mergeBase": base_out.strip().lower() if ok else None,
                 "ancestry": "connected" if ok else "disjoint",

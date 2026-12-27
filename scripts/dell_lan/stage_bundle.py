@@ -34,7 +34,7 @@ from pathlib import Path
 
 from dell_lan_common import (
     DETAIL_MAX, Stop, containment, git_ok, load_json, manifest_digest, now_iso,
-    safe_name, sha256_bytes,
+    safe_name, sha256_file_and_size,
 )
 
 SCHEMA = "dell-bundle-stage/1"
@@ -218,8 +218,8 @@ def stage(args) -> dict:
         expected = (args.expected_tip or "").strip().lower() or None
         if expected is not None and tip != expected:
             raise Stop("bundle-tip-mismatch", detail=f"bundle tip {tip} != {expected}")
-        data = temp_bundle.read_bytes()
-        files = [{"path": bundle.name, "sha256": sha256_bytes(data), "bytes": len(data)}]
+        digest, size = sha256_file_and_size(temp_bundle)
+        files = [{"path": bundle.name, "sha256": digest, "bytes": size}]
         manifest = {"version": MANIFEST_SCHEMA, "revs": args.ref,
                     "bundle": bundle.name, "files": files,
                     "manifestDigest": manifest_digest(files)}
