@@ -29,7 +29,7 @@ from dell_lan_common import (
     DETAIL_MAX, FIRST_EXPORT_SCHEMA, FIRST_IMPORT_DRIVER_VERSION,
     FIRST_REQUEST_SCHEMA, Stop, git, git_ok,
     load_json, manifest_digest, now_iso, remote_has_credentials,
-    request_file_token, safe_name, sha256_bytes, sha256_file,
+    request_file_token, safe_name, sha256_bytes, sha256_file_and_size, sha256_file,
 )
 
 TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -209,9 +209,8 @@ def export(request: dict) -> dict:
         _commit_new(temp_bundle, bundle)
         owned.append(bundle)
         temp_bundle = None
-        data = bundle.read_bytes()
-        digest = sha256_file(bundle)
-        files = [{"path": bundle.name, "sha256": digest, "bytes": len(data)}]
+        digest, size = sha256_file_and_size(bundle)
+        files = [{"path": bundle.name, "sha256": digest, "bytes": size}]
         manifest = {
             "version": "git-bundle-manifest/1",
             "revs": ref_full,
@@ -256,7 +255,7 @@ def export(request: dict) -> dict:
         "bundleName": bundle.name,
         "manifestName": manifest_path.name,
         "sha256": digest,
-        "bytes": len(data),
+        "bytes": size,
         "manifestDigest": manifest["manifestDigest"],
         "exportedAt": now_iso(),
     }

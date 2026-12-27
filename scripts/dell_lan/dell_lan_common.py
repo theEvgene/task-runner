@@ -78,11 +78,19 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 def sha256_file(path: Path) -> str:
+    return sha256_file_and_size(path)[0]
+
+
+def sha256_file_and_size(path: Path) -> tuple[str, int]:
     digest = hashlib.sha256()
+    size = 0
     with Path(path).open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        buffer = memoryview(bytearray(1 << 20))
+        while count := handle.readinto(buffer):
+            digest.update(buffer[:count])
+            size += count
+    return digest.hexdigest(), size
+
 
 def load_json(path: Path, reason: str) -> dict:
     try:

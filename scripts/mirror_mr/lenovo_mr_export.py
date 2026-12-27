@@ -40,7 +40,7 @@ from lenovo_mr_export_anchors import anchored_file_lines  # noqa: E402
 from mirror_mr_refresh_guards import (refresh_request_scope,
                                       require_same_snapshot)  # noqa: E402
 from dell_lan_common import (git, git_ok, load_json, manifest_digest, now_iso,
-                             safe_name, sha256_bytes, sha256_file,
+                             safe_name, sha256_bytes, sha256_file_and_size,
                              write_json_atomic)  # noqa: E402
 from urllib.parse import quote as _quote, unquote as _unquote
 
@@ -319,8 +319,8 @@ def export(request: dict, observed: dict) -> dict:
         for want in (observed["sourceSha"], observed["targetSha"]):
             if want not in heads:
                 raise Stop("bundle-tip-mismatch", detail=f"{want[:12]} not in bundle")
-        data = bundle.read_bytes()
-        files = [{"path": bundle.name, "sha256": sha256_bytes(data), "bytes": len(data)}]
+        digest, size = sha256_file_and_size(bundle)
+        files = [{"path": bundle.name, "sha256": digest, "bytes": size}]
         manifest = {"version": "git-bundle-manifest/1",
                     "revs": f"{observed['sourceSha']} {observed['targetSha']}",
                     "bundle": bundle.name, "files": files,
@@ -333,7 +333,7 @@ def export(request: dict, observed: dict) -> dict:
                            observed["targetSha"], observed["sourceSha"])
         ancestry = "connected" if ok else "disjoint"
         return {"bundle": bundle, "manifestPath": manifest_path,
-                "sha256": files[0]["sha256"], "bytes": len(data),
+                "sha256": files[0]["sha256"], "bytes": size,
                 "manifestDigest": manifest["manifestDigest"],
                 "mergeBase": base.strip().lower() if ok else None,
                 "ancestry": ancestry}
