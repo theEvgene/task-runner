@@ -18,6 +18,11 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from t_gitlab import LOG_SCHEMA_VERSION, SCHEMA_VERSION  # noqa: E402
+if __package__:
+    from .gitlab_fakes import isolated_timings
+else:
+    from gitlab_fakes import isolated_timings
+
 from t_gitlab.cli import main  # noqa: E402
 from t_gitlab.models import EXIT_INVALID, EXIT_OK, EXIT_UNKNOWN, TGitlabError  # noqa: E402
 from t_gitlab.state import StateStore  # noqa: E402
@@ -27,7 +32,7 @@ MR_URL = "https://gitlab.example/group/project/-/merge_requests/7"
 
 def _cli(argv: list[str]) -> tuple[int, dict, str]:
     buf = io.StringIO()
-    with redirect_stdout(buf):
+    with isolated_timings(), redirect_stdout(buf):
         code = main(argv)
     text = buf.getvalue()
     return code, json.loads(text.strip()), text

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import sys
-from contextlib import redirect_stdout
+import tempfile
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -158,9 +160,24 @@ class FakeGitLab:
         return ""
 
 
+@contextmanager
+def isolated_timings():
+    key = "T_OPERATION_TIMINGS_FILE"
+    previous = os.environ.get(key)
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ[key] = str(Path(tmp) / "timings.jsonl")
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+
+
 def run_cli(argv: list[str], client: FakeGitLab | None = None) -> tuple[int, dict[str, Any]]:
     buffer = io.StringIO()
-    with redirect_stdout(buffer):
+    with isolated_timings(), redirect_stdout(buffer):
         code = main(argv, client=client)
     return code, json.loads(buffer.getvalue().strip())
 
