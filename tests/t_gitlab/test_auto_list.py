@@ -39,7 +39,10 @@ class AutoListTests(unittest.TestCase):
                     result = auto_runtime._list({}, store)
                 self.assertEqual(result, expected)
                 self.assertEqual(decode.call_count, min(size, 100))
-                self.assertTrue(any("ORDER BY url LIMIT 100" in q for q in sql))
+                self.assertTrue(any("ORDER BY url LIMIT 101" in q for q in sql))
+                counts = [q for q in sql if q.startswith("SELECT COUNT")]
+                self.assertEqual(len(counts), int(size > 100))
+                self.assertEqual(sum(q.startswith("SELECT") for q in sql), 2 + int(size > 100))
                 payload, code = result
                 self.assertEqual(code, EXIT_OK)
                 self.assertEqual(payload["count"], size)
@@ -53,15 +56,15 @@ class AutoListTests(unittest.TestCase):
             store.list_rows(scope="stale")
         self.assertEqual(store.list_rows(), ([], 0))
 
-    def test_writer_between_count_and_prefix(self):
+    def test_writer_between_prefix_and_count(self):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder) / "state.db")
-            seed(store, 1)
+            seed(store, 101)
             scope = store.scope()
             original = store._new_conn
 
             def insert(sql):
-                if sql.startswith("SELECT url"):
+                if sql.startswith("SELECT COUNT"):
                     with store._transaction(write=True) as writer:
                         writer.execute("INSERT INTO auto_rows VALUES (?, '-1', '{}')", (scope,))
 
@@ -72,11 +75,14 @@ class AutoListTests(unittest.TestCase):
 
             with patch.object(store, "_new_conn", traced):
                 rows, total = store.list_rows()
-            self.assertEqual((total, [r["url"] for r in rows]), (1, ["0"]))
-            self.assertEqual(len(store.rows()), 2)
+            self.assertEqual(total, 101)
+            self.assertEqual(len(rows), 100)
+            self.assertEqual(rows[0]["url"], "0")
+            self.assertEqual(len(store.rows()), 102)
 
     def test_sql_failure_blocks_without_full_read(self):
         store = Store(":memory:")
+        seed(store, 101)
         store._memory_conn.set_authorizer(
             lambda action, *args: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_FUNCTION
             else sqlite3.SQLITE_OK
