@@ -26,10 +26,10 @@ function prune(edges, options) {
   });
 }
 
-function expectExcluded(edge, options) {
+function expectExcluded(edge, options, heuristic = false) {
   assert.deepEqual(prune([edge], options), []);
   for (const pair of [[edge, safe], [safe, edge]]) {
-    assert.deepEqual(prune(pair, options), [safe]);
+    assert.deepEqual(prune(pair, options), heuristic ? pair : [safe]);
   }
   for (const pair of [[edge, reset], [reset, edge]]) {
     assert.deepEqual(prune(pair, options), []);
@@ -45,15 +45,15 @@ for (const [target, targetStatusCategory] of [["Review", active], ["Done", "done
     "Back to In Progress", "Send back to development", "Reset to To Do",
     "Reset", "In Progress",
   ]) {
-    test(`${target} excludes ${label} independently on action, destination and catalog`, () => {
-      expectExcluded({ ...neutral, name: label }, confirmed);
-      expectExcluded({ ...neutral, targetStatusName: label }, confirmed);
+    test(`${target} vetoes ${label} independently on action, destination and catalog`, () => {
+      expectExcluded({ ...neutral, name: label }, confirmed, true);
+      expectExcluded({ ...neutral, targetStatusName: label }, confirmed, true);
       const catalog = {
         ...confirmed,
         statusById: new Map([["30", { name: label, statusCategory: active }]]),
       };
-      expectExcluded(neutral, catalog);
-      expectExcluded({ ...neutral, targetStatusName: undefined }, catalog);
+      expectExcluded(neutral, catalog, true);
+      expectExcluded({ ...neutral, targetStatusName: undefined }, catalog, true);
     });
   }
 
@@ -62,7 +62,7 @@ for (const [target, targetStatusCategory] of [["Review", active], ["Done", "done
     const next = { ...neutral, targetStatusCategory: "new" };
     const fromNew = { currentStatusCategory: "new", targetStatusCategory };
     assert.deepEqual(prune([start, next], fromNew), [start, next]);
-    assert.deepEqual(prune([reset, start], fromNew), [start]);
+    assert.deepEqual(prune([reset, start], fromNew), [reset, start]);
     const develop = { ...neutral, name: "Develop feature", targetStatusName: "Development Review" };
     assert.deepEqual(prune([safe, develop], confirmed), [safe, develop]);
     expectExcluded(next, confirmed);
@@ -83,15 +83,15 @@ for (const [target, targetStatusCategory] of [["Review", active], ["Done", "done
       assert.deepEqual(prune([edge], options), []);
       assert.deepEqual(prune([safe, edge], options), []);
       assert.deepEqual(prune([edge, safe], options), []);
-      expectExcluded({ ...edge, name: "Back to development" }, options);
+      assert.deepEqual(prune([{ ...edge, name: "Back to development" }, safe], options), []);
     }
   });
 
   test(`${target} retains forward intent through unknown current category`, () => {
     const options = { ...confirmed, currentStatusCategory: undefined };
     const next = { ...neutral, targetStatusCategory: "new" };
-    assert.deepEqual(prune([reset, next], options), [next]);
-    expectExcluded({ ...neutral, name: "Return to development" }, options);
+    assert.deepEqual(prune([reset, next], options), [reset, next]);
+    assert.deepEqual(prune([{ ...neutral, name: "Return to development" }], options), []);
   });
 }
 
@@ -104,7 +104,7 @@ test("only known forward category changes initiate pruning without cached intent
   ]) {
     const options = { currentStatusCategory, targetStatusCategory };
     assert.deepEqual(prune([rollback], options), confirmed ? [] : [rollback]);
-    assert.deepEqual(prune([rollback, safe], options), confirmed ? [safe] : [rollback, safe]);
+    assert.deepEqual(prune([rollback, safe], options), [rollback, safe]);
   }
 });
 

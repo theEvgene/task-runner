@@ -536,6 +536,7 @@ test("forward route to Done prunes backward and trash edges", async () => {
             ? { ...item, statusCategory: { key: "indeterminate" } }
             : item
         ),
+        { id: "10999", name: "Trashed", statusCategory: { key: "done" } },
         { id: "10001", name: "Done", statusCategory: { key: "done" } },
       ],
     }

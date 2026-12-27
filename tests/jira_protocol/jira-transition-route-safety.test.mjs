@@ -153,6 +153,35 @@ for (const reverse of [false, true]) {
   const stopped = { expectedPosts: [41], finalStatus: "10217" };
   const conflict = { ...testing, targetStatusName: "Trashed" };
 
+  for (const [stage, read] of [["discovery", 1], ["preview", 2], ["confirmation", 3]]) {
+    for (const destination of [testing.targetStatus, review.targetStatus]) {
+      test(`${stage} preserves rival to ${destination} (reverse=${reverse})`, async () => {
+        for (const label of [
+          "Complete development", "Completed", "Close", "Closed", "Done", "Resolve", "Resolved",
+          "Trash", "Trashed", "Cancelled", "Canceled", "Won't do", "Ready to Develop",
+          "Ready to Development", "Reopen", "Rejected", "Reject", "Reset", "In Progress",
+          "Back to work", "Go back to work", "Send back to work", "Move back to work",
+          "Roll back to work", "Return to work", "Revert to work",
+        ]) {
+          let observed = 0;
+          await runRoute("10200", { 10200: [start], 10217: [review] }, {
+            ...stopped,
+            status: "10222",
+            refusal: /ambiguous next step/,
+            onRead(current, count, items) {
+              if (current !== "10217") return;
+              observed = count;
+              if (count !== read) return;
+              items.push(edge(43, label, destination));
+              if (reverse) items.reverse();
+            },
+          });
+          assert.equal(observed, read, label);
+        }
+      });
+    }
+  }
+
   test(`direct wins despite contradictory rival (reverse=${reverse})`, async () => {
     const direct = edge(42, "Finish", "10001");
     await runRoute("10200", {

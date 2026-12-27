@@ -232,17 +232,6 @@ export function pruneBackwardTransitions(
     }
     if (visited && visited.has(itemTarget)) continue;
     const catalogEntry = statusById?.get(itemTarget);
-    const transitionName = normalizeStatusName(item.name);
-    const names = [transitionName, normalizeStatusName(item.targetStatusName),
-      normalizeStatusName(catalogEntry?.name)];
-    if (
-      names.some((name) => BACKWARD_OR_TRASH_PATTERN.test(name) || RETURN_ACTION.test(name)) ||
-      (normalizedCurrentCategory === "indeterminate" &&
-        normalizeStatusName(currentStatusName) !== "assigned" &&
-        names.includes("in progress"))
-    ) {
-      continue;
-    }
     const rawCategory =
       item.targetStatusCategory?.key ??
       item.targetStatusCategory ??
@@ -257,18 +246,35 @@ export function pruneBackwardTransitions(
     ) {
       continue;
     }
+    if (itemCategory === null) {
+      return [];
+    }
+    kept.push(item);
+  }
+  // Count transitions, including distinct actions to the same status, before
+  // consulting labels. A label may veto a sole choice but cannot select one.
+  if (kept.length === 1 && String(kept[0].targetStatus) !== targetStr) {
+    const [item] = kept;
+    const catalogEntry = statusById?.get(String(item.targetStatus));
+    const transitionName = normalizeStatusName(item.name);
+    const names = [transitionName, normalizeStatusName(item.targetStatusName),
+      normalizeStatusName(catalogEntry?.name)];
+    if (
+      names.some((name) => BACKWARD_OR_TRASH_PATTERN.test(name) || RETURN_ACTION.test(name)) ||
+      (normalizedCurrentCategory === "indeterminate" &&
+        normalizeStatusName(currentStatusName) !== "assigned" &&
+        names.includes("in progress"))
+    ) {
+      return [];
+    }
     if (
       normalizedTargetCategory !== "done" &&
       names.some((name) =>
         /\b(?:close|closed|done|resolve|resolved|complete|completed)\b/i.test(name)
       )
     ) {
-      continue;
-    }
-    if (itemCategory === null) {
       return [];
     }
-    kept.push(item);
   }
   return kept;
 }
