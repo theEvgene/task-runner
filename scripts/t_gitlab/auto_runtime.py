@@ -298,8 +298,11 @@ def _status(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
 
 
 def _list(params: dict[str, Any], store: Any) -> tuple[dict[str, Any], int]:
-    rows = list(store.rows() or [])
-    shown, meta = auto_feedback.bound_rows(rows)
+    if hasattr(store, "list_rows"):
+        rows, total = store.list_rows()
+        shown, meta = auto_feedback.bound_rows(rows, total=total)
+    else:
+        shown, meta = auto_feedback.bound_rows(store.rows())
     return _payload("list", rows=shown, **meta), EXIT_OK
 
 

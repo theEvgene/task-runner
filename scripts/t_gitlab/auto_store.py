@@ -387,6 +387,22 @@ class Store:
             ).fetchall()
         return [self._decode_row(url, data) for url, data in found]
 
+    def list_rows(self, *, scope: str | None = None) -> tuple[list[dict[str, Any]], int]:
+        """Read the visible prefix and exact total from one SQLite snapshot."""
+        from .auto_feedback import MAX_LIST_ROWS
+
+        with self._connection() as conn, conn:
+            conn.execute("BEGIN")
+            current = self._scoped(conn, scope)
+            total = conn.execute(
+                "SELECT COUNT(*) FROM auto_rows WHERE scope = ?", (current,)
+            ).fetchone()[0]
+            found = conn.execute(
+                "SELECT url, data FROM auto_rows WHERE scope = ? ORDER BY url LIMIT ?",
+                (current, MAX_LIST_ROWS),
+            ).fetchall()
+        return [self._decode_row(url, data) for url, data in found], total
+
     def reconcile(self, urls: Any, now: float, *, scope: str | None = None, expected_profile: str | None = None) -> None:
         """Reconcile tracked rows against the complete list of own open MR URLs."""
         if urls is None or isinstance(urls, (str, bytes, bytearray, dict)):
