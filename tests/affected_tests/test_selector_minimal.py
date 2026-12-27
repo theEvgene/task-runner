@@ -27,6 +27,20 @@ def _selected_files(plan: dict) -> set[str]:
 
 
 class SelectorMinimalTests(unittest.TestCase):
+    def test_selector_subprocess_inputs(self) -> None:
+        wrapper = select_affected(ROOT, ["scripts/affected-tests.mjs"])
+        self.assertEqual(_selected_files(wrapper), {"tests/affected_tests/test_affected_tests.py"})
+        for path in ("scripts/affected_tests.py", "scripts/affected_tests_selection.py"):
+            with self.subTest(path=path):
+                files = _selected_files(select_affected(ROOT, [path]))
+                self.assertIn("tests/affected_tests/test_operation_timing_selection.py", files)
+
+    def test_evals_follow_launcher_imports(self) -> None:
+        gate = select_affected(ROOT, ["scripts/pipeline_observer/gate.py"], include_heavy=True)
+        self.assertIn("evals", _heavy_names(gate))
+        probe = select_affected(ROOT, ["scripts/pipeline_observer/probe.py"], include_heavy=True)
+        self.assertNotIn("evals", _heavy_names(probe))
+
     def test_evals_requires_t_gitlab_change(self) -> None:
         jira_plan = select_affected(
             ROOT, ["scripts/jira_protocol/route.mjs"], include_heavy=True

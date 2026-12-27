@@ -50,7 +50,10 @@ RUNTIME_INPUTS = {
         _JIRA_LAUNCHER, "scripts/t-jira-otpauth-vendor.mjs",
     },
     "tests/affected_tests/test_affected_tests.py": {
-        "package.json",
+        "package.json", "scripts/affected-tests.mjs",
+    },
+    "tests/affected_tests/test_operation_timing_selection.py": {
+        "scripts/affected_tests.py",
     },
 }
 

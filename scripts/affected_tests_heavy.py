@@ -32,6 +32,9 @@ HEAVY_CHECKS: list[dict[str, str]] = [
 ]
 
 _EVALS_PREFIXES = ("scripts/t_gitlab/", "tests/t_gitlab/")
+# cli imports validate before command dispatch. Its gate import runs even for
+# eval, whereas core_gate loads pipeline_observer.probe only inside a function.
+_EVALS_STARTUP_FILES = {"scripts/t-gitlab.py", "scripts/pipeline_observer/gate.py"}
 
 
 def heavy_check_applies(
@@ -47,7 +50,7 @@ def heavy_check_applies(
     check_id = check.get("id")
     if check_id == "evals":
         return any(
-            p.startswith(_EVALS_PREFIXES) or p == "scripts/t-gitlab.py"
+            p.startswith(_EVALS_PREFIXES) or p in _EVALS_STARTUP_FILES
             for p in normalized_changed
         )
     if check_id in ("token-guard", "lint-staged"):
