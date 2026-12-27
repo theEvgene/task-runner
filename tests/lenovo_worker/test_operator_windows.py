@@ -266,11 +266,13 @@ class NativeOperatorTests(unittest.TestCase):
                         _winapi.CloseHandle(handle)
 
     def test_spawn_refusal_can_retry_without_manual_marker_cleanup(self):
-        self._exercise_retry()
+        with tempfile.TemporaryDirectory(prefix="operator-retry-220-") as tmp:
+            self._exercise_retry(Path(tmp).resolve(), Windows())
 
     def test_retry_cleanup_requires_exit_signal_and_surfaces_persistent_lock(self):
-        for persistent in (False, True):
-            with self.subTest(persistent=persistent):
+        for mode in ("transient", "persistent", "wait-timeout"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(prefix="operator-retry-220-") as temp:
+                root = Path(temp).resolve()
                 api = Windows()
                 wait = api.k.WaitForSingleObject
                 stop = api.stop
@@ -285,57 +287,60 @@ class NativeOperatorTests(unittest.TestCase):
 
                 def observe_exit(handle, timeout):
                     status = wait(handle, timeout)
-                    if locks and timeout and status == 0 and not persistent:
-                        locks[0].close()
+                    if locks and timeout and status == 0:
+                        if mode == "wait-timeout":
+                            return 258
+                        if mode == "transient":
+                            locks[0].close()
                     return status
 
                 try:
                     with patch.object(api, "stop", side_effect=stop_with_lock), \
                             patch.object(api.k, "WaitForSingleObject", side_effect=observe_exit):
-                        if persistent:
-                            with self.assertRaises(PermissionError) as caught:
-                                self._exercise_retry(api)
-                            self.assertEqual(caught.exception.winerror, 32)
-                            self.assertEqual(Path(caught.exception.filename), Path(locks[0].name))
-                        else:
-                            self._exercise_retry(api)
-                            self.assertTrue(locks[0].closed)
-                            self.assertFalse(Path(locks[0].name).parent.exists())
+                        if mode == "wait-timeout":
+                            with self.assertRaisesRegex(AssertionError, "fixture exit unconfirmed"):
+                                self._exercise_retry(root, api)
+                            self.assertFalse(locks[0].closed)
+                            continue
+                        self._exercise_retry(root, api)
+                    if mode == "persistent":
+                        with self.assertRaises(PermissionError) as caught:
+                            shutil.rmtree(root)
+                        self.assertEqual(caught.exception.winerror, 32)
+                        self.assertEqual(Path(caught.exception.filename), Path(locks[0].name))
+                    else:
+                        shutil.rmtree(root)
+                        self.assertTrue(locks[0].closed)
+                        self.assertFalse(root.exists())
                 finally:
                     for lock in locks:
                         lock.close()
-                        directory = Path(lock.name).parent
-                        if directory.exists():
-                            shutil.rmtree(directory)
 
-    def _exercise_retry(self, api=None):
-        with tempfile.TemporaryDirectory(prefix="operator-retry-220-") as tmp:
-            root = Path(tmp).resolve()
-            script = root / "role.py"
-            script.write_text("import time; time.sleep(120)\n", encoding="utf-8")
-            spec = {"marker": "role.py",
-                    "command": [str(Path(sys.executable).resolve()), str(script)],
-                    "binding": {"cwd": str(root)}}
-            broken = {**spec, "command": [str(root / "missing-python.exe"), str(script)]}
-            api = api or Windows()
-            head = "a" * 40
-            with self.assertRaisesRegex(Refused, "role-spawn-failed"):
-                api.start(root, "worker", broken, root, head)
-            self.assertFalse((root / "worker.starting").exists())
-            self.assertFalse((root / "worker.pid").exists())
-            self.assertEqual(api.stop(root, "worker", spec)["state"], "not-recorded")
-            try:
-                started = api.start(root, "worker", spec, root, head)
-                self.assertEqual(started["state"], "started")
-                record = json.loads((root / "worker.pid").read_text())
-                with api.process(started["pid"]) as handle:
-                    self.assertTrue(handle)
-                    self.assertEqual(api.created(handle), record["operator"]["created"])
-                    self.assertEqual(api.stop(root, "worker", spec)["state"], "stopped")
-                    # An empty job list doesn't synchronize handle rundown.
-                    self.assertEqual(api.k.WaitForSingleObject(handle, 5000), 0)
-            finally:
-                api.stop(root, "worker", spec)
+    def _exercise_retry(self, root, api):
+        script = root / "role.py"
+        script.write_text("import time; time.sleep(120)\n", encoding="utf-8")
+        spec = {"marker": "role.py",
+                "command": [str(Path(sys.executable).resolve()), str(script)],
+                "binding": {"cwd": str(root)}}
+        broken = {**spec, "command": [str(root / "missing-python.exe"), str(script)]}
+        head = "a" * 40
+        with self.assertRaisesRegex(Refused, "role-spawn-failed"):
+            api.start(root, "worker", broken, root, head)
+        self.assertFalse((root / "worker.starting").exists())
+        self.assertFalse((root / "worker.pid").exists())
+        self.assertEqual(api.stop(root, "worker", spec)["state"], "not-recorded")
+        try:
+            started = api.start(root, "worker", spec, root, head)
+            self.assertEqual(started["state"], "started")
+            record = json.loads((root / "worker.pid").read_text())
+            with api.process(started["pid"]) as handle:
+                self.assertTrue(handle)
+                self.assertEqual(api.created(handle), record["operator"]["created"])
+                self.assertEqual(api.stop(root, "worker", spec)["state"], "stopped")
+                # An empty job list doesn't synchronize handle rundown.
+                self.assertEqual(api.k.WaitForSingleObject(handle, 5000), 0, "fixture exit unconfirmed")
+        finally:
+            api.stop(root, "worker", spec)
 
     def test_foreign_process_with_matching_pid_record_is_not_killed(self):
         with tempfile.TemporaryDirectory(prefix="operator-foreign-220-") as tmp:
