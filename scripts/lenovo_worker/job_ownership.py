@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import math
 import os
 import re
 import sys
+import time
 import uuid
+from contextlib import contextmanager
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from itertools import islice
@@ -260,4 +263,90 @@ def run_bounded(waiting: list[PreparedJob], max_active: int,
                         waiting.clear()
             elif waiting:
                 raise RuntimeError("worker admission stalled")
+    return counts
+
+
+@contextmanager
+def watch_jobs(jobs: Path):
+    """Arm before scanning. A filename change only requests a fresh scan."""
+    if os.name != "nt":
+        yield time.sleep
+        return
+
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32")
+    first = kernel.FindFirstChangeNotificationW
+    first.argtypes = (wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD)
+    first.restype = wintypes.HANDLE
+    close = kernel.FindCloseChangeNotification
+    close.argtypes = (wintypes.HANDLE,)
+    close.restype = wintypes.BOOL
+    wait = kernel.WaitForSingleObject
+    wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    wait.restype = wintypes.DWORD
+
+    # FILE_NOTIFY_CHANGE_FILE_NAME includes the immutable rename. Missing
+    # directories and unsupported shares keep the configured polling cadence.
+    handle = first(str(jobs), False, 1)
+    if handle == wintypes.HANDLE(-1).value:
+        yield time.sleep
+        return
+
+    def wait_for_job(seconds):
+        status = wait(handle, math.ceil(seconds * 1000))
+        if status not in (0, 258):  # WAIT_OBJECT_0, WAIT_TIMEOUT
+            time.sleep(seconds)
+
+    try:
+        yield wait_for_job
+    finally:
+        close(handle)
+
+
+def run_batch(queue: Path, key: bytes, max_active: int,
+              previous: tuple[int, int] | None,
+              prepare_job, claim_job_fn, run_prepared, monotonic) -> dict:
+    """Scan, prepare and admit one batch with per-claim timing and generation."""
+    if isinstance(max_active, bool) or not 1 <= int(max_active) <= 2:
+        raise ValueError("max_active must be 1 or 2")
+    counts = {"sealed": 0, "skipped": 0, "refused": 0, "failed": 0}
+    waiting: list[PreparedJob] = []
+    scanning = monotonic()
+    job_ids = pending(queue)
+    preparing = monotonic()
+    for job_id in job_ids:
+        prepared = prepare_job(queue, key, job_id)
+        if isinstance(prepared, str):
+            counts[prepared] += 1
+        else:
+            waiting.append(prepared)
+
+    admitting = monotonic()
+    batch = {"pending_scan_ms": int((preparing - scanning) * 1000),
+             "batch_prepare_ms": int((admitting - preparing) * 1000)}
+    if previous is not None:
+        batch["previous_iteration_ms"], batch["poll_delay_ms"] = previous
+    owner_id = uuid.uuid4().hex
+    claims = {}
+
+    def claim(prepared: PreparedJob) -> str:
+        generation = uuid.uuid4().hex
+        claiming = monotonic()
+        outcome = claim_job_fn(
+            queue, prepared, key, owner_id, generation)
+        if outcome == "claimed":
+            claims[prepared.job_id] = (generation, {
+                **batch, "admission_wait_ms": int((claiming - admitting) * 1000),
+                "claim_ms": int((monotonic() - claiming) * 1000)})
+        return outcome
+
+    outcomes = run_bounded(
+        waiting, int(max_active),
+        claim,
+        lambda prepared: run_prepared(
+            queue, key, prepared, *claims[prepared.job_id]))
+    for outcome, count in outcomes.items():
+        counts[outcome] = counts.get(outcome, 0) + count
     return counts

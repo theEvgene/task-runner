@@ -123,3 +123,17 @@ test("valid helper output is parsed unchanged", () => {
   assert.equal(response.status, 3);
   assert.deepEqual(response.body, body);
 });
+
+test("only the bundled stdlib runner skips Python site startup", () => {
+  for (const [environment, flags] of [[{}, ["-I", "-S"]], [env, []]]) {
+    callBridgeHelper({
+      cfg, request: request(), env: environment,
+      spawn: (_, args) => {
+        assert.deepEqual(args.slice(0, -1), flags);
+        if (environment === env) assert.equal(args.at(-1), helper);
+        else assert.match(args.at(-1), /bridge_runner\.py$/);
+        return { status: 0, stdout: "{}" };
+      },
+    });
+  }
+});

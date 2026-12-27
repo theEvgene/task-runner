@@ -193,3 +193,33 @@ The supported Desktop\\Worker folder contains the three Latin-named Start,
 Stop and Queue Status links. Use [the installer and restart workflow](lenovo-worker-desktop.md).
 A dedicated current-revision marker is checked before historical rollout
 receipts; a scheduled restart uses this same noninteractive operator.
+
+### Offline startup measurement
+
+On Windows the worker arms a filename notification before each batch. A change
+in jobs can end the idle wait early, including a change during the scan. The
+worker still scans and authenticates normally. The configured poll remains the
+timeout and the fallback for unavailable notifications. Temporary files can
+cause extra scans. A busy batch still has to finish.
+
+From the checkout root run `python -I tests/lenovo_worker/bench_jira_start.py 3`.
+For the baseline run the same benchmark by absolute path with the working
+directory set to an extracted `git archive efc2d59c scripts`. It uses local
+temporary queues, a synthetic key, a two-second poll and one monotonic clock.
+The real bridge read command publishes a job. The fixture replaces its command
+with `echo {}` before process creation. The child response is synthetic and
+the benchmark does not assess Jira results.
+
+| Consecutive boundaries | Baseline median ms | Updated median ms |
+| --- | ---: | ---: |
+| Before Node launch to first observed jobs JSON | 2799 | 2349 |
+| Observed job to claim publish return | 682 | 26 |
+| Claim publish return to start publish return | 57 | 41 |
+
+The observer sleeps 1 ms between scans and scheduling can delay detection.
+Claim to start includes child creation, Windows containment, claim readback
+and signed start publication before resume. Payload timestamps precede
+publication. Process setup timing includes the start callback, so adding it
+to claim-to-start would double count work. Three samples per version are
+illustrative. Cache state, poll phase, process startup and filesystem load
+vary. These measurements exclude SMB and cannot predict live savings.
