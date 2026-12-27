@@ -4,7 +4,6 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { extractIssue } from "./jira_protocol/extract.mjs";
 import { jiraSessionOptions, JiraSessionError } from "./t-jira-session.mjs";
 import {
   ManagedAuthError,
@@ -12,14 +11,10 @@ import {
   managedAuthActions,
   managedWriteReceipt,
 } from "./t-jira-auth-core.mjs";
+import { runRead } from "./t-jira-read.mjs";
 import { managedManager } from "./t-jira-auth-local.mjs";
 import { managedTransport } from "./t-jira-auth-auto.mjs";
 import { JiraTransport, redactSecrets } from "./jira_protocol/protocol.mjs";
-import { readCompactFields } from "./jira_protocol/read-fields.mjs";
-import { searchIssues } from "./jira_protocol/search.mjs";
-import { createReadExecutor } from "./jira_protocol/spirit-read.mjs";
-import { findSiblingIssues } from "./jira_protocol/siblings.mjs";
-import { discoverEditMeta } from "./jira_protocol/operations-edit.mjs";
 import { readChunk, saveLargeResult } from "./t-jira-chunks.mjs";
 import {
   REGISTRY,
@@ -342,21 +337,10 @@ try {
             throw new ManagedAuthError();
         }
         emit(result);
-      } else if (command === "extract" || command === "siblings") {
-        const transport = await makeTransport(true);
-        result =
-          command === "extract"
-            ? await extractIssue(transport, validated.issueKey, {
-                pageSize: validated.pageSize,
-                maxPages: validated.maxPages,
-              })
-            : await findSiblingIssues(transport, {
-                issueKey: validated.issueKey,
-                assignee: validated.assignee,
-              });
-        if (transport.authRequired) throw new ManagedAuthError();
+      } else {
+        result = await runRead(command, validated, () => makeTransport(true));
         emit(
-          command === "extract"
+          command === "extract" || command === "search"
             ? await saveLargeResult(
                 process.env.T_JIRA_CHUNK_DIR ??
                   join(homedir(), ".t-jira", "chunks"),
@@ -364,31 +348,6 @@ try {
               )
             : result
         );
-      } else if (command === "search") {
-        const transport = await createReadExecutor(() => makeTransport(true));
-        result = await searchIssues(transport, validated);
-        emit(
-          await saveLargeResult(
-            process.env.T_JIRA_CHUNK_DIR ??
-              join(homedir(), ".t-jira", "chunks"),
-            result
-          )
-        );
-      } else if (command === "read-fields") {
-        const transport = await createReadExecutor(() => makeTransport(true));
-        result = await readCompactFields(transport, {
-          issueKey: validated.issueKey,
-          fields: validated.fields.join(","),
-        });
-        emit(result);
-      } else if (command === "edit-meta") {
-        const transport = await makeTransport(true);
-        result = await discoverEditMeta(transport, {
-          issueKey: validated.issueKey,
-          reportFields: validated.reportFields,
-          checklistFields: validated.checklistFields,
-        });
-        emit(result);
       }
       const outcome = classifyStateOutcome(command, result);
       loggedState = outcome.state;

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Worker, parentPort, workerData } from "node:worker_threads";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -41,20 +42,38 @@ function serve({ exe, args }) {
 }
 if (workerData?.jiraNativePipe === true) serve(workerData);
 
-let scope;
-export function withNativeChecks(fn) {
-  if (scope) return fn();
-  scope = {};
+const scopes = new AsyncLocalStorage();
+
+function close(scope) {
+  scope.closed = true;
+  scope.worker?.postMessage(null);
+  scope.worker = undefined;
+}
+
+// Each operation owns its pipe. Detached callbacks cannot reopen a closed pipe.
+export async function withNativeOperation(fn) {
+  const scope = {};
   try {
-    return fn();
+    return await scopes.run(scope, fn);
   } finally {
-    scope.worker?.postMessage(null);
-    scope = undefined;
+    close(scope);
+  }
+}
+
+export function withNativeChecks(fn) {
+  const current = scopes.getStore();
+  if (current && !current.closed) return fn();
+  const scope = {};
+  try {
+    return scopes.run(scope, fn);
+  } finally {
+    close(scope);
   }
 }
 
 export function scopedCheck(exe, args, input, env) {
-  if (!scope) return;
+  const scope = scopes.getStore();
+  if (!scope || scope.closed) return;
   if (!scope.worker) {
     scope.worker = new Worker(new URL(import.meta.url), {
       workerData: { jiraNativePipe: true, exe, args },
