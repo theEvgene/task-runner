@@ -181,6 +181,7 @@ export function createSessionManager({
   vault,
   epoch,
   generation = epoch,
+  runChecks = (fn) => fn(),
   binding,
   account,
   provider,
@@ -190,6 +191,9 @@ export function createSessionManager({
   fetchImpl = globalThis.fetch,
 }) {
   function record() {
+    return runChecks(readRecord);
+  }
+  function readRecord() {
     const current = epoch();
     const saved = vault.load();
     if (
