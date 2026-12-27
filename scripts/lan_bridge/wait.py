@@ -303,14 +303,20 @@ def stage_timings(payload: dict) -> dict:
     started. Queue/delivery stay UNKNOWN because they have no confirmed marks
     on the same clock.
     """
+    raw = payload.get("worker_stages")
+    stages = {}
+    if isinstance(raw, dict):
+        for name in ("process_setup_ms", "process_wait_ms", "return_collection_ms"):
+            if type(raw.get(name)) is int and raw[name] >= 0:
+                stages[name] = raw[name]
     started = _same_clock_mark(payload.get("started_at"))
     finished = _same_clock_mark(payload.get("finished_at"))
     if started is not None and finished is not None and finished >= started:
-        return {"exec_s": finished - started, "queue_s": UNKNOWN,
+        return {**stages, "exec_s": finished - started, "queue_s": UNKNOWN,
                 "delivery_s": UNKNOWN,
                 "note": "exec from worker marks; "
                         "queue/delivery have no confirmed marks"}
-    return {"exec_s": UNKNOWN, "queue_s": UNKNOWN, "delivery_s": UNKNOWN,
+    return {**stages, "exec_s": UNKNOWN, "queue_s": UNKNOWN, "delivery_s": UNKNOWN,
             "note": "no confirmed worker marks"}
 
 

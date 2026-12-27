@@ -380,9 +380,11 @@ def _run_prepared(queue: Path, key: bytes,
                        :prepared.output_limit],
                    "started_at": _now(), "timed_out": False,
                    "output_truncated": False}
+    collecting = time.monotonic()
     try:
         returned, files_truncated = job_results.collect_return_files(
             prepared.return_files)
+        outcome["return_collection_ms"] = int((time.monotonic() - collecting) * 1000)
         outcome["files"] = returned
         outcome["output_truncated"] = (
             outcome.get("output_truncated", False) or files_truncated

@@ -89,6 +89,30 @@ class WorkerExecutionCapTests(unittest.TestCase):
                 self.key, "result", job_id)
             self.assertEqual(result["status"], "error")
 
+    def test_stage_metadata_never_displaces_return_files(self):
+        results = worker.job_results
+        original = {"files": {"a": "data"}, "output_truncated": False}
+        payload = {**original, "worker_stages": {"process_wait_ms": 100}}
+        with mock.patch.object(results, "PAYLOAD_SAFE_MAX_BYTES",
+                               results._payload_size(original)):
+            self.assertEqual(results.fit_payload(payload), original)
+
+    def test_signed_worker_stages(self):
+        job_id = "77" * 16
+        self.prepare(job_id, 45)
+        with mock.patch.object(job_lifecycle, "OwnedProcess") as owned:
+            owned.return_value.wait.return_value = ("", "", 0)
+            with mock.patch.object(job_lifecycle, "time") as clock:
+                clock.monotonic.side_effect = [1, 1.25, 112.25, 113]
+                self.assertEqual(worker._run_one(self.queue, self.key, job_id), "sealed")
+        result = worker.bridge.open_envelope(
+            worker.bridge.read(str(self.queue / "results"), job_id),
+            self.key, "result", job_id)
+        stages = result["worker_stages"]
+        self.assertEqual(stages["process_setup_ms"], 250)
+        self.assertEqual(stages["process_wait_ms"], 111000)
+        self.assertGreaterEqual(stages["return_collection_ms"], 0)
+
     def test_lifecycle_wait_receives_capped_value(self):
         captured: dict = {}
 

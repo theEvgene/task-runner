@@ -32,6 +32,11 @@ def _result_payload(job_id: str, now, **fields) -> dict:
             payload[name] = fields[name]
     if fields.get("reconciliation") is not None:
         payload["reconciliation"] = fields["reconciliation"]
+    stages = {name: fields[name] for name in (
+        "process_setup_ms", "process_wait_ms", "return_collection_ms")
+        if type(fields.get(name)) is int and fields[name] >= 0}
+    if stages:
+        payload["worker_stages"] = stages
     return payload
 
 
