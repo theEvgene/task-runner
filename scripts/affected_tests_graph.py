@@ -46,7 +46,7 @@ def _posix(path: Path, root: Path) -> str:
 def _index_repo_files(root: Path, virtual_files: list[str] | None = None) -> tuple[dict[str, str], dict[str, list[str]], list[str], set[str]]:
     """Return (module_name_to_relpath, leaf_map, all_sorted_files, disk_files_set)."""
     disk_files: set[str] = set()
-    for base_name in ("scripts", "tests", "docs", "skills"):
+    for base_name in ("scripts", "tests", "docs", "skills", "evals/fleet"):
         base = root / base_name
         if not base.exists():
             continue

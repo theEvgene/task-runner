@@ -201,6 +201,15 @@ def _consumed_path(test: str, chain: list[str], forward: dict[str, set[str]], di
     return []
 
 
+_FLEET_TEST = re.compile(r"evals/fleet/test_[^/]*\.py")
+
+
+def _fleet_input(path: str) -> bool:
+    # Fleet loads fixtures by computed name and imports sibling modules.
+    return (path.startswith("evals/fleet/") and path.endswith((".py", ".json", ".md"))
+            and not Path(path).match("test_*.py"))
+
+
 def _build_graph(
     root: Path,
     *,
@@ -208,6 +217,7 @@ def _build_graph(
 ) -> tuple[dict[str, set[str]], dict[str, set[str]], list[str], set[str], dict[str, set[str]]]:
     mod_map, leaf_map, files, disk_files = _index_repo_files(root, virtual_files=virtual_files)
     all_set = set(files)
+    fleet_inputs = {path for path in files if _fleet_input(path)}
     jira_package_inputs = {
         path for path in all_set
         if _T_JIRA_ROOT_MODULE.fullmatch(path)
@@ -223,7 +233,10 @@ def _build_graph(
         if rel not in disk_files:
             continue
         direct_hubs: set[str] = set()
-        if rel == RUNBOOK_TEST:
+        if rel.startswith("evals/fleet/"):
+            # Quoted repository paths in eval scenarios are inert test data.
+            deps = fleet_inputs.copy() if _FLEET_TEST.fullmatch(rel) else set()
+        elif rel == RUNBOOK_TEST:
             deps = _runbook_inputs(root, all_set - disk_files) & all_set
         elif rel.endswith(".py"):
             deps = _resolve_py_imports(
@@ -251,6 +264,8 @@ def _build_graph(
 
 
 def _suite_for_test_file(rel: str) -> dict[str, Any] | None:
+    if _FLEET_TEST.fullmatch(rel):
+        return {"id": "evals/fleet", "runner": "python", "target": "evals/fleet", "tier": "fast-unit"}
     if not rel.startswith("tests/"):
         return None
     parts = rel.split("/")
