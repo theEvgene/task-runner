@@ -14,11 +14,6 @@ import recovery
 import replay
 
 MODEL = "gpt-6.3-astra"
-VERSIONS = {
-    "ec16e68b": "ec16e68b9812f4466e51c1fc792cb5c9ecaee5d4",
-    "0f7298d4": "0f7298d41dad6922f8c7a96bf3b77edd7bb04893",
-    "d8faf1d5": "d8faf1d5cb4e2f7245ccbc6bad640bf981c37241",
-}
 RECOVERY = ("Return only one minimal JSON array of strings for the requested command starting "
             "with the logical t-* name, separate flag and value tokens, no wrapper or extra flags. "
             "Use validate only for explicit offline validation requests. Do not execute.")
@@ -73,12 +68,7 @@ def contexts(data):
     result = {}
     for arm, group in data["arms"].items():
         suite, version = arm.split("/")
-        files = replay.context(True)
-        for path in files:
-            if path.startswith("skills/"):
-                raw = subprocess.check_output(["git", "show", VERSIONS[version] + ":" + path],
-                                              cwd=replay.ROOT)
-                files[path] = raw.decode().replace("\r\n", "\n").strip()
+        files = replay.historical(version=version)
         if suite == "recovery":
             files["argv.md"] = RECOVERY
         if replay.digest(files) != group["context"]:
@@ -88,7 +78,7 @@ def contexts(data):
 
 
 def compare(data, output, inputs=None):
-    stage = "Git skill contexts"
+    stage = "archived skill contexts"
     try:
         files = contexts(data)
         stage = "command fixtures"
@@ -148,7 +138,7 @@ if __name__ == "__main__":
         if args.live and args.live.exists():
             raise FileExistsError
         if args.check_context and not args.live:
-            stage = "Git skill contexts"
+            stage = "archived skill contexts"
             contexts(evidence)
     except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError,
             AttributeError, RecursionError) as exc:

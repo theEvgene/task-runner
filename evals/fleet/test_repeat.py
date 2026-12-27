@@ -45,6 +45,7 @@ class Repeated(unittest.TestCase):
     def test_paired_commands(self):
         data = repeat.saved()
         self.assertEqual(len(repeat.plan()), 108)
+        repeat.contexts(data)
         counts = repeat.audit(data)
         self.assertEqual(sum(v["pass"] for v in counts.values()), 88)
         data["arms"]["argv/d8faf1d5"]["trials"].popitem()
@@ -66,11 +67,11 @@ class Repeated(unittest.TestCase):
         self.assertEqual(reports["final"]["results"]["ready"], ["action", "unknown inspect B"])
         for arm in ("baseline", "policy", "final"):
             report = reports[arm]
-            files = target.context("final")
+            files = target.context("final", historical=True)
             if arm == "baseline":
                 del files["overlay"]
             if arm == "policy":
-                files["overlay"] = replay.read(replay.HERE / "receipt-policy.md")
+                files["overlay"] = replay.archived("receipt-policy.md")
             self.assertEqual(report["cases"], replay.digest(cases))
             self.assertEqual(report["context"], {k: replay.digest(v) for k, v in files.items()})
             for case in cases:
@@ -85,7 +86,7 @@ class Repeated(unittest.TestCase):
             self.assertEqual(data["model"], receipts.MODEL)
             for (arm, i, case), result in zip(jobs, rows):
                 self.assertEqual(result[:3], [arm, i, case[0]])
-                files = target.context(arm)
+                files = target.context(arm, historical=True)
                 self.assertEqual(data["contexts"][arm], replay.digest(files))
                 self.regrade(case, files, result[3:])
 
