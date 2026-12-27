@@ -20,6 +20,11 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 sys.path.insert(0, str(SCRIPTS_DIR / "lan_bridge"))
 
 import lan_bridge as bridge  # noqa: E402
+if __package__:
+    from .gitlab_fakes import isolated_timings
+else:
+    from gitlab_fakes import isolated_timings
+
 from t_gitlab.cli import main  # noqa: E402
 from t_gitlab.gitlab_client import GitLabClient  # noqa: E402
 from t_gitlab.spec import COMMAND_SPECS, MAX_COMMANDS_THRESHOLD  # noqa: E402
@@ -168,7 +173,7 @@ class FakeGitLabAPI:
 
 def _run_cli(argv: list[str], client: GitLabClient | None = None) -> tuple[int, dict[str, Any] | str]:
     buf = io.StringIO()
-    with redirect_stdout(buf):
+    with isolated_timings(), redirect_stdout(buf):
         code = main(argv, client=client)
     raw = buf.getvalue().strip()
     try:
