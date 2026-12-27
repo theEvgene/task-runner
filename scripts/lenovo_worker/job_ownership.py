@@ -87,8 +87,20 @@ def pending(queue: Path) -> list[str]:
         return []
     results = queue / "results"
     completed = _completed(results, names)
-    return [name[:-len(ID_SUFFIX)] for name in sorted(names - completed)
-            if not (results / name).exists()]
+    # Timestamps only guide scan order. Claims and admission remain authoritative.
+    ordered = []
+    for name in names - completed:
+        if (results / name).exists():
+            continue
+        try:
+            mtime = (jobs / name).stat().st_mtime_ns
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # Keep jobs with unavailable metadata eligible after dated jobs.
+            mtime = float("inf")
+        ordered.append((mtime, name[:-len(ID_SUFFIX)]))
+    return [job_id for _, job_id in sorted(ordered)]
 
 
 def batch_exit(counts: dict) -> int:
