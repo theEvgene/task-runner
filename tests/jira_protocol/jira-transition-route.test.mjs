@@ -74,7 +74,9 @@ class RouteFake {
           fields: {
             status: {
               id: this.current,
-              name: STATUS_NAMES[this.current] ?? "?",
+              name: STATUS_NAMES[this.current] ?? this.statusCatalog.find(
+                (entry) => String(entry.id) === this.current
+              )?.name ?? "?",
               ...(this.statusCatalog.find(
                 (s) => String(s.id) === String(this.current)
               )?.statusCategory

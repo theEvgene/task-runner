@@ -9,7 +9,7 @@ const BACKWARD_OR_TRASH_PATTERN =
 const RETURN_ACTION =
   /^(?:(?:go |send |move |roll )?back to|return to|revert to|reset|reopen|reject)\b/;
 
-function normalizeStatusName(value) {
+export function normalizeStatusName(value) {
   return String(value ?? "")
     .trim()
     .replace(/\s+/g, " ")
@@ -45,19 +45,53 @@ export function buildStatusById(payload) {
     if (!entry || typeof entry !== "object" || !validStatusId(entry.id))
       continue;
     const id = String(entry.id);
-    const previous = map.get(id);
-    const name = typeof entry.name === "string" ? normalizeStatusName(entry.name) : "";
-    const category = normalizeStatusCategory(entry.statusCategory);
-    map.set(id, {
-      name: name || previous?.name || "",
-      statusCategory: category ?? previous?.statusCategory ?? null,
-      nameConflict: previous?.nameConflict ||
-        Boolean(name && previous?.name && previous.name !== name),
-      categoryConflict: previous?.categoryConflict ||
-        Boolean(category && previous?.statusCategory && previous.statusCategory !== category),
-    });
+    if (!map.has(id)) map.set(id, []);
+    map.get(id).push(entry);
   }
   return map;
+}
+
+// Keep all rows until an ID is needed. A conflict elsewhere in the catalog
+// cannot make an otherwise unambiguous route unsafe.
+export function checkedStatus(rows, id, inline = [], destination = false) {
+  const names = new Set();
+  const categories = new Set();
+  function collect(entry) {
+    const name = typeof entry.name === "string" && normalizeStatusName(entry.name);
+    if (name) names.add(name);
+    const category = normalizeStatusCategory(entry.statusCategory);
+    if (category) categories.add(category);
+  }
+  for (const entry of rows.get(String(id)) ?? []) collect(entry);
+  // Inline observations may contradict, but cannot supply, catalog evidence
+  // for a trusted same-category pair.
+  const catalog = { name: [...names][0], statusCategory: [...categories][0] };
+  for (const entry of inline) collect(entry);
+  if (names.size > 1)
+    throw new JiraProtocolError(`conflicting status names for status ${id}`);
+  if (categories.size > 1)
+    throw new JiraProtocolError(destination && categories.has("done")
+      ? `refusing transition to non-target terminal status ${id}`
+      : `conflicting status categories for status ${id}`);
+  return catalog;
+}
+
+function checkedRouteStatuses(rows, target, current, usable) {
+  const inline = new Map([[String(current.id), [current]], [String(target), []]]);
+  for (const item of usable) {
+    const id = String(item.targetStatus);
+    if (!inline.has(id)) inline.set(id, []);
+    inline.get(id).push(
+      { name: item.targetStatusName, statusCategory: item.targetStatusCategory },
+      { statusCategory: item.statusCategory }
+    );
+  }
+  const statuses = new Map();
+  for (const [id, evidence] of inline) {
+    const destination = id !== String(current.id) && id !== String(target);
+    statuses.set(id, checkedStatus(rows, id, evidence, destination));
+  }
+  return statuses;
 }
 
 export async function fetchStatusById(watched) {
@@ -118,7 +152,8 @@ export async function uniqueIndirectCandidate(
       `refusing transition to non-target terminal status ${sole.targetStatus}`
     );
 
-  const statusById = (catalog.byId ??= await fetchStatusById(watched));
+  const rows = (catalog.byId ??= await fetchStatusById(watched));
+  const statusById = checkedRouteStatuses(rows, target, current, usable);
   if (sole && !category) {
     const fallback = statusById.get(String(sole.targetStatus))?.statusCategory;
     if (fallback !== "new" && fallback !== "indeterminate")
@@ -129,34 +164,6 @@ export async function uniqueIndirectCandidate(
   const currentStatusCategory =
     normalizeStatusCategory(current.statusCategory) ??
     statusById.get(String(current.id))?.statusCategory;
-  const sourceCategory = statusById.get(String(current.id))?.statusCategory;
-  if (sourceCategory && sourceCategory !== currentStatusCategory)
-    throw new JiraProtocolError("conflicting status categories for current status");
-  // Actions can have distinct labels while describing the same destination.
-  // Check all of their evidence before any action can be discarded.
-  const destinations = new Map();
-  for (const item of usable) {
-    const id = String(item.targetStatus);
-    const entry = statusById.get(id);
-    const evidence = destinations.get(id) ?? {
-      name: entry?.name,
-      category: entry?.statusCategory,
-    };
-    const name = normalizeStatusName(item.targetStatusName);
-    if (entry?.nameConflict || (name && evidence.name && evidence.name !== name))
-      throw new JiraProtocolError(`conflicting status names for status ${id}`);
-    evidence.name ||= name;
-    for (const raw of [item.targetStatusCategory, item.statusCategory]) {
-      const category = normalizeStatusCategory(raw);
-      if (entry?.categoryConflict ||
-          (category && evidence.category && evidence.category !== category))
-        throw new JiraProtocolError(category === "done" || evidence.category === "done"
-          ? `refusing transition to non-target terminal status ${id}`
-          : `conflicting status categories for status ${id}`);
-      evidence.category ||= category;
-    }
-    destinations.set(id, evidence);
-  }
   const targetStatusCategory = statusById.get(target)?.statusCategory;
   // Planning and execution share this route-local cache. Reaching the
   // target category does not end forward intent until the target is reached.

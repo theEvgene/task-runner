@@ -18,6 +18,8 @@ import { toHandoffEvidence } from "./handoff.mjs";
 import {
   TRASHED_STATUS_ID,
   buildStatusById,
+  checkedStatus,
+  normalizeStatusName,
   uniqueIndirectCandidate,
 } from "./route-pruning.mjs";
 
@@ -54,13 +56,6 @@ function compactTransitions(transitions) {
     targetStatus: String(item?.targetStatus ?? ""),
     blockedByForm: item?.hasTransitionView !== false,
   }));
-}
-
-function normalizeStatusName(value) {
-  return String(value ?? "")
-    .replace(/[\t\n\f\r ]+/g, " ")
-    .trim()
-    .toLowerCase();
 }
 
 // A numeric status id needs no catalog lookup: the live issue transitions
@@ -110,13 +105,12 @@ async function resolveTargetStatus(watched, rawStatus, catalog) {
     throw new JiraProtocolError(
       `status catalog entry for "${input}" did not report a positive status id`
     );
+  const { statusCategory } = checkedStatus(catalog.byId, matched[0].id);
   return {
     id: String(matched[0].id),
     name: String(matched[0].name),
     query: input,
-    statusCategory: matched[0].statusCategory?.key
-      ? String(matched[0].statusCategory.key).toLowerCase()
-      : null,
+    statusCategory,
   };
 }
 

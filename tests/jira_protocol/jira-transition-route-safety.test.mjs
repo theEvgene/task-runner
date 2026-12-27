@@ -25,7 +25,7 @@ function edge(id, name, targetStatus) {
 
 async function runRoute(current, flow, {
   onRead, status = "10001", refusal, expectedPosts = [41, 42], finalStatus = status,
-  catalog = statuses,
+  catalog = statuses, planRefusal, expectedReads = 2,
 } = {}) {
   let reads = 0;
   const posts = [];
@@ -72,7 +72,15 @@ async function runRoute(current, flow, {
     },
   };
   const options = { issueKey: "LEL-42", status };
-  const { confirmation } = await planTransitionRoute(transport, options);
+  const plan = planTransitionRoute(transport, options);
+  if (planRefusal) {
+    await assert.rejects(plan, planRefusal);
+    await assert.rejects(transitionToStatus(transport, options), planRefusal);
+    assert.deepEqual(posts, []);
+    assert.equal(reads, expectedReads);
+    return;
+  }
+  const { confirmation } = await plan;
   assert.deepEqual(posts, []);
 
   const run = transitionToStatus(transport, { ...options, confirm: confirmation });
@@ -80,7 +88,7 @@ async function runRoute(current, flow, {
   else await run;
   assert.deepEqual(posts, expectedPosts);
   assert.equal(current, finalStatus);
-  assert.equal(reads, 2);
+  assert.equal(reads, expectedReads);
 }
 
 for (const name of ["Send back for fixes", "Rework", "Return for changes", "Continue"]) {
@@ -240,5 +248,64 @@ for (const reverse of [false, true]) {
         assert.equal(observed, read);
       });
     }
+  }
+}
+
+for (const reverse of [false, true]) {
+  const indirect = {
+    10220: [edge(41, "Start", "10217")],
+    10217: [edge(43, "Reopen", "10200"), edge(42, "Code Review", "10221")],
+    10221: [edge(44, "Finish", "10001")],
+  };
+  const direct = {
+    10220: [edge(41, "Start", "10217"), edge(45, "Finish", "10206")],
+  };
+  const ordered = (extra) => reverse ? [extra, ...statuses] : [...statuses, extra];
+  for (const status of ["10206", "To Do"]) {
+    for (const [field, change, planRefusal] of [
+      ["name", { name: "Other" }, /conflicting status names/],
+      ["category", { statusCategory: { key: "done" } }, /conflicting status categories/],
+    ]) {
+      for (const [role, id] of [
+        ["goal", "10206"], ["source", "10220"], ["destination", "10217"],
+      ]) {
+        test(`${status} refuses duplicate ${role} ${field} (reverse=${reverse})`, async () => {
+          await runRoute("10220", indirect, {
+            status, planRefusal,
+            catalog: ordered({
+              id: Number(id),
+              ...(role === "destination" && field === "category"
+                ? { statusCategory: "new" } : change),
+            }),
+          });
+        });
+      }
+      test(`${status} validates live source ${field} (reverse=${reverse})`, async () => {
+        const catalog = statuses.map((row) => row.id === "10220" ? { ...row, ...change } : row);
+        await runRoute("10220", indirect, {
+          status, catalog: reverse ? catalog.reverse() : catalog, planRefusal,
+        });
+      });
+      test(`direct resolution checks consumed goal ${field} for ${status} (reverse=${reverse})`, async () => {
+        const catalog = ordered({ id: "10206", ...change });
+        await runRoute("10220", direct, status === "To Do"
+          ? { status, catalog, planRefusal }
+          : { status, catalog, expectedPosts: [45], expectedReads: 0 });
+      });
+    }
+    test(`${status} direct wins over conflicting rival catalog (reverse=${reverse})`, async () => {
+      await runRoute("10220", direct, {
+        status, catalog: ordered({ id: "10217", name: "Other", statusCategory: "done" }),
+        expectedPosts: [45], finalStatus: "10206", expectedReads: status === "To Do" ? 2 : 0,
+      });
+    });
+  }
+  for (const status of ["10001", "Done"]) {
+    test(`${status} ignores unrelated conflicts (reverse=${reverse})`, async () => {
+      await runRoute("10220", indirect, {
+        status, catalog: ordered({ id: "10204", name: "Other", statusCategory: "done" }),
+        expectedPosts: [41, 42, 44], finalStatus: "10001",
+      });
+    });
   }
 }
