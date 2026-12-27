@@ -59,6 +59,7 @@ class SiblingTransport {
       };
     const issueMatch = request.path.match(/^\/rest\/api\/2\/issue\/(LEL-\d+)$/);
     if (issueMatch) {
+      assert.deepEqual(request.query, { fields: "*all", expand: "names,schema" });
       const value = this.issues[issueMatch[1]];
       if (value instanceof Error) throw value;
       if (!value) throw new Error(`missing issue fixture ${issueMatch[1]}`);

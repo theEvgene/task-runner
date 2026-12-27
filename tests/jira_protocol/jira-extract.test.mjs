@@ -52,6 +52,8 @@ class ExtractTransport {
         typeof value === "function"
           ? value(this.calls)
           : structuredClone(value);
+      if (request.query.fields === "updated" && typeof value !== "function")
+        payload.fields = { updated: payload.fields.updated };
       return { payload };
     }
     throw new Error(`unexpected request ${request.path}`);
@@ -155,15 +157,19 @@ test("extract reads every server-capped comment page and expands one parent", as
     result.completeness.extendedContent.wiki.status,
     "unproven_not_retrieved"
   );
-  assert.equal(
-    transport.calls.some((call) => call.path.includes("attachment")),
-    false
-  );
-  assert.equal(
-    transport.calls.filter((call) => call.path === "/rest/api/2/issue/LEL-7")
-      .length,
-    2
-  );
+  const root = "/rest/api/2/issue/LEL-42";
+  const parent = "/rest/api/2/issue/LEL-7";
+  const full = { fields: "*all", expand: "names,schema" };
+  const freshness = { fields: "updated" };
+  assert.deepEqual(transport.calls, [
+    { path: root, query: full },
+    { path: root + "/comment", query: { startAt: 0, maxResults: 50 } },
+    { path: root + "/comment", query: { startAt: 1, maxResults: 50 } },
+    { path: root, query: freshness },
+    { path: parent, query: full },
+    { path: parent + "/comment", query: { startAt: 0, maxResults: 50 } },
+    { path: parent, query: freshness },
+  ]);
 });
 
 test("missing parent is unobserved while explicit null proves absence", async () => {
@@ -337,4 +343,93 @@ test("malformed attachment and issue-link entries stay visible as gaps", async (
   assert.equal(result.completeness.categories.attachments.status, "incomplete");
   assert.equal(result.completeness.categories.issueLinks.status, "incomplete");
   assert.equal(result.completeness.comprehensive, false);
+});
+
+function freshnessTransport(final, { parent = false, before = "a" } = {}) {
+  const key = parent ? "LEL-7" : "LEL-42";
+  const first = issue(key, key.slice(4), { updated: before });
+  if (before === "missing") delete first.fields.updated;
+  first.names = { summary: "Summary" };
+  first.schema = { summary: { type: "string" } };
+  let reads = 0;
+  return new ExtractTransport({
+    issues: {
+      "LEL-42": issue("LEL-42", 42, { parent: { key: "LEL-7" } }),
+      [key]: () => {
+        if (++reads === 1) return first;
+        if (final instanceof Error) throw final;
+        return final;
+      },
+    },
+    commentPages: {
+      "LEL-42": { 0: emptyComments },
+      "LEL-7": { 0: emptyComments },
+    },
+  });
+}
+
+test("freshness projection preserves receipts and snapshot semantics", async () => {
+  for (const [before, after, expected] of [
+    ["a", "a", { status: "complete" }],
+    [null, null, { status: "complete" }],
+    ["a", "b", {
+      status: "incomplete", reason: "concurrently_modified", before: "a", after: "b",
+    }],
+    ["missing", "a", { status: "incomplete", reason: "updated_timestamp_unobserved" }],
+    ["a", undefined, { status: "incomplete", reason: "updated_timestamp_unobserved" }],
+  ]) {
+    for (const parent of [false, true]) {
+      const key = parent ? "LEL-7" : "LEL-42";
+      const full = issue(key, key.slice(4), { updated: after });
+      if (after === undefined) delete full.fields.updated;
+      const fields = after === undefined ? {} : { updated: after };
+      const read = (final) =>
+        extractIssue(freshnessTransport(final, { parent, before }), "LEL-42");
+      const result = await read({ key, fields });
+      assert.deepEqual(result, await read(full));
+      const target = parent ? result.parent.issue : result.issue;
+      assert.deepEqual(target.completeness.categories.snapshot, expected);
+      assert.equal(target.completeness.categories.coreFields.instanceSelf, "validated");
+      assert.equal(target.resource.names.summary, "Summary");
+      assert.equal(target.resource.schema.summary.type, "string");
+      if (parent && expected.status === "incomplete")
+        assert.equal(result.completeness.categories.parent.reason, "parent_content_incomplete");
+    }
+  }
+});
+
+test("final read validates key, fields and optional self without retry", async () => {
+  const key = "LEL-42";
+  const fields = { updated: "a" };
+  for (const final of [
+    { key: "LEL-43", fields },
+    { key, fields: [] },
+    { key, fields: null },
+    { key, fields, self: "bad-url" },
+    { key, fields, self: "https://foreign.invalid/LEL-42" },
+    { key, fields, self: "https://jira3.tcsbank.ru/rest/api/2/issue/43" },
+  ]) {
+    const transport = freshnessTransport(final);
+    await assert.rejects(extractIssue(transport, key), JiraProtocolError);
+    assert.equal(transport.calls.length, 3);
+  }
+});
+
+test("final read failures retain root and parent error handling", async () => {
+  for (const status of [401, 403, 404, 500, undefined]) {
+    const error = status ? new JiraProtocolError("failed", { status }) : new Error("failed");
+    for (const parent of [false, true]) {
+      const transport = freshnessTransport(error, { parent });
+      const result = extractIssue(transport, "LEL-42");
+      if (parent && (status === 404 || status === 500)) {
+        assert.equal(
+          (await result).completeness.categories.parent.reason,
+          status === 404 ? "not_found_or_not_visible" : "retrieval_unknown"
+        );
+      } else {
+        await assert.rejects(result, (caught) => caught === error);
+      }
+      assert.equal(transport.calls.length, parent ? 6 : 3);
+    }
+  }
 });
