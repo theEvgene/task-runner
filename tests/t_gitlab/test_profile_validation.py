@@ -1,14 +1,23 @@
 import hashlib
+import io
 import json
+import os
 import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from unittest.mock import patch
 from pathlib import Path
 
 
 CLI = Path(__file__).resolve().parents[2] / "scripts" / "t-gitlab.py"
+if str(CLI.parent) not in sys.path:
+    sys.path.insert(0, str(CLI.parent))
+
+from t_gitlab.cli import main  # noqa: E402
+
 MR_ARGS = ["--url", "https://gitlab.example/group/project/-/merge_requests/7",
            "--expected-sha", "a" * 40]
 
@@ -24,8 +33,21 @@ class ProfileValidationTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(CLI), *args, "--state-dir", str(self.root),
              "--log-file", str(self.log)],
+            env={**os.environ, "T_OPERATION_TIMINGS_FILE": str(self.root / "timings.jsonl")},
             cwd=cwd or self.root, capture_output=True, text=True,
         )
+
+    def matrix_cli(self, args):
+        argv = [*args, "--state-dir", str(self.root), "--log-file", str(self.log)]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(os.environ, {"T_OPERATION_TIMINGS": "0"}),
+            chdir(self.root),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            code = main(argv)
+        return subprocess.CompletedProcess(argv, code, stdout.getvalue(), stderr.getvalue())
 
     def test_both_actions_pin_profile_bytes_and_can_replay_from_another_directory(self):
         profile = self.root / "required checks.json"
@@ -85,7 +107,7 @@ class ProfileValidationTests(unittest.TestCase):
             for argv in (["pipeline-verify", "--plan"], ["validate", "--target-command", "pipeline-verify"]):
                 with self.subTest(argv=argv, fields=fields):
                     self.log.unlink(missing_ok=True)
-                    proc = self.cli([*argv, *common])
+                    proc = self.matrix_cli([*argv, *common])
                     self.assertEqual(proc.returncode, 0 if valid else 2, proc.stdout + proc.stderr)
                     result = json.loads(proc.stdout)
                     self.assertEqual(result["ok"], valid)
