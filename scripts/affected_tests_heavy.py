@@ -113,6 +113,23 @@ GITLAB_STARTUP_FILES = {
 }
 
 
+# One eager dotted import per package. bridge_stage puts lan_bridge/
+# directly on sys.path, so its bare modules bypass package initialization.
+_EAGER_PACKAGE_IMPORTS = (
+    "t_gitlab.cli",
+    "dell_lan.mr_commit_prepare",
+    "pipeline_observer.gate",
+    "t_lan.queue_metrics_view",
+)
+# Include namespace transitions even when the initializer is a virtual
+# deletion. Keep the observed inventory above exact for the startup probe.
+GITLAB_STARTUP_INPUTS = GITLAB_STARTUP_FILES | {
+    "scripts/" + "/".join(parts[:depth]) + "/__init__.py"
+    for parts in (module.split(".") for module in _EAGER_PACKAGE_IMPORTS)
+    for depth in range(1, len(parts))
+}
+
+
 def heavy_check_applies(
     check: dict[str, str],
     normalized_changed: list[str],
@@ -126,7 +143,7 @@ def heavy_check_applies(
     check_id = check.get("id")
     if check_id == "evals":
         return any(
-            p.startswith(_EVALS_PREFIXES) or p in GITLAB_STARTUP_FILES
+            p.startswith(_EVALS_PREFIXES) or p in GITLAB_STARTUP_INPUTS
             for p in normalized_changed
         )
     if check_id in ("token-guard", "lint-staged"):

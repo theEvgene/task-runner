@@ -82,6 +82,27 @@ for module in tuple(sys.modules.values()):
                 with self.subTest(path=path):
                     self.assertNotIn(probe, _selected_files(select_affected(ROOT, [path])))
 
+    def test_startup_initializer_additions_and_deletions(self) -> None:
+        probe = "tests/affected_tests/test_selector_minimal.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / probe).parent.mkdir(parents=True)
+            (root / probe).touch()
+            for package in ("dell_lan", "pipeline_observer", "t_gitlab", "t_lan", "lan_bridge"):
+                path = f"scripts/{package}/__init__.py"
+                initializer = root / path
+                initializer.parent.mkdir(parents=True)
+                for change in ("add", "delete"):
+                    with self.subTest(package=package, change=change):
+                        if change == "add":
+                            initializer.touch()
+                        else:
+                            initializer.unlink()
+                        plan = select_affected(root, [path], include_heavy=True)
+                        expected = package != "lan_bridge"
+                        self.assertEqual(probe in _selected_files(plan), expected)
+                        self.assertEqual("evals" in _heavy_names(plan), expected)
+
     def test_evals_requires_t_gitlab_change(self) -> None:
         jira_plan = select_affected(
             ROOT, ["scripts/jira_protocol/route.mjs"], include_heavy=True
