@@ -400,9 +400,10 @@ delivery time and are discarded first under payload size pressure.
 Batch diagnostics use the same units and worker clock.
 
 - `pending_scan_ms` measures pending discovery. `batch_prepare_ms` then
-  covers preparation of every candidate, including refusals.
-- `admission_wait_ms` runs from the end of batch preparation to this
-  claim attempt. It can overlap earlier claims and other jobs' execution.
+  sums preparation through this claim, including refusals. The worker
+  prepares the ordered snapshot on demand as slots become available.
+- `admission_wait_ms` measures time from scan completion to this
+  claim attempt excluding preparation. It can overlap earlier claims and other jobs' execution.
   `claim_ms` measures this successful claim operation.
 - Continuous workers include `previous_iteration_ms` (the preceding full
   batch, including execution) and `poll_delay_ms` (its completion through

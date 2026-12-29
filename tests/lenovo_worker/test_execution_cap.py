@@ -107,7 +107,7 @@ class WorkerExecutionCapTests(unittest.TestCase):
                 worker, "_prepare_job", return_value=self.prepare(job_id, 45)), mock.patch.object(
                 worker, "_claim_job", return_value="claimed"), mock.patch.object(
                 worker, "_run_prepared", return_value="sealed") as run:
-            clock.monotonic.side_effect = [0, 1, 2, 3, 10, 16, 17, 18, 19, 21, 24, 28, 29]
+            clock.monotonic.side_effect = [0, 1, 2, 10, 16, 17, 18, 19, 21, 24, 28, 29]
             self.assertEqual(worker.main(["--queue", str(self.queue), "--key-file",
                                           str(key_file), "--max-jobs", "1"]), 0)
         self.assertEqual(run.call_args.args[-1], {
