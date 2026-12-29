@@ -39,6 +39,7 @@ export const AUTH_STAGES = Object.freeze([
   "jira-callback",
   "jira-landing",
   "cookies",
+  "wiki-read",
   "proof",
 ]);
 export const AUTH_REASONS = Object.freeze([

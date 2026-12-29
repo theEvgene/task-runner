@@ -206,7 +206,7 @@ async function providerChild() {
       try {
         process.send({ type: "login" });
       } catch {}
-      const result = await mod.login({
+      const inputs = {
         account,
         password: secret,
         requestOtp,
@@ -217,7 +217,24 @@ async function providerChild() {
             process.send({ type: "stage", stage: value });
           } catch {}
         },
-      });
+      };
+      const ids = msg.config.wikiIds;
+      if (ids !== undefined) {
+        const pages = await mod.readWikiPages(ids, inputs);
+        if (!Array.isArray(pages) || pages.length !== ids.length) throw error();
+        const value = pages.map(({ id, title, storage }, i) => {
+          if (
+            id !== ids[i] ||
+            typeof title !== "string" ||
+            typeof storage !== "string"
+          )
+            throw error();
+          return { id, title, storage };
+        });
+        process.send({ type: "result", value }, () => process.exit(0));
+        return;
+      }
+      const result = await mod.login(inputs);
       if (
         result?.expiresAt !== undefined &&
         !Number.isSafeInteger(result.expiresAt)
