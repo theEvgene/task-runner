@@ -31,7 +31,41 @@ HEAVY_CHECKS: list[dict[str, str]] = [
     },
 ]
 
-_EVALS_PREFIXES = ("scripts/t_gitlab/", "tests/t_gitlab/")
+# Prettier 3.9.10 getSupportInfo().languages, kept local so selection
+# works without Node or an installed dependency tree.
+_FORMAT_SUFFIXES = tuple("""
+.4dform .4dproject ._js .avsc .bones .cjs .code-snippets .code-workspace .component.html
+.css .cts .end.frag .es .es6 .geojson .gltf .gql .graphql .graphqls .gs .handlebars .har
+.hbs .hta .htm .html .html.hl .ice .importmap .inc .jake .javascript .js .js.flow .jsb
+.jscad .jsfl .jslib .jsm .json .json-tmlanguage .json.example .json5 .jsonc .jspre .jss
+.jsx .less .livemd .markdown .mcmeta .md .mdown .mdwn .mdx .mir .mjml .mjs .mkd .mkdn
+.mkdown .mts .njs .pac .pcss .postcss .reek .ronn .rviz .sarif .scd .scss .sjs
+.slnlaunch .ssjs .start.frag .sublime-build .sublime-color-scheme .sublime-commands
+.sublime-completions .sublime-keymap .sublime-macro .sublime-menu .sublime-mousemap
+.sublime-project .sublime-settings .sublime-syntax .sublime-theme .sublime-workspace
+.sublime_metrics .sublime_session .syntax .tact .tfstate .tfstate.backup .topojson .ts
+.tsx .vue .webapp .webmanifest .workbook .wxs .wxss .xht .xhtml .xsjs .xsjslib .yaml
+.yaml-tmlanguage .yaml.sed .yml .yml.mysql .yy .yyp
+""".split())
+_FORMAT_NAMES = set("""
+.all-contributorsrc .arcconfig .auto-changelog .babelrc .c8rc .clang-format .clang-tidy
+.clangd .gemrc .htmlhintrc .imgbotconfig .jscsrc .jshintrc .jslintrc .lintstagedrc
+.nycrc .prettierrc .stylelintrc .swcrc .tern-config .tern-project .watchmanconfig
+citation.cff composer.json contents.lr end.frag glide.lock jakefile package-lock.json
+package.json pixi.lock readme start.frag
+.prettierignore .editorconfig .gitignore
+""".split())
+_FORMAT_IGNORED = {"scripts/check-file-tokens.mjs", "scripts/t-jira-otpauth-vendor.mjs"}
+
+
+def _format_input(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1].lower()
+    return path not in _FORMAT_IGNORED and (
+        name in _FORMAT_NAMES or name.endswith(_FORMAT_SUFFIXES)
+    )
+
+
+
 # Launcher and eager imports, including implicit package initializers.
 GITLAB_STARTUP_FILES = {
     "scripts/t-gitlab.py",
@@ -130,6 +164,18 @@ GITLAB_STARTUP_INPUTS = GITLAB_STARTUP_FILES | {
 }
 
 
+# Additional modules loaded by the offline eval scenarios after CLI startup.
+_EVAL_INPUTS = GITLAB_STARTUP_INPUTS | {
+    "scripts/operation_timings.py",
+    "scripts/t_lan/models.py",
+    "scripts/t_gitlab/mr_advisory.py",
+    "scripts/t_gitlab/mr_diagnostics.py",
+    "scripts/t_gitlab/remediation_guard.py",
+    "scripts/t_gitlab/remediation_read.py",
+    "scripts/t_gitlab/remediation_schema.py",
+}
+
+
 def heavy_check_applies(
     check: dict[str, str],
     normalized_changed: list[str],
@@ -142,10 +188,9 @@ def heavy_check_applies(
         return True
     check_id = check.get("id")
     if check_id == "evals":
-        return any(
-            p.startswith(_EVALS_PREFIXES) or p in GITLAB_STARTUP_INPUTS
-            for p in normalized_changed
-        )
-    if check_id in ("token-guard", "lint-staged"):
+        return any(path in _EVAL_INPUTS for path in normalized_changed)
+    if check_id == "lint-staged":
+        return any(_format_input(path) for path in normalized_changed)
+    if check_id == "token-guard":
         return bool(normalized_changed)
     return True
