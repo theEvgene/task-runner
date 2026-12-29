@@ -33,7 +33,7 @@ def node_has_tests(root, files, output):
     # Node reports an empty module as one synthetic passing test named after its file.
     wrappers = {root / path for path in files}
     names = re.findall(r"^ok \d+ - (.+)$", output, re.MULTILINE)
-    return any(root / Path(name) not in wrappers for name in names)
+    return bool(names) and all(root / Path(name) not in wrappers for name in names)
 
 
 def needs_pytest(path):
@@ -47,3 +47,24 @@ def needs_pytest(path):
         isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
         for node in module.body
     )
+
+# Run in the selected interpreter. Collection alone must not count as execution.
+PYTEST_RUNNER = """
+import sys
+from pathlib import Path
+import pytest
+
+files = sys.argv[1:]
+pending = {Path(path).resolve() for path in files}
+
+class Execution:
+    def pytest_runtest_makereport(self, item, call):
+        if call.when == 'call':
+            pending.discard(item.path.resolve())
+
+status = pytest.main(['-q', '-o', 'addopts=', '--', *files], plugins=[Execution()])
+if not status and pending:
+    print('No tests executed in:', *sorted(pending), file=sys.stderr)
+    status = 5
+sys.exit(status)
+"""

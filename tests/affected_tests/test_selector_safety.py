@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -91,3 +92,36 @@ class SelectorSafety(unittest.TestCase):
         status, plan = self.invoke("--files", self.first)
         self.assertEqual(status, 1)
         self.assertIn("pytest unavailable", plan["results"][0]["output_tail"])
+
+    def test_pytest_options_cannot_expand_or_suppress_execution(self):
+        (self.root / self.first).write_text(
+            "from pathlib import Path\ndef test_selected():\n"
+            "    with Path('ran').open('a') as f: f.write('x')\n"
+        )
+        (self.root / "tests/test_neighbor.py").write_text(
+            "from pathlib import Path\nPath('neighbor').touch()\ndef test_neighbor(): pass\n"
+        )
+        for source in ("env", "ini"):
+            for option in ("tests", "--collect-only"):
+                with self.subTest(source=source, option=option):
+                    config = option if source == "ini" else ""
+                    (self.root / "pytest.ini").write_text(f"[pytest]\naddopts = {config}\n")
+                    with patch.dict(os.environ, PYTEST_ADDOPTS=option if source == "env" else ""):
+                        status, plan = self.invoke("--files", self.first)
+                    self.assertEqual(status, 0, plan)
+                    self.assertFalse((self.root / "neighbor").exists())
+                    marker = self.root / "ran"
+                    self.assertEqual(marker.read_text(), "x")
+                    marker.unlink()
+
+    def test_empty_file_in_mixed_group_fails_cli(self):
+        (self.root / "tests/unit").mkdir()
+        empty = "tests/unit/test_empty.py"
+        other = "tests/unit/test_other.py"
+        (self.root / empty).touch()
+        for source in ("def test_ok(): pass", (self.root / self.first).read_text()):
+            (self.root / other).write_text(source)
+            status, plan = self.invoke("--files", empty, other)
+            self.assertEqual(status, 1, plan)
+            self.assertEqual(plan["results"][0]["exit_code"], 5)
+            self.assertIn("test_empty.py", plan["results"][0]["output_tail"])
