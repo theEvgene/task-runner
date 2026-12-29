@@ -224,7 +224,7 @@ def prepare_rewrite(
     proofs: list[dict[str, Any]] = []
     try:
         if commits:
-            replayed, proofs = _replay(git, commits, old_base, new_base)
+            replayed, proofs = _replay(git, commits, old_base, new_base, mirror_batch=True)
         else:
             replayed = new_base
     except TGitError as error:

@@ -207,10 +207,37 @@ class Git:
         return result
 
     def delta_digest(self, base: str, head: str) -> str:
-        raw = self.run("-c", "diff.algorithm=myers", "-c", "diff.indentHeuristic=false",
-                       "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-                       "--no-renames", "--binary", "--full-index", "--unified=0",
-                       "--ignore-submodules=none", "--submodule=short", base, head, "--")[1]
+        raw = self.run(*self._DIFF_CONFIG, "diff", *self._PATCH, base, head, "--")[1]
+        return self._digest(raw)
+
+    _DIFF_CONFIG = ("-c", "diff.algorithm=myers", "-c", "diff.indentHeuristic=false")
+    _PATCH = ("--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+              "--binary", "--full-index", "--unified=0", "--ignore-submodules=none",
+              "--submodule=short")
+
+    def mirror_delta_pair(self, base: str, old: str, parent: str, new: str) -> tuple[str, str]:
+        """Prove both sides before replay advances, including empty commits."""
+        pairs = ((base, old), (parent, new))
+        data = "".join(f"{sha(h, 'head')} {sha(b, 'base')}\n" for b, h in pairs)
+        try:
+            raw = self.run(*self._DIFF_CONFIG, "diff-tree", "--stdin", "--always",
+                           "-p", *self._PATCH, data=data.encode("ascii"))[1]
+        except TGitError as error:
+            if error.code != "stack-output-limit":
+                raise
+            # The combined response may exceed the individual evidence limit.
+        else:
+            # Git emits a full commit ID even for empty patches. Never split on
+            # a substring in patch content or trust missing/extra boundaries.
+            headers = list(re.finditer(rb"(?m)^([0-9a-f]{40})\n", raw))
+            if (len(headers) == 2 and headers[0].start() == 0
+                    and [m[1] for m in headers] == [old.encode(), new.encode()]):
+                left, right = headers
+                return self._digest(raw[left.end():right.start()]), self._digest(raw[right.end():])
+        return self.delta_digest(base, old), self.delta_digest(parent, new)
+
+    @staticmethod
+    def _digest(raw: bytes) -> str:
         # Keep payload bytes (including binary patches, CRLF, and modes). Only
         # hunk positions and index object identities may change during rebase.
         lines = []

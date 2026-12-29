@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,6 +73,39 @@ class MirrorPrGitTests(unittest.TestCase):
             function(*args, **kwargs)
         self.assertEqual(caught.exception.code, code, caught.exception.to_dict())
         return caught.exception
+
+    def test_pair_matches_exact_single_patch_bytes(self):
+        git = Git(self.repo)
+        text = self.commit("odd # [name].txt", self.first + "\r\n@@ marker\r\n", "text")
+        binary = self.commit("asset.bin", "a\0b\r\n", "binary")
+        self.git("commit", "--allow-empty", "-m", "empty")
+        empty = self.git("rev-parse", "HEAD")
+        for args in [(self.second, text, text, binary), (binary, empty, empty, empty),
+                     (binary, empty, self.second, text)]:
+            with patch.object(git, "_digest", side_effect=lambda raw: raw):
+                expected = (git.delta_digest(*args[:2]), git.delta_digest(*args[2:]))
+                with patch.object(git, "run", wraps=git.run) as run:
+                    self.assertEqual(git.mirror_delta_pair(*args), expected)
+                    self.assertEqual(run.call_count, 1)
+
+    def test_ambiguous_pair_rechecks_both_deltas(self):
+        git = Git(self.repo)
+        args = (self.old_base, self.first, self.first, self.second)
+        raw = f"{self.first}\n{self.second}\n{self.second}\n".encode()
+        with patch.object(git, "run", side_effect=[(0, raw), (0, b"a"), (0, b"b")]) as run:
+            self.assertEqual(git.mirror_delta_pair(*args), (git._digest(b"a"), git._digest(b"b")))
+            self.assertEqual(run.call_count, 3)
+
+    def test_pair_preserves_individual_output_limits(self):
+        git = Git(self.repo)
+        big = self.commit("large.txt", "x" * 1000000, "large")
+        expected = git.delta_digest(self.second, big)
+        with patch("t_git.stack_git.MAX_OUTPUT", 1500000):
+            self.assertEqual(git.mirror_delta_pair(self.second, big, self.second, big),
+                             (expected, expected))
+        with patch("t_git.stack_git.MAX_OUTPUT", 500000):
+            self.assert_error("stack-output-limit", git.mirror_delta_pair,
+                              self.second, big, self.second, big)
 
     def test_rebase_onto_fresh_base_preserves_change_set_and_equivalence(self):
         plan = prepare_rewrite(

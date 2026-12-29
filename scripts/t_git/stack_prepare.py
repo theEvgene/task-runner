@@ -43,7 +43,7 @@ def _remove_owned(path: Path) -> None:
 
 
 def _replay(git: Git, commits: list[str], old_base: str,
-            new_base: str) -> tuple[str, list[dict[str, Any]]]:
+            new_base: str, *, mirror_batch: bool = False) -> tuple[str, list[dict[str, Any]]]:
     """Reparent equal trees, otherwise replay and prove each exact raw delta."""
     equal_base_tree = git.commit(old_base)["tree"] == git.commit(new_base)["tree"]
     parent, proofs = new_base, []
@@ -60,8 +60,11 @@ def _replay(git: Git, commits: list[str], old_base: str,
                      exit_code=EXIT_CONFLICT, commit=old, new_parent_sha=parent)
             tree = git.text("write-tree")
         new = git.write_commit(source, tree, parent)
-        before = git.delta_digest(source["parents"][0], old)
-        after = git.delta_digest(parent, new)
+        if mirror_batch:
+            before, after = git.mirror_delta_pair(source["parents"][0], old, parent, new)
+        else:
+            before = git.delta_digest(source["parents"][0], old)
+            after = git.delta_digest(parent, new)
         if before != after:
             fail("stack-delta-mismatch", "Replay changed a selected commit's delta.",
                  exit_code=EXIT_CONFLICT, old_sha=old, new_sha=new,
