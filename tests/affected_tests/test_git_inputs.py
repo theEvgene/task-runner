@@ -68,3 +68,26 @@ class GitInputs(unittest.TestCase):
         self.path.write_text(content)
         for kwargs in ({}, dict(base=self.base, head="HEAD")):
             self.assertFalse(_timing_only_paths(self.root, [self.hook], **kwargs))
+
+    def test_javascript_operators_inside_hunks_are_not_file_headers(self):
+        hook = "scripts/t-jira.mjs"
+        path = self.root / hook
+        initial = "--counter;\n-- counter;\n"
+        path.write_text(initial)
+        self.git("add", hook)
+        self.git("commit", "-qm", "counters")
+        self.git("update-ref", self.remote, "HEAD")
+        logged = initial + "recordTimingEvent();\n"
+        path.write_text(logged)
+        self.git("commit", "-qam", "timing")
+        for dirty in ("++counter;\n", "++ counter;\n", ""):
+            with self.subTest(addition=dirty):
+                path.write_text(logged + dirty)
+                expected = set() if dirty else {hook}
+                self.assertEqual(_timing_only_paths(self.root, [hook]), expected)
+        for line in initial.splitlines(keepends=True):
+            with self.subTest(deletion=line):
+                path.write_text(logged.replace(line, ""))
+                self.assertFalse(_timing_only_paths(self.root, [hook]))
+        path.write_text(logged + "recordTimingEvent();\n")
+        self.assertEqual(_timing_only_paths(self.root, [hook]), {hook})

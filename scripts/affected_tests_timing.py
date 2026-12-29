@@ -76,17 +76,25 @@ def _timing_patch_is_pure(patch: str) -> bool:
     """Accept only insertion-only hunks made of unambiguous logging lines."""
     added: list[str] = []
     has_logging = False
-    for raw in patch.splitlines():
+    in_hunk = False
+    for raw in patch.split("\n"):
+        if raw.startswith("diff --git "):
+            in_hunk = False
+            continue
+        if raw.startswith("@@ "):
+            in_hunk = True
+            continue
         if raw.startswith(("Binary files ", "GIT binary patch", "rename ", "copy ",
                            "old mode ", "new mode ", "deleted file ", "new file ")):
             return False
-        if raw.startswith(("diff --git ", "index ", "--- ", "+++ ", "@@",
-                           "similarity ",
-                           "\\ No newline")):
+        # Inside a hunk, +++ and --- can be JavaScript operators.
+        if not in_hunk and raw.startswith(("--- ", "+++ ")):
             continue
         if raw.startswith("-"):
             return False
-        if raw.startswith("+") and not raw.startswith("+++"):
+        if raw.startswith("+"):
+            if not in_hunk:
+                return False
             added.append(raw[1:])
     if not added:
         return False
