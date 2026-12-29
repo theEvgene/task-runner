@@ -194,6 +194,7 @@ def first_request(args) -> dict:
     token = args.token
     return {
         "schema": FIRST_REQUEST_SCHEMA,
+        **({"tipOnly": True} if getattr(args, "tip_only", False) else {}),
         "token": token,
         "shared": str(Path(args.shared)),
         "remoteUrl": remote,
@@ -217,6 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
     first = sub.add_parser("first", help="ask Lenovo for the first verified copy of a remote branch")
     add_common_arguments(first)
     first.add_argument("--remote-url", required=True, help="explicit Git remote URL or path on Lenovo")
+    first.add_argument("--tip-only", action="store_true")
     first.add_argument("--ref-full", required=True, help="refs/heads/<branch> to import")
     first.set_defaults(func=lambda args: write_request(
         args, first_request(args), "lenovo_first_export.py", "cmd"))

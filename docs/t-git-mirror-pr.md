@@ -91,13 +91,16 @@ Unknown keys or malformed values refuse as `mirror-pr-config-invalid`.
 
 ### Signed GitLab route
 
-Dell never observes or fetches GitLab directly for `mirror-pr`. Base and
-feature branch observations, including base synchronization and pre/post
-transition rechecks, each submit a fresh signed Lenovo first-export job,
-verify and import its receipt/bundle with the pinned first-import driver into
-a temporary workspace outside the mirror, queue, and shared directory, and
-remove the workspace; callers that need objects fetch the verified commit
-into the mirror before cleanup. A missing
+Dell never observes or fetches GitLab directly for `mirror-pr`. Every base
+and feature observation submits a fresh signed Lenovo first-export job.
+For SHA-only checks, `--tip-only` compares the advertised ref with a depth-one
+fetch and returns a SHA and ref record in the existing artifact slot with a
+`git-tip-manifest/1` manifest. The pinned Dell driver verifies the signed
+mode, record and manifest and reports `observed` without creating a checkout.
+The shallow fetch still transfers the current tree on Lenovo. Base sync
+requires a full verified import in a temporary workspace outside the mirror,
+queue and shared directory. It checks the observed SHA again before use.
+Update both drivers and any explicit pins together. A missing
 ref is accepted only when the signed job result proves absence; route,
 receipt, pin, bundle, manifest, or workspace failures refuse with
 `mirror-pr-signed-route-unavailable`, `mirror-pr-signed-route-refused`,

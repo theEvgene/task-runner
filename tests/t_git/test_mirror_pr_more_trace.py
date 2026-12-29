@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 import shutil
@@ -202,6 +203,8 @@ class MirrorPrMoreTraceTests(unittest.TestCase):
             expected.append("lan_bridge.py")
         self.assertEqual([name for name, _ in calls], expected)
         request = calls[0][1]
+        self.assertIn("--tip-only", request)
+        self.assertIn("--tip-only", calls[2][1])
         self.assertEqual(request[2], "first")
         self.assertEqual(request[request.index("--remote-url") + 1], GITLAB_REMOTE)
         self.assertEqual(request[request.index("--ref-full") + 1],
@@ -237,6 +240,40 @@ class MirrorPrMoreTraceTests(unittest.TestCase):
             "gitlab": {"branch": "master", "sha": self.base_sha},
         })
         self.assert_signed_route("master")
+
+    def test_tip_is_fresh_and_full_copy_still_has_history(self) -> None:
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            adapter = self.adapter()
+            self.assertEqual(adapter.observe_base()["gitlab"]["sha"], self.base_sha)
+            _git(["push", "-q", "origin", "HEAD:master"], self.seed)
+            self.assertEqual(adapter.observe_base()["gitlab"]["sha"], self.feature_sha)
+            records = list(self.fixture.shared.glob("dell-first-*.bundle"))
+            self.assertEqual(len(records), 2)
+            self.assertEqual({p.read_bytes() for p in records}, {
+                f"{sha}\trefs/heads/master\n".encode() for sha in (self.base_sha, self.feature_sha)})
+            with adapter._signed_branch("master") as imported:
+                self.assertEqual(_git(["rev-parse", "HEAD^"], imported.repo), self.base_sha)
+
+    def test_signed_mode_mismatch_refused(self) -> None:
+        build = lan_bridge.build_result_payload
+
+        def wrong_mode(*args, **kwargs):
+            result = json.loads(kwargs["stdout"])
+            del result["tipOnly"]
+            kwargs["stdout"] = json.dumps(result)
+            return build(*args, **kwargs)
+
+        with mock.patch.dict(os.environ, self.env(), clear=True), \
+                mock.patch.object(lan_bridge, "build_result_payload", wrong_mode):
+            with self.assertRaises(TGitError) as caught:
+                self.adapter().observe_base()
+        self.assertEqual(caught.exception.details["reason"], "source-mismatch")
+
+    def test_disconnected_remote_is_not_absence(self) -> None:
+        self.remote = self.root / "offline.git"
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            with self.assertRaises(TGitError):
+                self.adapter().observe_feature_branches("feature/topic")
 
     def test_observe_feature_trace_uses_signed_lenovo_import_only(self) -> None:
         self.provider.github_ref_name = "feature/topic"

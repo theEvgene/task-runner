@@ -88,12 +88,12 @@ class MirrorPrTransportMixin:
             "draft": bool(raw.get("draft")),
         }
 
-    def _signed_branch(self, branch: str) -> Any:
+    def _signed_branch(self, branch: str, *, tip_only: bool = False) -> Any:
         return signed_import_branch(
             self.runner, config=self.config, route=self.route, repo=self.repo,
             host=self.config["_gitlab_host"],
             project=self.config["_gitlab_project"],
-            remote=self.config["gitlab_remote"], branch=branch)
+            remote=self.config["gitlab_remote"], branch=branch, tip_only=tip_only)
 
     def observe_base(self) -> dict[str, Any]:
         self._check_inputs()
@@ -101,7 +101,7 @@ class MirrorPrTransportMixin:
         if gh is None or not _SHA.fullmatch(gh.lower()):
             _fail("mirror-pr-base-unavailable", "GitHub mirror base branch is absent",
                   branch=self.base_branch)
-        with self._signed_branch(self.base_branch) as imported:
+        with self._signed_branch(self.base_branch, tip_only=True) as imported:
             if imported is None:
                 _fail("mirror-pr-base-unavailable",
                       "GitLab remote base branch is absent", branch=self.base_branch)
@@ -243,7 +243,7 @@ class MirrorPrTransportMixin:
     def observe_feature_branches(self, source_branch: str) -> dict[str, str | None]:
         self._check_inputs()
         gh = self.api.ref_sha(source_branch)
-        with self._signed_branch(source_branch) as imported:
+        with self._signed_branch(source_branch, tip_only=True) as imported:
             gl = imported.tip if imported is not None else None
         return {"github": gh.lower() if gh else None,
                 "gitlab": gl.lower() if gl else None}
