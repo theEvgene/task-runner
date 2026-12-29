@@ -41,6 +41,7 @@ from dell_first_import_verify import (
 SCHEMA = "dell-first-import/1"
 
 NEXT_ACTION = {
+    "observed": "use the verified tip for this observation only",
     "imported": "start local work from the imported copy",
     "base-job-failed": "read the carried exit code and stderr, fix on the Lenovo side, then a new job id",
     "artifact-mismatch": "keep the slot, re-fetch the same job id; never import bytes that do not match the sealed digest",
@@ -95,6 +96,7 @@ def parse(argv=None):
                              "the configured bridge file digest must match it "
                              "before it is executed")
     parser.add_argument("--bridge-dir", type=Path)
+    parser.add_argument("--tip-only", action="store_true")
     parser.add_argument("--receipt", type=Path, required=True)
     return parser.parse_args(argv)
 
@@ -278,9 +280,9 @@ def main(argv=None) -> int:
             if not receipt["origin"]["projectMatches"]:
                 raise Stop("artifact-mismatch",
                            detail=f"no remote for project {args.expected_project}")
-        import_once(bundle, exported, args, receipt)
-        receipt["verdict"] = "imported"
-        receipt["reason"] = "imported"
+        if not args.tip_only:
+            import_once(bundle, exported, args, receipt)
+        receipt["verdict"] = receipt["reason"] = "observed" if args.tip_only else "imported"
     except Stop as stop:
         receipt["verdict"] = stop.verdict
         receipt["reason"] = stop.reason

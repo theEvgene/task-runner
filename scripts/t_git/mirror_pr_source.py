@@ -238,10 +238,11 @@ def _read_receipt(path: Path, stdout: str) -> dict[str, Any]:
 
 
 def _validate_imported(receipt: dict[str, Any], *, job_id: str, remote: str,
-                       branch: str, project: str, repo_out: Path) -> str:
+                       branch: str, project: str, repo_out: Path, tip_only: bool = False) -> str:
     tip = str(receipt.get("baseSha") or "").lower()
     reasons: list[str] = []
-    if receipt.get("verdict") != "imported" or receipt.get("reason") != "imported":
+    expected = "observed" if tip_only else "imported"
+    if receipt.get("verdict") != expected or receipt.get("reason") != expected:
         reasons.append("verdict")
     if receipt.get("jobId") != job_id:
         reasons.append("jobId")
@@ -252,7 +253,10 @@ def _validate_imported(receipt: dict[str, Any], *, job_id: str, remote: str,
     if not _SHA.fullmatch(tip):
         reasons.append("baseSha")
     repo = receipt.get("repo") if isinstance(receipt.get("repo"), dict) else {}
-    if repo.get("head") != tip or repo.get("created") is not True:
+    if tip_only:
+        if repo.get("created") is not False or repo.get("head") is not None:
+            reasons.append("repo")
+    elif repo.get("head") != tip or repo.get("created") is not True:
         reasons.append("repo")
     try:
         if Path(str(repo.get("path") or "")).resolve() != repo_out.resolve():
@@ -339,6 +343,7 @@ def signed_import_branch(
     project: str,
     remote: str,
     branch: str,
+    tip_only: bool = False,
 ) -> Iterator[SignedImport | None]:
     """Import one GitLab ref through the signed first-export route.
 
@@ -380,6 +385,8 @@ def signed_import_branch(
             "--command-file", str(command_file),
             "--repo", str(repo),
         ]
+        if tip_only:
+            request_argv.append("--tip-only")
         code, out, err = _run(runner, request_argv, "dell_request first")
         facts = last_json_object(out)
         if code != 0 or not isinstance(facts, dict):
@@ -444,6 +451,8 @@ def signed_import_branch(
                 "provenance", "live")),
             "--receipt", str(receipt_path),
         ]
+        if tip_only:
+            import_argv.append("--tip-only")
         for pin in PINS:
             import_argv += ["--" + pin.replace("_", "-"), pins[pin]]
         with _transient_init_branch(branch):
@@ -464,7 +473,7 @@ def signed_import_branch(
                   reason=receipt.get("reason"))
         tip = _validate_imported(receipt, job_id=job_id, remote=remote,
                                  branch=branch, project=project,
-                                 repo_out=repo_out)
+                                 repo_out=repo_out, tip_only=tip_only)
         yield SignedImport(branch=branch, tip=tip, repo=repo_out,
                            receipt=receipt, job_id=job_id)
     finally:

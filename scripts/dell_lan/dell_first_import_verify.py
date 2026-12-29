@@ -64,6 +64,8 @@ def verify_payload(payload: dict, args, receipt: dict, job: dict | None = None) 
     if exported.get("outcome") not in (None, "ok"):
         raise Stop("base-job-failed", verdict="rejected",
                    detail=str(exported.get("reason"))[:DETAIL_MAX])
+    if exported.get("tipOnly", False) is not getattr(args, "tip_only", False):
+        raise Stop("source-mismatch", detail="signed observation mode mismatch")
     token = str(exported.get("token") or "")
     tip = str(exported.get("tipSha") or "").lower()
     digest = str(exported.get("sha256") or "").lower()
@@ -143,8 +145,14 @@ def verify_artifacts(exported: dict, args, receipt: dict, payload: dict) -> Path
     if manifest_path.is_symlink() or os.path.islink(str(manifest_path)):
         raise Stop("manifest-mismatch", detail="manifest path is a link, not a file")
     manifest = load_json(manifest_path, "manifest-mismatch")
-    if manifest.get("version") != "git-bundle-manifest/1":
-        raise Stop("manifest-mismatch", detail="not a git-bundle-manifest/1")
+    version = "git-bundle-manifest/1"
+    if exported.get("tipOnly") is True:
+        version = "git-tip-manifest/1"
+        expected = f"{exported['tipSha']}\t{exported['refFull']}\n".encode("ascii")
+        if exported["bytes"] != len(expected) or bundle.read_bytes() != expected:
+            raise Stop("artifact-mismatch", detail="tip record differs from sealed result")
+    if manifest.get("version") != version:
+        raise Stop("manifest-mismatch", detail=f"expected {version}")
     files = manifest.get("files")
     if not isinstance(files, list) or len(files) != 1:
         raise Stop("manifest-mismatch", detail="expected exactly one bundle entry")

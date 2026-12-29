@@ -79,7 +79,7 @@ def validated(request_path: Path, expected_digest: str) -> dict:
     return request
 
 
-def observe_remote_tip(remote: str, ref_full: str, token: str) -> tuple[str, Path]:
+def observe_remote_tip(remote: str, ref_full: str, token: str, *, shallow: bool = False) -> tuple[str, Path]:
     """Fetch the actual remote ref into an isolated temp bare repo.
 
     Returns the verified tip SHA plus the temp repo dir. The caller owns the
@@ -105,6 +105,7 @@ def observe_remote_tip(remote: str, ref_full: str, token: str) -> tuple[str, Pat
     try:
         git(workdir, "init", "--bare", "-q")
         ok, output = git_ok(workdir, "fetch", "--no-write-fetch-head", "--quiet",
+                            *(["--depth=1", "--no-tags"] if shallow else []),
                             "--", remote, f"{ref_full}:refs/dell-first/{token}")
         if not ok:
             raise Stop("remote-unavailable", detail=output[:DETAIL_MAX] or "fetch failed")
@@ -187,7 +188,8 @@ def export(request: dict) -> dict:
     for path in (bundle, manifest_path):
         if os.path.lexists(str(path)):
             raise Stop("artifact-exists", detail=f"refusing to replace {path.name}")
-    tip, workdir = observe_remote_tip(remote, ref_full, request["token"])
+    tip_only = request.get("tipOnly") is True
+    tip, workdir = observe_remote_tip(remote, ref_full, request["token"], shallow=tip_only)
     owned: list[Path] = []
     temp_bundle = temp_manifest = None
     try:
@@ -196,14 +198,17 @@ def export(request: dict) -> dict:
         os.close(handle)
         temp_bundle = Path(temp_name)
         try:
-            git(workdir, "update-ref", f"refs/heads/{branch}", tip)
-            git(workdir, "bundle", "create", str(temp_bundle), ref_full)
-            ok, listed = git_ok(workdir, "bundle", "list-heads", str(temp_bundle))
-            if not ok:
-                raise Stop("bundle-unreadable", detail=listed[:DETAIL_MAX])
-            heads = [line.split()[0].lower() for line in listed.splitlines() if line.strip()]
-            if tip not in heads:
-                raise Stop("bundle-tip-mismatch", detail=", ".join(heads)[:DETAIL_MAX])
+            if tip_only:
+                temp_bundle.write_bytes(f"{tip}\t{ref_full}\n".encode("ascii"))
+            else:
+                git(workdir, "update-ref", f"refs/heads/{branch}", tip)
+                git(workdir, "bundle", "create", str(temp_bundle), ref_full)
+                ok, listed = git_ok(workdir, "bundle", "list-heads", str(temp_bundle))
+                if not ok:
+                    raise Stop("bundle-unreadable", detail=listed[:DETAIL_MAX])
+                heads = [line.split()[0].lower() for line in listed.splitlines() if line.strip()]
+                if tip not in heads:
+                    raise Stop("bundle-tip-mismatch", detail=", ".join(heads)[:DETAIL_MAX])
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
         _commit_new(temp_bundle, bundle)
@@ -212,7 +217,7 @@ def export(request: dict) -> dict:
         digest, size = sha256_file_and_size(bundle)
         files = [{"path": bundle.name, "sha256": digest, "bytes": size}]
         manifest = {
-            "version": "git-bundle-manifest/1",
+            "version": "git-tip-manifest/1" if tip_only else "git-bundle-manifest/1",
             "revs": ref_full,
             "bundle": bundle.name,
             "files": files,
@@ -252,6 +257,7 @@ def export(request: dict) -> dict:
         "remoteUrl": remote,
         "refFull": ref_full,
         "tipSha": tip,
+        **({"tipOnly": True} if tip_only else {}),
         "bundleName": bundle.name,
         "manifestName": manifest_path.name,
         "sha256": digest,
