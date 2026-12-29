@@ -11,19 +11,24 @@ Run only the checks that exist:
 - `npx lint-staged` (staged-file formatting).
 - `node scripts/check-file-tokens.mjs` (staged-file token guard).
 - `node scripts/check-file-tokens.mjs --base <base-SHA> --head <head-SHA>` (final range contents before review).
-- `python -m unittest discover -s tests/<area> -v` (Python fixtures per
-  area: `dell_lan`, `t_gitlab`, `release`, `runbook`, `lenovo_worker`,
-  `lan_bridge`, and others under `tests/`; disposable local Git
-  repositories, the real signed queue; no network, no live host).
-- `node --test tests/fresh_base/` (Node fixtures for the base-only flow,
-  same offline rules).
 - `npm run test:affected` / `python scripts/affected_tests.py` (dependency-aware
   affected-test selector; walks static Python AST and JS/MJS import/path
   dependencies and defaults to `fast-unit` checks only).
 
 ### Routine verification
 
-Run the selector once with all changed paths. For example, in PowerShell:
+Run only affected tests through final checks. Run a full suite or collect
+coverage only when the user explicitly requests that operation.
+
+For each new or changed test, run two isolated previews with
+`python scripts/affected_tests.py --dry-run --json --files <one-input>`.
+Use a related production input alone for the positive preview and verify
+that the test file appears in `selected_suites[].test_files`. Use an unrelated
+input alone for the negative preview and verify that the file is absent.
+Omit the test path and all other changes from both previews so direct
+selection cannot mask a missing dependency. Investigate unexpected results.
+
+For execution, run the selector once with all changed paths. For example, in PowerShell:
 
 ```powershell
 python scripts/affected_tests.py --files tests/affected_tests/test_exact_selection.py --json > "$env:TEMP/affected-$PID.json"
@@ -32,8 +37,8 @@ $affectedExit = $LASTEXITCODE
 
 Read the saved JSON and propagate the captured exit code to the caller. Execution
 already returns the plan (`selected_suites` and their `test_files`) alongside
-`results`. Reserve `--dry-run --json` for inspecting scope before deciding
-whether to run. Following a preview with execution builds the graph twice.
+`results`. Outside the required previews, use `--dry-run --json` only
+when you need to inspect scope before execution.
 For a Git range replace `--files ...` with both `--base` and `--head`.
 NUL-delimited Git output preserves Unicode names and both sides of renames.
 
@@ -47,9 +52,10 @@ smallest failing file or case with its native runner, for example:
 python -m unittest discover -s tests/affected_tests -p test_exact_selection.py -v
 ```
 
-Use that focused check while fixing the failure. Run required gates on the
-final change. If selection fails or misses a known consumer, run the relevant
-area directly, or use `--all` for uncertain cross-area impact. An empty or
+Use that focused check while fixing the failure. For final checks,
+select against the complete final diff. If selection fails or misses a known
+consumer, run only the affected files or cases directly and report any
+unresolved selection gap. An empty or
 deleted selection runs no surrounding suite and proves no tests passed.
 Recompute selection if a selected file disappears.
 
