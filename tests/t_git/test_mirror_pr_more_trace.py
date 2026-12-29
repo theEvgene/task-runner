@@ -90,6 +90,7 @@ class SignedRouteRunner:
         self.fixture = fixture
         self.provider = provider
         self.trace: list[list[str]] = []
+        self.receipts = []
 
     def _exec(self, argv: list[str]) -> tuple[int, str, str]:
         proc = subprocess.run(
@@ -130,7 +131,11 @@ class SignedRouteRunner:
                 self._run_job(match.group(1))
             return code, out, err
         if script in SCRIPTS:
-            return self._exec(parts)
+            result = self._exec(parts)
+            if script == "dell_first_import.py" and result[0] == 0:
+                receipt = Path(parts[parts.index("--receipt") + 1])
+                self.receipts.append(json.loads(receipt.read_bytes()))
+            return result
         return self.provider(parts)
 
 
@@ -240,6 +245,9 @@ class MirrorPrMoreTraceTests(unittest.TestCase):
             "gitlab": {"branch": "master", "sha": self.base_sha},
         })
         self.assert_signed_route("master")
+        receipt, = self.runner.receipts
+        self.assertEqual(receipt["verdict"], "observed")
+        self.assertEqual(receipt["nextAction"], "use the verified tip for this observation only")
 
     def test_tip_is_fresh_and_full_copy_still_has_history(self) -> None:
         with mock.patch.dict(os.environ, self.env(), clear=True):

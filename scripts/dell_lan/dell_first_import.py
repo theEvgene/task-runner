@@ -41,6 +41,7 @@ from dell_first_import_verify import (
 SCHEMA = "dell-first-import/1"
 
 NEXT_ACTION = {
+    "observed": "use the verified tip for this observation only",
     "imported": "start local work from the imported copy",
     "base-job-failed": "read the carried exit code and stderr, fix on the Lenovo side, then a new job id",
     "artifact-mismatch": "keep the slot, re-fetch the same job id; never import bytes that do not match the sealed digest",
