@@ -22,8 +22,8 @@ class PackageCommands(unittest.TestCase):
     def test_full_fixture_preserves_failure_and_runs_both_languages(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for area in ("plain", "package"):
-                directory = root / "tests" / area
+            for area in ("plain", "package", "fleet"):
+                directory = root / ("evals" if area == "fleet" else "tests") / area
                 directory.mkdir(parents=True)
                 if area == "package":
                     (directory / "__init__.py").touch()
@@ -39,5 +39,5 @@ class PackageCommands(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("fixture failure", result.stderr)
-            for marker in ("ran-plain", "ran-package", "ran-node"):
+            for marker in ("ran-plain", "ran-package", "ran-fleet", "ran-node"):
                 self.assertEqual(result.stdout.count(marker), 1, result.stdout)

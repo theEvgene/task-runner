@@ -18,7 +18,7 @@ function run(command, ...args) {
 }
 
 // unittest descends into packages. Start separate discovery at each unpackaged area.
-const roots = ["tests"];
+const roots = ["tests", join("evals", "fleet")];
 for (const area of readdirSync("tests", { withFileTypes: true })) {
   const path = join("tests", area.name);
   if (
