@@ -188,7 +188,8 @@ class MixedRestoreTests(unittest.TestCase):
         ]
 
     def run_with_worker(self, token: str, tamper: str = "none",
-                        drop_priv_source: bool = False, npm_cache: Path | None = None) -> dict:
+                        drop_priv_source: bool = False, npm_cache: Path | None = None,
+                        extra=()) -> dict:
         if drop_priv_source:
             (self.source / "dell-priv-fixture-1.0.0.tgz").unlink()
         receipt = self.root / f"receipt-{token}.json"
@@ -197,7 +198,7 @@ class MixedRestoreTests(unittest.TestCase):
 
         def target() -> None:
             proc = subprocess.run(
-                [PY, str(RESTORE), *self.base_args(receipt, token, npm_cache)],
+                [PY, str(RESTORE), *self.base_args(receipt, token, npm_cache), *extra],
                 capture_output=True, text=True, check=False)
             outcome["rc"] = proc.returncode
             outcome["stdout"] = proc.stdout
@@ -216,7 +217,7 @@ class MixedRestoreTests(unittest.TestCase):
         return outcome
 
     def test_mixed_batch_restores_and_runs_tests(self) -> None:
-        outcome = self.run_with_worker("a" * 32)
+        outcome = self.run_with_worker("a" * 32, extra=["--run-full-tests"])
         receipt = outcome["receipt"]
         self.assertEqual(outcome["rc"], 0, msg=outcome["stderr"][-2000:])
         self.assertEqual(receipt["verdict"], "ready")
@@ -241,8 +242,8 @@ class MixedRestoreTests(unittest.TestCase):
         self.assertEqual(seed.returncode, 0, msg=seed.stderr)
         outcome = self.run_with_worker("e" * 32, drop_priv_source=True, npm_cache=cache)
         self.assertEqual(outcome["rc"], 0, msg=outcome["stderr"][-2000:])
-        self.assertEqual(outcome["receipt"]["verdict"], "ready")
-        self.assertEqual(outcome["receipt"]["tests"]["exitCode"], 0)
+        self.assertEqual(outcome["receipt"]["verdict"], "ready-tests-skipped")
+        self.assertFalse(outcome["receipt"]["tests"]["ran"])
         self.assertEqual((self.proj / "package-lock.json").read_bytes(), self.lock_before)
         self.assertFalse((self.proj / "node_modules").exists())
 
@@ -270,7 +271,7 @@ class FreshnessTests(unittest.TestCase):
 
     def run_empty(self, root: Path, receipt_name: str,
                   manifest_patch: dict | None = None,
-                  lock_patch: dict | None = None) -> tuple[int, dict]:
+                  lock_patch: dict | None = None, extra=()) -> tuple[int, dict]:
         proj = root / "proj"
         if not proj.is_dir():
             proj.mkdir(parents=True)
@@ -301,10 +302,28 @@ class FreshnessTests(unittest.TestCase):
              "--cache-dir", str(root / "cache"),
              "--scratch-root", str(root / "scratch"),
              "--receipt", str(receipt), "--npm", "npm", "--node", "node",
-             "--public-registry", "https://registry.npmjs.org"],
+             "--public-registry", "https://registry.npmjs.org", *extra],
             capture_output=True, text=True, check=False)
         return proc.returncode, json.loads(receipt.read_text(
             encoding="utf-8"))
+
+    def test_project_test_requires_opt_in(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scratch").mkdir()
+            rc, result = self.run_empty(root, "default.json", manifest_patch={
+                "scripts": {"test": 'node -e "process.exit(7)"'}})
+            self.assertEqual(rc, 0)
+            self.assertFalse(result["tests"]["ran"])
+            self.assertIn("impact unknown", result["tests"]["reason"])
+            rc, result = self.run_empty(root, "explicit.json", extra=["--run-full-tests"])
+            self.assertEqual(rc, 1)
+            self.assertEqual(result["verdict"], "tests-failed")
+            self.assertTrue(result["tests"]["ran"])
+            rc, result = self.run_empty(root, "skip.json", extra=[
+                "--skip-tests", "--skip-tests-reason", "install only"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(result["tests"], {"ran": False, "reason": "install only"})
 
     def test_lock_change_invalidates(self) -> None:
         with tempfile.TemporaryDirectory(prefix="dell-deps-fresh-") as tmp:
@@ -312,12 +331,12 @@ class FreshnessTests(unittest.TestCase):
             (root / "scratch").mkdir()
             rc1, first = self.run_empty(root, "r1.json")
             self.assertEqual(rc1, 0)
-            self.assertEqual(first["verdict"], "ready")
+            self.assertEqual(first["verdict"], "ready-tests-skipped")
             rc2, second = self.run_empty(
                 root, "r2.json",
                 lock_patch={"node_modules/ghost": {"version": "9.9.9"}})
             self.assertNotEqual(rc2, 0)
-            self.assertNotEqual(second["verdict"], "ready")
+            self.assertNotIn(second["verdict"], ("ready", "ready-tests-skipped"))
             self.assertNotEqual(second["lockSha256"], first["lockSha256"])
 
     def test_manifest_change_invalidates(self) -> None:

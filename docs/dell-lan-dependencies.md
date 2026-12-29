@@ -37,16 +37,26 @@ closed packages in ONE batch through the existing signed queue
 command, ships tarballs to the share, Dell re-verifies every byte
 against the lock before use); fills the owned cache with one explicit
 `npm ci --prefer-offline` in a disposable copy; finishes with a true
-`npm ci --offline` plus the project's own `npm test` in a fresh
-disposable copy. The source project and its lockfile stay byte-identical;
+`npm ci --offline` in a fresh disposable copy.
+The source project and its lockfile stay byte-identical;
 `node_modules` is never created in the worktree. Scoped closed packages
 travel too: stage `@scope/pkg@1.0.0` on the Lenovo side as the single
 contained file `@scope-pkg-1.0.0.tgz` (the one slash becomes a dash);
 anything that is not stageable as one contained name refuses the batch.
 
-Completion: receipt `dell-deps-restore/1` with `verdict: ready` (or
-`ready-tests-skipped` with `--skip-tests` plus a reason). Every other
-verdict stops the run before install: `unknown-classification`,
+After a successful offline install, check the `dell-deps-restore/1` receipt.
+
+- By default, the driver skips project tests and records
+  `ready-tests-skipped` with unknown test impact. Run affected checks
+  separately. No reason is required for the default.
+- To run the project's `npm test` in the disposable copy, add
+  `--run-full-tests` to the driver command above. Success yields `ready`
+  and a test failure yields `tests-failed`.
+- To record an explicit skip, pass `--skip-tests --skip-tests-reason "<reason>"`.
+  The driver requires a nonempty reason and records it with `ready-tests-skipped`.
+
+Only `ready` and `ready-tests-skipped` indicate success. Stop on
+`unknown-classification`,
 `sourcing-limited`, `transfer-unconfigured`, `transfer-refused`,
 `integrity-mismatch` (a transferred tarball fails the lock check or the
 batch is incomplete), `corporate-fetch-refused`, `fill-failed`,
