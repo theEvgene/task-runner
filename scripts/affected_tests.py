@@ -17,6 +17,9 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from affected_tests_safety import (  # noqa: E402
+    NODE_RUNNER, PYTEST_RUNNER, UNITTEST_RUNNER, execution_problem, needs_pytest, node_has_tests,
+)
 from affected_tests_git import changed_files as _git_changed_files  # noqa: E402
 from affected_tests_selection import (  # noqa: E402
     DIRECT_READ_INPUTS,
@@ -67,7 +70,7 @@ def _default_node_exe() -> str:
     return "node"
 
 
-def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str) -> dict[str, Any]:
+def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str, *, strict_files=False) -> dict[str, Any]:
     test_files = [str(f) for f in (suite.get("test_files") or [])]
     if not test_files:
         return {"id": suite["id"], "runner": suite["runner"], "test_files": [],
@@ -78,35 +81,41 @@ def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str
         return {"id": suite["id"], "runner": suite["runner"], "test_files": test_files,
                 "exit_code": 2, "passed": False,
                 "output_tail": "Selected tests disappeared; recompute selection: " + repr(missing)}
-    if suite["runner"] == "python":
-        if len(test_files) == 1:
-            parent = Path(test_files[0]).parent.as_posix()
-            argv = [python_exe, "-m", "unittest", "discover", "-s", parent, "-p", Path(test_files[0]).name, "-v"]
-        else:
-            code = (
-                "import sys, unittest; "
-                "loader = unittest.defaultTestLoader; "
-                "s = unittest.TestSuite([loader.discover(start_dir=str(__import__('pathlib').Path(p).parent), "
-                "pattern=__import__('pathlib').Path(p).name) for p in sys.argv[1:]]); "
-                "res = unittest.TextTestRunner(verbosity=2).run(s); "
-                "sys.exit(1 if not res.wasSuccessful() else (5 if res.testsRun == 0 else 0))"
-            )
-            argv = [python_exe, "-c", code, *test_files]
+    env = None
+    runner = suite["runner"]
+    if runner == "python" and any(needs_pytest(root / path) for path in test_files):
+        # pytest also collects TestCase methods. Give it each selected file exactly once.
+        runner = "pytest"
+        env = os.environ.copy()
+        env.pop("PYTEST_ADDOPTS", None)
+        argv = [python_exe, "-c", PYTEST_RUNNER, *test_files]
+    elif runner == "python":
+        mode = "strict" if strict_files else "aggregate"
+        argv = [python_exe, "-c", UNITTEST_RUNNER, mode, *test_files]
     else:
-        argv = [node_exe, "--test", *test_files]
-    proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        argv = [node_exe, "-", *test_files]
+    try:
+        proc = subprocess.run(argv, cwd=str(root), env=env,
+                              input=NODE_RUNNER if runner == "node" else None, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=False)
+    except OSError as error:
+        return {"id": suite["id"], "runner": runner, "test_files": test_files,
+                "exit_code": 2, "passed": False, "output_tail": f"Cannot start {runner}: {error}"}
+    status = proc.returncode
+    if status == 0 and suite["runner"] == "node" and not node_has_tests(root, test_files, proc.stdout):
+        status = 5
     return {
         "id": suite["id"],
-        "runner": suite["runner"],
+        "runner": runner,
         "test_files": test_files,
-        "exit_code": proc.returncode,
-        "passed": proc.returncode == 0,
+        "exit_code": status,
+        "passed": status == 0,
         "output_tail": "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-15:]),
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="affected_tests.py", description="Dependency-aware affected-test selector (fast unit default)")
+    parser = argparse.ArgumentParser(allow_abbrev=False, prog="affected_tests.py", description="Dependency-aware affected-test selector (fast unit default)")
     parser.add_argument("--files", nargs="*", help="Explicit list of changed repo-relative paths")
     parser.add_argument("--base", help="Base git revision")
     parser.add_argument("--head", help="Head git revision")
@@ -122,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--base and --head must be supplied together")
 
     root = args.root.resolve()
-    changed = list(args.files) if args.files is not None else _git_changed_files(root, args.base, args.head)
+    changed = list(args.files) if args.files is not None else ([] if args.all else _git_changed_files(root, args.base, args.head))
     plan = select_affected(root, changed, select_all=bool(args.all), include_heavy=bool(args.include_heavy),
                            base=args.base, head=args.head)
 
@@ -130,11 +139,16 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(plan, ensure_ascii=True, indent=2 if not args.json else None))
         return 0
 
+    problem = execution_problem(root, plan, args.all)
+    if problem:
+        print(json.dumps({**plan, "ok": False, "results": [], "error": problem}, ensure_ascii=True))
+        return 2
+
     selected_suites = plan["selected_suites"]
     max_workers = min(4, max(1, os.cpu_count() or 4))
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        results = list(executor.map(lambda s: _run_suite(root, s, args.python, args.node), selected_suites))
-    all_ok = all(r["passed"] for r in results)
+        results = list(executor.map(lambda s: _run_suite(root, s, args.python, args.node, strict_files=True), selected_suites))
+    all_ok = bool(results) and all(r["passed"] for r in results)
     summary = {**plan, "ok": all_ok, "results": results}
     print(json.dumps(summary, ensure_ascii=True, indent=2 if not args.json else None))
     return 0 if all_ok else 1
