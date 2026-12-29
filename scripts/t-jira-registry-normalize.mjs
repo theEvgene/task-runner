@@ -238,6 +238,9 @@ export async function validateCommandRequest(command, options) {
       throw new Error("Invalid result ID");
     return {
       id,
+      ...(options.pages !== undefined
+        ? { pages: parseStrictInt(options.pages, "pages", { max: 3 }) }
+        : {}),
       offset: String(parseStrictInt(options.offset, "offset", { min: 0 })),
     };
   }

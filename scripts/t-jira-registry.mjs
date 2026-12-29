@@ -228,6 +228,7 @@ export const REGISTRY = Object.freeze({
     "local",
     {
       id: opt("Opaque UUIDv4 result ID", "uuid-v4", { required: true }),
+      pages: posInt("Read up to 3 pages in one slice", { default: 1, max: 3 }),
       offset: opt("Non-negative UTF-8 byte offset", "non-negative-integer", {
         required: true,
         min: 0,

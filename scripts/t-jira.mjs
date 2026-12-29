@@ -43,8 +43,11 @@ async function makeTransport(readOnly = false) {
   return new JiraTransport(jiraSessionOptions());
 }
 
-function emit(value) {
-  console.log(JSON.stringify(redactSecrets(value)));
+function emit(value, maxBytes = Infinity) {
+  const json = JSON.stringify(redactSecrets(value));
+  if (Number.isFinite(maxBytes) && Buffer.byteLength(json) + 1 > maxBytes)
+    throw new Error("Chunk exceeds output limit");
+  console.log(json);
 }
 
 let requestValidated = false;
@@ -178,8 +181,11 @@ try {
       requestValidated = true;
       const chunkDir =
         process.env.T_JIRA_CHUNK_DIR ?? join(homedir(), ".t-jira", "chunks");
-      const result = await readChunk(chunkDir, validated.id, validated.offset);
-      emit(result);
+      const result = await readChunk(
+        chunkDir, validated.id, validated.offset, validated.pages
+      );
+      // Bound the actual escaped JSON including the trailing newline.
+      emit(result, validated.pages > 1 ? bridgeCfg?.max_output_bytes ?? 262144 : Infinity);
     } else if (command === "workflows") {
       requestValidated = true;
       emit({ ok: true, command: "workflows", workflows: WORKFLOWS });
