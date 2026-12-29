@@ -86,12 +86,14 @@ def changed_diff(root: Path, *, base: str | None = None, head: str | None = None
     """Keep edits in separate patches so a later revert cannot mask a deletion."""
     try:
         start, tip = _range(root, base, head)
+        if head is not None and tip != _commit(root, "HEAD"):
+            return ""
         scope = ["--", *(paths or [])]
         if _git(root, "--literal-pathspecs", "ls-files", "--others",
                 "--exclude-standard", "-z", *scope):
             return ""
         patches = [
-            _git(root, "--literal-pathspecs", "diff", "--unified=0", "--no-color",
+            _git(root, "--literal-pathspecs", "diff", "--unified=1", "--no-color",
                  "--no-ext-diff", "--no-textconv", *revs, *scope)
             for revs in ((start, tip), ("--cached", "HEAD"), ())
         ]

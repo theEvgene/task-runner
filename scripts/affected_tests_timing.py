@@ -63,8 +63,8 @@ def _pure_hunk(lines: list[str]) -> bool:
     return bool(_CALL.fullmatch("\n".join(code)))
 
 
-def _timing_patch_is_pure(patch: str) -> bool:
-    """Accept only insertion-only hunks made of unambiguous logging lines."""
+def _timing_patch_is_pure(patch: str, *, javascript: bool = False) -> bool:
+    """With one context line, only a contiguous append can lack trailing context."""
     hunks: list[list[str]] = []
     in_hunk = False
     for raw in patch.split("\n"):
@@ -83,8 +83,17 @@ def _timing_patch_is_pure(patch: str) -> bool:
             continue
         if raw.startswith("-"):
             return False
+        if in_hunk and raw.startswith(" "):
+            # Even a literal call can take over an unbraced if's body.
+            if hunks[-1] or raw.rstrip().endswith("\\"):
+                return False
+            if javascript and not raw.rstrip().endswith((";", "}")):
+                return False
+            continue
         if raw.startswith("+"):
             if not in_hunk:
+                return False
+            if not hunks[-1] and raw[1:].startswith((" ", "\t")):
                 return False
             hunks[-1].append(raw[1:])
     return bool(hunks) and all(_pure_hunk(lines) for lines in hunks)
@@ -103,6 +112,6 @@ def _timing_only_paths(
             qualified.add(rel)
         elif rel in _TIMING_HOOKS:
             patch = _git_changed_diff(root, base=base, head=head, paths=[rel])
-            if _timing_patch_is_pure(patch):
+            if _timing_patch_is_pure(patch, javascript=rel.endswith(".mjs")):
                 qualified.add(rel)
     return qualified

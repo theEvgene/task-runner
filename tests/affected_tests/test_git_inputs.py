@@ -113,3 +113,18 @@ class GitInputs(unittest.TestCase):
             with self.subTest(mixed=code):
                 self.assertFalse(_timing_patch_is_pure(committed + patch(code)))
         self.assertFalse(_timing_patch_is_pure(patch("recordTimingEvent(") + patch(");")))
+
+    def test_timing_insert_before_conditional_throw_keeps_normal_graph(self):
+        hook = "scripts/t-jira.mjs"
+        path = self.root / hook
+        original = 'if (tooLarge)\n  throw new Error("Chunk exceeds output limit");\n'
+        path.write_text(original)
+        self.git("add", hook)
+        self.git("commit", "-qm", "conditional")
+        self.git("update-ref", self.remote, "HEAD")
+        path.write_text(original.replace("  throw", "  recordTimingEvent({});\n  throw"))
+        self.assertFalse(_timing_only_paths(self.root, [hook]))
+        self.git("commit", "-qam", "unsafe insertion")
+        self.assertFalse(_timing_only_paths(self.root, [hook]))
+        path.write_text(path.read_text() + "recordTimingEvent({});\n")
+        self.assertFalse(_timing_only_paths(self.root, [hook]))
