@@ -33,6 +33,7 @@ import {
   parseSettings,
 } from "./t-jira-auth-settings.mjs";
 export { IdHubError, parseIdHubSettings };
+import { parseWikiHtml } from "./t-jira-auth-html.mjs";
 const ACCOUNT = /^[a-z0-9._@-]{1,200}$/i;
 // The observed TOTP control auto-submits exactly six digits.
 const CODE = /^\d{6}$/;
@@ -432,22 +433,56 @@ async function finishJira(ctx, callback) {
     loginFail("The Jira landing page did not complete", "landing");
   phase("cookies");
   if (!ctx.targets) return { cookie: sessionCookie(ctx, landing.url) };
+
   phase("wiki-read");
   const pages = [];
   for (const target of ctx.targets) {
-    const cookie = sessionCookie(ctx, target);
-    if (ctx.now() >= ctx.deadline) loginFail();
-    const response = await ctx.fetchImpl(target.href, {
-      method: "GET",
-      redirect: "error",
-      signal: AbortSignal.timeout(ctx.deadline - ctx.now() || 1),
-      headers: { cookie, accept: "application/json" },
-    });
+    const id = target.pathname.split("/").pop();
+    phase(`wiki-rest-${pages.length + 1}`);
+    const get = async (url, accept) => {
+      const cookie = sessionCookie(ctx, url);
+      if (ctx.now() >= ctx.deadline) loginFail();
+      const response = await ctx.fetchImpl(url.href, {
+        method: "GET",
+        redirect: "error",
+        signal: AbortSignal.timeout(ctx.deadline - ctx.now() || 1),
+        headers: { cookie, accept },
+      });
+      if (response.redirected || (response.url && response.url !== url.href))
+        loginFail(undefined, "redirect");
+      return response;
+    };
+    const response = await get(target, "application/json");
+    if (ctx.htmlFallback && response.status === 404) {
+      await response.body?.cancel();
+      phase(`wiki-html-${pages.length + 1}`);
+      const view = new URL("/pages/viewpage.action?pageId=" + id, WIKI);
+      const r =
+        landing.url.href === view.href
+          ? landing.response
+          : await get(view, "text/html");
+      if (r.redirected || (r.url && r.url !== view.href))
+        loginFail(undefined, "redirect");
+      must200(r);
+      if (
+        r.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !==
+        "text/html"
+      )
+        loginFail();
+      const input = await readText(r, 8 * 1024 * 1024);
+      const { title, html } = parseWikiHtml(
+        id,
+        input,
+        ctx.deadline - ctx.now()
+      );
+      pages.push({ id, title, html });
+      continue;
+    }
     must200(response);
     const data = JSON.parse(await readText(response, 8 * 1024 * 1024));
     const storage = data?.body?.storage?.value;
     if (
-      data?.id !== target.pathname.split("/").pop() ||
+      data?.id !== id ||
       typeof data.title !== "string" ||
       typeof storage !== "string"
     )
@@ -505,6 +540,7 @@ async function runService(
     settings,
     reportStage,
     fetchImpl = globalThis.fetch,
+    htmlFallback,
     timeoutMs = 180000,
     now = Date.now,
   } = {},
@@ -528,6 +564,7 @@ async function runService(
   stageReporter = typeof reportStage === "function" ? reportStage : undefined;
   const ctx = {
     spec,
+    htmlFallback: htmlFallback === true,
     targets,
     fetchImpl,
     now,

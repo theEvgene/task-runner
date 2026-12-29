@@ -5,12 +5,14 @@ import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 export { clearBoth, legacySessionCheck } from "./t-jira-auth-otp.mjs";
-import { runProvider } from "./t-jira-auth-provider.mjs";
 import {
-  parseIdHubSettings,
-  parseWikiSettings,
-  validateWikiIds,
-} from "./t-jira-auth-idhub.mjs";
+  authorizedWikiRequest,
+  authorizedWikiSettings,
+  wikiReadError,
+} from "./t-jira-auth-wiki.mjs";
+export { authorizedWikiSettings };
+import { runManagedProvider } from "./t-jira-auth-provider.mjs";
+import { parseIdHubSettings, validateWikiIds } from "./t-jira-auth-idhub.mjs";
 import {
   wireRecovery,
   recoverySnapshot,
@@ -520,7 +522,7 @@ export function requestOtp(
 export function managedManager(env = process.env) {
   return withNativeChecks(() => createManagedManager(env));
 }
-function createManagedManager(env, wikiIds) {
+function createManagedManager(env, wikiIds, onProvider, htmlFallback, page) {
   try {
     const profile = readConfig(env),
       { root, c, binding } = profile;
@@ -543,7 +545,7 @@ function createManagedManager(env, wikiIds) {
     };
     const store = fileVault(profile, state);
     wireRecovery(store, vault(profile, null), state);
-    const provider = async ({ confirmLegacyPause }, wiki) => {
+    const provider = async ({ confirmLegacyPause, activating }, wiki) => {
       if (!state && (!process.stdin.isTTY || !process.stderr.isTTY))
         configFail();
       const { adapter, password, callback } = localPreflight(() => {
@@ -577,30 +579,28 @@ function createManagedManager(env, wikiIds) {
         }
         return { adapter, password, callback };
       });
-      return runProvider(
+      return runManagedProvider(
         {
           account: c.account,
           adapter,
           password,
           sha: c.providerSha256,
-          settings: wiki ?? profile.idHub,
-          ...(wiki ? { wikiIds } : {}),
+          settings: wiki?.settings ?? profile.idHub,
+          ...(wiki ? { wikiIds: wiki.wikiIds, htmlFallback } : {}),
         },
-        callback
+        callback,
+        activating
       );
     };
     if (wikiIds) {
       return store.exclusive(async () => {
-        const grantPath = join(root, "wiki-read.json");
-        checkProfileInput(grantPath);
-        const grant = JSON.parse(
-          bounded(privateFile(root, grantPath), 2048).toString("utf8")
-        );
-        const settings = authorizedWikiSettings(
+        const grant = readWikiGrant(root);
+        const request = authorizedWikiRequest(
           grant,
           binding,
           profile.idHub,
-          wikiIds
+          wikiIds,
+          page
         );
         if (
           digest(bounded(privateFile(root, profile.configPath), 16384)) !==
@@ -611,7 +611,8 @@ function createManagedManager(env, wikiIds) {
         localPreflight(() => workerEpoch(profile));
         durableEpoch(profile);
         state?.requireActive();
-        return provider({ confirmLegacyPause: false }, settings);
+        onProvider();
+        return provider({ confirmLegacyPause: false }, request);
       });
     }
     const manager = createSessionManager({
@@ -691,41 +692,47 @@ export function managedOptions(env) {
   }
 }
 
-// Bind a private service grant to the exact managed profile without changing
-// its raw digest, OTP state, recovery claim or Jira session.
-export function authorizedWikiSettings(grant, binding, idHub, ids) {
-  validateWikiIds(ids);
-  if (
-    !idHub ||
-    !grant ||
-    Object.keys(grant).sort().join() !== "pages,profileSha256,service" ||
-    grant.service !== "https://wiki.tcsbank.ru" ||
-    grant.profileSha256 !== binding ||
-    ids.length !== 3 ||
-    !Array.isArray(grant.pages) ||
-    grant.pages.length !== 3 ||
-    !ids.every((id, i) => grant.pages[i] === id)
-  )
-    configFail();
-  const origin = grant.service;
-  return parseWikiSettings({
-    ...idHub,
-    startUrl: origin + "/pages/viewpage.action?pageId=" + grant.pages[0],
-    callbacks: [origin + "/plugins/servlet/samlsso/oidc"],
-    landingPaths: [origin + "/pages/viewpage.action"],
-    cookieNames: ["JSESSIONID"],
-  });
-}
-
-export async function managedWikiPages(ids) {
+export async function managedWikiPages(
+  ids,
+  { htmlFallback = false, page } = {}
+) {
+  let started = false;
   try {
     if (hasBlockedRuntime() || !Array.isArray(ids)) configFail();
     const batch = Object.freeze(Array.from(ids));
     validateWikiIds(batch);
     return await withNativeChecks(() =>
-      createManagedManager(process.env, batch)
+      createManagedManager(
+        process.env,
+        batch,
+        () => {
+          started = true;
+        },
+        htmlFallback === true,
+        page
+      )
     );
-  } catch {
-    fail("WIKI_READ_FAILED", "Managed Wiki read failed");
+  } catch (error) {
+    throw wikiReadError(error, started);
   }
+}
+
+function readWikiGrant(root) {
+  const grantPath = join(root, "wiki-read.json");
+  checkProfileInput(grantPath);
+  return JSON.parse(
+    bounded(privateFile(root, grantPath), 2048).toString("utf8")
+  );
+}
+
+export function managedWikiGrantIds() {
+  if (hasBlockedRuntime() || process.env.T_JIRA_HTTP_AUTH !== "managed")
+    configFail();
+  return withNativeChecks(() => {
+    const profile = readConfig(process.env);
+    if (!profile.otp) configFail();
+    const grant = readWikiGrant(profile.root);
+    authorizedWikiSettings(grant, profile.binding, profile.idHub, grant.pages);
+    return grant.pages;
+  });
 }

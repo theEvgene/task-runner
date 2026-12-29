@@ -34,6 +34,28 @@ export function failureDetail(message) {
   return authDiagnostic(message.diagnostic);
 }
 
+// Profile activation must exercise the local TOTP source before account proof.
+export async function runManagedProvider(
+  config,
+  callback,
+  activating,
+  run = runProvider
+) {
+  if (!activating) return run(config, callback);
+  let issued = false;
+  const result = await run(config, async (signal) => {
+    const code = await callback(signal);
+    issued = true;
+    return code;
+  });
+  if (!issued)
+    throw new ManagedAuthError(
+      "JIRA_AUTH_CONFIG",
+      "Activation requires local TOTP issuance"
+    );
+  return result;
+}
+
 export function runProvider(config, requestOtp, { timeoutMs = 300000 } = {}) {
   return new Promise((resolve, reject) => {
     const abort = new AbortController();
@@ -220,9 +242,18 @@ async function providerChild() {
       };
       const ids = msg.config.wikiIds;
       if (ids !== undefined) {
-        const pages = await mod.readWikiPages(ids, inputs);
+        const htmlFallback = msg.config.htmlFallback === true;
+        const pages = await mod.readWikiPages(ids, { ...inputs, htmlFallback });
         if (!Array.isArray(pages) || pages.length !== ids.length) throw error();
-        const value = pages.map(({ id, title, storage }, i) => {
+        const value = pages.map(({ id, title, storage, html }, i) => {
+          if (
+            htmlFallback &&
+            id === ids[i] &&
+            typeof title === "string" &&
+            typeof html === "string" &&
+            storage === undefined
+          )
+            return { id, title, html };
           if (
             id !== ids[i] ||
             typeof title !== "string" ||

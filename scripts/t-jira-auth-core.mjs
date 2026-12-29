@@ -40,6 +40,7 @@ export const AUTH_STAGES = Object.freeze([
   "jira-landing",
   "cookies",
   "wiki-read",
+  ...[1, 2, 3].flatMap((i) => [`wiki-rest-${i}`, `wiki-html-${i}`]),
   "proof",
 ]);
 export const AUTH_REASONS = Object.freeze([
@@ -285,7 +286,21 @@ export function createSessionManager({
     options() {
       return options(record());
     },
-    async login({ reuse = false, confirmLegacyPause = false } = {}) {
+    async login({
+      reuse = false,
+      confirmLegacyPause = false,
+      activateProfile,
+    } = {}) {
+      const activating = activateProfile !== undefined;
+      if (
+        activating &&
+        (reuse ||
+          confirmLegacyPause ||
+          activateProfile !== binding ||
+          !/^[a-f0-9]{64}$/.test(binding) ||
+          typeof vault.claimActivation !== "function")
+      )
+        fail("JIRA_AUTH_CONFIG", "Expected a matching managed TOTP profile");
       if (reuse && confirmLegacyPause)
         fail(
           "JIRA_AUTH_CONFIG",
@@ -328,6 +343,7 @@ export function createSessionManager({
             );
           vault.claimLegacyPause();
         }
+        if (activating) vault.claimActivation();
         const started = vault.beginLogin?.(reuse);
         // A proven local infrastructure fault must not permanently pause an
         // already enabled renewal. Credential, binding and close paths never
@@ -343,9 +359,12 @@ export function createSessionManager({
         };
         let received;
         try {
-          received = await provider({ confirmLegacyPause });
+          received = await provider({ confirmLegacyPause, activating });
         } catch (cause) {
-          if (confirmLegacyPause && cause instanceof ManagedAuthError) {
+          if (
+            (confirmLegacyPause || activating) &&
+            cause instanceof ManagedAuthError
+          ) {
             if (cause.code === "JIRA_AUTH_CONFIG")
               fail(cause.code, "Invalid local recovery configuration");
             if (cause.code === "JIRA_AUTH_LOCAL_UNAVAILABLE")

@@ -177,6 +177,20 @@ export async function validateCommandRequest(command, options) {
   for (const req of spec.required_options) {
     if (options[req] === undefined) throw new Error(`--${req} is required`);
   }
+  if (
+    command === "auth-login" &&
+    (options["activate-profile"] ||
+      options["expected-profile-sha256"] !== undefined)
+  ) {
+    if (
+      options["activate-profile"] !== true ||
+      options["confirm-legacy-pause"] ||
+      !/^[a-f0-9]{64}$/.test(options["expected-profile-sha256"])
+    )
+      throw new Error(
+        "Activation requires --activate-profile and --expected-profile-sha256 (64 lowercase hex characters) alone"
+      );
+  }
   if (["workflows", "auth-login", "auth-check", "auth-close"].includes(command))
     return {};
   if (command === "doctor" || command === "readiness") {

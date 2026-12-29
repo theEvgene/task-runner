@@ -241,10 +241,10 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
   // An existing record stays authoritative, so the file is create-only; a
   // colliding or pre-existing record must still be a valid claim, otherwise
   // the state fails closed instead of re-authorizing an old pause.
-  function claim(exclusive = false) {
+  function claim(exclusive = false, target = claimPath) {
     const stamp = now();
     try {
-      const fd = openSync(claimPath, "wx", 0o600);
+      const fd = openSync(target, "wx", 0o600);
       try {
         writeFileSync(
           fd,
@@ -263,7 +263,7 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
       if (!claimed()) throw unavailable();
       return;
     }
-    checkPrivate(claimPath);
+    checkPrivate(target);
   }
   function save(value) {
     const tmp = `${path}.${randomUUID()}.tmp`;
@@ -292,6 +292,12 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
     }
   }
   return {
+    claimActivation() {
+      // A current binding (even paused by close or failure) needs local recovery.
+      // Keep the claim across profile rotations so an old signed request stays spent.
+      if (stored()?.binding === binding) throw paused();
+      claim(true, join(dirname(path), `activation-${binding}.json`));
+    },
     requireActive() {
       const value = read();
       if (value.paused || value.retryAt > now() || value.lastIssuedAt <= 0)
@@ -532,6 +538,7 @@ export function wireRecovery(store, old, state) {
   if (!state) return;
   store.beginLogin = (reuse) => state.begin(reuse);
   store.finishLogin = () => state.enable();
+  store.claimActivation = () => state.claimActivation();
   store.claimLegacyPause = () =>
     claimLegacyPause(legacySessionCheck(store, old), () => {
       state.claimLegacyPause();

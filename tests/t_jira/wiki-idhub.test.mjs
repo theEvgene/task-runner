@@ -136,6 +136,7 @@ test("reject empty, duplicate, oversized and non-string batches", async () => {
       code: "JIRA_AUTH_CONFIG",
     });
 });
+import { authorizedWikiRequest } from "../../scripts/t-jira-auth-wiki.mjs";
 import { authorizedWikiSettings } from "../../scripts/t-jira-auth-local.mjs";
 import { otpState } from "../../scripts/t-jira-auth-otp.mjs";
 import { readFileSync, existsSync } from "node:fs";
@@ -155,6 +156,27 @@ test("Wiki requires an exact profile-bound service and page grant", () => {
   ])
     assert.throws(() => authorizedWikiSettings(bad, binding, settings(), ids));
   assert.throws(() => authorizedWikiSettings(grant, binding, undefined, ids));
+  for (const page of [1, 2, 3]) {
+    const request = authorizedWikiRequest(
+      grant,
+      binding,
+      settings(),
+      ids,
+      page
+    );
+    assert.deepEqual(request.wikiIds, [ids[page - 1]]);
+    assert.equal(
+      request.settings.startUrl,
+      wiki + "/pages/viewpage.action?pageId=" + ids[page - 1]
+    );
+  }
+  assert.throws(() =>
+    authorizedWikiRequest(grant, binding, settings(), [...ids].reverse(), 2)
+  );
+  for (const page of [0, 4, "2", null])
+    assert.throws(() =>
+      authorizedWikiRequest(grant, binding, settings(), ids, page)
+    );
   const spec = authorizedWikiSettings(grant, binding, settings(), ids);
   assert.deepEqual(spec.callbacks, [callback]);
   assert.deepEqual(spec.cookieNames, ["JSESSIONID"]);
@@ -199,4 +221,90 @@ test("Wiki never initializes, unpauses or rebinds OTP state", (t) => {
   assert.throws(() => state.reserve(30000));
   state.reserve(60000);
   assert.equal(state.lastIssuedAt(), 60000);
+});
+const validView =
+  '<meta name="ajs-page-id" content="123"><meta name="ajs-page-title" content="Test"><div id="main-content"><div>Example</div></div>outside';
+test("only explicit REST 404 fallback reads the matching view", async () => {
+  async function run(
+    status,
+    htmlFallback,
+    view = validView,
+    type = "text/html",
+    viewStatus = 200
+  ) {
+    const fx = fixture({
+      legacy: () =>
+        redirect(AUTHORIZE.replace("jira3.", "wiki."), LEGACY_COOKIES),
+      authorize: () => redirect(callback + "?code=a&state=b"),
+      callback: () =>
+        redirect(wiki + "/home", ["JSESSIONID=wiki-only; Path=/"]),
+    });
+    return readWikiPages(["789", "123"], {
+      ...options(),
+      htmlFallback,
+      fetchImpl: async (url, init) => {
+        if (url.includes("/rest/api/content/789"))
+          return json({
+            id: "789",
+            title: "A",
+            body: { storage: { value: "B" } },
+          });
+        if (url.includes("/rest/api/content/123"))
+          return new Response("private", { status });
+        if (url === wiki + "/pages/viewpage.action?pageId=123") {
+          assert.equal(init.redirect, "error");
+          assert.equal(init.headers.cookie, "JSESSIONID=wiki-only");
+          return new Response(view, {
+            status: viewStatus,
+            headers: { "content-type": type },
+          });
+        }
+        const route =
+          url === wiki + "/"
+            ? START
+            : url === wiki + "/home"
+              ? LANDING
+              : url.replace(callback, CALLBACK);
+        return fx.fetchImpl(route.replace("wiki.", "jira3."), init);
+      },
+    });
+  }
+  assert.deepEqual((await run(404, true))[1], {
+    id: "123",
+    title: "Test",
+    html: "<div>Example</div>",
+  });
+  for (const args of [
+    [404, false],
+    [403, true],
+    [500, true],
+  ])
+    await assert.rejects(
+      run(...args),
+      (e) => e.detail.stage === "wiki-rest-2" && e.detail.status === args[0]
+    );
+  for (const args of [
+    [validView, "text/plain"],
+    [validView, "text/html", 302],
+    [validView.replace("123", "124")],
+    [validView.replace("Test", " ")],
+    [validView.replace("Example", " ")],
+    [
+      validView.replace(
+        "Example",
+        "<template><template></template>Example</template>"
+      ),
+    ],
+    [validView.replace("Example", "<span hidden><span></span>Example</span>")],
+    [validView.replace("Example", '<span style="display: none">Example</span>')],
+    [validView.replace("Example", '<span aria-hidden="true">Example</span>')],
+    ['<div id="main-content"></div>' + validView],
+    [validView.replace("main-content", "other")],
+    [validView + '<input type="password">'],
+    [validView + "x".repeat(8388608)],
+  ])
+    await assert.rejects(
+      run(404, true, ...args),
+      (e) => e.detail.stage === "wiki-html-2"
+    );
 });
