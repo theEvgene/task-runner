@@ -21,6 +21,16 @@ class QueueReadTests(unittest.TestCase):
         self.job = "a" * 32
         self.target = self.base / f"{self.job}.json"
 
+    def test_publish_uses_exclusive_descriptor_and_resolves_both_paths_once(self):
+        with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve, \
+                patch.object(Path, "open", side_effect=AssertionError("reopened temporary")):
+            self.assertEqual(queue.publish(self.base, self.job, b"one"), self.target)
+        self.assertEqual([c.args[0] for c in resolve.call_args_list], [self.base, self.target])
+        with self.assertRaises(queue.JobExistsError):
+            queue.publish(self.base, self.job, b"two")
+        self.assertEqual(self.target.read_bytes(), b"one")
+        self.assertEqual(list(self.base.iterdir()), [self.target])
+
     def test_resolves_base_once_and_checks_target(self):
         self.target.write_bytes(b"ok")
         with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve:

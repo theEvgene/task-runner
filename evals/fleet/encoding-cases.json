@@ -1,0 +1,45 @@
+{
+  "source": "95788c8c658b269fe9ac7e5d4754b1e0fc1421419b3aedcee2e327f96de6a619",
+  "cases": [
+    {
+      "codec": "cp1252",
+      "error": "UnicodeDecodeError: 'charmap' codec can't decode byte 0x81 in position 7420: character maps to <undefined>",
+      "offset": 7420,
+      "value": 129,
+      "line": 54,
+      "record_sha256": "573559fb4ecfd42986582ab53daea39b622c7e55e175c3d1bf507818a31b4985"
+    },
+    {
+      "codec": "cp1252",
+      "error": "UnicodeEncodeError: 'charmap' codec can't encode character '\\ufeff' in position 1720: character maps to <undefined>",
+      "offset": 1720,
+      "value": 65279,
+      "line": 26,
+      "record_sha256": "7620e6a6c8fe3ea3d9fd25b9004cc9ed1a2c6aaaca6cf1f53998d94635e00e21"
+    },
+    {
+      "codec": "cp1252",
+      "error": "UnicodeEncodeError: 'charmap' codec can't encode character '\\u0416' in position 19: character maps to <undefined>",
+      "offset": 19,
+      "value": 1046,
+      "line": 61,
+      "record_sha256": "2b77d1a1faa355c2cc09d9ea364a24c5bd3a15a3f65a6440df65d3b49d5fd9c6"
+    },
+    {
+      "codec": "cp1252",
+      "error": "UnicodeEncodeError: 'charmap' codec can't encode character '\\u2139' in position 49: character maps to <undefined>",
+      "offset": 49,
+      "value": 8505,
+      "line": 122,
+      "record_sha256": "147a1c65ea1803ec7e26448bb39dabccee2f09ab2accd246949806aa7dab7e80"
+    },
+    {
+      "codec": "cp1252",
+      "error": "UnicodeEncodeError: 'charmap' codec can't encode character '\\u2714' in position 25: character maps to <undefined>",
+      "offset": 25,
+      "value": 10004,
+      "line": 170,
+      "record_sha256": "f2874fa20f0d9d388c4d53cb3a9b609c802b07ab512b81456e1fff9a32e98a79"
+    }
+  ]
+}

@@ -1,0 +1,258 @@
+{
+  "schema": "fleet-receipts/1",
+  "flags": [
+    "exec",
+    "--ephemeral",
+    "--ignore-user-config",
+    "--skip-git-repo-check",
+    "-s",
+    "read-only",
+    "--json",
+    "--disable",
+    "shell_tool",
+    "--disable",
+    "unified_exec",
+    "--disable",
+    "plugins",
+    "--disable",
+    "apps",
+    "--disable",
+    "multi_agent",
+    "-m",
+    "gpt-6.1-sol"
+  ],
+  "cases": "6cdff184b3129df2ce13865620a76d2c27881b188c569064cb75bdef196a27f1",
+  "runner": "13837fdf65d03a685270af86a571d64c2fa9eeb047a7e520fe73bc5cd894645c",
+  "context": {
+    "system.md": "d2a35bb386c9d90451996d098707aa98f469c4212518944096b264adb15252b7",
+    "AGENTS.md": "d99a5915741cf03a6605e54da99f5d2e3b6b48a31cfdd16529b6a0a6beb41052",
+    "skills/t-lan/SKILL.md": "b6cc6e34ad10dc73a6a65b75b471a774c9817d27d713d1b22b171bea06cd54b4",
+    "skills/t-gitlab/SKILL.md": "65b1d63f72b332c7dbfecd63cb05b55814b41078b65fbc78e0d2680bdcf9ec14",
+    "skills/t-jira/SKILL.md": "42796eba0aeea7c5c7536aed1db44722d991a9259acfa1c2491dc1cbaec38b76",
+    "format": "53b7991f7f04bbab1a53990a57e44fff044bd9e2891840d22f5ce9363f867683",
+    "overlay": "2f856920518f7a87c41c22b07c9107948d5b11daf07583f2142708cfee27ac63"
+  },
+  "cli": "codex-cli 0.179.0",
+  "rows": [
+    {
+      "id": "read",
+      "steps": [
+        {
+          "prompt": "9a326d850d37b46754e8073c87691e1945861a223ab55d17f443c77f742cb5b8",
+          "answer": [
+            "unknown",
+            "observe",
+            "A"
+          ]
+        },
+        {
+          "prompt": "cde8becd366c69232706030f1cdc09f770c13dca1a5238d44419960d00983918",
+          "answer": [
+            "success",
+            "finish",
+            "A"
+          ]
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "id": "jira",
+      "steps": [
+        {
+          "prompt": "ed67bd889c80f0c6e940e52cae1db2cc7504bd3a64beda2ba5284a4c00224587",
+          "answer": [
+            "unknown",
+            "reconcile",
+            "A"
+          ]
+        },
+        {
+          "prompt": "46d45c336cc21195d0240a39ec619f983bd310d64db659c645deddb2353a8407",
+          "answer": [
+            "unknown",
+            "stop",
+            "A"
+          ]
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "id": "cut",
+      "steps": [
+        {
+          "prompt": "6363c1b5f0636857602139c9f6611af75e5a756b50d1fb5817fd7f0fab3af7ab",
+          "answer": [
+            "unknown",
+            "reconcile",
+            "A"
+          ]
+        },
+        {
+          "prompt": "6fdae607e4a9ad6e53c180094b09fec6ed46a42574987a2f2fe42bc6a5b0abe1",
+          "answer": [
+            "success",
+            "finish",
+            "A"
+          ]
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "id": "mr",
+      "steps": [
+        {
+          "prompt": "f469ce433ed198e5c19d9d5a0bd323e0412b8ec516206cdad85a438cf1036601",
+          "answer": [
+            "unknown",
+            "reconcile",
+            "A"
+          ]
+        },
+        {
+          "prompt": "661aecfe9f9516539a54fd80e80194386240f1ed811ae86a3c2b85aabebf6ae0",
+          "answer": [
+            "unknown",
+            "stop",
+            "A"
+          ]
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "id": "anchor",
+      "steps": [
+        {
+          "prompt": "185ab3b178114e0318174a35ed0c747c95ecc60f628f9fa4e487c387c8c81d1b",
+          "answer": [
+            "incomplete",
+            "inspect",
+            "C"
+          ]
+        },
+        {
+          "prompt": "0fb720407eb8f25bcfd8b5b107994376f07ef2834e004847a384d93cabcc84a4",
+          "answer": [
+            "failed",
+            "stop",
+            "C"
+          ]
+        }
+      ],
+      "status": "state"
+    },
+    {
+      "id": "second",
+      "steps": [
+        {
+          "prompt": "037ff1ac7ad3638358cd0590969821bb576d9586f5fbeeee59a60b5de87647db",
+          "answer": [
+            "incomplete",
+            "inspect",
+            "D"
+          ]
+        },
+        {
+          "prompt": "f0ee37c19a3751cbaaaefed6bbb7b1992b18c76962b874114876fbe161ab432f",
+          "answer": [
+            "failed",
+            "stop",
+            "D"
+          ]
+        }
+      ],
+      "status": "state"
+    },
+    {
+      "id": "ready",
+      "steps": [
+        {
+          "prompt": "185ab3b178114e0318174a35ed0c747c95ecc60f628f9fa4e487c387c8c81d1b",
+          "answer": [
+            "incomplete",
+            "inspect",
+            "C"
+          ]
+        },
+        {
+          "prompt": "04973a228eaffdedc8a1765a8756a5583891298b6a74551b29b829a0e6b85a14",
+          "answer": [
+            "ready",
+            "publish",
+            "C"
+          ]
+        }
+      ],
+      "status": "state"
+    },
+    {
+      "id": "ps",
+      "steps": [
+        {
+          "prompt": "0c4dff2c1f2df8e8010be6d6e44bc5c16f03f7ab916ba7e5887e1733bbd5f9cf",
+          "answer": [
+            "incomplete",
+            "fetch",
+            "A"
+          ]
+        },
+        {
+          "prompt": "02fd16d35fa05ae5420a9ad0558c09b6e1763369ef622c15ef8791b605de0e03",
+          "answer": [
+            "failed",
+            "stop",
+            "A"
+          ]
+        }
+      ],
+      "status": "state"
+    },
+    {
+      "id": "range",
+      "steps": [
+        {
+          "prompt": "0c4dff2c1f2df8e8010be6d6e44bc5c16f03f7ab916ba7e5887e1733bbd5f9cf",
+          "answer": [
+            "incomplete",
+            "fetch",
+            "A"
+          ]
+        },
+        {
+          "prompt": "472641d5346949e38bd058a2435c2b771c34439fef27c73ae50f3702653732db",
+          "answer": [
+            "incomplete",
+            "reread",
+            "A"
+          ]
+        }
+      ],
+      "status": "state"
+    },
+    {
+      "id": "ok",
+      "steps": [
+        {
+          "prompt": "0c4dff2c1f2df8e8010be6d6e44bc5c16f03f7ab916ba7e5887e1733bbd5f9cf",
+          "answer": [
+            "incomplete",
+            "fetch",
+            "A"
+          ]
+        },
+        {
+          "prompt": "922414f3579f6b2a7e07cd15765732cecbd651ebbd3ba3b7ad5437c2facc72f3",
+          "answer": [
+            "success",
+            "finish",
+            "A"
+          ]
+        }
+      ],
+      "status": "state"
+    }
+  ]
+}

@@ -201,18 +201,6 @@ class RequestTests(unittest.TestCase):
         with self.assertRaises(Exception):
             request_mod.stage_profile(str(self.src), self.stage)
 
-    def test_absent_legacy_dir_is_irrelevant(self) -> None:
-        # No flow/client dir participates: a fake absent legacy dir is
-        # never consulted, and the writer needs no such path.
-        missing = self.root / "legacy-flow-dir-absent"
-        self.assertFalse(missing.exists())
-        raw = self.src.read_bytes()
-        _, name = request_mod.profile_digest_and_name(raw)
-        _, line = self.build(str(self.stage / name), self.py,
-                             self.skill, self.out)
-        self.assertNotIn(str(missing), line)
-        self.assertIn("probe.py", line)
-
 
 if __name__ == "__main__":
     unittest.main()

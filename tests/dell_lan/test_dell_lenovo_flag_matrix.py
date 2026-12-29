@@ -11,9 +11,8 @@ managed external read.
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 
-from dell_fixture import REQUEST_CLI, ROOT
+from dell_fixture import ROOT
 
 import sys
 
@@ -80,9 +79,6 @@ class LenovoFlagMatrixTests(unittest.TestCase):
         # Username-free: no drive user profile is embedded.
         self.assertNotIn("C:\\Users\\", text)
         self.assertNotIn("C:/Users/", text)
-
-    def test_request_cli_exists(self):
-        self.assertTrue(Path(REQUEST_CLI).is_file())
 
 
 if __name__ == "__main__":

@@ -127,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
                            base=args.base, head=args.head)
 
     if args.dry_run:
-        print(json.dumps(plan, ensure_ascii=False, indent=2 if not args.json else None))
+        print(json.dumps(plan, ensure_ascii=True, indent=2 if not args.json else None))
         return 0
 
     selected_suites = plan["selected_suites"]
@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
         results = list(executor.map(lambda s: _run_suite(root, s, args.python, args.node), selected_suites))
     all_ok = all(r["passed"] for r in results)
     summary = {**plan, "ok": all_ok, "results": results}
-    print(json.dumps(summary, ensure_ascii=False, indent=2 if not args.json else None))
+    print(json.dumps(summary, ensure_ascii=True, indent=2 if not args.json else None))
     return 0 if all_ok else 1
 
 

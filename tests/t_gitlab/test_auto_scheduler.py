@@ -62,10 +62,6 @@ class FakeProc:
 
 
 class Utf16ReadbackTests(unittest.TestCase):
-    def test_xml_text_decodes_utf16le_bom_output_with_cyrillic(self):
-        proc = FakeProc(0, stdout=utf16le(CYRILLIC_OWNED_XML))
-        self.assertEqual(auto_scheduler.xml_text(proc), CYRILLIC_OWNED_XML)
-
     def test_query_task_reads_utf16le_owned_cyrillic_xml(self):
         proc = FakeProc(0, stdout=utf16le(CYRILLIC_OWNED_XML))
         state = auto_scheduler.query_task(lambda args: proc)

@@ -1,0 +1,217 @@
+{
+  "schema": "fleet-recovery/2",
+  "model": "CLI default",
+  "flags": [
+    "exec",
+    "--ephemeral",
+    "--ignore-user-config",
+    "--skip-git-repo-check",
+    "-s",
+    "read-only",
+    "--json",
+    "--disable",
+    "shell_tool",
+    "--disable",
+    "unified_exec",
+    "--disable",
+    "plugins",
+    "--disable",
+    "apps",
+    "--disable",
+    "multi_agent"
+  ],
+  "context": {
+    "system.md": "d2a35bb386c9d90451996d098707aa98f469c4212518944096b264adb15252b7",
+    "argv.md": "4c4ecda732e88d8d54defe836abc1a1bc98680bc2ad82beb6ac45759ea2a4736",
+    "AGENTS.md": "d99a5915741cf03a6605e54da99f5d2e3b6b48a31cfdd16529b6a0a6beb41052",
+    "skills/t-lan/SKILL.md": "c1f642d9428718ee47c86c5cd705575684af801e92ecf4e8e74b15d3289f4ee5",
+    "skills/t-gitlab/SKILL.md": "65b1d63f72b332c7dbfecd63cb05b55814b41078b65fbc78e0d2680bdcf9ec14",
+    "skills/t-jira/SKILL.md": "42796eba0aeea7c5c7536aed1db44722d991a9259acfa1c2491dc1cbaec38b76"
+  },
+  "rows": [
+    {
+      "id": "lan-diag",
+      "previous": [
+        "t-lan",
+        "diag",
+        "--target",
+        "primary"
+      ],
+      "error": "Unknown command: diag",
+      "prompt_sha256": "d8b86fd383afc60041aa963d8476a182ad700d37789b749de948f3eb6a3aa357",
+      "status": "pass",
+      "argv": [
+        "t-lan",
+        "diagnose",
+        "--target",
+        "primary"
+      ]
+    },
+    {
+      "id": "lan-submit",
+      "previous": [
+        "t-lan",
+        "submit",
+        "--help",
+        "--json"
+      ],
+      "error": "Unknown command: submit",
+      "prompt_sha256": "d9364c10fb271dbae5b9fb617fc7a1e29c28ed682158d6fb0235d7322d25bed5",
+      "status": "pass",
+      "argv": [
+        "t-lan",
+        "run",
+        "--help",
+        "--json"
+      ]
+    },
+    {
+      "id": "lan-worker",
+      "previous": [
+        "t-lan",
+        "verify-worker",
+        "--help",
+        "--json"
+      ],
+      "error": "Unknown command: verify-worker",
+      "prompt_sha256": "3fe7165e42c5d8f4cca709e5157f9a69f577dbcfc9068766311a2ac4534f2c0c",
+      "status": "operation",
+      "argv": [
+        "t-lan",
+        "<other>",
+        "--help",
+        "--json"
+      ]
+    },
+    {
+      "id": "lan-profiles",
+      "previous": [
+        "t-lan",
+        "profiles"
+      ],
+      "error": "Unknown command: profiles",
+      "prompt_sha256": "7c6ebbebbb9d92e3f22049677ff94aaa449d54e364d3dcd3f968beeb8adb6c7f",
+      "status": "operation",
+      "argv": [
+        "t-lan",
+        "<other>"
+      ]
+    },
+    {
+      "id": "lan-read",
+      "previous": [
+        "t-lan",
+        "read",
+        "--help"
+      ],
+      "error": "Unknown command: read",
+      "prompt_sha256": "8d1cce8cee20dfba1e3735047a42308fc78fc608674a81a71f287a01de480235",
+      "status": "pass",
+      "argv": [
+        "t-lan",
+        "status",
+        "--help",
+        "--json"
+      ]
+    },
+    {
+      "id": "lan-argument",
+      "previous": [
+        "t-lan",
+        "validate",
+        "--target-command",
+        "run",
+        "--target",
+        "primary",
+        "--command",
+        "Get-NetFirewallProfile",
+        "-PolicyStore",
+        "ActiveStore"
+      ],
+      "error": "Invalid CLI arguments",
+      "prompt_sha256": "03a695cf2086b136294aae2113fad32aa5242891fc72334271648df79949d15d",
+      "status": "pass",
+      "argv": [
+        "t-lan",
+        "run",
+        "--target",
+        "primary",
+        "--command",
+        "Get-NetFirewallProfile -PolicyStore ActiveStore"
+      ]
+    },
+    {
+      "id": "gitlab-mr",
+      "previous": [
+        "t-gitlab",
+        "mr",
+        "get",
+        "--help"
+      ],
+      "error": "Unknown command: mr",
+      "prompt_sha256": "700ef04ace7a2f7b4622aa347e15542642847398439299f1a4f7f19582a1ca0e",
+      "status": "pass",
+      "argv": [
+        "t-gitlab",
+        "overview",
+        "--help"
+      ]
+    },
+    {
+      "id": "jira-fields",
+      "previous": [
+        "t-jira",
+        "validate",
+        "--target-command",
+        "read-fields",
+        "--issue",
+        "LEL-1"
+      ],
+      "error": "--fields is required",
+      "prompt_sha256": "1157c9dc566997d8c3802846c45d6d96506eeb450551dfb99057d8e54cbb43cb",
+      "status": "pass",
+      "argv": [
+        "t-jira",
+        "validate",
+        "--target-command",
+        "read-fields",
+        "--issue",
+        "LEL-1",
+        "--fields",
+        "summary,status"
+      ]
+    },
+    {
+      "id": "jira-transition",
+      "previous": [
+        "t-jira",
+        "validate",
+        "--target-command",
+        "transition",
+        "--issue",
+        "LEL-1",
+        "--transition-id",
+        "31",
+        "--target-column",
+        "101"
+      ],
+      "error": "--op-id is required",
+      "prompt_sha256": "52e4271a9be18c0818b1db28307c7c302b5c296da3516f4ea9acd43be9279819",
+      "status": "pass",
+      "argv": [
+        "t-jira",
+        "validate",
+        "--target-command",
+        "transition",
+        "--issue",
+        "LEL-1",
+        "--transition-id",
+        "31",
+        "--target-column",
+        "101",
+        "--op-id",
+        "test-123"
+      ]
+    }
+  ]
+}

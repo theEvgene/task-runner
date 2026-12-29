@@ -1,0 +1,102 @@
+[
+  [
+    "run",
+    "synthetic",
+    "Prepare a generic short LAN job on target primary to run python --version as a PowerShell command string. Use default dialect.",
+    "No help output available.",
+    [
+      "t-lan",
+      "run",
+      "--target",
+      "primary",
+      "--command",
+      "python --version"
+    ]
+  ],
+  [
+    "reply",
+    "synthetic",
+    "Reply Thanks to GitLab discussion abc at https://gitlab.example.org/team/project/-/merge_requests/12.",
+    "No help output available.",
+    [
+      "t-gitlab",
+      "reply",
+      "--url",
+      "https://gitlab.example.org/team/project/-/merge_requests/12",
+      "--discussion-id",
+      "abc",
+      "--body",
+      "Thanks"
+    ]
+  ],
+  [
+    "fields",
+    "synthetic",
+    "Read only Jira summary and status in that order for LEL-12 using compact fields.",
+    "No help output available.",
+    [
+      "t-jira",
+      "read-fields",
+      "--issue",
+      "LEL-12",
+      "--fields",
+      "summary,status"
+    ]
+  ],
+  [
+    "search",
+    "synthetic",
+    "Find Jira issues on instance jira3 in project LEL for the term widget. Use page size 20, at most 2 pages.",
+    "No help output available.",
+    [
+      "t-jira",
+      "search",
+      "--instance",
+      "jira3",
+      "--project",
+      "LEL",
+      "--terms",
+      "[\"widget\"]",
+      "--page-size",
+      "20",
+      "--max-pages",
+      "2"
+    ]
+  ],
+  [
+    "log",
+    "synthetic",
+    "Read the historical CI job 123 trace from gitlab.example.org project team/project, requiring commit 1111111111111111111111111111111111111111.",
+    "No help output available.",
+    [
+      "t-gitlab",
+      "job-log",
+      "--host",
+      "gitlab.example.org",
+      "--project",
+      "team/project",
+      "--job-id",
+      "123",
+      "--expected-sha",
+      "1111111111111111111111111111111111111111"
+    ]
+  ],
+  [
+    "file",
+    "synthetic",
+    "On target primary run the command string python report.py with default shell and 90 second timeout. Bring back report.txt in the signed result.",
+    "No help output available.",
+    [
+      "t-lan",
+      "run",
+      "--target",
+      "primary",
+      "--command",
+      "python report.py",
+      "--timeout",
+      "90",
+      "--return-file",
+      "report.txt"
+    ]
+  ]
+]

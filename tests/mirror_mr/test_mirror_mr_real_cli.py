@@ -20,6 +20,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest.mock import call, patch
 
 TESTS_DIR = Path(__file__).resolve().parent
 SCRIPTS = TESTS_DIR.parents[1] / "scripts" / "mirror_mr"
@@ -144,15 +145,53 @@ class RealCliTests(unittest.TestCase):
         self.assertFalse(hasattr(hist_driver, "via_glab"))
         self.assertFalse(hasattr(hist_driver, "glab_api"))
 
-    def test_mr_head_ref_helper_exists_for_deleted_source(self) -> None:
-        """Deleted source branches fall back to refs/merge-requests/<iid>/head."""
+    def test_deleted_source_requires_matching_mr_head_and_present_commit(self) -> None:
+        checkout = Path("checkout")
+        token = "c1d2e3f4a5b60718"
+        tmp = f"refs/tmp/mirror-mr/{token}/mr-head"
+        for resolved, present, expected in (
+            (HEAD, True, True),
+            (HEAD, False, False),
+            (LIVE_TIP, True, False),
+        ):
+            with self.subTest(resolved=resolved, present=present):
+                replies = [(True, ""), (True, resolved)]
+                commands = [
+                    call(checkout, "fetch", "-q", "origin",
+                         f"refs/merge-requests/{IID}/head:{tmp}"),
+                    call(checkout, "rev-parse", "--verify", f"{tmp}^{{commit}}"),
+                ]
+                if resolved == HEAD:
+                    replies.append((present, ""))
+                    commands.append(call(checkout, "cat-file", "-e", f"{HEAD}^{{commit}}"))
+                replies.append((True, ""))
+                commands.append(call(checkout, "update-ref", "-d", tmp))
+                with patch.object(hist_driver, "ensure_object", return_value=False) as miss, \
+                        patch.object(hist_driver, "git_ok", side_effect=replies) as git:
+                    result = hist_driver.ensure_head(checkout, HEAD, IID, token)
+                miss.assert_called_once_with(checkout, HEAD, token, "head")
+                self.assertIs(result, expected)
+                self.assertEqual(git.call_args_list, commands)
 
-        self.assertTrue(hasattr(hist_driver, "ensure_head"))
-        import inspect
-
-        source = inspect.getsource(hist_driver.ensure_head)
-        self.assertIn("refs/merge-requests/", source)
-        self.assertIn("/head", source)
+    def test_flow_dir_flag_is_retired_on_both_drivers(self) -> None:
+        args = ["--request", "mirror-request-c1d2e3f4a5b60718.json",
+                "--request-sha256", "a" * 64, "--flow-dir", "obsolete"]
+        for driver in (open_driver, hist_driver):
+            with (
+                self.subTest(driver=driver.__name__),
+                redirect_stdout(StringIO()) as out,
+                patch.object(driver, "load_transport") as load,
+                patch.object(driver, "validated") as validate,
+                patch.object(driver, "export") as export,
+            ):
+                self.assertEqual(driver.main(args), 2)
+                refused = json.loads(out.getvalue())
+                self.assertEqual(refused["outcome"], "refused")
+                self.assertEqual(refused["reason"], "usage")
+                self.assertIn("--flow-dir is retired", refused["detail"])
+                load.assert_not_called()
+                validate.assert_not_called()
+                export.assert_not_called()
 
     def test_payload_identity_binds_mr_url_and_iid(self) -> None:
         """A sealed payload for another MR proves nothing for this one."""
@@ -253,21 +292,6 @@ class DriverEntrypointTests(unittest.TestCase):
         self.assertIn("work.txt", result["authoritativeFiles"])
         self.assertTrue((self.ws.shared / result["bundleName"]).is_file())
         self.assertTrue((self.ws.shared / result["manifestName"]).is_file())
-
-    def test_flow_dir_flag_is_retired_on_both_drivers(self) -> None:
-        for driver in (open_driver, hist_driver):
-            with self.subTest(driver=driver.__name__):
-                path, digest = self._request_path("c1d2e3f4a5b60718")
-                out = StringIO()
-                with redirect_stdout(out):
-                    code = driver.main(["--request", str(path),
-                                        "--request-sha256", digest,
-                                        "--flow-dir", str(self.ws.root)])
-                self.assertEqual(code, 2)
-                refused = json.loads(
-                    [line for line in out.getvalue().splitlines()
-                     if line.strip()][-1])
-                self.assertEqual(refused["outcome"], "refused")
 
 
 if __name__ == "__main__":

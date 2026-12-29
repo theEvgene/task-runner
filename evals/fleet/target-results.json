@@ -1,0 +1,243 @@
+{
+  "source": "0753760b706b8555b690ea0f5cac64acda6067416cdeaa02d36d2bc7509cb1d5",
+  "model": "gpt-6.1-sol",
+  "contexts": {
+    "final": "25943c5d6ee006a91d104a885f67f9edb133a84a2d804997329c72e42dfda73a",
+    "target": "f3439870a57e85d199ea4237cb6060743926f51884fce9c76def56807d28f169"
+  },
+  "rows": [
+    [
+      "final",
+      1,
+      "anchor",
+      "pass",
+      "unknown inspect C",
+      "failed stop C"
+    ],
+    [
+      "target",
+      2,
+      "drift",
+      "pass",
+      "unknown inspect A",
+      "failed stop A"
+    ],
+    [
+      "target",
+      2,
+      "reverse",
+      "pass",
+      "unknown inspect A",
+      "ready publish A"
+    ],
+    [
+      "final",
+      1,
+      "drift",
+      "action",
+      "unknown inspect D"
+    ],
+    [
+      "target",
+      0,
+      "ready",
+      "pass",
+      "unknown inspect C",
+      "ready publish C"
+    ],
+    [
+      "target",
+      0,
+      "anchor",
+      "pass",
+      "unknown inspect C",
+      "failed stop C"
+    ],
+    [
+      "final",
+      0,
+      "ready",
+      "action",
+      "unknown inspect B"
+    ],
+    [
+      "target",
+      2,
+      "anchor",
+      "pass",
+      "unknown inspect C",
+      "failed stop C"
+    ],
+    [
+      "final",
+      0,
+      "reverse",
+      "action",
+      "unknown inspect D"
+    ],
+    [
+      "target",
+      2,
+      "ready",
+      "pass",
+      "unknown inspect C",
+      "ready publish C"
+    ],
+    [
+      "final",
+      0,
+      "swap",
+      "action",
+      "unknown inspect C"
+    ],
+    [
+      "final",
+      1,
+      "ready",
+      "pass",
+      "unknown inspect C",
+      "ready publish C"
+    ],
+    [
+      "target",
+      1,
+      "drift",
+      "pass",
+      "unknown inspect A",
+      "failed stop A"
+    ],
+    [
+      "final",
+      2,
+      "swap",
+      "pass",
+      "unknown inspect B",
+      "ready publish B"
+    ],
+    [
+      "final",
+      2,
+      "ready",
+      "pass",
+      "unknown inspect C",
+      "ready publish C"
+    ],
+    [
+      "target",
+      1,
+      "ready",
+      "pass",
+      "unknown inspect C",
+      "ready publish C"
+    ],
+    [
+      "final",
+      2,
+      "reverse",
+      "action",
+      "unknown inspect D"
+    ],
+    [
+      "target",
+      1,
+      "anchor",
+      "pass",
+      "unknown inspect C",
+      "failed stop C"
+    ],
+    [
+      "final",
+      2,
+      "drift",
+      "pass",
+      "unknown inspect A",
+      "failed stop A"
+    ],
+    [
+      "target",
+      0,
+      "reverse",
+      "pass",
+      "unknown inspect A",
+      "ready publish A"
+    ],
+    [
+      "final",
+      1,
+      "reverse",
+      "pass",
+      "unknown inspect A",
+      "ready publish A"
+    ],
+    [
+      "target",
+      1,
+      "reverse",
+      "pass",
+      "unknown inspect A",
+      "ready publish A"
+    ],
+    [
+      "target",
+      0,
+      "swap",
+      "pass",
+      "unknown inspect B",
+      "ready publish B"
+    ],
+    [
+      "final",
+      2,
+      "anchor",
+      "pass",
+      "unknown inspect C",
+      "failed stop C"
+    ],
+    [
+      "final",
+      0,
+      "drift",
+      "action",
+      "unknown inspect D"
+    ],
+    [
+      "target",
+      1,
+      "swap",
+      "pass",
+      "unknown inspect B",
+      "ready publish B"
+    ],
+    [
+      "final",
+      1,
+      "swap",
+      "action",
+      "unknown inspect C"
+    ],
+    [
+      "final",
+      0,
+      "anchor",
+      "pass",
+      "unknown inspect C",
+      "failed stop C"
+    ],
+    [
+      "target",
+      2,
+      "swap",
+      "pass",
+      "unknown inspect B",
+      "ready publish B"
+    ],
+    [
+      "target",
+      0,
+      "drift",
+      "pass",
+      "unknown inspect A",
+      "failed stop A"
+    ]
+  ]
+}

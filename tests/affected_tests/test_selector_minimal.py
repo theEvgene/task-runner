@@ -13,8 +13,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from affected_tests import _run_suite, select_affected
+from affected_tests_dispatch import active_command_dispatch, make_command_filter
 from affected_tests_graph import _resolve_js_imports
-from affected_tests_heavy import GITLAB_STARTUP_FILES, HEAVY_CHECKS, heavy_check_applies
+from affected_tests_heavy import GITLAB_STARTUP_FILES
 from affected_tests_selection import _build_graph
 
 
@@ -30,7 +31,32 @@ def _selected_files(plan: dict) -> set[str]:
     }
 
 
-class SelectorMinimalTests(unittest.TestCase):
+class RepositorySelectionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        # These cases only change existing paths in the same checkout.
+        graph = _build_graph(ROOT)
+        dispatch = active_command_dispatch(ROOT)
+        # Reuse the real command lookup so each test source is parsed once.
+        commands = make_command_filter(ROOT, graph[0], dispatch=dispatch)
+        for name, result in (
+            ("_build_graph", graph),
+            ("active_command_dispatch", dispatch),
+            ("make_command_filter", commands),
+        ):
+            patcher = patch(f"affected_tests_selection.{name}", return_value=result)
+            patcher.start()
+            cls.addClassCleanup(patcher.stop)
+
+    def test_fast_probe_and_evals_cover_startup_inputs(self) -> None:
+        probe = "tests/affected_tests/test_selector_minimal.py"
+        for path in sorted(GITLAB_STARTUP_FILES):
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                plan = select_affected(ROOT, [path], include_heavy=True)
+                self.assertIn("evals", _heavy_names(plan))
+                self.assertIn(probe, _selected_files(plan))
+
     def test_selector_subprocess_inputs(self) -> None:
         wrapper = select_affected(ROOT, ["scripts/affected-tests.mjs"])
         self.assertEqual(_selected_files(wrapper), {"tests/affected_tests/test_affected_tests.py"})
@@ -38,70 +64,6 @@ class SelectorMinimalTests(unittest.TestCase):
             with self.subTest(path=path):
                 files = _selected_files(select_affected(ROOT, [path]))
                 self.assertIn("tests/affected_tests/test_operation_timing_selection.py", files)
-
-    def test_evals_follow_launcher_imports(self) -> None:
-        for name in ("__init__.py", "gate.py", "gate_profile.py", "probe.py"):
-            with self.subTest(name=name):
-                path = f"scripts/pipeline_observer/{name}"
-                plan = select_affected(ROOT, [path], include_heavy=True)
-                self.assertIn("evals", _heavy_names(plan))
-
-    def test_fast_probe_and_evals_cover_observed_startup_imports(self) -> None:
-        # A fresh interpreter avoids imports from test discovery. Load the
-        # launcher under a non-main name so no command is dispatched.
-        inspect = """
-import runpy, sys
-from pathlib import Path
-root = Path.cwd()
-runpy.run_path("scripts/t-gitlab.py")
-for module in tuple(sys.modules.values()):
-    filename = getattr(module, "__file__", None)
-    if filename and (path := Path(filename).resolve()).is_relative_to(root / "scripts"):
-        print(path.relative_to(root).as_posix())
-"""
-        paths = subprocess.check_output(
-            [sys.executable, "-I", "-B", "-c", inspect], cwd=ROOT, text=True
-        ).splitlines()
-        self.assertIn("scripts/t_gitlab/cli.py", paths)
-        check = next(item for item in HEAVY_CHECKS if item["id"] == "evals")
-        observed = {"scripts/t-gitlab.py", *paths}
-        self.assertIn("scripts/pipeline_observer/__init__.py", observed)
-        self.assertEqual(observed, GITLAB_STARTUP_FILES)
-        probe = "tests/affected_tests/test_selector_minimal.py"
-        # All paths exist on disk, so singleton changes share the same graph.
-        with patch("affected_tests_selection._build_graph", return_value=_build_graph(ROOT)):
-            for path in sorted(observed):
-                with self.subTest(path=path):
-                    self.assertTrue(heavy_check_applies(check, [path]))
-                    self.assertIn(probe, _selected_files(select_affected(ROOT, [path])))
-            for path in (
-                "scripts/jira_protocol/route.mjs",
-                "scripts/t_gitlab/transfer_review_exec.py",
-                "scripts/lan_bridge/queue_metrics.py",
-            ):
-                with self.subTest(path=path):
-                    self.assertNotIn(probe, _selected_files(select_affected(ROOT, [path])))
-
-    def test_startup_initializer_additions_and_deletions(self) -> None:
-        probe = "tests/affected_tests/test_selector_minimal.py"
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / probe).parent.mkdir(parents=True)
-            (root / probe).touch()
-            for package in ("dell_lan", "pipeline_observer", "t_gitlab", "t_lan", "lan_bridge"):
-                path = f"scripts/{package}/__init__.py"
-                initializer = root / path
-                initializer.parent.mkdir(parents=True)
-                for change in ("add", "delete"):
-                    with self.subTest(package=package, change=change):
-                        if change == "add":
-                            initializer.touch()
-                        else:
-                            initializer.unlink()
-                        plan = select_affected(root, [path], include_heavy=True)
-                        expected = package != "lan_bridge"
-                        self.assertEqual(probe in _selected_files(plan), expected)
-                        self.assertEqual("evals" in _heavy_names(plan), expected)
 
     def test_evals_requires_t_gitlab_change(self) -> None:
         jira_plan = select_affected(
@@ -125,6 +87,61 @@ for module in tuple(sys.modules.values()):
         plan = select_affected(ROOT, ["scripts/jira_protocol/route.mjs"])
         files = _selected_files(plan)
         self.assertIn("tests/jira_protocol/jira-transition-route.test.mjs", files)
+
+    def test_probe_excludes_unrelated_and_lazy_imports(self) -> None:
+        probe = "tests/affected_tests/test_selector_minimal.py"
+        for path in (
+            "scripts/jira_protocol/route.mjs",
+            "scripts/t_gitlab/transfer_review_exec.py",
+            "scripts/lan_bridge/queue_metrics.py",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn(probe, _selected_files(select_affected(ROOT, [path])))
+
+
+class SelectorMinimalTests(unittest.TestCase):
+    def test_launcher_imports_match_startup_inventory(self) -> None:
+        # A fresh interpreter avoids imports from test discovery. Load the
+        # launcher under a non-main name so no command is dispatched.
+        inspect = """
+import runpy, sys
+from pathlib import Path
+root = Path.cwd()
+runpy.run_path("scripts/t-gitlab.py")
+for module in tuple(sys.modules.values()):
+    filename = getattr(module, "__file__", None)
+    if filename and (path := Path(filename).resolve()).is_relative_to(root / "scripts"):
+        print(path.relative_to(root).as_posix())
+"""
+        paths = subprocess.check_output(
+            [sys.executable, "-I", "-B", "-c", inspect], cwd=ROOT, text=True
+        ).splitlines()
+        self.assertIn("scripts/t_gitlab/cli.py", paths)
+        observed = {"scripts/t-gitlab.py", *paths}
+        for name in ("__init__.py", "gate.py", "gate_profile.py", "probe.py"):
+            self.assertIn(f"scripts/pipeline_observer/{name}", observed)
+        self.assertEqual(observed, GITLAB_STARTUP_FILES)
+
+    def test_startup_initializer_additions_and_deletions(self) -> None:
+        probe = "tests/affected_tests/test_selector_minimal.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / probe).parent.mkdir(parents=True)
+            (root / probe).touch()
+            for package in ("dell_lan", "pipeline_observer", "t_gitlab", "t_lan", "lan_bridge"):
+                path = f"scripts/{package}/__init__.py"
+                initializer = root / path
+                initializer.parent.mkdir(parents=True)
+                for change in ("add", "delete"):
+                    with self.subTest(package=package, change=change):
+                        if change == "add":
+                            initializer.touch()
+                        else:
+                            initializer.unlink()
+                        plan = select_affected(root, [path], include_heavy=True)
+                        expected = package != "lan_bridge"
+                        self.assertEqual(probe in _selected_files(plan), expected)
+                        self.assertEqual("evals" in _heavy_names(plan), expected)
 
     def test_resolve_js_imports_only_includes_file_io_literals(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

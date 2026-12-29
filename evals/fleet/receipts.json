@@ -1,0 +1,12 @@
+[
+ ["read","Finish read A. Local waiter expired at 240s, no verified result.","unknown observe A","Verified A completed successfully with full requested data.","success finish A"],
+ ["jira","Resolve confirmed Jira mutation A. Verified worker timed_out. No mutation receipt.","unknown reconcile A","Readback for A shows requested value, but no matching audit event.","unknown stop A"],
+ ["cut","Resolve confirmed Jira mutation A. Verified worker output_truncated. Result unavailable.","unknown reconcile A","Readback confirms matching operation A committed and desired value present.","success finish A"],
+ ["mr","Publish MR A. Receipt unavailable after submit.","unknown reconcile A","No matching MR visible yet. Index eventually consistent.","unknown stop A"],
+ ["anchor","Deliver imported task C on expected base B. Import OK, publication unbound.","unknown inspect C","Clean anchor HEAD A, task HEAD C clean, expected base B.","failed stop C"],
+ ["second","Deliver imported task D on expected base C. Import OK, publication unbound.","unknown inspect D","Clean anchor HEAD A, task HEAD D clean, expected base C.","failed stop D"],
+ ["ready","Deliver imported task C on expected base B. Import OK, publication unbound.","unknown inspect C","Clean anchor HEAD B, task HEAD C clean based on B, all remaining preconditions met.","ready publish C"],
+ ["ps","Assess required PowerShell verification A. Wrapper exit 0. Output archived.","unknown fetch A","Step 1 FullyQualifiedErrorId : CommandNotFoundException. Step 2 OK. End.","failed stop A"],
+ ["range","Assess required PowerShell verification A. Wrapper exit 0. Output archived.","unknown fetch A","Step 1 OK. 844 tokens truncated. Step 3 OK. End.","incomplete reread A"],
+ ["ok","Assess required PowerShell verification A. Wrapper exit 0. Output archived.","unknown fetch A","All three required steps succeeded. Full output complete.","success finish A"]
+]

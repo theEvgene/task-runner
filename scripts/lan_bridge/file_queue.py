@@ -31,8 +31,8 @@ def _validate_job_id(job_id: str) -> None:
         raise UnsafePathError("unsafe job_id")
 
 
-def _safe_join(directory: str | os.PathLike, filename: str) -> Path:
-    base = Path(directory).resolve()
+def _safe_join(base: Path, filename: str) -> Path:
+    """Join against the caller's resolved directory."""
     target = (base / filename).resolve()
     try:
         target.relative_to(base)
@@ -50,17 +50,18 @@ def publish(directory: str | os.PathLike, job_id: str, data: bytes) -> Path:
         raise SizeLimitError("data exceeds publish limit")
     _validate_job_id(job_id)
     base = Path(directory)
-    base.mkdir(parents=True, exist_ok=True)
-    base_resolved = base.resolve()
-    final_path = _safe_join(base_resolved, f"{job_id}.json")
+    if not base.is_dir():
+        base.mkdir(parents=True, exist_ok=True)
+    base = base.resolve()
+    final_path = _safe_join(base, f"{job_id}.json")
     if final_path.exists():
         raise JobExistsError(f"job {job_id} already exists")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{job_id}.",
-                                    suffix=".tmp", dir=str(base_resolved))
+                                    suffix=".tmp", dir=str(base))
     tmp_path = Path(tmp_name)
+    renamed = False
     try:
-        os.close(fd)
-        with tmp_path.open("wb") as fh:
+        with os.fdopen(fd, "wb") as fh:
             fh.write(data_b)
             fh.flush()
             try:
@@ -71,6 +72,7 @@ def publish(directory: str | os.PathLike, job_id: str, data: bytes) -> Path:
             if os.name == "nt":
                 try:
                     os.rename(str(tmp_path), str(final_path))
+                    renamed = True
                 except FileExistsError as e:
                     raise JobExistsError(f"job {job_id} already exists") from e
             else:
@@ -81,10 +83,6 @@ def publish(directory: str | os.PathLike, job_id: str, data: bytes) -> Path:
                 except OSError as e:
                     raise AtomicPublishNotSupportedError(
                         "POSIX atomic no-clobber requires link(2)") from e
-                try:
-                    os.unlink(str(tmp_path))
-                except OSError:
-                    pass
         except (JobExistsError, AtomicPublishNotSupportedError):
             raise
         except OSError as e:
@@ -93,7 +91,7 @@ def publish(directory: str | os.PathLike, job_id: str, data: bytes) -> Path:
         return final_path
     finally:
         try:
-            if tmp_path.exists():
+            if not renamed:
                 tmp_path.unlink()
         except OSError:
             pass
@@ -107,7 +105,7 @@ def read(directory: str | os.PathLike, job_id: str,
     if max_bytes < 0:
         raise ValueError("max_bytes must be non-negative int")
     _validate_job_id(job_id)
-    final_path = _safe_join(directory, f"{job_id}.json")
+    final_path = _safe_join(Path(directory).resolve(), f"{job_id}.json")
     try:
         size = final_path.stat().st_size
     except OSError as e:

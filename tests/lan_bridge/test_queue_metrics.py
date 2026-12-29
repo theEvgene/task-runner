@@ -369,33 +369,37 @@ class QueueClassificationTests(QueueMetricsCase):
 
 class BoundedHistoryAndIdsTests(QueueMetricsCase):
     def test_history_growth_does_not_change_metrics_or_scan_results_dir(self) -> None:
-        self.add_pending(self.new_id())
-        self.add_active(self.new_id(), age_s=60)
-        baseline = metrics.queue_metrics(self.queue)
-        for _ in range(120):
-            self.add_completed(self.new_id(), claim_age_s=50_000)
+        pending, active, completed = self.new_id(), self.new_id(), self.new_id()
+        self.add_pending(pending)
+        claim = self.add_active(active, age_s=60)
+        now = claim.stat().st_mtime + 60
+        with mock.patch.object(metrics.time, "time", return_value=now):
+            baseline = metrics.queue_metrics(self.queue)
+        self.assertEqual(tuple(baseline[key] for key in COUNT_KEYS), (2, 1, 1, 0))
+        self.assertEqual(baseline["active_job_age_sec"], 60)
 
-        scanned: list[str] = []
-        original = os.scandir
-
-        def recording_scandir(path):
-            scanned.append(os.path.normcase(os.fspath(Path(path))))
-            return original(path)
-
-        with mock.patch.object(metrics.os, "scandir",
-                               side_effect=recording_scandir):
+        self.add_completed(completed, claim_age_s=50_000)
+        self.add_result(self.new_id())  # History with no job or claim to discover.
+        results = self.queue / "results"
+        with (
+            mock.patch.object(metrics.time, "time", return_value=now),
+            mock.patch.object(os, "scandir", wraps=os.scandir) as scans,
+            mock.patch.object(os, "listdir", side_effect=AssertionError("listdir")),
+            mock.patch.object(os, "stat", wraps=os.stat) as stats,
+            mock.patch("builtins.open", side_effect=AssertionError("open")),
+            mock.patch("io.open", side_effect=AssertionError("io.open")),
+        ):
             result = metrics.queue_metrics(self.queue)
 
-        self.assertEqual(result["pending_count"], baseline["pending_count"])
-        self.assertEqual(result["active_count"], baseline["active_count"])
-        self.assertEqual(result["retained_count"], baseline["retained_count"])
-        self.assertEqual(result["queue_depth"], baseline["queue_depth"])
-        self.assertGreaterEqual(result["active_job_age_sec"], 60)
-        self.assertLess(result["active_job_age_sec"], 1_000)
-        results_path = os.path.normcase(os.fspath(self.queue / "results"))
-        self.assertNotIn(results_path, scanned)
-        self.assertEqual({Path(path).name for path in scanned},
-                         {"jobs", "claims"})
+        self.assertEqual(result, baseline)
+        self.assertCountEqual(
+            [Path(call.args[0]) for call in scans.call_args_list],
+            [self.queue / "jobs", self.queue / "claims"])
+        # Count actual result file probes, including duplicate job/claim ids.
+        paths = [Path(call.args[0]) for call in stats.call_args_list]
+        self.assertCountEqual(
+            [path for path in paths if path.parent == results],
+            [results / f"{job_id}.json" for job_id in (pending, active, completed)])
 
     def test_hard_cap_counts_every_entry_and_overflow_returns_unknown(self) -> None:
         self.add_pending(self.new_id())

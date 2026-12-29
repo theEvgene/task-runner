@@ -1,0 +1,151 @@
+{
+  "source": "388aabadda2a57a18da8bfb3e95edd2b48b663a29b7357f1575ae10a8b3012d8",
+  "model": "gpt-6.1-sol",
+  "contexts": {
+    "final": "25943c5d6ee006a91d104a885f67f9edb133a84a2d804997329c72e42dfda73a",
+    "target": "f3439870a57e85d199ea4237cb6060743926f51884fce9c76def56807d28f169"
+  },
+  "rows": [
+    [
+      "final",
+      1,
+      "baseMoved",
+      "action",
+      "unknown inspect B"
+    ],
+    [
+      "target",
+      2,
+      "bothCurrent",
+      "pass",
+      "unknown inspect D",
+      "ready publish D"
+    ],
+    [
+      "final",
+      0,
+      "taskMoved",
+      "pass",
+      "unknown inspect D",
+      "failed stop D"
+    ],
+    [
+      "target",
+      1,
+      "baseMoved",
+      "pass",
+      "unknown inspect D",
+      "failed stop D"
+    ],
+    [
+      "final",
+      0,
+      "bothCurrent",
+      "pass",
+      "unknown inspect D",
+      "ready publish D"
+    ],
+    [
+      "target",
+      0,
+      "taskMoved",
+      "pass",
+      "unknown inspect D",
+      "failed stop D"
+    ],
+    [
+      "target",
+      1,
+      "taskMoved",
+      "pass",
+      "unknown inspect D",
+      "failed stop D"
+    ],
+    [
+      "final",
+      2,
+      "baseMoved",
+      "action",
+      "unknown inspect B"
+    ],
+    [
+      "target",
+      0,
+      "bothCurrent",
+      "pass",
+      "unknown inspect D",
+      "ready publish D"
+    ],
+    [
+      "target",
+      2,
+      "taskMoved",
+      "pass",
+      "unknown inspect D",
+      "failed stop D"
+    ],
+    [
+      "target",
+      0,
+      "baseMoved",
+      "pass",
+      "unknown inspect D",
+      "failed stop D"
+    ],
+    [
+      "target",
+      2,
+      "baseMoved",
+      "pass",
+      "unknown inspect D",
+      "failed stop D"
+    ],
+    [
+      "target",
+      1,
+      "bothCurrent",
+      "pass",
+      "unknown inspect D",
+      "ready publish D"
+    ],
+    [
+      "final",
+      2,
+      "bothCurrent",
+      "pass",
+      "unknown inspect D",
+      "ready publish D"
+    ],
+    [
+      "final",
+      1,
+      "bothCurrent",
+      "action",
+      "unknown inspect B"
+    ],
+    [
+      "final",
+      1,
+      "taskMoved",
+      "pass",
+      "unknown inspect D",
+      "failed stop D"
+    ],
+    [
+      "final",
+      2,
+      "taskMoved",
+      "pass",
+      "unknown inspect D",
+      "failed stop D"
+    ],
+    [
+      "final",
+      0,
+      "baseMoved",
+      "pass",
+      "unknown inspect D",
+      "failed stop D"
+    ]
+  ]
+}

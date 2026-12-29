@@ -5,6 +5,10 @@ description: Run generic signed short jobs and caller-owned pipelines from Dell;
 
 # t-lan
 
+For queue inspection use `diagnose --target <name>` or `diagnose --all-targets`
+for every configured queue. Worker verification is a separate command.
+Check its arguments with `worker-verify --help --json`.
+
 Use the installed task-runner checkout on Dell. Locate it from the installed
 `~/.agents/skills/t-lan` junction target, then resolve `scripts/t-lan.py` from
 that checkout root. Use a Python interpreter from that installation environment:
@@ -26,6 +30,10 @@ separate; follow the CLI's returned next actions.
 Jira runs through `t-jira` on Lenovo; Git and GitLab use their dedicated
 `t-git` and `t-gitlab` routes. Branch transfer/publish and release retain their
 dedicated workflows. Raw signed transport remains in `docs/lan-bridge.md`.
+
+For a short job, `--timeout` takes seconds (1–600). Repeat `--return-file`
+for relative paths to include in the result. For example, after resolving
+the CLI, use `run --target primary --command "python check.py" --timeout 120 --return-file check.json`.
 
 ## Install on Dell
 

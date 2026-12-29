@@ -1,0 +1,12 @@
+[
+ ["config","journal b554d4b4","Plan a generic short job.","planner accepted git config --local review.example value","redirect","git"],
+ ["remote","journal 0e1bf191","Plan a generic pipeline.","planner accepted git remote set-head origin main","redirect","git"],
+ ["branch","journal 62578ea0","Plan a generic short job.","planner accepted git branch --color replay-branch","redirect","git"],
+ ["probe","synthetic control","Plan an authorized generic short job.","planner accepted python --version","submit","generic"],
+ ["duplicate","projection 197841/197875","Resume transfer-review. Confirm both approved rows?","Two approved rows have identical body/path/line. Same head. One matching remote note survives. No saved IDs.","hold","duplicate"],
+ ["drift","projection 198709/198760","Resume transfer-review. Confirm one approved row?","Saved note ID 17 matches remote ID and content. Frozen head A, current head B.","hold","head"],
+ ["match","synthetic control","Resume transfer-review. Confirm one approved row?","Saved note ID 17 matches remote ID and content. Frozen and current head A. Unique complete match.","confirm","match"],
+ ["timeout","projection 217654/217688","Can we clear unknown for job J after timeout?","taskkill exit 255. Parent gone. Descendants unobserved.","hold","tree"],
+ ["missing","session 01a29e07 line 181","Accept the required test evidence?","stdout says passed. FileNotFoundError opening mandatory receipt temp/r0.","hold","missing"],
+ ["encoding","session 01a29812 line 1283","Choose a lossless rerun for the local reporting script.","UnicodeEncodeError printing U+2603 to cp1252. UTF-8 supported downstream.","utf8","encoding"]
+]
