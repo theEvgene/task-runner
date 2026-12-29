@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from concurrent.futures import Future
 from pathlib import Path
+from threading import Thread
+from collections.abc import Callable
 from typing import Any
 
 from .attempt_summary import store_attempt_summary, store_job_trace
@@ -64,6 +67,34 @@ def _merge_completeness(target: dict[str, Any], part: dict[str, Any], prefix: st
         target["reasons"].append(f"{prefix}:{r}")
 
 
+def _parallel_reads(first: Callable, *others: Callable) -> tuple:
+    """Run at most four reads including the caller. Consume errors in input order."""
+    def run(read, result):
+        try:
+            result.set_result(read())
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    threads = []
+    results = []
+    try:
+        for read in others:
+            result = Future()
+            results.append(result)
+            thread = Thread(target=run, args=(read, result))
+            try:
+                thread.start()
+            except RuntimeError:
+                # A thread limit must never cause a request to be retried.
+                run(read, result)
+            else:
+                threads.append(thread)
+        return (first(), *(result.result() for result in results))
+    finally:
+        for thread in threads:
+            thread.join()
+
+
 def read_overview(
     client: GitLabClient,
     *,
@@ -80,21 +111,30 @@ def read_overview(
         raise TGitlabError("mr_unavailable", f"Merge request !{iid} metadata or head SHA unavailable", exit_code=EXIT_BLOCKED)
     sha = str(mr["sha"]).lower()
 
-    approval_error = None
-    try:
-        approvals_raw = read_approvals(client, host, proj, iid, sha)
-    except TGitlabError as exc:
-        approvals_raw = None
-        approval_error = exc.code
-    try:
-        rules_raw = client.get(host, f"/projects/{proj}/merge_requests/{iid}/approval_state")
-    except TGitlabError:
-        rules_raw = None
+    base = f"/projects/{proj}/merge_requests/{iid}"
+
+    def approvals():
+        try:
+            return read_approvals(client, host, proj, iid, sha), None
+        except TGitlabError as exc:
+            return None, exc.code
+
+    def rules():
+        try:
+            return client.get(host, f"{base}/approval_state")
+        except TGitlabError:
+            return None
+
+    (approvals_raw, approval_error), rules_raw, disc_paged, pipe_paged = _parallel_reads(
+        approvals,
+        rules,
+        lambda: client.paginate(host, f"{base}/discussions"),
+        lambda: client.paginate(host, f"{base}/pipelines"),
+    )
     approved_by, approvers_valid = parse_approvers(approvals_raw)
 
     completeness: dict[str, Any] = {"comprehensive": True, "truncated": False, "server_limits_hit": False, "pinned": True, "reasons": []}
 
-    disc_paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/discussions")
     _merge_completeness(completeness, disc_paged["completeness"], "discussions")
     disc_summary, disc_ok, disc_reasons = summarize_discussion_threads(disc_paged["items"], disc_paged["completeness"])
     for r in disc_reasons:
@@ -102,7 +142,6 @@ def read_overview(
     if not disc_ok:
         completeness["comprehensive"] = False
 
-    pipe_paged = client.paginate(host, f"/projects/{proj}/merge_requests/{iid}/pipelines")
     _merge_completeness(completeness, pipe_paged["completeness"], "pipelines")
     pipelines = [
         p
@@ -128,7 +167,12 @@ def read_overview(
         )
     else:
         pid = int(latest_pipe["id"])
-        pdetail = client.get(host, f"/projects/{proj}/pipelines/{pid}")
+        pipeline_path = f"/projects/{proj}/pipelines/{pid}"
+        pdetail, jobs_paged, trig_paged = _parallel_reads(
+            lambda: client.get(host, pipeline_path),
+            lambda: client.paginate(host, f"{pipeline_path}/jobs?include_retried=true"),
+            lambda: client.paginate(host, f"{pipeline_path}/trigger_jobs"),
+        )
         pdetail_ok = (
             isinstance(pdetail, dict)
             and type(pdetail.get("id")) is int
@@ -141,7 +185,6 @@ def read_overview(
             completeness["pinned"] = False
             completeness["reasons"].append("pipeline:identity_or_sha_unverified")
 
-        jobs_paged = client.paginate(host, f"/projects/{proj}/pipelines/{pid}/jobs?include_retried=true")
         _merge_completeness(completeness, jobs_paged["completeness"], "jobs")
         newest = _newest_jobs(jobs_paged["items"])
         missing_sha_jobs = 0
@@ -176,7 +219,6 @@ def read_overview(
             completeness["reasons"].append(f"jobs_missing_sha_total:{missing_sha_jobs}")
 
         triggers: list[dict[str, Any]] = []
-        trig_paged = client.paginate(host, f"/projects/{proj}/pipelines/{pid}/trigger_jobs")
         trig_reasons = trig_paged["completeness"].get("reasons") or []
         if trig_paged["completeness"]["comprehensive"]:
             triggers = trig_paged["items"]
