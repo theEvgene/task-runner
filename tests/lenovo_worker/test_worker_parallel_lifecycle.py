@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -155,10 +156,14 @@ class ParallelLifecycleTests(unittest.TestCase):
             for name in ("a", "b", "c")]
         executed: list[str] = []
 
+        neighbor = threading.Event()
+
         def execute(job) -> str:
             executed.append(job.job_id)
             if job.job_id == "a":
+                neighbor.wait(2)
                 return "unknown"
+            neighbor.set()
             time.sleep(0.1)
             return "sealed"
 

@@ -9,10 +9,11 @@ import re
 import sys
 import time
 import uuid
+from collections.abc import Iterable
 from contextlib import contextmanager
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 
 import job_lifecycle
@@ -222,30 +223,38 @@ def read_start(queue: Path, prepared: PreparedJob, generation: str,
     return payload
 
 
-def run_bounded(waiting: list[PreparedJob], max_active: int,
+def run_bounded(jobs: Iterable[PreparedJob], max_active: int,
                 claim, execute) -> dict[str, int]:
     counts: dict[str, int] = {}
     active: dict[Future, PreparedJob] = {}
+    source = iter(jobs)
+    waiting: list[PreparedJob] = []
+    exhausted = False
     with ThreadPoolExecutor(max_workers=max_active,
                             thread_name_prefix="lenovo-job") as pool:
-        while waiting or active:
-            admitted = True
-            while waiting and len(active) < max_active and admitted:
-                admitted = False
-                resources = [job.resources for job in active.values()]
-                for index, prepared in enumerate(waiting):
+        while waiting or active or not exhausted:
+            while len(active) < max_active:
+                # Reconsider blocked jobs first, then scan the unseen suffix
+                # only until a compatible job is available.
+                for index, prepared in enumerate(chain(waiting, source)):
+                    if index == len(waiting):
+                        waiting.append(prepared)
                     if any(job_lifecycle.resources_overlap(
-                            prepared.resources, resource)
-                           for resource in resources):
+                            prepared.resources, job.resources)
+                           for job in active.values()):
                         continue
-                    waiting.pop(index)
-                    outcome = claim(prepared)
-                    if outcome == "claimed":
-                        active[pool.submit(execute, prepared)] = prepared
-                    else:
-                        counts[outcome] = counts.get(outcome, 0) + 1
-                    admitted = True
                     break
+                else:
+                    exhausted = True
+                    break
+                if any(future.done() for future in active):
+                    break
+                waiting.pop(index)
+                outcome = claim(prepared)
+                if outcome == "claimed":
+                    active[pool.submit(execute, prepared)] = prepared
+                else:
+                    counts[outcome] = counts.get(outcome, 0) + 1
             if active:
                 completed, _ = wait(active, return_when=FIRST_COMPLETED)
                 for future in completed:
@@ -261,6 +270,10 @@ def run_bounded(waiting: list[PreparedJob], max_active: int,
                         # An unproven descendant may still own any resource.
                         # Finish already-active neighbors, but admit no more.
                         waiting.clear()
+                        # Preserve validation and refusal counts for the snapshot.
+                        for _ in source:
+                            pass
+                        exhausted = True
             elif waiting:
                 raise RuntimeError("worker admission stalled")
     return counts
@@ -312,20 +325,29 @@ def run_batch(queue: Path, key: bytes, max_active: int,
     if isinstance(max_active, bool) or not 1 <= int(max_active) <= 2:
         raise ValueError("max_active must be 1 or 2")
     counts = {"sealed": 0, "skipped": 0, "refused": 0, "failed": 0}
-    waiting: list[PreparedJob] = []
     scanning = monotonic()
     job_ids = pending(queue)
     preparing = monotonic()
-    for job_id in job_ids:
-        prepared = prepare_job(queue, key, job_id)
-        if isinstance(prepared, str):
-            counts[prepared] += 1
-        else:
-            waiting.append(prepared)
+    preparation = 0.0
+    preparation_end = None
 
-    admitting = monotonic()
-    batch = {"pending_scan_ms": int((preparing - scanning) * 1000),
-             "batch_prepare_ms": int((admitting - preparing) * 1000)}
+    def candidates():
+        nonlocal preparation, preparation_end
+        started = preparing
+        for index, job_id in enumerate(job_ids):
+            if index:
+                started = monotonic()
+            prepared = prepare_job(queue, key, job_id)
+            finished = monotonic()
+            preparation += finished - started
+            if index + 1 == len(job_ids):
+                preparation_end = finished
+            if isinstance(prepared, str):
+                counts[prepared] += 1
+            else:
+                yield prepared
+
+    batch = {"pending_scan_ms": int((preparing - scanning) * 1000)}
     if previous is not None:
         batch["previous_iteration_ms"], batch["poll_delay_ms"] = previous
     owner_id = uuid.uuid4().hex
@@ -337,13 +359,19 @@ def run_batch(queue: Path, key: bytes, max_active: int,
         outcome = claim_job_fn(
             queue, prepared, key, owner_id, generation)
         if outcome == "claimed":
-            claims[prepared.job_id] = (generation, {
-                **batch, "admission_wait_ms": int((claiming - admitting) * 1000),
-                "claim_ms": int((monotonic() - claiming) * 1000)})
+            stages = {**batch, "claim_ms": int((monotonic() - claiming) * 1000)}
+            if preparation_end is None:
+                stages["prefix_prepare_ms"] = int(preparation * 1000)
+                stages["prefix_wait_ms"] = int(
+                    (claiming - preparing - preparation) * 1000)
+            else:
+                stages["batch_prepare_ms"] = int(preparation * 1000)
+                stages["admission_wait_ms"] = int((claiming - preparation_end) * 1000)
+            claims[prepared.job_id] = (generation, stages)
         return outcome
 
     outcomes = run_bounded(
-        waiting, int(max_active),
+        candidates(), int(max_active),
         claim,
         lambda prepared: run_prepared(
             queue, key, prepared, *claims[prepared.job_id]))
