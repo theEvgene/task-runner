@@ -292,6 +292,11 @@ export function otpState(path, binding, checkPrivate, now = Date.now) {
     }
   }
   return {
+    requireActive() {
+      const value = read();
+      if (value.paused || value.retryAt > now() || value.lastIssuedAt <= 0)
+        throw paused();
+    },
     begin(automatic) {
       const value = read();
       if (automatic && value.paused) throw paused();

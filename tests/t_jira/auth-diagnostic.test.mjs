@@ -236,6 +236,7 @@ test("the shipped provider only names allowlisted stages", () => {
     "otp-action",
     "otp-request",
     "reentry",
+    "wiki-read",
   ]);
   // A sendable detail is always stage + allowlisted reason.
   for (const stage of AUTH_STAGES)

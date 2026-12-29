@@ -4,7 +4,6 @@
 // in-memory jars, and only the configured Jira cookie header leaves this
 // module. The HTML form parser and the cookie jar are reviewed sibling modules.
 import {
-  COOKIE_NAMES,
   cookieHeader,
   liveCookies,
   sortedHeader,
@@ -23,12 +22,20 @@ import {
 } from "./t-jira-auth-forms.mjs";
 // Kept exported for the reviewed cookie-header contract test.
 export { cookieHeader };
-const SCHEMA = "t-jira-idhub/2";
-const JIRA_ORIGIN = "https://jira3.tcsbank.ru";
+import {
+  IdHubError,
+  parseIdHubSettings,
+  JIRA_ORIGIN,
+  WIKI,
+  fail,
+  configFail,
+  isRecord,
+  parseSettings,
+} from "./t-jira-auth-settings.mjs";
+export { IdHubError, parseIdHubSettings };
 const ACCOUNT = /^[a-z0-9._@-]{1,200}$/i;
 // The observed TOTP control auto-submits exactly six digits.
 const CODE = /^\d{6}$/;
-const BASE_PATH = /^\/[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*$/;
 const REDIRECTS = [301, 302, 303, 307, 308];
 const JSON_LIMIT = 64 * 1024;
 const HTML_LIMIT = 1024 * 1024;
@@ -38,19 +45,6 @@ const MAX_HOPS = 8;
 const MAX_TAIL = 6;
 const MAX_HANDOFFS = 2;
 
-export class IdHubError extends Error {
-  constructor(code, message, detail) {
-    super(message);
-    this.name = "IdHubError";
-    this.code = code;
-    this.detail = detail;
-  }
-}
-const fail = (code, message, detail) => {
-  throw new IdHubError(code, message, detail);
-};
-const configFail = () =>
-  fail("JIRA_AUTH_CONFIG", "Configure explicit ID Hub login descriptors");
 // Every login failure names the approved stage it stopped at, plus an
 // allowlisted reason and observed status. No server text, URL, query, body,
 // credential or cookie value is ever placed here.
@@ -75,120 +69,6 @@ const phase = (name) => {
 const must200 = (r) => {
   if (r.status !== 200) loginFail(undefined, "http-status", r.status);
 };
-const isRecord = (value) =>
-  !!value && typeof value === "object" && !Array.isArray(value);
-function exactKeys(value, required, optional = []) {
-  if (!isRecord(value)) return false;
-  const keys = Object.keys(value).sort();
-  const allowed = [...required, ...optional].sort();
-  return (
-    required.every((key) => keys.includes(key)) &&
-    keys.every((key) => allowed.includes(key))
-  );
-}
-function absoluteUrl(text) {
-  if (typeof text !== "string" || text.length > 2048) configFail();
-  let url;
-  try {
-    url = new URL(text);
-  } catch {
-    configFail();
-  }
-  if (url.protocol !== "https:" || url.username || url.password) configFail();
-  return url;
-}
-function pathname(value) {
-  if (
-    typeof value !== "string" ||
-    value.length > 300 ||
-    !/^\/[^?#\s]*$/.test(value)
-  )
-    configFail();
-  return value;
-}
-function exactJiraUrl(value) {
-  const url = absoluteUrl(value);
-  if (url.origin !== JIRA_ORIGIN || url.search || url.hash) configFail();
-  return url.origin + url.pathname;
-}
-// The profile is an explicit per-install contract. Unknown keys, foreign
-// origins and loose values refuse; no wire field is defaulted or guessed.
-export function parseIdHubSettings(value) {
-  if (
-    !exactKeys(value, [
-      "schema",
-      "startUrl",
-      "idHubOrigins",
-      "apiBasePath",
-      "loginPath",
-      "callbacks",
-      "landingPaths",
-      "cookieNames",
-    ]) ||
-    value.schema !== SCHEMA
-  )
-    configFail();
-  const start = absoluteUrl(value.startUrl);
-  if (start.origin !== JIRA_ORIGIN || start.hash) configFail();
-  if (
-    !Array.isArray(value.idHubOrigins) ||
-    !value.idHubOrigins.length ||
-    value.idHubOrigins.length > 4
-  )
-    configFail();
-  const origins = value.idHubOrigins.map((text) => {
-    const url = absoluteUrl(text);
-    if (url.origin !== text || url.origin === JIRA_ORIGIN) configFail();
-    return url.origin;
-  });
-  if (
-    new Set(origins).size !== origins.length ||
-    origins.includes(LEGACY_ORIGIN)
-  )
-    configFail();
-  if (
-    typeof value.apiBasePath !== "string" ||
-    value.apiBasePath.length > 200 ||
-    !BASE_PATH.test(value.apiBasePath)
-  )
-    configFail();
-  for (const [list, limit] of [
-    [value.callbacks, 4],
-    [value.landingPaths, 8],
-  ]) {
-    if (!Array.isArray(list) || !list.length || list.length > limit)
-      configFail();
-  }
-  const callbacks = value.callbacks.map(exactJiraUrl);
-  const landingPaths = value.landingPaths.map(exactJiraUrl);
-  if (
-    new Set(callbacks).size !== callbacks.length ||
-    new Set(landingPaths).size !== landingPaths.length
-  )
-    configFail();
-  const names = value.cookieNames;
-  if (
-    !Array.isArray(names) ||
-    !names.length ||
-    names.length > COOKIE_NAMES.size ||
-    !names.every(
-      (name) => typeof name === "string" && COOKIE_NAMES.has(name)
-    ) ||
-    new Set(names).size !== names.length ||
-    !names.includes("JSESSIONID")
-  )
-    configFail();
-  return Object.freeze({
-    schema: SCHEMA,
-    startUrl: start.href,
-    idHubOrigins: Object.freeze(origins),
-    apiBasePath: value.apiBasePath,
-    loginPath: pathname(value.loginPath),
-    callbacks: Object.freeze(callbacks),
-    landingPaths: Object.freeze(landingPaths),
-    cookieNames: Object.freeze([...names]),
-  });
-}
 async function readText(response, limit) {
   if (!response.body) return "";
   const reader = response.body.getReader();
@@ -214,7 +94,7 @@ async function readText(response, limit) {
   return Buffer.concat(chunks).toString("utf8");
 }
 function scopeOf(url, spec) {
-  if (url.origin === JIRA_ORIGIN) return "jira";
+  if (url.origin === new URL(spec.startUrl).origin) return "jira";
   if (url.origin === LEGACY_ORIGIN) return "legacy";
   return spec.idHubOrigins.includes(url.origin) ? "idhub" : null;
 }
@@ -551,28 +431,86 @@ async function finishJira(ctx, callback) {
   )
     loginFail("The Jira landing page did not complete", "landing");
   phase("cookies");
+  if (!ctx.targets) return { cookie: sessionCookie(ctx, landing.url) };
+  phase("wiki-read");
+  const pages = [];
+  for (const target of ctx.targets) {
+    const cookie = sessionCookie(ctx, target);
+    if (ctx.now() >= ctx.deadline) loginFail();
+    const response = await ctx.fetchImpl(target.href, {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(ctx.deadline - ctx.now() || 1),
+      headers: { cookie, accept: "application/json" },
+    });
+    must200(response);
+    const data = JSON.parse(await readText(response, 8 * 1024 * 1024));
+    const storage = data?.body?.storage?.value;
+    if (
+      data?.id !== target.pathname.split("/").pop() ||
+      typeof data.title !== "string" ||
+      typeof storage !== "string"
+    )
+      loginFail();
+    pages.push({ id: data.id, title: data.title, storage });
+  }
+  return pages;
+}
+function sessionCookie(ctx, url) {
   const cookie = cookieHeader(
-    liveCookies(ctx.jar.jira, landing.url).map((item) => ({
+    liveCookies(ctx.jar.jira, url).map((item) => ({
       name: item.name,
       value: item.value,
       domain: item.hostOnly ? item.domain : `.${item.domain}`,
     })),
-    ctx.spec.cookieNames
+    ctx.spec.cookieNames,
+    url.origin
   );
   if (!cookie)
     loginFail("Required Jira session cookies were not observed", "cookies");
-  return { cookie };
+  return cookie;
 }
-export async function runLogin({
-  account,
-  password,
-  requestOtp,
-  settings,
-  reportStage,
-  fetchImpl = globalThis.fetch,
-  timeoutMs = 180000,
-  now = Date.now,
-} = {}) {
+export async function runLogin(options) {
+  return runService(options, JIRA_ORIGIN);
+}
+
+// Accept only the managed provider inputs. Never accept a cached session.
+export function validateWikiIds(ids) {
+  if (
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.length > 3 ||
+    new Set(ids).size !== ids.length ||
+    !Array.from(ids).every(
+      (id) => typeof id === "string" && /^[1-9][0-9]{0,18}$/.test(id)
+    )
+  )
+    configFail();
+}
+export function parseWikiSettings(settings) {
+  return parseSettings(settings, WIKI);
+}
+export async function readWikiPages(ids, options) {
+  validateWikiIds(ids);
+  const targets = ids.map(
+    (id) => new URL("/rest/api/content/" + id + "?expand=body.storage", WIKI)
+  );
+  return runService(options, WIKI, targets);
+}
+async function runService(
+  {
+    account,
+    password,
+    requestOtp,
+    settings,
+    reportStage,
+    fetchImpl = globalThis.fetch,
+    timeoutMs = 180000,
+    now = Date.now,
+  } = {},
+  origin,
+  targets
+) {
   if (
     typeof account !== "string" ||
     !ACCOUNT.test(account) ||
@@ -586,10 +524,11 @@ export async function runLogin({
     timeoutMs < 1000
   )
     configFail();
-  const spec = parseIdHubSettings(settings);
+  const spec = parseSettings(settings, origin);
   stageReporter = typeof reportStage === "function" ? reportStage : undefined;
   const ctx = {
     spec,
+    targets,
     fetchImpl,
     now,
     deadline: now() + timeoutMs,
