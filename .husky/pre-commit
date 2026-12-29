@@ -2,3 +2,4 @@ set -e
 python scripts/lenovo_guard.py
 npx lint-staged
 node scripts/check-file-tokens.mjs --exclude 'package-lock.json'
+python -I scripts/check_test_selection.py

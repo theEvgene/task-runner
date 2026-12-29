@@ -65,7 +65,10 @@ Single-context layout: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain
 
 Use contract tests at the cheapest proving level. Run only affected tests
 through final checks. For test changes, preview selection separately for a
-related input (test included) and an unrelated input (test excluded).
+related non-test input alone (test included) and an unrelated input alone
+(test excluded). Both previews are mandatory for added, renamed and modified
+tests. Register dynamic dependencies explicitly in `RUNTIME_INPUTS`.
+Pre-commit checks staged selection without running tests.
 Run a full suite or collect coverage only on explicit user request.
 See `docs/agents/test-design.md`.
 

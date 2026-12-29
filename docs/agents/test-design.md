@@ -20,7 +20,16 @@ Run only the checks that exist:
 Run only affected tests through final checks. Run a full suite or collect
 coverage only when the user explicitly requests that operation.
 
-For each new or changed test, run two isolated previews with
+Pre-commit checks added, renamed and modified tests against the Git index
+after formatting. It requires a real non-test file in that snapshot to select
+each test through the affected graph. It never runs tests. Use `test_*.py`
+or `*.test.mjs` under `tests/`, or `evals/fleet/test_*.py`. Stage helpers,
+runtime files and explicit dynamic registrations together. Unstaged edits
+cannot repair a missing edge. Run `python -I scripts/check_test_selection.py`
+to repeat the check.
+
+Both previews remain mandatory for each added, renamed or modified test.
+Run two isolated previews with
 `python scripts/affected_tests.py --dry-run --json --files <one-input>`.
 Use a related production input alone for the positive preview and verify
 that the test file appears in `selected_suites[].test_files`. Use an unrelated
