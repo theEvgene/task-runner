@@ -329,15 +329,19 @@ def run_batch(queue: Path, key: bytes, max_active: int,
     job_ids = pending(queue)
     preparing = monotonic()
     preparation = 0.0
+    preparation_end = None
 
     def candidates():
-        nonlocal preparation
+        nonlocal preparation, preparation_end
         started = preparing
         for index, job_id in enumerate(job_ids):
             if index:
                 started = monotonic()
             prepared = prepare_job(queue, key, job_id)
-            preparation += monotonic() - started
+            finished = monotonic()
+            preparation += finished - started
+            if index + 1 == len(job_ids):
+                preparation_end = finished
             if isinstance(prepared, str):
                 counts[prepared] += 1
             else:
@@ -355,10 +359,15 @@ def run_batch(queue: Path, key: bytes, max_active: int,
         outcome = claim_job_fn(
             queue, prepared, key, owner_id, generation)
         if outcome == "claimed":
-            claims[prepared.job_id] = (generation, {
-                **batch, "batch_prepare_ms": int(preparation * 1000),
-                "admission_wait_ms": int((claiming - preparing - preparation) * 1000),
-                "claim_ms": int((monotonic() - claiming) * 1000)})
+            stages = {**batch, "claim_ms": int((monotonic() - claiming) * 1000)}
+            if preparation_end is None:
+                stages["prefix_prepare_ms"] = int(preparation * 1000)
+                stages["prefix_wait_ms"] = int(
+                    (claiming - preparing - preparation) * 1000)
+            else:
+                stages["batch_prepare_ms"] = int(preparation * 1000)
+                stages["admission_wait_ms"] = int((claiming - preparation_end) * 1000)
+            claims[prepared.job_id] = (generation, stages)
         return outcome
 
     outcomes = run_bounded(

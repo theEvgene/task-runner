@@ -115,6 +115,33 @@ class WorkerExecutionCapTests(unittest.TestCase):
             "pending_scan_ms": 1000, "batch_prepare_ms": 2000,
             "admission_wait_ms": 3000, "claim_ms": 4000})
 
+    def test_early_claim_uses_prefix_stages_until_snapshot_prepared(self):
+        ids = ["81" * 16, "82" * 16]
+        for job_id in ids:
+            seal_job(self.queue, self.key, job_id, "echo hi", str(self.workdir), 45)
+        with mock.patch.object(worker, "time") as clock, mock.patch.object(
+                worker.job_ownership, "pending", return_value=ids), mock.patch.object(
+                job_lifecycle, "OwnedProcess") as owned:
+            # Scan, first preparation/claim/collection, then second stages.
+            clock.monotonic.side_effect = [
+                0, 1, 3, 6, 10, 11, 16, 20, 27, 29, 30, 31, 32]
+            owned.return_value.wait.return_value = ("", "", 0)
+            self.assertEqual(worker.run_once(self.queue, self.key)["sealed"], 2)
+
+        for job_id, expected, missing in [
+                (ids[0], {"prefix_prepare_ms": 2000, "prefix_wait_ms": 3000},
+                 ("batch_prepare_ms", "admission_wait_ms")),
+                (ids[1], {"batch_prepare_ms": 9000, "admission_wait_ms": 2000},
+                 ("prefix_prepare_ms", "prefix_wait_ms"))]:
+            result = worker.bridge.open_envelope(
+                worker.bridge.read(str(self.queue / "results"), job_id),
+                self.key, "result", job_id)
+            for stages in (result["worker_stages"], bridge_wait.stage_timings(result)):
+                for name, value in expected.items():
+                    self.assertEqual(stages[name], value)
+                for name in missing:
+                    self.assertNotIn(name, stages)
+
     def test_signed_batch_stages_reach_bridge_summary(self):
         job_id = "79" * 16
         seal_job(self.queue, self.key, job_id, "echo hi", str(self.workdir), 45)

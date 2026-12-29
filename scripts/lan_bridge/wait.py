@@ -308,7 +308,7 @@ def stage_timings(payload: dict) -> dict:
     if isinstance(raw, dict):
         for name in (
                 "pending_scan_ms", "batch_prepare_ms", "admission_wait_ms",
-                "claim_ms", "previous_iteration_ms", "poll_delay_ms",
+                "prefix_prepare_ms", "prefix_wait_ms", "claim_ms", "previous_iteration_ms", "poll_delay_ms",
                 "process_setup_ms", "process_wait_ms", "return_collection_ms"):
             if type(raw.get(name)) is int and raw[name] >= 0:
                 stages[name] = raw[name]
