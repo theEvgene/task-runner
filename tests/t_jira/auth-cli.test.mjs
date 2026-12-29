@@ -330,3 +330,25 @@ test("confirmed bridge recovery fails closed without bridge settings", (t) => {
   assert.equal(result.body.mode, "bridge");
   assert.equal(existsSync(join(f.dir, "state")), false);
 });
+
+test("bridge activation forwards only the explicit flag and validated digest", (t) => {
+  const b = bridgeRoute(t, { exit: 1, body: { ok: false } });
+  const args = ["auth-login", "--mode", "bridge", "--activate-profile"];
+  const pin = ["--expected-profile-sha256", "a".repeat(64)];
+  for (const invalid of [
+    args,
+    [...args, ...pin, "--confirm-legacy-pause"],
+    [...args, pin[0], "synthetic-secret"],
+    [...args.slice(0, 3), ...pin],
+  ])
+    assert.equal(b.call(invalid).code, 2);
+  b.call([...args, ...pin]);
+  assert.deepEqual(b.request().logical.slice(-6), [
+    "auth-login",
+    "--activate-profile",
+    ...pin,
+    "--mode",
+    "lenovo-local",
+  ]);
+  assert.deepEqual(b.request().env, {});
+});

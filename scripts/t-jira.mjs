@@ -99,7 +99,11 @@ try {
     if (
       activeMode === "bridge" &&
       ["auth-login", "auth-close"].includes(command) &&
-      !(command === "auth-login" && options["confirm-legacy-pause"] === true)
+      !(
+        command === "auth-login" &&
+        (options["confirm-legacy-pause"] === true ||
+          options["activate-profile"] === true)
+      )
     )
       throw transportError(
         "JIRA_AUTH_LOCAL_ONLY",
@@ -156,6 +160,7 @@ try {
       const receipt =
         command === "auth-login"
           ? await manager.login({
+              activateProfile: options["expected-profile-sha256"],
               confirmLegacyPause: options["confirm-legacy-pause"] === true,
             })
           : await manager[action]();
@@ -182,10 +187,16 @@ try {
       const chunkDir =
         process.env.T_JIRA_CHUNK_DIR ?? join(homedir(), ".t-jira", "chunks");
       const result = await readChunk(
-        chunkDir, validated.id, validated.offset, validated.pages
+        chunkDir,
+        validated.id,
+        validated.offset,
+        validated.pages
       );
       // Bound the actual escaped JSON including the trailing newline.
-      emit(result, validated.pages > 1 ? bridgeCfg?.max_output_bytes ?? 262144 : Infinity);
+      emit(
+        result,
+        validated.pages > 1 ? (bridgeCfg?.max_output_bytes ?? 262144) : Infinity
+      );
     } else if (command === "workflows") {
       requestValidated = true;
       emit({ ok: true, command: "workflows", workflows: WORKFLOWS });
@@ -503,7 +514,9 @@ try {
         action_type: `t-jira:${loggedCommand}`,
         stage: "tool_call",
         tool: "t-jira",
-        host: ["local", "lenovo-local"].includes(activeMode) ? "lenovo" : "dell",
+        host: ["local", "lenovo-local"].includes(activeMode)
+          ? "lenovo"
+          : "dell",
         started_at: new Date(started).toISOString(),
         duration_ms: Date.now() - started,
         outcome: exitCode ? "error" : "ok",

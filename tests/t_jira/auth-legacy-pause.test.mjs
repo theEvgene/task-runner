@@ -1,3 +1,4 @@
+import { runManagedProvider } from "../../scripts/t-jira-auth-provider.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -241,9 +242,10 @@ test("a new pause from an attempt, an explicit close or a failed login is inelig
 // One managed-session fixture with the real OTP state and claim file, an
 // in-memory session and staging for both local stores, plus a synthetic
 // provider that counts its calls.
-function sessionFixture(t) {
+function sessionFixture(t, { challenge = true } = {}) {
   const s = sandbox(t);
-  let saved = null,
+  let saves = 0,
+    saved = null,
     legacySaved = null,
     logins = 0,
     failLogin = false,
@@ -255,6 +257,7 @@ function sessionFixture(t) {
       vault: {
         load: () => saved,
         save: (value) => {
+          saves++;
           saved = value;
         },
         invalidate: () => {
@@ -265,6 +268,7 @@ function sessionFixture(t) {
             saved = null;
           }),
         exclusive: guard.exclusive,
+        claimActivation: () => otp.claimActivation(),
         beginLogin: (reuse) => otp.begin(reuse),
         finishLogin: () => otp.enable(),
         claimLegacyPause: () =>
@@ -289,14 +293,21 @@ function sessionFixture(t) {
       binding: BINDING,
       account: "fixture",
       now: () => NOW,
-      provider: async () => {
-        logins++;
-        // The single use must already be durable before the provider runs.
-        assert.equal(existsSync(s.claimPath), true);
-        if (failLogin instanceof Error) throw failLogin;
-        if (failLogin) throw Error("synthetic credential detail");
-        return { cookie: "fixture=synthetic" };
-      },
+      provider: async ({ activating }) =>
+        runManagedProvider(
+          {},
+          async () => "synthetic",
+          activating,
+          async (_, requestOtp) => {
+            logins++;
+            // The single use must already be durable before the provider runs.
+            assert.equal(existsSync(s.claimPath), true);
+            if (failLogin instanceof Error) throw failLogin;
+            if (failLogin) throw Error("synthetic credential detail");
+            if (activating && challenge) await requestOtp();
+            return { cookie: "fixture=synthetic" };
+          }
+        ),
       verify: async (options) =>
         (
           await new JiraTransport(options).request({
@@ -323,6 +334,7 @@ function sessionFixture(t) {
     setLegacySession: (value) => {
       legacySaved = value;
     },
+    saves: () => saves,
     counts: () => logins,
     paused: () => JSON.parse(readFileSync(s.statePath, "utf8")).paused,
   };
@@ -582,4 +594,38 @@ test("migration rejects an enrollment accessed through a redirected directory", 
     () => directRecoveryFile(statePath, join(link, "otp-state.json")),
     code("JIRA_AUTH_CONFIG")
   );
+});
+
+test("activation pins the new profile and spends its claim before login", async (t) => {
+  const f = sessionFixture(t);
+  const activate = (activateProfile = BINDING) =>
+    f.create().login({ activateProfile });
+  await assert.rejects(activate(FOREIGN), code("JIRA_AUTH_CONFIG"));
+  assert.equal(f.counts(), 0);
+  f.write(legacyState({ binding: FOREIGN }));
+  assert.equal((await activate()).verified, true);
+  assert.equal(f.paused(), false);
+  await assert.rejects(activate(), code("JIRA_AUTH_PAUSED"));
+  f.write(legacyState({ binding: FOREIGN }));
+  await assert.rejects(activate(), code("JIRA_AUTH_PAUSED"));
+  assert.equal(f.counts(), 1);
+});
+
+test("activation never retries a failed attempt or reopens a paused profile", async (t) => {
+  const f = sessionFixture(t);
+  const activate = () => f.create().login({ activateProfile: BINDING });
+  f.fail();
+  await assert.rejects(activate(), code("JIRA_AUTH_LOGIN_FAILED"));
+  await assert.rejects(activate(), code("JIRA_AUTH_PAUSED"));
+  assert.equal(f.counts(), 1);
+});
+
+test("provider success without OTP cannot save a session or replay activation", async (t) => {
+  const f = sessionFixture(t, { challenge: false });
+  const activate = () => f.create().login({ activateProfile: BINDING });
+  await assert.rejects(activate(), code("JIRA_AUTH_CONFIG"));
+  assert.equal(f.paused(), true);
+  await assert.rejects(activate(), code("JIRA_AUTH_PAUSED"));
+  assert.equal(f.saves(), 0);
+  assert.equal(f.counts(), 1);
 });

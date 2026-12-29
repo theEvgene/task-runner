@@ -173,6 +173,14 @@ export const REGISTRY = Object.freeze({
     "Verify and save a managed HTTP login locally on Lenovo",
     "local",
     {
+      "activate-profile": opt(
+        "Activate a new managed local TOTP profile once",
+        "flag"
+      ),
+      "expected-profile-sha256": opt(
+        "Reviewed Lenovo profile SHA-256",
+        "string"
+      ),
       "confirm-legacy-pause": opt(
         "Confirm the single-use recovery of a pre-upgrade OTP pause",
         "flag"
@@ -181,7 +189,7 @@ export const REGISTRY = Object.freeze({
     {
       constraints: [
         "Explicit Lenovo-local command; interactive unless approved otp binding configured; no credential arguments",
-        "--mode bridge is allowed only with --confirm-legacy-pause and forwards no profile input",
+        "Bridge requires --confirm-legacy-pause or --activate-profile with --expected-profile-sha256",
         "Confirmed recovery needs a previously enrolled matching OTP profile paused before this revision, a positive lastIssuedAt and no active session in either local store; the single use is recorded before the provider and a replay is refused",
       ],
       workflows: ["managed-http-login"],
