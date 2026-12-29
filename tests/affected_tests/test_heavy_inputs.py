@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
@@ -24,6 +25,20 @@ class HeavyInputTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertEqual(recommendations(path), {"token-guard"})
+
+    def test_ignored_paths_with_and_without_node(self):
+        ignored = ("otp-state.json", "node_modules/a.js", "__pycache__/x.json")
+
+        def check_paths():
+            for path in ignored:
+                with self.subTest(path=path):
+                    self.assertEqual(recommendations(path), {"token-guard"})
+            self.assertEqual(recommendations(*ignored, "docs/example.json"),
+                             {"token-guard", "lint-staged"})
+
+        check_paths()
+        with patch("affected_tests_heavy.subprocess.run", side_effect=FileNotFoundError):
+            check_paths()
 
     def test_formatting_inputs(self):
         for path in (

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import subprocess
+
 _JIRA_LAUNCHER = "scripts/t-jira.mjs"
 
 HEAVY_CHECKS: list[dict[str, str]] = [
@@ -58,12 +62,50 @@ package.json pixi.lock readme start.frag
 _FORMAT_IGNORED = {"scripts/check-file-tokens.mjs", "scripts/t-jira-otpauth-vendor.mjs"}
 
 
-def _format_input(path: str) -> bool:
+_ROOT = Path(__file__).resolve().parents[1]
+_FORMAT_CONFIG = {".prettierignore", ".gitignore", ".editorconfig"}
+_FORMAT_PROBE = """
+import { getFileInfo } from "./node_modules/prettier/index.mjs";
+import { readFileSync } from "node:fs";
+const paths = JSON.parse(readFileSync(0, "utf8"));
+for (const path of paths) {
+    const info = await getFileInfo(path, {
+        ignorePath: [".gitignore", ".prettierignore"],
+        resolveConfig: false,
+    });
+    if (!info.ignored && info.inferredParser) process.exit(0);
+}
+process.exit(42);  // Distinguish no match from Node startup errors.
+"""
+
+
+def _fallback_format_input(path: str) -> bool:
     name = path.rsplit("/", 1)[-1].lower()
+    if name == "otp-state.json" or {"node_modules", "__pycache__"}.intersection(path.split("/")):
+        return False
     return path not in _FORMAT_IGNORED and (
         name in _FORMAT_NAMES or name.endswith(_FORMAT_SUFFIXES)
     )
 
+
+
+def _needs_formatting(paths: list[str]) -> bool:
+    if not paths or _FORMAT_CONFIG.intersection(paths):
+        return bool(paths)
+    if (_ROOT / "node_modules/prettier/index.mjs").is_file():
+        try:
+            result = subprocess.run(
+                ["node", "--input-type=module", "-e", _FORMAT_PROBE],
+                cwd=_ROOT, input=json.dumps(paths), text=True, capture_output=True,
+                timeout=10,
+            )
+            if result.returncode == 0:
+                return True
+            if result.returncode == 42:
+                return False
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return any(_fallback_format_input(path) for path in paths)
 
 
 # Launcher and eager imports, including implicit package initializers.
@@ -190,7 +232,7 @@ def heavy_check_applies(
     if check_id == "evals":
         return any(path in _EVAL_INPUTS for path in normalized_changed)
     if check_id == "lint-staged":
-        return any(_format_input(path) for path in normalized_changed)
+        return _needs_formatting(normalized_changed)
     if check_id == "token-guard":
         return bool(normalized_changed)
     return True
