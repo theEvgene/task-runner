@@ -156,8 +156,7 @@ reported as-is.
 ## Local verification
 
 ```text
-<python> -m unittest discover -s tests/release -v
-node scripts/check-file-tokens.mjs --all
+python -m unittest discover -s tests/release -p test_request.py -v
 ```
 
 Covers: preview vs versioned `cmd /c` command shape, version opacity (no
@@ -165,3 +164,12 @@ semver check in the driver), version-requires-confirm (no hanging call),
 exact-text piping in `cmd` form, bridge-char (`"`, `$`, backtick, `%`)
 and line-break refusal, relative-path refusal, single-line no-BOM
 command file, and no key material in the request.
+
+For skill or installer changes, also run the discovery command with
+`-p test_skill_rollout.py`. Check staged files before committing with
+`node scripts/check-file-tokens.mjs`. Before review, check the committed
+changes from the target branch (here `origin/main`) in PowerShell.
+
+```powershell
+node scripts/check-file-tokens.mjs --base (git rev-parse origin/main) --head (git rev-parse HEAD)
+```
