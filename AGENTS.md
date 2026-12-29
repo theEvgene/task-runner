@@ -63,7 +63,11 @@ Single-context layout: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain
 
 ### Test design
 
-Contract tests at the cheapest proving level; no coverage-percentage target. See `docs/agents/test-design.md`.
+Use contract tests at the cheapest proving level. Run only affected tests
+through final checks. For test changes, preview selection separately for a
+related input (test included) and an unrelated input (test excluded).
+Run a full suite or collect coverage only on explicit user request.
+See `docs/agents/test-design.md`.
 
 ### File token guard
 
