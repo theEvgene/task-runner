@@ -14,7 +14,13 @@ TEST_NAME = re.compile(
 
 
 def looks_like_test(path):
-    return bool(TEST_NAME.fullmatch(Path(path).name))
+    name = Path(path).name
+    # Bare spec.py is also a production module in several CLI packages.
+    if path.startswith(("tests/", "evals/fleet/")) and re.fullmatch(
+        r"(?:test|spec)(?:[A-Z].*)?\.(?:py|[cm]?[jt]sx?)", name
+    ):
+        return True
+    return bool(TEST_NAME.fullmatch(name))
 
 
 def check(root, candidates):
@@ -36,7 +42,12 @@ def check(root, candidates):
                         if not path.startswith("tests/") and not looks_like_test(path))
         plan = select_affected(root, inputs)
         for suite in plan["selected_suites"]:
-            targets.difference_update(suite["test_files"])
+            for path in targets.intersection(suite["test_files"]):
+                expected = _suite_for_test_file(path)["runner"]
+                if suite["runner"] != expected:
+                    print(f"{path}: expected {expected} runner, got {suite['runner']}", file=sys.stderr)
+                    return 1
+                targets.remove(path)
         for path in sorted(targets):
             print(f"{path}: no staged non-test input selects this test. "
                   "Stage the dependency or register dynamic inputs in "

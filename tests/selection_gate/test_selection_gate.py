@@ -1,4 +1,5 @@
 """Exercise the staged gate without running the staged test payloads."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -80,3 +81,53 @@ class SelectionGate(unittest.TestCase):
         self.gate()
         self.stage("tests/test_orphan.py", "pass")
         self.gate("test_orphan.py")
+
+    def test_instruction_contract(self):
+        guide = " ".join((ROOT / "docs/agents/test-design.md").read_text(encoding="utf-8").split())
+        agents = " ".join((ROOT / "AGENTS.md").read_text(encoding="utf-8").split())
+        for text in (guide, agents):
+            self.assertIn("mandatory", text)
+            self.assertIn("unrelated input", text)
+            self.assertIn("RUNTIME_INPUTS", text)
+        self.assertIn("--dry-run --json --files <one-input>", guide)
+        self.assertIn("Omit the test path", guide)
+        self.assertIn("test included", agents)
+        self.assertIn("test excluded", agents)
+
+    def test_unsupported_names_and_ordinary_modules(self):
+        for name in ("scripts/spec.py", "tests/testing.py", "tests/special.py"):
+            self.stage(name, "pass")
+        self.gate()
+        for name in ("tests/testSample.py", "tests/spec.py"):
+            self.stage(name, "pass")
+            self.gate(name)
+            self.git("rm", "-f", name)
+
+    def test_mixed_area_uses_distinct_runners(self):
+        def plan():
+            raw = subprocess.check_output([
+                sys.executable, "scripts/affected_tests.py", "--dry-run", "--json",
+                "--files", "scripts/service.py",
+            ], cwd=self.root)
+            return {s["id"]: (s["runner"], s["test_files"])
+                    for s in json.loads(raw)["selected_suites"]}
+
+        js = "tests/area/a.test.mjs"
+        py = "tests/area/test_b.py"
+        self.stage(js, "import '../../scripts/service.py'")
+        self.assertEqual(plan(), {"tests/area": ("node", [js])})
+        self.stage(py, "import service")
+        self.assertEqual(plan(), {"tests/area:node": ("node", [js]),
+                                  "tests/area:python": ("python", [py])})
+        self.gate()
+        module = "scripts/affected_tests_selection.py"
+        source = (self.root / module).read_text(encoding="utf-8")
+        self.stage(module, source + """
+original = select_affected
+def select_affected(*args):
+    plan = original(*args)
+    for suite in plan["selected_suites"]:
+        suite["runner"] = "node"
+    return plan
+""")
+        self.gate("expected python runner")
