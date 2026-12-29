@@ -124,10 +124,37 @@ class SelectionGate(unittest.TestCase):
         source = (self.root / module).read_text(encoding="utf-8")
         self.stage(module, source + """
 original = select_affected
-def select_affected(*args):
-    plan = original(*args)
+def select_affected(*args, **kwargs):
+    plan = original(*args, **kwargs)
     for suite in plan["selected_suites"]:
         suite["runner"] = "node"
     return plan
 """)
         self.gate("expected python runner")
+
+    def test_scoped_graph_follows_staged_helpers_and_skips_unrelated_sources(self):
+        module = "scripts/affected_tests_selection.py"
+        source = (self.root / module).read_text(encoding="utf-8")
+        self.stage(module, source + """
+resolve = _resolve_py_imports
+def _resolve_py_imports(rel, *args, **kwargs):
+    if rel == "scripts/unrelated.py":
+        raise AssertionError("unrelated source parsed")
+    return resolve(rel, *args, **kwargs)
+""")
+        self.stage("scripts/unrelated.py", "pass")
+        self.stage("tests/test_consumer.py", "import helper")
+        self.stage("tests/helper.py", "import service").write_text("pass")
+        self.gate()
+        self.git("add", "tests/helper.py")
+        self.gate("test_consumer.py")
+
+    def test_same_stem_and_timing_inputs_survive_scoping(self):
+        (self.root / "scripts/area").mkdir()
+        self.stage("scripts/area/component.py", "pass")
+        self.stage("tests/area/test_component.py", "pass")
+        self.stage("scripts/operation_timings.py", "pass")
+        self.stage("tests/test_operation_timings.py", "pass")
+        self.gate()
+        self.git("rm", "-f", "scripts/area/component.py")
+        self.gate("test_component.py")

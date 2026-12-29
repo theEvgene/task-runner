@@ -26,7 +26,6 @@ def looks_like_test(path):
 def check(root, candidates):
     # Load staged registrations and traversal rules, including command guards.
     sys.path.insert(0, str(root / "scripts"))
-    from affected_tests_graph import _index_repo_files
     from affected_tests_selection import _suite_for_test_file, select_affected
 
     unsupported = {path for path in candidates if not _suite_for_test_file(path)}
@@ -36,11 +35,10 @@ def check(root, candidates):
 
     targets = candidates - unsupported
     if targets:
-        # Traversal is independent per start. Batch inputs to build the graph once.
-        disk = _index_repo_files(root)[3]
-        inputs = sorted(path for path in disk
-                        if not path.startswith("tests/") and not looks_like_test(path))
-        plan = select_affected(root, inputs)
+        plan = select_affected(
+            root, [], staged_targets=targets,
+            input_filter=lambda path: not path.startswith("tests/") and not looks_like_test(path),
+        )
         for suite in plan["selected_suites"]:
             for path in targets.intersection(suite["test_files"]):
                 expected = _suite_for_test_file(path)["runner"]
