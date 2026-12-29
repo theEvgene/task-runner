@@ -32,6 +32,11 @@ from affected_tests_timing import _TIMING_DOCS, _TIMING_SUITE_FILE, _timing_only
 
 # Dynamic imports in the isolated child are invisible to static AST traversal.
 RUNTIME_INPUTS = {
+    # scriptPath builds these child program paths at runtime.
+    "tests/fresh_base/fresh-base.test.mjs": {
+        "scripts/fresh_base/import-base.mjs",
+        "scripts/fresh_base/lenovo-base-export.mjs",
+    },
     "tests/affected_tests/test_selector_minimal.py": GITLAB_STARTUP_INPUTS,
     # Launcher/transport boundary fixture; no session loader or Jira credential.
     "tests/lan_bridge/test_t_jira_bridge_transport.py": {
