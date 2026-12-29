@@ -81,10 +81,25 @@ immediately before any authorized change.
 
 ## Verification (local only)
 
+For guide-only edits, stage the changed guides and run the staged file
+guard once with `node scripts/check-file-tokens.mjs`. Check the Desktop
+Worker link in both guides with one command.
+
 ```text
-node --test tests/two_host_rollout/dual-lib.test.mjs tests/two_host_rollout/dual-scenario.test.mjs
-node scripts/check-file-tokens.mjs --all
+python tests/lenovo_worker/test_worker_desktop_entry.py EntryTests.test_three_shortcuts_and_canonical_route
 ```
+
+For runtime changes, select each affected case by exact name and file.
+For example, to check rejection of a stale repo, run
+
+```text
+node --test --test-name-pattern="^one stale repo refuses the whole run$" tests/two_host_rollout/dual-lib.test.mjs
+```
+
+Confirm the named case ran and passed. Include affected cases from
+`dual-scenario.test.mjs` for dual-host integration changes and the
+[single-repo checks](two-host-rollout.md#verification-local-only) for
+shared behavior.
 
 Fixture runs prove the contracts offline only; a live rollout is proven
 solely by the four verified receipts, never by fixtures.
