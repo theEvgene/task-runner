@@ -7,7 +7,7 @@ import re
 import sys
 from collections import defaultdict, deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
@@ -229,6 +229,7 @@ def _build_graph(
     root: Path,
     *,
     virtual_files: list[str] | None = None,
+    targets: set[str] | None = None,
 ) -> tuple[dict[str, set[str]], dict[str, set[str]], list[str], set[str], dict[str, set[str]]]:
     mod_map, leaf_map, files, disk_files = _index_repo_files(root, virtual_files=virtual_files)
     all_set = set(files)
@@ -244,9 +245,17 @@ def _build_graph(
     direct_reverse: dict[str, set[str]] = defaultdict(set)
     bindings_cache: dict[str, dict[str, str]] = {}
 
-    for rel in files:
-        if rel not in disk_files:
+    # Preserve the full module index for import resolution. In the hook only
+    # paths reachable from a candidate can lie on a route back to that test.
+    # Add reverse edges only when the consuming file is visited below.
+    _pair_same_stem(files, all_set, forward, defaultdict(set))
+    pending = deque(files if targets is None else sorted(targets))
+    seen = set()
+    while pending:
+        rel = pending.popleft()
+        if rel in seen or rel not in disk_files:
             continue
+        seen.add(rel)
         direct_hubs: set[str] = set()
         if rel.startswith("evals/fleet/"):
             # Quoted repository paths in eval scenarios are inert test data.
@@ -267,13 +276,14 @@ def _build_graph(
             deps.update(jira_package_inputs)
         deps.update(TEXT_INPUTS.get(rel, set()) & all_set)
         deps.discard(rel)
+        deps.update(forward[rel])
+        if targets is not None:
+            pending.extend(sorted((deps | direct_hubs) - seen))
         forward[rel] = deps
         for d in deps:
             reverse[d].add(rel)
         for hub in direct_hubs:
             direct_reverse[hub].add(rel)
-
-    _pair_same_stem(files, all_set, forward, reverse)
 
     return forward, reverse, files, disk_files, direct_reverse
 
@@ -299,15 +309,21 @@ def _suite_for_test_file(rel: str) -> dict[str, Any] | None:
 
 
 def _all_suites(files: list[str], disk_files: set[str] | None = None) -> dict[str, dict[str, Any]]:
-    suites: dict[str, dict[str, Any]] = {}
+    groups = {}
+    runners = defaultdict(set)
     for rel in files:
         if disk_files is not None and rel not in disk_files:
             continue
         s = _suite_for_test_file(rel)
         if s:
-            entry = suites.setdefault(s["id"], {**s, "all_test_files": []})
+            runners[s["id"]].add(s["runner"])
+            entry = groups.setdefault((s["id"], s["runner"]), {**s, "all_test_files": []})
             if rel not in entry["all_test_files"]:
                 entry["all_test_files"].append(rel)
+    suites = {}
+    for (area, runner), entry in groups.items():
+        sid = area if len(runners[area]) == 1 else f"{area}:{runner}"
+        suites[sid] = {**entry, "id": sid}
     return suites
 
 
@@ -319,13 +335,28 @@ def select_affected(
     include_heavy: bool = False,
     base: str | None = None,
     head: str | None = None,
+    staged_targets: set[str] | None = None,
+    input_filter: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """Compute affected fast-unit suites via transitive reverse-dependency traversal."""
     normalized_changed = [_normalize_rel(f) for f in changed_files if f and f.strip()]
-    forward, reverse, files, disk_files, direct_reverse = _build_graph(
-        root, virtual_files=normalized_changed)
+    if staged_targets is None:
+        forward, reverse, files, disk_files, direct_reverse = _build_graph(
+            root, virtual_files=normalized_changed)
+    else:
+        forward, reverse, files, disk_files, direct_reverse = _build_graph(
+            root, targets=staged_targets)
+        if input_filter is None:
+            raise ValueError("Staged selection requires a non-test input filter")
+        # Timing-only selection can bypass ordinary graph edges.
+        from affected_tests_timing import _TIMING_DEDICATED, _TIMING_HOOKS
+        starts = set(reverse) | set(direct_reverse)
+        if _TIMING_SUITE_FILE in staged_targets:
+            starts.update(_TIMING_DEDICATED | _TIMING_HOOKS)
+        normalized_changed = sorted(p for p in starts & disk_files if input_filter(p))
     suites_catalog = _all_suites(files, disk_files=disk_files)
 
+    by_file = {path: suite for suite in suites_catalog.values() for path in suite["all_test_files"]}
     selected_suites: dict[str, dict[str, Any]] = {}
 
     if select_all:
@@ -346,7 +377,7 @@ def select_affected(
         for start in timing_only:
             if start in _TIMING_DOCS:
                 continue
-            suite = _suite_for_test_file(_TIMING_SUITE_FILE)
+            suite = by_file.get(_TIMING_SUITE_FILE)
             base_suite = suites_catalog.get(suite["id"]) if suite else None
             if suite and base_suite:
                 entry = selected_suites.setdefault(
@@ -374,7 +405,7 @@ def select_affected(
             visited: set[tuple[str, tuple[tuple[str, ...], ...], bool]] = {(start, (), True)}
             while queue:
                 cur, chain, required_commands, follow_direct = queue.popleft()
-                suite = _suite_for_test_file(cur)
+                suite = by_file.get(cur)
                 reason_path = _consumed_path(cur, chain, forward, disk_files) if suite else []
                 if (
                     reason_path and suite and cur in disk_files and suite["id"] in suites_catalog

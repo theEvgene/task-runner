@@ -43,6 +43,9 @@ class HookIntegrationTests(unittest.TestCase):
         # exercises the same hook path.
         self.copy_file(HOOK, self.repo / ".husky" / "pre-commit")
         self.copy_file(GUARD, self.repo / "scripts" / "lenovo_guard.py")
+        # Isolate Lenovo policy from the independent selection gate. This
+        # fixture deliberately stages inert test-shaped payloads.
+        self.write_file("scripts/" + "check_test_selection.py", "pass")
         wrapper = self.repo / ".husky" / "_" / "pre-commit"
         wrapper.parent.mkdir(parents=True, exist_ok=True)
         wrapper.write_bytes(
