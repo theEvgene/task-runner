@@ -21,7 +21,10 @@ export async function saveLargeResult(root, result) {
     ],
   };
 }
-export async function readChunk(root, id, offset) {
+export async function readChunk(root, id, offset, pages = 1) {
+  if (!Number.isInteger(pages) || pages < 1 || pages > 3)
+    throw new Error("Invalid page count");
+  const capacity = limit * pages;
   if (
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
       id ?? ""
@@ -40,7 +43,7 @@ export async function readChunk(root, id, offset) {
     size = (await file.stat()).size;
     if (start > size) throw new Error("Invalid UTF-8 offset");
     // One byte beyond the page identifies a split UTF-8 sequence.
-    bytes = Buffer.alloc(Math.min(limit + 1, size - start));
+    bytes = Buffer.alloc(Math.min(capacity + 1, size - start));
     let filled = 0;
     while (filled < bytes.length) {
       const { bytesRead } = await file.read(
@@ -57,7 +60,7 @@ export async function readChunk(root, id, offset) {
   }
   if (bytes.length && (bytes[0] & 0xc0) === 0x80)
     throw new Error("Invalid UTF-8 offset");
-  let end = Math.min(limit, bytes.length);
+  let end = Math.min(capacity, bytes.length);
   while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
   const next = start + end < size ? start + end : null;
   return {
@@ -72,7 +75,10 @@ export async function readChunk(root, id, offset) {
         : [
             {
               kind: "read_chunk",
-              argv: ["read-chunk", "--id", id, "--offset", String(next)],
+              argv: [
+                "read-chunk", "--id", id, "--offset", String(next),
+                ...(pages > 1 ? ["--pages", String(pages)] : []),
+              ],
             },
           ],
   };

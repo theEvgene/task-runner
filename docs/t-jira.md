@@ -135,6 +135,16 @@ and field list with `read-fields`.
    as chunks; with both shared folders configured, `read-chunk` reads the same
    chunk on Dell. Without them the receipt reports the chunk handle and the
    chunk stays Lenovo-local.
+
+   To reduce local CLI calls, use `t-jira read-chunk --id <UUID> --offset 0 --pages 3`.
+   Only `read-chunk` accepts `--pages` (1 through 3, default 1). The same
+   `text` field holds one contiguous slice of up to 16,000 UTF-8 bytes per
+   requested page, ending on a character boundary. Follow the returned
+   `next_actions` argv with the same mode until `next_offset` is null.
+   It preserves multi-page requests. Use the returned byte offset even
+   when redaction changes the displayed length. Multi-page reads fail if
+   encoded output exceeds 262,144 bytes or the configured bridge limit.
+   Retry the same offset with fewer pages.
 2. **Plan then confirm**: writes plan with `--op-id` and return
    `AwaitingConfirmation` plus a `confirmation` digest. Inspect the plan, then
    run `confirm --op-id <id> --digest <digest>` exactly once. The original
