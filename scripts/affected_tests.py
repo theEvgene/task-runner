@@ -17,7 +17,7 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from affected_tests_safety import execution_problem, node_has_tests  # noqa: E402
+from affected_tests_safety import execution_problem, needs_pytest, node_has_tests  # noqa: E402
 from affected_tests_git import changed_files as _git_changed_files  # noqa: E402
 from affected_tests_selection import (  # noqa: E402
     DIRECT_READ_INPUTS,
@@ -79,7 +79,12 @@ def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str
         return {"id": suite["id"], "runner": suite["runner"], "test_files": test_files,
                 "exit_code": 2, "passed": False,
                 "output_tail": "Selected tests disappeared; recompute selection: " + repr(missing)}
-    if suite["runner"] == "python":
+    runner = suite["runner"]
+    if runner == "python" and any(needs_pytest(root / path) for path in test_files):
+        # pytest also collects TestCase methods. Give it each selected file exactly once.
+        runner = "pytest"
+        argv = [python_exe, "-m", "pytest", "-q", "--", *test_files]
+    elif runner == "python":
         code = (
             "import sys, unittest; "
             "loader = unittest.defaultTestLoader; "
@@ -91,13 +96,18 @@ def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str
         argv = [python_exe, "-c", code, *test_files]
     else:
         argv = [node_exe, "--test", "--test-reporter=tap", *test_files]
-    proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    try:
+        proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=False)
+    except OSError as error:
+        return {"id": suite["id"], "runner": runner, "test_files": test_files,
+                "exit_code": 2, "passed": False, "output_tail": f"Cannot start {runner}: {error}"}
     status = proc.returncode
     if status == 0 and suite["runner"] == "node" and not node_has_tests(root, test_files, proc.stdout):
         status = 5
     return {
         "id": suite["id"],
-        "runner": suite["runner"],
+        "runner": runner,
         "test_files": test_files,
         "exit_code": status,
         "passed": status == 0,

@@ -1,5 +1,6 @@
 """Execution-only checks for affected-test plans."""
 
+import ast
 import re
 from pathlib import Path
 
@@ -33,3 +34,16 @@ def node_has_tests(root, files, output):
     wrappers = {root / path for path in files}
     names = re.findall(r"^ok \d+ - (.+)$", output, re.MULTILINE)
     return any(root / Path(name) not in wrappers for name in names)
+
+
+def needs_pytest(path):
+    """Inspect module-level functions without importing test code."""
+    try:
+        module = ast.parse(path.read_bytes(), filename=str(path))
+    except SyntaxError:
+        # Let the runner report the collection failure.
+        return True
+    return any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        for node in module.body
+    )

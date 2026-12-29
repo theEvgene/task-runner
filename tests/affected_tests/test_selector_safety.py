@@ -68,3 +68,26 @@ class SelectorSafety(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "requires Node")
     def test_node_file_wrapper_is_not_a_test(self):
         self.check_empty("tests/empty.test.mjs")
+
+    def test_pytest_collects_functions_and_methods_once_in_mixed_selection(self):
+        (self.root / "tests/test_extra.py").write_text("raise AssertionError('unselected')\n")
+        (self.root / "tests/unit").mkdir()
+        other = "tests/unit/test_other.py"
+        (self.root / other).write_text((self.root / self.first).read_text())
+        mixed = "tests/unit/test_mixed.py"
+        (self.root / mixed).write_text(
+            (self.root / self.first).read_text() + "def test_function(tmp_path): assert tmp_path.exists()\n"
+        )
+        for files, count in [([mixed], 2), ([mixed, other], 3)]:
+            status, plan = self.invoke("--files", *files)
+            self.assertEqual(status, 0, plan)
+            result, = plan["results"]
+            self.assertEqual(result["runner"], "pytest")
+            self.assertIn(f"{count} passed", result["output_tail"])
+
+    def test_missing_pytest_does_not_fall_back_to_unittest(self):
+        (self.root / self.first).write_text("def test_function(): pass\n")
+        (self.root / "pytest.py").write_text("raise ImportError('pytest unavailable')\n")
+        status, plan = self.invoke("--files", self.first)
+        self.assertEqual(status, 1)
+        self.assertIn("pytest unavailable", plan["results"][0]["output_tail"])
