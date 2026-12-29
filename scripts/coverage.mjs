@@ -30,7 +30,10 @@ const temp = coverage && mkdtempSync(join(tmpdir(), "task-runner-coverage-"));
 try {
   if (coverage) process.env.COVERAGE_FILE = join(temp, ".coverage");
   const prefix = coverage ? ["-m", "coverage", "run", "--append"] : [];
-  for (const root of roots) run(python, ...prefix, "-m", "pytest", root);
+  // Only the explicit area may select tests or change collection mode.
+  delete process.env.PYTEST_ADDOPTS;
+  for (const root of roots)
+    run(python, ...prefix, "-m", "pytest", "-o", "addopts=", root);
   if (coverage) run(python, "-m", "coverage", "report");
   run(
     process.execPath,
