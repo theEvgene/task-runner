@@ -123,7 +123,7 @@ declared current. Final verification on both hosts is branch `main` with
 - Refusals name the cause and actual state: `dirty-checkout`,
   `diverged`, `wrong-branch`, `revision-mismatch`,
   `ownership-conflict` (foreign link, missing manifest, changed copy,
-  mixed models, or unproven stale install — never overwritten),
+  mixed models, or unproven stale install â€” never overwritten),
   `partial-install`, `install-failed`, `git-failed`. Partial success is
   `partial`, never `updated`. Rerun with the same revision is safe;
   success leaves no `*.install-*` or `*.bak` backups and no secrets in
@@ -169,10 +169,26 @@ authenticated fetch immediately before any authorized rollout.
 
 ## Verification (local only)
 
+For guide-only edits, stage the changed guides and run the staged file
+guard once with `node scripts/check-file-tokens.mjs`. Check the Desktop
+Worker link in both guides with one command.
+
 ```text
-node --test tests/two_host_rollout/rollout-lib.test.mjs tests/two_host_rollout/rollout-scenario.test.mjs tests/two_host_rollout/apply-host.test.mjs tests/two_host_rollout/apply-host-skills.test.mjs tests/two_host_rollout/collect-result.test.mjs tests/two_host_rollout/diagnose-checkouts.test.mjs
-node scripts/check-file-tokens.mjs --all
+python tests/lenovo_worker/test_worker_desktop_entry.py EntryTests.test_three_shortcuts_and_canonical_route
 ```
+
+For runtime changes, select each affected case by exact name and file.
+For example, to check partial success reporting, run
+
+```text
+node --test --test-name-pattern="^partial success is never reported as full$" tests/two_host_rollout/rollout-lib.test.mjs
+```
+
+Confirm the named case ran and passed. Include affected cases from
+`tests/two_host_rollout/` for host updates (`apply-host.test.mjs`),
+skill ownership (`apply-host-skills.test.mjs`), receipt collection
+(`collect-result.test.mjs`), diagnosis (`diagnose-checkouts.test.mjs`)
+or integration (`rollout-scenario.test.mjs`).
 
 ## Latest Lenovo worker handoff (#222)
 

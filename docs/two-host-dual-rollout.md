@@ -1,7 +1,7 @@
 # Dual-repo two-host rollout (issue #162, includes #159)
 
 One verifiable run moves Dell and Lenovo to two explicitly chosen pinned
-revisions — one for task-runner, one for Personal Agent Toolkit — installs
+revisions â€” one for task-runner, one for Personal Agent Toolkit â€” installs
 both skill sets on each host, and proves all four combos
 (2 hosts x 2 repos). Each repo keeps its native installer and its own
 receipt scheme; this flow only bundles their evidence. A live run needs
@@ -16,7 +16,7 @@ separate authorization.
   `bootstrap/rollout.ps1` resolves `-Revision` locally (no fetch) and
   records it as `pinnedRevision`.
 - Task-runner checkout + skills dir per host; PAT installed checkout
-  (durable, outside the temp dir — the PAT rollout refuses a temporary
+  (durable, outside the temp dir â€” the PAT rollout refuses a temporary
   checkout) + skills dir per host, plus PAT Codex/OpenCode/practices dirs
   where they differ from defaults. Queue dir + 32-byte key file as usual.
 
@@ -81,10 +81,25 @@ immediately before any authorized change.
 
 ## Verification (local only)
 
+For guide-only edits, stage the changed guides and run the staged file
+guard once with `node scripts/check-file-tokens.mjs`. Check the Desktop
+Worker link in both guides with one command.
+
 ```text
-node --test tests/two_host_rollout/dual-lib.test.mjs tests/two_host_rollout/dual-scenario.test.mjs
-node scripts/check-file-tokens.mjs --all
+python tests/lenovo_worker/test_worker_desktop_entry.py EntryTests.test_three_shortcuts_and_canonical_route
 ```
+
+For runtime changes, select each affected case by exact name and file.
+For example, to check rejection of a stale repo, run
+
+```text
+node --test --test-name-pattern="^one stale repo refuses the whole run$" tests/two_host_rollout/dual-lib.test.mjs
+```
+
+Confirm the named case ran and passed. Include affected cases from
+`dual-scenario.test.mjs` for dual-host integration changes and the
+[single-repo checks](two-host-rollout.md#verification-local-only) for
+shared behavior.
 
 Fixture runs prove the contracts offline only; a live rollout is proven
 solely by the four verified receipts, never by fixtures.
