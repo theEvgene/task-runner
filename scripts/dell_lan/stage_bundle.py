@@ -194,17 +194,24 @@ def _cleanup(paths) -> None:
             pass
 
 
-def stage(args) -> dict:
+def stage(args, *, exclude_base: str | None = None) -> dict:
     worktree, shared, bundle, manifest_path, receipt = validated(args)
     ok, _ = git_ok(worktree, "rev-parse", "--verify", "HEAD")
     if not ok:
         raise Stop("worktree-unreadable", detail=f"cannot read {worktree} HEAD")
+    revisions = [args.ref]
+    if exclude_base is not None:
+        if not re.fullmatch(r"[0-9a-fA-F]{40}", exclude_base) or not args.expected_tip:
+            raise Stop("base-mismatch", detail="incremental staging requires exact base and tip")
+        # validate_tree already proved ancestry. Git refuses an empty range.
+        if exclude_base.lower() != args.expected_tip.lower():
+            revisions.append("^" + exclude_base)
     temp_bundle = _temp_file(shared, "bundle")
     temp_manifest = _temp_file(shared, "manifest")
     owned: list[Path] = []
     try:
         proc_ok, created = git_ok(worktree, "bundle", "create",
-                                  str(temp_bundle), args.ref)
+                                  str(temp_bundle), *revisions)
         if not proc_ok:
             raise Stop("bundle-unreadable", detail=created[:DETAIL_MAX])
         ok, listed = git_ok(worktree, "bundle", "verify", str(temp_bundle))

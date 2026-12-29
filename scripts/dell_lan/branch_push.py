@@ -21,6 +21,14 @@ from shell_command import build_for_transport
 from publish_receipt_gate import _wrapped_powershell_command_argv, _command_argv
 
 
+def stage_branch(config, stage_args):
+    # Only import_once requires the exact base before fetching.
+    history = config.get('history') or 'fast-forward'
+    if history == 'fast-forward' and not config.get('isolated_push'):
+        return stage_bundle.stage(stage_args, exclude_base=config['base'])
+    return stage_bundle.stage(stage_args)
+
+
 def validate_tree(config):
     repo = Path(config['worktree'])
     commit = config['commit'].lower()
@@ -169,7 +177,7 @@ def main():
                         '--receipt', str(receipt)]
                         + (['--ref', f"refs/heads/{c['branch']}"]
                            if c.get('history') == 'rewritten' else []))
-                    stage_bundle.stage(stage_args)
+                    stage_branch(c, stage_args)
                     command_file = Path(c['receipt_dir']) / f'branch-command-{token}.txt'
                     request_path = shared / f'publish-request-{token}.json'
                     history = c.get('history') or 'fast-forward'
