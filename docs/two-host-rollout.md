@@ -123,7 +123,7 @@ declared current. Final verification on both hosts is branch `main` with
 - Refusals name the cause and actual state: `dirty-checkout`,
   `diverged`, `wrong-branch`, `revision-mismatch`,
   `ownership-conflict` (foreign link, missing manifest, changed copy,
-  mixed models, or unproven stale install â€” never overwritten),
+  mixed models, or unproven stale install — never overwritten),
   `partial-install`, `install-failed`, `git-failed`. Partial success is
   `partial`, never `updated`. Rerun with the same revision is safe;
   success leaves no `*.install-*` or `*.bak` backups and no secrets in

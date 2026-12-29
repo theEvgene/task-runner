@@ -1,7 +1,7 @@
 # Dual-repo two-host rollout (issue #162, includes #159)
 
 One verifiable run moves Dell and Lenovo to two explicitly chosen pinned
-revisions â€” one for task-runner, one for Personal Agent Toolkit â€” installs
+revisions — one for task-runner, one for Personal Agent Toolkit — installs
 both skill sets on each host, and proves all four combos
 (2 hosts x 2 repos). Each repo keeps its native installer and its own
 receipt scheme; this flow only bundles their evidence. A live run needs
@@ -16,7 +16,7 @@ separate authorization.
   `bootstrap/rollout.ps1` resolves `-Revision` locally (no fetch) and
   records it as `pinnedRevision`.
 - Task-runner checkout + skills dir per host; PAT installed checkout
-  (durable, outside the temp dir â€” the PAT rollout refuses a temporary
+  (durable, outside the temp dir — the PAT rollout refuses a temporary
   checkout) + skills dir per host, plus PAT Codex/OpenCode/practices dirs
   where they differ from defaults. Queue dir + 32-byte key file as usual.
 
