@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from affected_tests_git import changed_files
-from affected_tests_timing import _timing_only_paths
+from affected_tests_timing import _timing_only_paths, _timing_patch_is_pure
 
 
 class GitInputs(unittest.TestCase):
@@ -91,3 +91,25 @@ class GitInputs(unittest.TestCase):
                 self.assertFalse(_timing_only_paths(self.root, [hook]))
         path.write_text(logged + "recordTimingEvent();\n")
         self.assertEqual(_timing_only_paths(self.root, [hook]), {hook})
+
+    def test_only_complete_passive_calls_can_narrow(self):
+        def patch(code):
+            return "@@ -0,0 +1 @@\n" + "".join("+" + line + "\n" for line in code.splitlines())
+
+        for call in ("recordTimingEvent();", "recordTimingEvent(\n  'ok', {}\n);",
+                     "import { recordTimingEvent } from './t_jira/timings.mjs';\nrecordTimingEvent();",
+                     "record_event(\n  'ok', {}\n)", "record_from_log('x', {})"):
+            with self.subTest(clean=call):
+                self.assertTrue(_timing_patch_is_pure(patch(call)))
+
+        committed = patch("recordTimingEvent();")
+        for code in ("++counter; recordTimingEvent();", "recordTimingEvent(\n++counter\n);",
+                     "import { recordTimingEvent } from './other-timings.mjs';\nrecordTimingEvent();",
+                     "recordTimingEvent(); mutate();", "recordTimingEvent(mutate());",
+                     "recordTimingEvent(\n  {x: counter++}\n);", "recordTimingEvent(obj.value);",
+                     "recordTimingEvent(`${mutate()}`);", "timingStarted = mutate();",
+                     "record_event(x := mutate())", "record_event('x'); mutate()",
+                     "record_event(\n  mutate()\n)", "record_event(f'{mutate()}')"):
+            with self.subTest(mixed=code):
+                self.assertFalse(_timing_patch_is_pure(committed + patch(code)))
+        self.assertFalse(_timing_patch_is_pure(patch("recordTimingEvent(") + patch(");")))
