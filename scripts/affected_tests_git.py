@@ -49,36 +49,64 @@ def _status_paths(output: bytes) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
+def _git(root: Path, *args: str) -> bytes:
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    if result.returncode:
+        raise ValueError(result.stderr.decode("utf-8", "replace").strip()
+                         or f"Git {args[0]} failed")
+    return result.stdout
+
+
+def _commit(root: Path, ref: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(root), "-c", "core.warnAmbiguousRefs=true",
+         "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
+        capture_output=True,
+    )
+    if result.returncode or result.stderr:
+        raise ValueError(f"Missing or ambiguous Git revision: {ref}")
+    return result.stdout.decode("ascii").strip()
+
+
+def _range(root: Path, base: str | None, head: str | None) -> tuple[str, str]:
+    if base is None and head is None:
+        tip = _commit(root, "HEAD")
+        upstream = _commit(root, "refs/remotes/origin/main")
+        bases = _git(root, "merge-base", "--all", upstream, tip).decode().splitlines()
+        if len(bases) != 1:
+            raise ValueError("Expected one merge base with origin/main")
+        return bases[0], tip
+    if not base or not head:
+        raise ValueError("--base and --head must be supplied together")
+    return _commit(root, base), _commit(root, head)
+
+
 def changed_diff(root: Path, *, base: str | None = None, head: str | None = None,
                  paths: list[str] | None = None) -> str:
-    """Return a unified=0 diff for changed paths (base/head or working tree vs HEAD)."""
-    if bool(base) != bool(head):
-        raise ValueError("--base and --head must be supplied together")
-    prefix = ["git", "-C", str(root)]
-    if base and head:
-        argv = [*prefix, "diff", "--unified=0", "--no-ext-diff", base, head, "--"]
-    else:
-        argv = [*prefix, "diff", "--unified=0", "--no-ext-diff", "HEAD", "--"]
-    if paths:
-        argv.extend(paths)
+    """Keep edits in separate patches so a later revert cannot mask a deletion."""
     try:
-        return subprocess.check_output(argv, stderr=subprocess.DEVNULL).decode("utf-8", "replace")
-    except (subprocess.CalledProcessError, OSError):
+        start, tip = _range(root, base, head)
+        if head is not None and tip != _commit(root, "HEAD"):
+            return ""
+        scope = ["--", *(paths or [])]
+        if _git(root, "--literal-pathspecs", "ls-files", "--others",
+                "--exclude-standard", "-z", *scope):
+            return ""
+        patches = [
+            _git(root, "--literal-pathspecs", "diff", "--unified=1", "--no-color",
+                 "--no-ext-diff", "--no-textconv", *revs, *scope)
+            for revs in ((start, tip), ("--cached", "HEAD"), ())
+        ]
+        return b"".join(patches).decode("utf-8", "replace")
+    except (ValueError, OSError):
+        # Explicit --files can run outside Git. Never narrow without evidence.
         return ""
 
 
 def changed_files(root: Path, base: str | None = None,
                   head: str | None = None) -> list[str]:
-    if bool(base) != bool(head):
-        raise ValueError("--base and --head must be supplied together")
-    prefix = ["git", "-C", str(root)]
-    if base and head:
-        output = subprocess.check_output([
-            *prefix, "diff", "--name-status", "-z", "--no-ext-diff",
-            "--find-renames", base, head, "--",
-        ])
-        return _diff_paths(output)
-    output = subprocess.check_output([
-        *prefix, "status", "--porcelain=v1", "-z", "--untracked-files=all",
-    ])
-    return _status_paths(output)
+    start, tip = _range(root, base, head)
+    committed = _git(root, "diff", "--name-status", "-z", "--no-ext-diff",
+                     "--find-renames", start, tip, "--")
+    dirty = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    return list(dict.fromkeys(_diff_paths(committed) + _status_paths(dirty)))

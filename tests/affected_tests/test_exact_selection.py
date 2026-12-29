@@ -142,6 +142,7 @@ class GitPathsTests(unittest.TestCase):
             git("add", ".")
             git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
             base = git("rev-parse", "HEAD").decode().strip()
+            git("update-ref", "refs/remotes/origin/main", base)
             git("mv", "scripts/old_impl.py", "scripts/new_impl.py")
             paths = ["scripts/old_impl.py", "scripts/new_impl.py"]
             self.assertEqual(_git_changed_files(root), paths)
@@ -160,7 +161,11 @@ class GitPathsTests(unittest.TestCase):
     def test_real_git_untracked_unicode_is_not_quoted(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+            git = ["git", "-C", str(root)]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "commit", "--allow-empty", "-qm", "base"], check=True)
+            subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
             path = "docs/описание задачи.md"
             put(root, path, "Text.\n")
             self.assertEqual(_git_changed_files(root), [path])

@@ -39,76 +39,64 @@ _TIMING_HOOKS = frozenset({
 })
 _TIMING_SUITE_FILE = "tests/test_operation_timings.py"
 
-_LOGGING_CALL_RE = re.compile(r"\b(?:record_event|record_from_log|recordTimingEvent)\s*\(")
-_LOGGING_IMPORT_RE = re.compile(
-    r"^(?:"
-    r"from\s+\.{0,2}operation_timings\s+import\s+(?:record_event|record_from_log)(?:\s+as\s+\w+)?|"
-    r"import\s*\{\s*recordTimingEvent\s*\}\s*from\s*[\"'][^\"']*timings\.mjs[\"']\s*;?|"
-    r"from\s+[\"'][^\"']*timings\.mjs[\"']\s+import\s*\{\s*recordTimingEvent\s*\}\s*;?|"
-    r"import\s+time\b.*operation-timings"
-    r")$"
+# Deliberately small common subset of JS and Python. Only literal arguments
+# are safe here. Even property reads can invoke getters.
+_LITERAL = r"""(?:'[^'\\\r\n]*'|"[^"\\\r\n]*"|[0-9]+|\{\s*\}|\[\s*\])"""
+_ARGS = rf"\(\s*(?:{_LITERAL}(?:\s*,\s*{_LITERAL})*\s*,?\s*)?\)"
+_CALL = re.compile(rf"(?:recordTimingEvent|record_event|record_from_log)[ \t]*{_ARGS}[ \t]*;?")
+_IMPORT = re.compile(
+    r"from operation_timings import (?:record_event|record_from_log)|"
+    r"""import\s*\{\s*recordTimingEvent\s*\}\s*from\s*(['"])\.\.?/t_jira/timings\.mjs\1;?"""
 )
-_TIMING_ASSIGNMENT_RE = re.compile(
-    r"^(?:(?:const|let)\s+)?(?:"
-    r"timingStarted|timingMethod|timingOutcome|pathDigest|reuseStarted|timed_kind|"
-    r"submit_started|fetch_started|retry_started|attempt_started|post_started"
-    r")\s*="
-)
-_TIMING_EXACT_ASSIGNMENT_RE = re.compile(
-    r"^(?:resumed\s*=\s*bool\(existing\.get\([\"']job_id[\"']\)\)|"
-    r"started\s*=\s*time\.monotonic\(\))$"
-)
-_TIMING_STRUCTURAL_LINE = re.compile(
-    r"^(?:try:|try\s*\{|finally:|finally\s*\{|"
-    r"\}\s*(?:catch\s*\([^)]*\)\s*\{|finally\s*\{)?|"
-    r"catch\s*\([^)]*\)\s*\{|"
-    r"except\s+(?:Exception|ValueError)(?:\s+as\s+\w+)?:|pass)$"
-)
-_STRING_RE = re.compile(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`")
 
 
-def _balance_delta(line: str) -> int:
-    clean = _STRING_RE.sub("", line)
-    return sum(clean.count(ch) for ch in "({[") - sum(clean.count(ch) for ch in ")}]")
+def _pure_hunk(lines: list[str]) -> bool:
+    # Validate a complete guard in one hunk. Never accept isolated control
+    # flow lines that could wrap unrelated existing code.
+    code = [line.strip(" \t\r") for line in lines if line.strip(" \t\r")]
+    if code and code[0].startswith("# operation-timings:"):
+        code.pop(0)
+    if code and code[0] == "try:" and code[-2:] == ["except Exception:", "pass"]:
+        code = code[1:-2]
+    if code and _IMPORT.fullmatch(code[0]):
+        code.pop(0)
+    return bool(_CALL.fullmatch("\n".join(code)))
 
 
-def _timing_patch_is_pure(patch: str) -> bool:
-    """Accept only insertion-only hunks made of unambiguous logging lines."""
-    added: list[str] = []
-    has_logging = False
-    for raw in patch.splitlines():
-        if raw.startswith(("diff --git ", "index ", "--- ", "+++ ", "@@",
-                           "new file ", "deleted file ", "similarity ", "rename ",
-                           "\\ No newline")):
+def _timing_patch_is_pure(patch: str, *, javascript: bool = False) -> bool:
+    """With one context line, only a contiguous append can lack trailing context."""
+    hunks: list[list[str]] = []
+    in_hunk = False
+    for raw in patch.split("\n"):
+        if raw.startswith("diff --git "):
+            in_hunk = False
+            continue
+        if raw.startswith("@@ "):
+            hunks.append([])
+            in_hunk = True
+            continue
+        if raw.startswith(("Binary files ", "GIT binary patch", "rename ", "copy ",
+                           "old mode ", "new mode ", "deleted file ", "new file ")):
+            return False
+        # Inside a hunk, +++ and --- can be JavaScript operators.
+        if not in_hunk and raw.startswith(("--- ", "+++ ")):
             continue
         if raw.startswith("-"):
             return False
-        if raw.startswith("+") and not raw.startswith("+++"):
-            added.append(raw[1:])
-    if not added:
-        return False
-    depth = 0
-    for part in added:
-        body = part.strip()
-        if depth > 0:
-            depth = max(0, depth + _balance_delta(part))
+        if in_hunk and raw.startswith(" "):
+            # Even a literal call can take over an unbraced if's body.
+            if hunks[-1] or raw.rstrip().endswith("\\"):
+                return False
+            if javascript and not raw.rstrip().endswith((";", "}")):
+                return False
             continue
-        if not body or body.startswith(("#", "//", "/*", "*")):
-            continue
-        if _LOGGING_IMPORT_RE.match(body):
-            has_logging = True
-            continue
-        if _LOGGING_CALL_RE.search(body):
-            has_logging = True
-            depth = max(0, _balance_delta(part))
-            continue
-        if (_TIMING_ASSIGNMENT_RE.match(body)
-                or _TIMING_EXACT_ASSIGNMENT_RE.match(body)):
-            continue
-        if _TIMING_STRUCTURAL_LINE.match(body):
-            continue
-        return False
-    return has_logging and depth == 0
+        if raw.startswith("+"):
+            if not in_hunk:
+                return False
+            if not hunks[-1] and raw[1:].startswith((" ", "\t")):
+                return False
+            hunks[-1].append(raw[1:])
+    return bool(hunks) and all(_pure_hunk(lines) for lines in hunks)
 
 
 def _timing_only_paths(
@@ -124,6 +112,6 @@ def _timing_only_paths(
             qualified.add(rel)
         elif rel in _TIMING_HOOKS:
             patch = _git_changed_diff(root, base=base, head=head, paths=[rel])
-            if _timing_patch_is_pure(patch):
+            if _timing_patch_is_pure(patch, javascript=rel.endswith(".mjs")):
                 qualified.add(rel)
     return qualified
