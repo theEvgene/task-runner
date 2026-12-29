@@ -130,6 +130,14 @@ See [Restore Dell dependencies](dell-lan-dependencies.md) for the batch restore 
 
 ## 4. Stage the task bundle
 
+For fast-forward pushes into an existing Lenovo checkout, `branch_push.py`
+excludes the verified base and its ancestors. Lenovo must already have that
+exact commit. A missing base stops import without retrying a full transfer.
+If the range contains a merge, Dell stages a full bundle because a shallow
+checkout may lack older commits required by the merged history.
+Standalone staging, isolated pushes, rewrites and tips equal to the base
+still use full bundles.
+
 Stage the worktree tip with the repository's staging script (bundle create
 plus verify, per-file hashes, atomic manifest write):
 
