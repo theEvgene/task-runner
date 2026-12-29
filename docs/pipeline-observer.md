@@ -1,12 +1,12 @@
 # Pipeline observer
 
-Read-only Dell â†’ Lenovo pipeline check for one MR and one SHA through the
+Read-only Dell → Lenovo pipeline check for one MR and one SHA through the
 existing signed queue. Use only this scenario when the question is
 "is this MR green for this SHA" from a host that cannot reach GitLab.
 
 ## Trigger
 
-Use this scenario â€” and only this scenario â€” when all of these hold:
+Use this scenario — and only this scenario — when all of these hold:
 
 - you are on the GitLab-unreachable side (Dell) and need a verified
   pipeline verdict for a known MR URL and source SHA;
@@ -77,7 +77,7 @@ python scripts/pipeline_observer/readback.py \
 ```
 
 Lenovo runs the single probed command from the request
-(`probe.py --url â€¦ --profile â€¦ --expected-sha â€¦`, live reads via the
+(`probe.py --url … --profile … --expected-sha …`, live reads via the
 t-gitlab transport).
 
 ## Outcomes
