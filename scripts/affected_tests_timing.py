@@ -77,8 +77,11 @@ def _timing_patch_is_pure(patch: str) -> bool:
     added: list[str] = []
     has_logging = False
     for raw in patch.splitlines():
+        if raw.startswith(("Binary files ", "GIT binary patch", "rename ", "copy ",
+                           "old mode ", "new mode ", "deleted file ", "new file ")):
+            return False
         if raw.startswith(("diff --git ", "index ", "--- ", "+++ ", "@@",
-                           "new file ", "deleted file ", "similarity ", "rename ",
+                           "similarity ",
                            "\\ No newline")):
             continue
         if raw.startswith("-"):
