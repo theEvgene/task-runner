@@ -115,13 +115,20 @@ new head. Parallel calls must use separate request/command/receipt files.
 
 ## Local verification
 
+For receipt validation alone, run the readback fixtures from the repository root.
+
 ```text
-<python> -m unittest discover -s tests/pipeline_observer -v
-node scripts/check-file-tokens.mjs --all
+python -m unittest discover -s tests/pipeline_observer -p test_readback.py -v
 ```
 
-Covers: running vs completed pipelines, SHA change, bad MAC, timeout,
-truncation, late answer on the same ID, parallel separate files,
-exact generated command through PowerShell with `$`/backticks in
-paths, probe/readback `main()` against fixture and real bridge
-clients (raw + base64 keys).
+For other changes, select the affected fixtures in the same directory.
+Use `test_probe.py` for pipeline verdicts, `test_worker.py` for request
+staging and synthetic queue scenarios, and `test_cli_e2e.py` for CLI and
+bridge integration. Include all affected files when contracts overlap.
+
+After staging changes, run the [file token guard](agents/file-token-guard.md).
+Use its diff scope for the complete branch before publication.
+
+```text
+node scripts/check-file-tokens.mjs --exclude 'package-lock.json'
+```
