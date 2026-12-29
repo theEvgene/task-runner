@@ -131,6 +131,13 @@ def _eval_repo_path(node: ast.AST, anchors: dict[str, str], dir_parts: list[str]
         return f"{left}/{seg}".strip("/") if left else seg
     if isinstance(node, ast.Call):
         func_name = node.func.id if isinstance(node.func, ast.Name) else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+        if (
+            func_name == "with_name" and isinstance(node.func, ast.Attribute)
+            and _is_path_file_expr(node.func.value) and len(node.args) == 1
+        ):
+            name = _const_str(node.args[0])
+            if name and name not in (".", "..") and "/" not in name and "\\" not in name:
+                return "/".join([*dir_parts, name])
         if func_name == "resolve" and isinstance(node.func, ast.Attribute) and not node.args:
             return _eval_repo_path(node.func.value, anchors, dir_parts)
         if func_name in ("Path", "join") and node.args:

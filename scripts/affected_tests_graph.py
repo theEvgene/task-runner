@@ -36,7 +36,9 @@ JS_IMPORT_RE = re.compile(
     r"""(?:import|export)\s+[^'"]*?from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|import\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s*['"]([^'"]+)['"]"""
 )
 JS_JOIN_RE = re.compile(r"""\b(?:join|resolve)\s*\(((?:[^()]|\([^)]*\)){1,500})\)""", re.S)
-JS_URL_RE = re.compile(r"""new\s+URL\(\s*['"]([^'"]+)['"]""", re.S)
+JS_URL_RE = re.compile(
+    r"""new\s+URL\(\s*['"]([^'"]+)['"](?P<module_base>\s*,\s*import\.meta\.url\s*,?\s*\))?"""
+)
 
 
 def _posix(path: Path, root: Path) -> str:
@@ -208,7 +210,7 @@ def _resolve_js_imports(rel: str, root: Path, all_set: set[str]) -> set[str]:
     url_bases: list[str] = [""]
     for m in JS_URL_RE.finditer(code):
         url_spec = m.group(1).strip()
-        if url_spec.startswith("."):
+        if url_spec.startswith(".") or (m["module_base"] and not url_spec.startswith("/")):
             joined = url_spec if parent_posix in ("", ".") else f"{parent_posix}/{url_spec}"
             norm = _normalize_rel(posixpath.normpath(joined))
         else:
