@@ -268,7 +268,12 @@ Exactly one Lenovo source is required: `npm_cache` (a cache root containing
 `source_dir` (verified, staged tarballs). The existing
 `dell_deps_restore.py` classifies every locked entry, pulls closed packages
 in one signed batch, re-verifies each byte against the lock, and finishes
-with `npm ci --offline` plus the project tests in a disposable copy.
+with `npm ci --offline` in a disposable copy. Restore has no changed-file
+selection, so the driver reports `ready-tests-skipped` with unknown test
+impact by default. Run affected checks separately. Only a direct
+`dell_deps_restore.py --run-full-tests` invocation opts into `npm test`
+after installation. A failing script returns `tests-failed`. Explicit
+`skip_tests: true` still requires `skip_tests_reason`.
 `offlineProof` is true only when the receipt written by this invocation
 proves `lockUnchanged`, `projectUntouched`, and an `npm ci --offline`
 install. `testsVerdict` separately reports whether the optional project

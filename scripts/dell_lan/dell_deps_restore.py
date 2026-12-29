@@ -5,7 +5,7 @@ Evaluates one lockfile against one owned npm cache, classifies every locked
 entry on verifiable data, fetches public tarballs from the named public
 registry on Dell, pulls closed packages in ONE batch through the existing
 signed LAN queue (Lenovo ships bytes; Dell re-verifies every byte against the
-lock), and finishes with a true ``npm ci --offline`` plus the project's own
+lock), and finishes with a true ``npm ci --offline`` and optional project
 tests in a disposable copy. The source project and its lockfile stay
 byte-identical; there is no resume from a stale receipt, every run re-proves.
 """
@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _restore(argv: list[str] | None, resources: ExitStack) -> int:
-    parser = argparse.ArgumentParser(prog="dell_deps_restore",
+    parser = argparse.ArgumentParser(prog="dell_deps_restore", allow_abbrev=False,
                                      description=__doc__.splitlines()[0])
     parser.add_argument("--project", required=True)
     parser.add_argument("--lockfile", default="package-lock.json")
@@ -69,7 +69,9 @@ def _restore(argv: list[str] | None, resources: ExitStack) -> int:
     parser.add_argument("--node", default="node")
     parser.add_argument("--public-registry", default="https://registry.npmjs.org")
     parser.add_argument("--stub-port", type=int, default=12771)
-    parser.add_argument("--skip-tests", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--run-full-tests", action="store_true", help="run npm test after install")
+    mode.add_argument("--skip-tests", action="store_true")
     parser.add_argument("--skip-tests-reason", default="")
     parser.add_argument("--ignore-scripts", action="store_true")
     parser.add_argument("--ignore-scripts-reason", default="")
@@ -364,7 +366,7 @@ def _restore(argv: list[str] | None, resources: ExitStack) -> int:
         final_proc = lib.run_command(npm_argv + final_argv, final_work, child_env)
         final_stderr = (final_proc.stderr or "").strip()[-DETAIL_MAX:]
         tests: dict = {"ran": False, "exitCode": None}
-        if final_proc.returncode == 0 and not args.skip_tests:
+        if final_proc.returncode == 0 and args.run_full_tests:
             test_proc = lib.run_command(npm_argv + ["test"], final_work, child_env)
             tests = {"ran": True, "exitCode": test_proc.returncode,
                      "stderrExcerpt": (test_proc.stderr or "").strip()[-DETAIL_MAX:],
@@ -395,9 +397,9 @@ def _restore(argv: list[str] | None, resources: ExitStack) -> int:
             "tests": tests, "transfer": transfer, "rewriteMap": rewrite_map,
             "cacheFingerprint": fingerprint_after,
             "nodeVersion": node_version, "npmVersion": npm_version})
-    return done("ready" if not args.skip_tests else "ready-tests-skipped", 0, {
+    return done("ready" if args.run_full_tests else "ready-tests-skipped", 0, {
         "reason": "a fresh offline install and the project tests succeeded in this "
-                  "run" if not args.skip_tests else
+                  "run" if args.run_full_tests else
                   "a fresh offline install succeeded; tests skipped with reason",
         "project": str(project), "lockfileVersion": lockfile_version,
         "lockUnchanged": True, "projectUntouched": True,
@@ -417,8 +419,9 @@ def _restore(argv: list[str] | None, resources: ExitStack) -> int:
         "ignoreScripts": bool(args.ignore_scripts),
         "ignoreScriptsReason": args.ignore_scripts_reason if args.ignore_scripts else "",
         "allowScripts": allow_pins,
-        "tests": tests if not args.skip_tests else
-        {"ran": False, "reason": args.skip_tests_reason}})
+        "tests": tests if args.run_full_tests else
+        {"ran": False, "reason": args.skip_tests_reason if args.skip_tests else
+         "Test impact unknown: no scoped project test selection supplied"}})
 
 
 if __name__ == "__main__":
