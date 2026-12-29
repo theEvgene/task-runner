@@ -33,7 +33,7 @@ import tempfile
 from pathlib import Path
 
 from dell_lan_common import (
-    DETAIL_MAX, Stop, containment, git_ok, load_json, manifest_digest, now_iso,
+    DETAIL_MAX, Stop, containment, git, git_ok, load_json, manifest_digest, now_iso,
     safe_name, sha256_file_and_size,
 )
 
@@ -204,7 +204,11 @@ def stage(args, *, exclude_base: str | None = None) -> dict:
         if not re.fullmatch(r"[0-9a-fA-F]{40}", exclude_base) or not args.expected_tip:
             raise Stop("base-mismatch", detail="incremental staging requires exact base and tip")
         # validate_tree already proved ancestry. Git refuses an empty range.
-        if exclude_base.lower() != args.expected_tip.lower():
+        # A merge can add prerequisites older than the base, which a
+        # shallow receiver need not have. Only trim linear ranges.
+        tip = args.expected_tip.strip().lower()
+        if exclude_base.lower() != tip and not git(
+                worktree, "rev-list", "--merges", "-1", f"{exclude_base}..{tip}"):
             revisions.append("^" + exclude_base)
     temp_bundle = _temp_file(shared, "bundle")
     temp_manifest = _temp_file(shared, "manifest")

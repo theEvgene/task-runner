@@ -71,6 +71,21 @@ class BranchDelta(unittest.TestCase):
             receiver.verify_bundle(request, {})
         self.assertEqual(caught.exception.reason, "artifact-mismatch")
 
+    def test_shallow_receiver_has_only_merge_first_parent(self):
+        git(self.dst, "fetch", "-q", "--depth=1", str(self.src),
+            "topic:refs/remotes/origin/topic")
+        self.assertEqual(git(self.dst, "rev-parse", "origin/topic"), self.tip)
+        self.assertFalse(git_ok(self.dst, "cat-file", "-e", self.base)[0])
+        git(self.src, "switch", "-qc", "other", self.base)
+        git(self.src, "commit", "--allow-empty", "-qm", "side")
+        git(self.src, "switch", "-q", "topic")
+        git(self.src, "merge", "-q", "--no-edit", "other")
+        self.args.expected_tip = git(self.src, "rev-parse", "HEAD")
+        branch_push.stage_branch(dict(base=self.tip), self.args)
+        bundle = self.share / "task.bundle"
+        git(self.dst, "fetch", "-q", str(bundle), "HEAD:refs/tmp/test")
+        self.assertEqual(git(self.dst, "rev-parse", "refs/tmp/test"), self.args.expected_tip)
+
     def test_drift_interruption_and_equal_tip(self):
         config = dict(worktree=str(self.src), branch="topic", target_branch="main",
                       commit=self.tip, base=self.base)
