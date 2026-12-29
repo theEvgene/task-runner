@@ -30,12 +30,22 @@ from affected_tests_heavy import (  # noqa: E402
 )
 from affected_tests_timing import _TIMING_DOCS, _TIMING_SUITE_FILE, _timing_only_paths  # noqa: E402
 
-# Dynamic imports in the isolated child are invisible to static AST traversal.
+# Both fixtures use scriptPath to request, export and import a base.
+_FRESH_BASE_PROGRAMS = {
+    "scripts/fresh_base/request-base.mjs",
+    "scripts/fresh_base/import-base.mjs",
+    "scripts/fresh_base/lenovo-base-export.mjs",
+}
+
 RUNTIME_INPUTS = {
-    # scriptPath builds these child program paths at runtime.
-    "tests/fresh_base/fresh-base.test.mjs": {
-        "scripts/fresh_base/import-base.mjs",
-        "scripts/fresh_base/lenovo-base-export.mjs",
+    "tests/fresh_base/helpers.mjs": {"scripts/lan_bridge/lan_bridge.py"},
+    "tests/fresh_base/fresh-base.test.mjs": _FRESH_BASE_PROGRAMS | {
+        "scripts/fresh_base/create-worktree.mjs",
+    },
+    "tests/fresh_base/movement.test.mjs": _FRESH_BASE_PROGRAMS | {
+        "scripts/fresh_base/request-tip.mjs",
+        "scripts/fresh_base/lenovo-tip-read.mjs",
+        "scripts/fresh_base/preflight.mjs",
     },
     "tests/affected_tests/test_selector_minimal.py": GITLAB_STARTUP_INPUTS,
     # Launcher/transport boundary fixture; no session loader or Jira credential.
