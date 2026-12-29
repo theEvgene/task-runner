@@ -125,3 +125,37 @@ class SelectorSafety(unittest.TestCase):
             self.assertEqual(status, 1, plan)
             self.assertEqual(plan["results"][0]["exit_code"], 5)
             self.assertIn("test_empty.py", plan["results"][0]["output_tail"])
+
+    def check_literal(self, name, selected, neighbor):
+        folder = self.root / "tests/unit"
+        folder.mkdir()
+        nested = folder / "nested"
+        nested.mkdir()
+        (nested / "__init__.py").write_text("from pathlib import Path\nPath('foreign').touch()\n")
+        for letter in "ab":
+            (folder / name.replace("[ab]", letter)).write_text(neighbor)
+        (nested / name).write_text(neighbor)
+        target = folder / name
+        for source, expected in [("", 1), (selected, 0)]:
+            target.write_text(source)
+            status, plan = self.invoke("--files", target.relative_to(self.root).as_posix())
+            self.assertFalse((self.root / "foreign").exists(), plan)
+            self.assertEqual(status, expected, plan)
+            self.assertEqual((self.root / "selected").exists(), bool(source), plan)
+            if not source:
+                self.assertEqual(plan["results"][0]["exit_code"], 5)
+
+    def test_literal_unittest_file_without_package_discovery(self):
+        source = (
+            "from pathlib import Path\nimport unittest\nclass Case(unittest.TestCase):\n"
+            "    def test_marker(self): Path('selected').touch()\n"
+        )
+        self.check_literal("test_[ab].py", source, source.replace("selected", "foreign"))
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node")
+    def test_literal_node_file_without_glob_expansion(self):
+        source = (
+            "import test from 'node:test'; import fs from 'node:fs';\n"
+            "test('literal', () => fs.writeFileSync('selected', 'yes'));\n"
+        )
+        self.check_literal("[ab].test.mjs", source, source.replace("selected", "foreign"))

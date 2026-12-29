@@ -68,3 +68,39 @@ if not status and pending:
     status = 5
 sys.exit(status)
 """
+
+
+UNITTEST_RUNNER = """
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+def load(path):
+    sys.path.insert(0, str(path.parent))
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return unittest.defaultTestLoader.loadTestsFromModule(module)
+
+strict, *files = sys.argv[1:]
+groups = [load(Path(name).resolve()) for name in files]
+empty = [name for name, group in zip(files, groups) if not group.countTestCases()]
+result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(groups))
+if not result.wasSuccessful():
+    sys.exit(1)
+if not result.testsRun or (strict == 'strict' and empty):
+    print('No tests discovered in:', *empty, file=sys.stderr)
+    sys.exit(5)
+"""
+
+
+# The Node CLI expands glob patterns on recent versions. The API takes literal files.
+NODE_RUNNER = """
+const { run } = require('node:test');
+const { tap } = require('node:test/reporters');
+const stream = run({ files: process.argv.slice(2) });
+stream.on('test:fail', () => { process.exitCode = 1; });
+stream.compose(tap).pipe(process.stdout);
+"""

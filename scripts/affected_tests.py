@@ -17,7 +17,9 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from affected_tests_safety import PYTEST_RUNNER, execution_problem, needs_pytest, node_has_tests  # noqa: E402
+from affected_tests_safety import (  # noqa: E402
+    NODE_RUNNER, PYTEST_RUNNER, UNITTEST_RUNNER, execution_problem, needs_pytest, node_has_tests,
+)
 from affected_tests_git import changed_files as _git_changed_files  # noqa: E402
 from affected_tests_selection import (  # noqa: E402
     DIRECT_READ_INPUTS,
@@ -88,21 +90,13 @@ def _run_suite(root: Path, suite: dict[str, Any], python_exe: str, node_exe: str
         env.pop("PYTEST_ADDOPTS", None)
         argv = [python_exe, "-c", PYTEST_RUNNER, *test_files]
     elif runner == "python":
-        code = (
-            "import sys, unittest; "
-            "loader = unittest.defaultTestLoader; "
-            "s = unittest.TestSuite([loader.discover(start_dir=str(__import__('pathlib').Path(p).parent), "
-            "pattern=__import__('pathlib').Path(p).name) for p in sys.argv[1:]]); "
-            f"empty = [p for p, group in zip(sys.argv[1:], s) if {strict_files!r} and not group.countTestCases()]; "
-            "empty and print('No tests discovered in:', *empty, file=sys.stderr); "
-            "res = unittest.TextTestRunner(verbosity=2).run(s); "
-            "sys.exit(1 if not res.wasSuccessful() else (5 if empty or res.testsRun == 0 else 0))"
-        )
-        argv = [python_exe, "-c", code, *test_files]
+        mode = "strict" if strict_files else "aggregate"
+        argv = [python_exe, "-c", UNITTEST_RUNNER, mode, *test_files]
     else:
-        argv = [node_exe, "--test", "--test-reporter=tap", *test_files]
+        argv = [node_exe, "-", *test_files]
     try:
-        proc = subprocess.run(argv, cwd=str(root), env=env, capture_output=True, text=True,
+        proc = subprocess.run(argv, cwd=str(root), env=env,
+                              input=NODE_RUNNER if runner == "node" else None, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", check=False)
     except OSError as error:
         return {"id": suite["id"], "runner": runner, "test_files": test_files,
