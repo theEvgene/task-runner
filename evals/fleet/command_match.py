@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from typing import Any, Iterable, Iterator
 
@@ -120,8 +121,12 @@ def output_texts(value: Any) -> Iterator[str]:
         yield from _content_text(value)
 
 
+def normalize_item_type(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+
+
 def item_outputs(item: dict[str, Any]) -> Iterator[Any]:
-    item_type = str(item.get("type") or "").strip().lower().replace("-", "")
+    item_type = normalize_item_type(item.get("type"))
     keys = ("result",) if item_type == "mcptoolcall" else _ITEM_OUTPUT_KEYS
     for key in keys:
         if key in item:

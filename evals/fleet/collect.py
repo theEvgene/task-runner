@@ -12,7 +12,8 @@ from typing import Any, Iterable, Iterator
 
 from command_match import CommandText, candidate_texts as _candidate_texts
 from command_match import invocation_texts as _invocation_texts, invocation_verdict
-from command_match import item_outputs as _item_outputs, output_texts as _output_texts
+from command_match import item_outputs as _item_outputs, normalize_item_type as _normalize_item_type
+from command_match import output_texts as _output_texts
 
 FIELDS = ("session", "kind", "source", "critical", "regression")
 KINDS = ("jira-compact", "lan-timeout", "missing-command", "generic")
@@ -38,7 +39,10 @@ _FAILURE_STATUSES = {
     "failed", "failure", "error", "errored", "timed_out", "timedout", "timeout",
     "denied", "rejected", "cancelled", "canceled", "aborted",
 }
-_NON_TOOL_ITEM_TYPES = {"agent_message", "assistant_message", "reasoning", "user_message", "system_message", "plan"}
+_NON_TOOL_ITEM_TYPES = {
+    _normalize_item_type(value) for value in (
+        "agent_message", "assistant_message", "reasoning", "user_message", "system_message", "plan")
+}
 _NON_EVENT_CODEX_TYPES = {
     "session_meta", "response_item", "thread.started", "thread.completed", "turn.started", "turn.completed",
     "turn.failed", "item.started", "item.completed", "item.failed", "error",
@@ -289,7 +293,7 @@ def _codex_failure(record: dict[str, Any], path_hint: str, context: str | None) 
     if item is not None:
         if event_type == "item.started":
             return None
-        if str(item.get("type") or "").strip().lower() in _NON_TOOL_ITEM_TYPES:
+        if _normalize_item_type(item.get("type")) in _NON_TOOL_ITEM_TYPES:
             return None
         candidate, candidates = item, [item, record]
     elif event_type in {"error", "turn.failed"}:
@@ -299,7 +303,8 @@ def _codex_failure(record: dict[str, Any], path_hint: str, context: str | None) 
             "command", "cmd", "command_execution", "tool_call",
             "function_call", "mcp_tool_call", "exit_code", "returncode",
         )
-        if event_type in _NON_TOOL_ITEM_TYPES or not any(key in record for key in tool_keys):
+        if _normalize_item_type(record.get("type")) in _NON_TOOL_ITEM_TYPES or not any(
+                key in record for key in tool_keys):
             return None
         candidate, candidates = record, [record]
     code = _record_exit_code(candidate, item=item is not None)

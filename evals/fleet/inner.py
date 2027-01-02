@@ -36,7 +36,7 @@ def _canonical_item(item: dict[str, Any]) -> str:
 
 def _project_failure(record: dict[str, Any], payload: dict[str, Any],
                      item: dict[str, Any], session: str) -> dict[str, Any] | None:
-    item_type = collect._normalize_label(item.get("type")).replace("-", "")
+    item_type = collect._normalize_item_type(item.get("type"))
     if item_type == "commandexecution":
         code = collect._exit_code(item)
         if code is None or code == 0:
