@@ -27,6 +27,10 @@ def response_output(call_id, output):
         "type": "function_call_output", "call_id": call_id, "output": output}}
 
 
+def collect_lines(lines):
+    return collect.collect_text("\n".join(map(json.dumps, lines)))
+
+
 class Collect(unittest.TestCase):
     def codex_lines(self):
         return [
@@ -136,7 +140,7 @@ class Collect(unittest.TestCase):
                 "type": "message", "role": "assistant",
                 "content": "Unknown command: metadata mention --compact " + RAW}},
         ]
-        rows = collect.collect_text("\n".join(map(json.dumps, lines)))
+        rows = collect_lines(lines)
         self.assertEqual([row["kind"] for row in rows],
                          ["lan-timeout", "generic", "missing-command"])
         self.assertTrue(all(row["source"] == "codex" for row in rows))
@@ -153,7 +157,7 @@ class Collect(unittest.TestCase):
             response_call("second", "t-lan run"),
             response_output("second", "Exit code: 1\nOutput:\ntimed out"),
         ]
-        rows = collect.collect_text("\n".join(map(json.dumps, lines)))
+        rows = collect_lines(lines)
         self.assertEqual(rows, [{
             "session": digest("session-b"),
             "kind": "lan-timeout",
@@ -171,14 +175,9 @@ class Collect(unittest.TestCase):
             {**response_output("one", "Process exited with code 2\nOutput:\nunknown --compact"),
              "session_id": "session-a"},
         ]
-        rows = collect.collect_text("\n".join(map(json.dumps, lines)))
-        self.assertEqual(rows, [{
-            "session": digest("session-a"),
-            "kind": "jira-compact",
-            "source": "codex",
-            "critical": False,
-            "regression": False,
-        }])
+        self.assertEqual(collect_lines(lines), [
+            {"session": digest("session-a"), "kind": "jira-compact", "source": "codex",
+             "critical": False, "regression": False}])
 
     def test_response_item_payload_session_and_conflicting_explicit_ids(self):
         payload_call = response_call("two", "t-lan run")
@@ -196,13 +195,11 @@ class Collect(unittest.TestCase):
             {**response_output("three", "Exit code: 2\nOutput:\nunknown --compact"),
              "session_id": "session-a"},
         ]
-        rows = collect.collect_text("\n".join(map(json.dumps, lines)))
-        self.assertEqual(rows, [
+        self.assertEqual(collect_lines(lines), [
             {"session": digest("session-b"), "kind": "lan-timeout", "source": "codex",
              "critical": False, "regression": False},
             {"session": digest("session-a"), "kind": "jira-compact", "source": "codex",
-             "critical": False, "regression": False},
-        ])
+             "critical": False, "regression": False}])
 
     def test_response_item_same_session_success_emits_nothing(self):
         lines = [
@@ -213,7 +210,88 @@ class Collect(unittest.TestCase):
             response_call("plain-ok", "t-jira --compact"),
             response_output("plain-ok", "Exit code: 0\nOutput:\nunknown --compact"),
         ]
-        self.assertEqual(collect.collect_text("\n".join(map(json.dumps, lines))), [])
+        self.assertEqual(collect_lines(lines), [])
+
+    def test_response_item_duplicate_outputs_are_ambiguous_in_either_order(self):
+        for outputs in (
+            ["Process exited with code 2\nOutput:\nunknown --compact",
+             "Process exited with code 0\nOutput:\nunknown --compact"],
+            ["Process exited with code 0\nOutput:\nunknown --compact",
+             "Process exited with code 2\nOutput:\nunknown --compact"],
+        ):
+            lines = [
+                {"type": "session_meta", "payload": {"id": "fixture"}},
+                response_call("c", "t-jira read-fields --compact"),
+                *[response_output("c", output) for output in outputs],
+            ]
+            self.assertEqual(collect_lines(lines), [])
+
+    def test_response_item_duplicate_calls_are_ambiguous_regardless_of_order(self):
+        for calls in (
+            [response_call("c", "t-jira --compact")] * 2,
+            [response_call("c", "t-jira --compact"), response_call("c", "t-lan run")],
+        ):
+            lines = [
+                {"type": "session_meta", "payload": {"id": "fixture"}},
+                *calls,
+                response_output("c", "Process exited with code 2\nOutput:\nunknown --compact"),
+            ]
+            self.assertEqual(collect_lines(lines), [])
+        lines = [
+            {"type": "session_meta", "payload": {"id": "fixture"}},
+            response_call("c", "t-jira --compact"),
+            response_output("c", "Process exited with code 2\nOutput:\nunknown --compact"),
+            response_call("c", "t-jira --compact"),
+        ]
+        self.assertEqual(collect_lines(lines), [])
+
+    def test_response_item_unique_calls_survive_ambiguity(self):
+        lines = [
+            {"type": "session_meta", "payload": {"id": "fixture"}},
+            response_call("clean", "t-jira --compact"),
+            response_output("clean", "Process exited with code 2\nOutput:\nunknown --compact"),
+            response_call("dup", "t-lan run"),
+            response_output("dup", "Exit code: 1\nOutput:\ntimed out"),
+            response_output("dup", "Exit code: 0\nOutput:\ntimed out"),
+            response_call("success", "t-jira --compact"),
+            response_output("success", "Exit code: 0\nOutput:\n--compact"),
+        ]
+        self.assertEqual(collect_lines(lines), [
+            {"session": digest("fixture"), "kind": "jira-compact", "source": "codex",
+             "critical": False, "regression": False}])
+
+    def test_response_item_nested_metadata_and_meta_sessions_override_context(self):
+        variants = (
+            lambda out: {**out, "metadata": {"session_id": "session-b"}},
+            lambda out: {**out, "meta": {"session_id": "session-b"}},
+            lambda out: {"type": "response_item", "payload": {
+                **out["payload"], "metadata": {"session_id": "session-b"}}},
+            lambda out: {"type": "response_item", "payload": {
+                **out["payload"], "meta": {"session_id": "session-b"}}},
+        )
+        for index, wrap in enumerate(variants):
+            call_id = f"nested-{index}"
+            lines = [
+                {"type": "session_meta", "payload": {"id": "session-a"}},
+                response_call(call_id, "t-jira --compact"),
+                wrap(response_output(call_id, "Process exited with code 2\nOutput:\nunknown --compact")),
+                {**response_output(call_id, "Process exited with code 2\nOutput:\nunknown --compact"),
+                 "session_id": "session-a"},
+            ]
+            self.assertEqual(collect_lines(lines), [
+                {"session": digest("session-a"), "kind": "jira-compact", "source": "codex",
+                 "critical": False, "regression": False}])
+        conflict = response_output("conflict", "Process exited with code 2\nOutput:\nunknown --compact")
+        conflict["session_id"] = "session-a"
+        conflict["payload"]["meta"] = {"session_id": "session-b"}
+        lines = [
+            {"type": "session_meta", "payload": {"id": "session-a"}},
+            response_call("conflict", "t-jira --compact"),
+            conflict,
+            {**response_output("conflict", "Process exited with code 2\nOutput:\nunknown --compact"),
+             "session_id": "session-a"},
+        ]
+        self.assertEqual(len(collect_lines(lines)), 1)
 
     def test_codex_metadata_success_unknown_and_argument_mentions_emit_nothing(self):
         lines = [
@@ -231,7 +309,7 @@ class Collect(unittest.TestCase):
                 "type": "command_execution", "command": "t-jira --compact",
                 "aggregated_output": "Unknown command: mention " + RAW}},
         ]
-        self.assertEqual(collect.collect_text("\n".join(map(json.dumps, lines))), [])
+        self.assertEqual(collect_lines(lines), [])
 
     def test_sanitized_correction_requires_positive_evidence_and_defaults_false(self):
         events = [

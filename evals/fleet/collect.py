@@ -1,4 +1,4 @@
-"""Collect sanitized fleet failure events as fixed-shape hashed records."""
+"""Sanitized fleet failure event collector."""
 
 from __future__ import annotations
 
@@ -39,36 +39,27 @@ _FAILURE_STATUSES = {
     "failed", "failure", "error", "errored", "timed_out", "timedout", "timeout",
     "denied", "rejected", "cancelled", "canceled", "aborted",
 }
-_NON_TOOL_ITEM_TYPES = {
-    "agent_message", "assistant_message", "reasoning", "user_message", "system_message", "plan",
-}
+_NON_TOOL_ITEM_TYPES = {"agent_message", "assistant_message", "reasoning", "user_message", "system_message", "plan"}
 _NON_EVENT_CODEX_TYPES = {
-    "session_meta", "response_item", "thread.started", "thread.completed", "turn.started",
-    "turn.completed", "turn.failed", "item.started", "item.completed", "item.failed", "error",
+    "session_meta", "response_item", "thread.started", "thread.completed", "turn.started", "turn.completed",
+    "turn.failed", "item.started", "item.completed", "item.failed", "error",
 }
 _NON_CORRECTION_TYPES = {
     "thread.started", "thread.completed", "turn.started", "turn.completed",
     "agent_message", "assistant_message", "reasoning", "metadata",
 }
-_SUCCESS_STATUSES = {
-    "ok", "success", "succeeded", "completed", "complete", "passed", "pass",
-    "resolved", "accepted", "approved", "done",
-}
+_SUCCESS_STATUSES = {"ok", "success", "succeeded", "completed", "complete", "passed", "pass", "resolved", "accepted", "approved", "done"}
 _NON_FAILURE_LABELS = _SUCCESS_STATUSES | {"unknown", "pending", "unverified", "inconclusive"}
-_FAILURE_LABELS = _FAILURE_STATUSES | {
-    "timed-out", "changes-requested", "request-changes", "needs-work", "blocked",
-}
+_FAILURE_LABELS = _FAILURE_STATUSES | {"timed-out", "changes-requested", "request-changes", "needs-work", "blocked"}
 _CORRECTION_MARKERS = (
-    "correction", "corrective", "feedback", "failure", "failed", "error", "incident",
-    "regression", "rejected", "rejection", "denied", "defect", "bug", "blocking",
-    "finding", "changes-requested", "request-changes",
+    "correction", "corrective", "feedback", "failure", "failed", "error", "incident", "regression",
+    "rejected", "rejection", "denied", "defect", "bug", "blocking", "finding", "changes-requested", "request-changes",
 )
 _SKIP_TEXT_KEYS = {
     "session", "session_id", "sessionId", "sessionID", "thread_id", "threadId", "threadID",
-    "conversation_id", "conversationId", "id", "item_id", "itemId", "call_id", "callId",
-    "path", "file", "filename", "cwd", "root", "repo", "repository", "sha", "sha256",
-    "hash", "digest", "timestamp", "created_at", "recorded_at", "updated_at", "started_at",
-    "ended_at",
+    "conversation_id", "conversationId", "id", "item_id", "itemId", "call_id", "callId", "path", "file",
+    "filename", "cwd", "root", "repo", "repository", "sha", "sha256", "hash", "digest", "timestamp",
+    "created_at", "recorded_at", "updated_at", "started_at", "ended_at",
 }
 _KIND_ALIASES = {
     "jira-compact": "jira-compact", "jiracompact": "jira-compact", "jira": "jira-compact",
@@ -128,14 +119,12 @@ def _parse_text(text: str) -> list[dict[str, Any]]:
     except (ValueError, TypeError):
         parsed = None
         for line in text.splitlines():
-            line = line.strip()
-            if not line:
+            if not line.strip():
                 continue
             try:
-                value = json.loads(line)
+                records.extend(_flatten_records(json.loads(line)))
             except (ValueError, TypeError):
                 continue
-            records.extend(_flatten_records(value))
         return records
     records.extend(_flatten_records(parsed))
     return records
@@ -347,34 +336,47 @@ def _codex_failure(record: dict[str, Any], path_hint: str, context: str | None) 
                          critical, regression)
 
 
-def _response_item_event(record: dict[str, Any], context: str | None,
-                         calls: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any] | None:
+def _response_item_event(record: dict[str, Any], context: str | None, order: int,
+                         calls: dict[tuple[str, str], list[Any]]) -> None:
     payload = record.get("payload") if isinstance(record.get("payload"), dict) else None
     if payload is None:
-        return None
+        return
     payload_type = str(payload.get("type") or "").strip().lower()
+    if payload_type not in {"function_call", "function_call_output"}:
+        return
     call_id = payload.get("call_id") or payload.get("callId")
+    containers = [record, payload] + [
+        base[key] for base in (record, payload) for key in ("metadata", "meta") if isinstance(base.get(key), dict)]
     explicit_sessions = {
-        str(container[key]).strip() for container in (record, payload) for key in SESSION_KEYS
-        if key in container and container[key] is not None and str(container[key]).strip()
+        str(c[key]).strip() for c in containers for key in SESSION_KEYS
+        if key in c and c[key] is not None and str(c[key]).strip()
     }
     if len(explicit_sessions) > 1:
-        return None
+        return
     session = explicit_sessions.pop() if explicit_sessions else context
+    if not session or not isinstance(call_id, str) or not call_id:
+        return
+    slot = calls.setdefault((session, call_id), [None, 0, 0, None, order])
     if payload_type == "function_call":
-        if session and isinstance(call_id, str) and call_id:
-            calls[(session, call_id)] = payload
-        return None
-    if payload_type != "function_call_output" or not session or not isinstance(call_id, str) or not call_id:
-        return None
-    call = calls.pop((session, call_id), None)
+        slot[1] += 1
+        if slot[1] == 1:
+            slot[0] = payload
+        else:
+            slot[0] = slot[3] = None
+        return
+    slot[2] += 1
+    if slot[2] > 1:
+        slot[0] = slot[3] = None
+        return
+    call = slot[0]
     if call is None or _parse_exit_code_text(_output_text(payload.get("output", payload))) in (None, 0):
-        return None
+        return
     explicit = _first(payload, _KIND_KEYS) or _first(call, _KIND_KEYS)
     critical, regression = _event_flags(record, payload, call)
     texts = [*_candidate_texts(call), *_candidate_texts(payload)]
-    return _event_record(classify_kind(texts, explicit), "codex", session,
-                         critical, regression)
+    slot[3] = _event_record(classify_kind(texts, explicit), "codex", session,
+                            critical, regression)
+    slot[4] = order
 
 
 def _looks_like_non_correction(record: dict[str, Any]) -> bool:
@@ -384,9 +386,7 @@ def _looks_like_non_correction(record: dict[str, Any]) -> bool:
     role = str(_first(record, ("role", "actor", "author", "speaker")) or "").strip().lower()
     if role in {"assistant", "agent", "system", "model"}:
         fields = " ".join(str(record.get(key) or "").lower() for key in ("type", "schema", "event"))
-        return not any(marker in fields for marker in (
-            "correction", "feedback", "review", "failure", "error",
-        ))
+        return not any(marker in fields for marker in ("correction", "feedback", "review", "failure", "error"))
     return False
 
 
@@ -449,10 +449,8 @@ def _correction_failure(record: dict[str, Any], source: str, path_hint: str,
 
 def _session_meta_session(record: dict[str, Any]) -> str | None:
     payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
-    meta_keys = (
-        "id", "session_id", "sessionId", "sessionID", "thread_id", "threadId", "threadID",
-        "conversation_id", "conversationId",
-    )
+    meta_keys = ("id", "session_id", "sessionId", "sessionID", "thread_id", "threadId", "threadID",
+                 "conversation_id", "conversationId")
     for container in (payload, record):
         for key in meta_keys:
             value = container.get(key)
@@ -462,11 +460,10 @@ def _session_meta_session(record: dict[str, Any]) -> str | None:
 
 
 def collect_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -> list[dict[str, Any]]:
-    """Collect fixed-shape records from decoded event dictionaries."""
-    collected: list[dict[str, Any]] = []
+    collected: list[tuple[int, dict[str, Any]]] = []
     context: str | None = None
-    calls: dict[tuple[str, str], dict[str, Any]] = {}
-    for record in records:
+    calls: dict[tuple[str, str], list[Any]] = {}
+    for order, record in enumerate(records):
         if not isinstance(record, dict):
             continue
         event_type = str(record.get("type") or "").strip().lower()
@@ -474,27 +471,24 @@ def collect_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -
             session = (_session_meta_session(record) if event_type == "session_meta"
                        else _raw_session(record, None, allow_id=False))
             if session:
-                if session != context:
-                    calls.clear()
                 context = session
             continue
         if event_type == "response_item":
-            event = _response_item_event(record, context, calls)
-            if event is not None:
-                collected.append({field: event[field] for field in FIELDS})
+            _response_item_event(record, context, order, calls)
             continue
         record_source = infer_source(record, path_hint)
         if record_source == "codex":
-            top_session = _raw_session(record, None, allow_id=False)
-            if top_session and top_session != context:
-                calls.clear()
+            if top_session := _raw_session(record, None, allow_id=False):
                 context = top_session
             event = _codex_failure(record, path_hint, context)
         else:
             event = _correction_failure(record, record_source, path_hint, context)
         if event is not None:
-            collected.append({field: event[field] for field in FIELDS})
-    return collected
+            collected.append((order, {field: event[field] for field in FIELDS}))
+    for slot in calls.values():
+        if slot[1] == 1 and slot[2] == 1 and slot[3] is not None:
+            collected.append((slot[4], {field: slot[3][field] for field in FIELDS}))
+    return [event for _, event in sorted(collected, key=lambda item: item[0])]
 
 
 def collect_text(text: str, *, path_hint: str = "") -> list[dict[str, Any]]:
