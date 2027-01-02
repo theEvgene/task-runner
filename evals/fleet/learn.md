@@ -34,11 +34,17 @@ Stages run in this fixed order, and the first failure stops the pipeline:
    creates editable replay bundles. The emitted manifest must be
    `fleet-replay-bundles/1` with exact keys, clusters and digest matching the
    pipeline input, exact skipped rows, and exact selected bundle entries.
-   `bundles/` on disk must match the emitted manifest and contain only the
-   expected bundle directories and files: provenance, cases, expected, tools,
-   context files, and evidence are schema-checked for exact keys, allowed
-   cluster/kind values, canonical case coverage, and the recomputed bundle
-   digest; symlinks, extras, and drift are rejected.
+   Every `sessions` value, including manifest `clusters` and `skipped` rows on
+   stdout and disk and provenance `cluster`, must be a strict JSON integer
+   `>= 1`; booleans and floats are rejected. `bundles/` on disk must match the
+   emitted manifest and contain only the expected bundle directories and
+   files: provenance, cases, expected, tools, context files, and evidence are
+   schema-checked for exact keys, allowed cluster/kind values, canonical case
+   coverage, and the recomputed bundle digest; symlinks, extras, and drift are
+   rejected. Archived context paths must be relative `/`-separated names with
+   no drive prefixes, backslashes, anchors, empty components, or `.`/`..`
+   components; validation walks bounded path components and rejects invalid
+   names before reading the context tree.
 5. `python candidate.py regrade NEW_DIR/bundles` regrades the saved evidence.
    Its report must be `fleet-candidate-regrade/1` with exact keys: bundle
    results must cover exactly the selected bundles, match the on-disk bundle
@@ -111,8 +117,10 @@ All tests are offline; `test_learn.py` mocks sibling `inner.py`/`candidate.py`
 stage CLIs because they arrive separately. Tests include negative controls for
 non-array/wrapped/private `inner.py` output, disallowed cluster kinds, bare or
 extra-field manifest/regrade reports, input/disk manifest mismatches, missing
-or extra bundle/case/context/evidence coverage, wrong digests, and private
-fields in nested results/arms. Run:
+or extra bundle/case/context/evidence coverage, wrong digests, boolean/float
+session counts in clusters, manifest stdout/disk and provenance, invalid
+anchored/drive-relative context paths, and private fields in nested
+results/arms. Run:
 
 ```powershell
 python -m unittest discover -s evals/fleet

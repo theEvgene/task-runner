@@ -165,15 +165,36 @@ def _selection(clusters):
     return selected, skipped, unmapped
 
 
+def _validate_skipped(value, stage):
+    if not isinstance(value, list):
+        _fail(stage)
+    for row in value:
+        if (not isinstance(row, dict)
+                or set(row) != {"kind", "sessions", "priority", "reason"}):
+            _fail(stage)
+        if (not _one(row["kind"], KINDS)
+                or type(row["sessions"]) is not int or row["sessions"] < 1
+                or not _one(row["priority"], PRIORITIES)
+                or not _one(row["reason"], ("observe", "unmapped-kind"))):
+            _fail(stage)
+    return value
+
+
 def validate_manifest(value, clusters):
     _exact(value, ("schema", "clusters", "clusters_digest", "bundles", "skipped"),
            "generate")
     if value["schema"] != CANDIDATE_MANIFEST_SCHEMA:
         _fail("generate")
-    if value["clusters"] != clusters or value["clusters_digest"] != _digest(clusters):
+    try:
+        raw_clusters = validate_clusters(value["clusters"])
+    except StageError:
+        _fail("generate")
+    if (raw_clusters != clusters
+            or value["clusters_digest"] != _digest(clusters)):
         _fail("generate")
     selected, skipped, _ = _selection(clusters)
-    if value["skipped"] != skipped or not isinstance(value["bundles"], dict):
+    if (not isinstance(value["bundles"], dict)
+            or _validate_skipped(value["skipped"], "generate") != skipped):
         _fail("generate")
     entries = value["bundles"]
     if set(entries) != {cluster["kind"] for cluster in selected}:
@@ -227,14 +248,12 @@ def _read_context(folder, names, stage):
         _fail(stage, "invalid bundle")
     expected_dirs = set()
     for name in names:
-        rel = Path(name)
-        if (not _str(name) or "\\" in name or rel.is_absolute()
-                or ".." in rel.parts or rel.as_posix() != name):
+        parts = name.split("/") if _str(name) else []
+        if (not parts or "\\" in name or ":" in name or "\0" in name
+                or any(part in ("", ".", "..") for part in parts)):
             _fail(stage, "invalid bundle")
-        parent = rel.parent
-        while parent != Path("."):
-            expected_dirs.add(parent.as_posix())
-            parent = parent.parent
+        for index in range(1, len(parts)):
+            expected_dirs.add("/".join(parts[:index]))
     files = set()
     dirs = set()
     for path in ctx.rglob("*"):
@@ -265,7 +284,13 @@ def _read_context(folder, names, stage):
 def _validate_provenance(prov, cluster, keys, stage):
     _exact(prov, ("schema", "cluster", "cases", "archived_context", "saved_evidence"),
            stage)
-    if prov["schema"] != PROVENANCE_SCHEMA or prov["cluster"] != cluster:
+    if prov["schema"] != PROVENANCE_SCHEMA:
+        _fail(stage, "invalid bundle")
+    try:
+        prov_cluster = validate_clusters([prov["cluster"]])
+    except StageError:
+        _fail(stage, "invalid bundle")
+    if prov_cluster != [cluster]:
         _fail(stage, "invalid bundle")
     rows = prov["cases"]
     if not isinstance(rows, list) or len(rows) != len(keys):
@@ -485,9 +510,10 @@ def _validate_result(value, kind, digest, keys, expected, stage):
     return out
 
 
-def validate_disk(bundles, manifest, selected):
+def validate_disk(bundles, manifest, clusters):
     if not _plain_dir(bundles):
         _fail("generate", "missing output")
+    selected, _, _ = _selection(clusters)
     kinds = [cluster["kind"] for cluster in selected]
     expected_entries = {"manifest.json"} | set(kinds)
     try:
@@ -497,7 +523,7 @@ def validate_disk(bundles, manifest, selected):
     if len(names) != len(set(names)) or set(names) != expected_entries:
         _fail("generate", "invalid bundle output")
     disk_manifest = _read_json_file(bundles / "manifest.json", "generate")
-    if disk_manifest != manifest:
+    if validate_manifest(disk_manifest, clusters) != manifest:
         _fail("generate", "invalid bundle output")
     disk = {}
     for cluster in selected:

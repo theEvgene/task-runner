@@ -131,7 +131,7 @@ def run_pipeline(inputs, out_dir, fleet_dir=None):
         fleet / "candidate.py",
         ["generate", out / "clusters.json", "--out", bundles],
         "generate"), "generate"), clusters)
-    disk = validate_disk(bundles, manifest, selected)
+    disk = validate_disk(bundles, manifest, clusters)
 
     process = invoke(
         fleet / "candidate.py", ["regrade", bundles], "regrade")
