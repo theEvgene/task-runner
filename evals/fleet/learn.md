@@ -41,17 +41,24 @@ Stages run in this fixed order, and the first failure stops the pipeline:
    files: provenance, cases, expected, tools, context files, and evidence are
    schema-checked for exact keys, allowed cluster/kind values, canonical case
    coverage, and the recomputed bundle digest; symlinks, extras, and drift are
-   rejected. Archived context paths must be relative `/`-separated names with
-   no drive prefixes, backslashes, anchors, empty components, or `.`/`..`
-   components; validation walks bounded path components and rejects invalid
-   names before reading the context tree.
+   rejected. Both `archived_context.files` and `archived_context.before_files`
+   paths must be relative `/`-separated names with no drive prefixes,
+   backslashes, anchors, empty components, or `.`/`..` components; validation
+   applies the same safe path checks to both maps, walks bounded path
+   components, and rejects invalid names before reading the context tree.
 5. `python candidate.py regrade NEW_DIR/bundles` regrades the saved evidence.
    Its report must be `fleet-candidate-regrade/1` with exact keys: bundle
    results must cover exactly the selected bundles, match the on-disk bundle
    digests and evidence, cover canonical case keys, use allowlisted
    statuses/reasons/fields, include the exact unmapped-cluster issues (or none),
    and carry a verdict consistent with the bundle results and process exit.
-   A bare verdict or any extra/private field is rejected.
+   A bare verdict or any extra/private field is rejected. Every confirmed case
+   must bind both `before` and `after` arm answers to the fixed canonical saved
+   reports (`argv-before.json`, `argv-after.json`, `holdout-before.json`,
+   `holdout-after.json`): each answer must be a non-empty command array of
+   non-empty string tokens and exactly match the saved report answer and
+   status. Null, private, invalid-shape, or non-canonical answers are rejected
+   even when statuses, digests, evidence and regrade agree.
 
 Missing `collect.py`, `inner.py`, `cluster.py` or `candidate.py` is a missing
 stage and exits `2` before `NEW_DIR` is created. Stage nonzero exits, malformed
@@ -80,8 +87,9 @@ Input contents, stderr text, raw transcripts, credentials, private paths and
 untrusted diagnostic strings are never written by the orchestrator. Stage
 outputs containing extra or private fields fail closed instead of being
 persisted. The top-level report contains only relative artifact names, counts,
-statuses and digests. Sibling stages are expected to emit sanitized JSON under
-their own contracts.
+statuses and digests. Raw answers from evidence or saved reports are never
+copied into the orchestration summary (`report.json` or stdout). Sibling stages
+are expected to emit sanitized JSON under their own contracts.
 
 ## Exit codes and unconfirmed evidence
 
@@ -119,8 +127,13 @@ non-array/wrapped/private `inner.py` output, disallowed cluster kinds, bare or
 extra-field manifest/regrade reports, input/disk manifest mismatches, missing
 or extra bundle/case/context/evidence coverage, wrong digests, boolean/float
 session counts in clusters, manifest stdout/disk and provenance, invalid
-anchored/drive-relative context paths, and private fields in nested
-results/arms. Run:
+anchored/drive-relative context paths in both `files` and `before_files`
+(even with recomputed digests), null/private/non-canonical confirmed answers
+even when results agree, and private fields in nested results/arms.
+`test_learn_strict.py` also builds bundles from the real `argv.json`/`holdout.json`
+fixtures, archived context and fixed saved reports, confirming a full run and
+asserting that raw answer tokens are absent from the orchestration summary.
+Run:
 
 ```powershell
 python -m unittest discover -s evals/fleet

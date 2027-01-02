@@ -7,10 +7,90 @@ import unittest
 from unittest.mock import patch
 
 import learn
+import replay
+from learn_saved import saved_answers
 from learn_test_support import (
     SENTINEL, clone, digest, edit_json, event, fleet_dir, runner_factory, spec,
     write_json,
 )
+
+
+def real_model(cluster):
+    kind = cluster["kind"]
+    fixtures = {suite: replay.paired_cases(suite) for suite in ("argv", "holdout")}
+    saved = saved_answers()
+    before_ctx = replay.historical(argv=True, version="ec16e68b")
+    after_ctx = replay.historical(argv=True, version="0f7298d4")
+    cases, expected, tools, prov_rows = [], {}, {}, []
+    for key in learn.KIND_CASES[kind]:
+        suite, case_id = key.split("/", 1)
+        row = next(row for row in fixtures[suite] if row[0] == case_id)
+        cases.append({"key": key, "suite": suite, "id": case_id,
+                      "source": row[1], "request": row[2]})
+        expected[key] = list(row[4])
+        tools[key] = {"help": row[3]}
+        prov_rows.append({"key": key, "suite": suite, "id": case_id,
+                          "source": row[1], "fixture": suite + ".json",
+                          "fixture_digest": digest(fixtures[suite])})
+    prov = {
+        "schema": learn.PROVENANCE_SCHEMA, "cluster": dict(cluster),
+        "cases": prov_rows,
+        "archived_context": {
+            "root": "evals/fleet/archive", "version": "0f7298d4",
+            "before_version": "ec16e68b",
+            "files": {name: digest(text) for name, text in after_ctx.items()},
+            "before_files": {name: digest(text) for name, text in before_ctx.items()},
+        },
+        "saved_evidence": {
+            "argv": {"before": "argv-before.json", "after": "argv-after.json"},
+            "holdout": {"before": "holdout-before.json", "after": "holdout-after.json"},
+        },
+    }
+    bundle_digest = digest({"provenance": prov, "cases": cases,
+                            "expected": expected, "tools": tools,
+                            "context": after_ctx})
+    jira = kind == "jira-compact"
+    rows = []
+    for key in learn.KIND_CASES[kind]:
+        suite, case_id = key.split("/", 1)
+        b = saved[(suite, "before")][case_id]
+        a = saved[(suite, "after")][case_id]
+        before = {"saved_status": b["status"], "regraded": b["status"],
+                  "answer": list(b["answer"]), "verdict": "graded",
+                  "reason": None,
+                  "unexpected_flags": ["--compact"] if jira else [
+                      "--artifact", "--timeout-seconds"],
+                  "missing_flags": [] if jira else ["--return-file", "--timeout"]}
+        after = {"saved_status": a["status"], "regraded": a["status"],
+                 "answer": list(a["answer"]), "verdict": "graded",
+                 "reason": None, "unexpected_flags": [], "missing_flags": []}
+        rows.append({"key": key, "suite": suite, "id": case_id,
+                     "expected": list(expected[key]), "before": before,
+                     "after": after, "verdict": "confirmed", "reason": None})
+    evidence = {"schema": learn.EVIDENCE_SCHEMA, "bundle": kind,
+                "bundle_digest": bundle_digest, "verdict": "confirmed",
+                "cases": rows}
+    return {"digest": bundle_digest, "provenance": prov, "cases": cases,
+            "expected": expected, "tools": tools, "context": after_ctx,
+            "evidence": evidence}
+
+
+def real_spec(clusters):
+    models = {cluster["kind"]: real_model(cluster) for cluster in clusters}
+    manifest = {
+        "schema": learn.CANDIDATE_MANIFEST_SCHEMA,
+        "clusters": [dict(cluster) for cluster in clusters],
+        "clusters_digest": digest(clusters),
+        "bundles": {
+            kind: {"path": kind, "cases": list(learn.KIND_CASES[kind]),
+                   "evidence": "confirmed"}
+            for kind in models},
+        "skipped": [],
+    }
+    regrade = {"schema": learn.REGRADE_SCHEMA, "verdict": "confirmed",
+               "bundles": {kind: clone(data["evidence"])
+                           for kind, data in models.items()}}
+    return manifest, models, regrade, 0
 
 
 class LearnStrictTests(unittest.TestCase):
@@ -153,6 +233,86 @@ class LearnStrictTests(unittest.TestCase):
                                         disk_mutate=mutate)
                 code, out, stdout, stderr = self.execute(root, runner)
                 self.assert_generate_failed(code, out, stdout, stderr)
+
+    def test_before_files_rejects_invalid_paths_with_recomputed_digest(self):
+        clusters = [{"kind": "jira-compact", "sessions": 1,
+                     "priority": "candidate"}]
+        for name in ("C:foo", "C:/foo", "/foo", "../foo"):
+            with self.subTest(path=name), \
+                    tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                blueprint = spec(clusters)
+                data = blueprint[1]["jira-compact"]
+                bad_prov = clone(data["provenance"])
+                bad_prov["archived_context"]["before_files"] = {name: "0" * 64}
+                new_digest = digest({
+                    "provenance": bad_prov, "cases": data["cases"],
+                    "expected": data["expected"], "tools": data["tools"],
+                    "context": data["context"],
+                })
+                bad_regrade = clone(blueprint[2])
+                bad_regrade["bundles"]["jira-compact"][
+                    "bundle_digest"] = new_digest
+
+                def mutate(out, prov=bad_prov, value=new_digest):
+                    write_json(out / "jira-compact/provenance.json", prov)
+                    edit_json(out / "jira-compact/evidence.json",
+                              lambda e: e.update(bundle_digest=value))
+
+                runner = runner_factory(
+                    [event(1)], [], clusters, blueprint=blueprint,
+                    regrade=bad_regrade, disk_mutate=mutate)
+                code, out, stdout, stderr = self.execute(root, runner)
+                self.assert_generate_failed(code, out, stdout, stderr)
+
+    def test_confirmed_answers_reject_null_private_even_if_results_agree(self):
+        clusters = [{"kind": "jira-compact", "sessions": 1,
+                     "priority": "candidate"}]
+        bad_values = (None, [], ["t-lan", "run", "--x"], [SENTINEL])
+        for arm in ("before", "after"):
+            for bad in bad_values:
+                with self.subTest(arm=arm, answer=bad), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    manifest, models, regrade, code = spec(clusters)
+                    for kind, data in models.items():
+                        for row in data["evidence"]["cases"]:
+                            row[arm]["answer"] = clone(bad)
+                        for row in regrade["bundles"][kind]["cases"]:
+                            row[arm]["answer"] = clone(bad)
+                    runner = runner_factory(
+                        [event(1)], [], clusters,
+                        blueprint=(manifest, models, regrade, code))
+                    code, out, stdout, stderr = self.execute(root, runner)
+                    self.assert_generate_failed(code, out, stdout, stderr)
+
+    def test_actual_fixtures_confirm_and_summary_omits_raw_answers(self):
+        clusters = [
+            {"kind": "jira-compact", "sessions": 2, "priority": "candidate"},
+            {"kind": "lan-timeout", "sessions": 1, "priority": "required"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blueprint = real_spec(clusters)
+            runner = runner_factory([event(1)], [], clusters,
+                                    blueprint=blueprint)
+            code, out, stdout, stderr = self.execute(root, runner)
+            self.assertEqual(code, 0)
+            self.assertEqual(stderr, "")
+            report = json.loads(stdout)
+            self.assertEqual(report["verdict"], "confirmed")
+            summary = (out / "report.json").read_text(encoding="utf-8")
+            for token in ("answer", "read-fields", "return-file", "t-jira", "t-lan"):
+                self.assertNotIn(token, stdout)
+                self.assertNotIn(token, summary)
+            regrade = json.loads((out / "regrade.json").read_text(encoding="utf-8"))
+            saved = saved_answers()
+            for result in regrade["bundles"].values():
+                for case in result["cases"]:
+                    for arm in ("before", "after"):
+                        self.assertEqual(
+                            case[arm]["answer"],
+                            saved[(case["suite"], arm)][case["id"]]["answer"])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import learn
+from learn_saved import saved_answers
 
 SENTINEL = "RAW-PRIVATE-SENTINEL-7391"
 
@@ -89,21 +90,27 @@ def model(cluster, verdict="confirmed"):
     bundle_digest = digest({"provenance": prov, "cases": cases,
                             "expected": expected, "tools": tools,
                             "context": context})
+    saved = saved_answers()
     rows = []
     for key in keys:
-        before = {"saved_status": "wrong", "regraded": "wrong",
-                  "answer": ["t-lan", "run", "--x"], "verdict": "graded",
+        suite, case_id = key.split("/", 1)
+        before_fixed = saved[(suite, "before")][case_id]
+        after_fixed = saved[(suite, "after")][case_id]
+        before = {"saved_status": before_fixed["status"],
+                  "regraded": before_fixed["status"],
+                  "answer": list(before_fixed["answer"]), "verdict": "graded",
                   "reason": None, "unexpected_flags": ["--compact"],
                   "missing_flags": []}
-        after = {"saved_status": "pass", "regraded": "pass",
-                 "answer": ["t-lan", "run", "--x"], "verdict": "graded",
+        after = {"saved_status": after_fixed["status"],
+                 "regraded": after_fixed["status"],
+                 "answer": list(after_fixed["answer"]), "verdict": "graded",
                  "reason": None, "unexpected_flags": [], "missing_flags": []}
         if verdict == "confirmed":
             case_verdict, reason = "confirmed", None
         else:
             after = {"saved_status": "wrong", "regraded": "wrong",
-                     "answer": ["t-lan", "run", "--x"], "verdict": "graded",
-                     "reason": None}
+                     "answer": list(after_fixed["answer"]),
+                     "verdict": "graded", "reason": None}
             case_verdict, reason = "unconfirmed", "after-not-pass"
         rows.append({"key": key, "suite": key.split("/")[0],
                      "id": key.split("/", 1)[1], "expected": list(expected[key]),

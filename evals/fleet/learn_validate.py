@@ -1,10 +1,11 @@
-"""Strict schemas and sanitized projections for the offline fleet learning pipeline."""
 from __future__ import annotations
 
 import hashlib
 import json
 from pathlib import Path
 import re
+
+from learn_saved import confirmed_answers_valid, valid_answer
 
 CANDIDATE_MANIFEST_SCHEMA = "fleet-replay-bundles/1"
 REGRADE_SCHEMA = "fleet-candidate-regrade/1"
@@ -242,16 +243,21 @@ def _read_json_file(path, stage):
     return parse_json(text, stage)
 
 
+def _context_parts(name, stage):
+    parts = name.split("/") if _str(name) else []
+    if (not parts or "\\" in name or ":" in name or "\0" in name
+            or any(part in ("", ".", "..") for part in parts)):
+        _fail(stage, "invalid bundle")
+    return parts
+
+
 def _read_context(folder, names, stage):
     ctx = folder / "context"
     if not _plain_dir(ctx) or not names:
         _fail(stage, "invalid bundle")
     expected_dirs = set()
     for name in names:
-        parts = name.split("/") if _str(name) else []
-        if (not parts or "\\" in name or ":" in name or "\0" in name
-                or any(part in ("", ".", "..") for part in parts)):
-            _fail(stage, "invalid bundle")
+        parts = _context_parts(name, stage)
         for index in range(1, len(parts)):
             expected_dirs.add("/".join(parts[:index]))
     files = set()
@@ -315,7 +321,8 @@ def _validate_provenance(prov, cluster, keys, stage):
         if not isinstance(mapping, dict) or not mapping:
             _fail(stage, "invalid bundle")
         for name, value in mapping.items():
-            if not _str(name) or not _hex(value):
+            _context_parts(name, stage)
+            if not _hex(value):
                 _fail(stage, "invalid bundle")
         maps[field] = dict(mapping)
     saved = prov["saved_evidence"]
@@ -414,9 +421,7 @@ def _validate_arm(arm, stage):
         _fail(stage)
     if regraded is not None and not _one(regraded, STATUSES):
         _fail(stage)
-    if answer is not None and (
-            not isinstance(answer, list)
-            or not all(isinstance(value, str) for value in answer)):
+    if answer is not None and not valid_answer(answer):
         _fail(stage)
     if not _one(verdict, ("graded", "unconfirmed")):
         _fail(stage)
@@ -487,6 +492,8 @@ def _validate_result(value, kind, digest, keys, expected, stage):
                     or before["regraded"] != "wrong"
                     or after["regraded"] != "pass"):
                 _fail(stage)
+            if not confirmed_answers_valid(suite, case_id, before, after):
+                _fail(stage, "invalid bundle")
         elif reason is None:
             _fail(stage)
         cases.append({
