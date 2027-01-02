@@ -6,25 +6,26 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 
+from learn_validate import (
+    ARM_ALLOWED, ARM_KEYS, ARM_REASONS, ARM_REQ, BLOCK_REASONS,
+    BUNDLE_FILES, CANDIDATE_MANIFEST_SCHEMA, CASE_FIELDS, CASE_KEYS,
+    CASE_REASONS, EVIDENCE_SCHEMA, EVENT_FIELDS, FIELDS, HEX64, KINDS,
+    KIND_CASES, PRIORITIES, PROVENANCE_SCHEMA, PROV_ROW_FIELDS,
+    REGRADE_SCHEMA, RESULT_REQ, SESSION_RE, SOURCES, STATUSES,
+    StageError, _digest, _fail, _selection, parse_json, validate_clusters,
+    validate_disk, validate_events, validate_manifest, validate_regrade,
+)
+
 SCHEMA = "fleet-learning-report/1"
-CANDIDATE_MANIFEST_SCHEMA = "fleet-replay-bundles/1"
-REGRADE_SCHEMA = "fleet-candidate-regrade/1"
 STAGES = (
     ("collect", "collect.py"),
     ("inner", "inner.py"),
     ("cluster", "cluster.py"),
     ("candidate", "candidate.py"),
 )
-FIELDS = ("session", "kind", "source", "critical", "regression")
-EVENT_FIELDS = frozenset(FIELDS)
-KINDS = frozenset(("jira-compact", "lan-timeout", "missing-command", "generic"))
-SOURCES = frozenset(("codex", "t3", "journal", "review", "user"))
-PRIORITIES = ("observe", "candidate", "required", "urgent")
-SESSION_RE = re.compile(r"[0-9a-f]{64}")
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
@@ -36,134 +37,12 @@ class LearnError(Exception):
         self.message = message
 
 
-class StageError(Exception):
-    """A named stage failure without untrusted diagnostics."""
-
-    def __init__(self, stage, reason):
-        super().__init__(reason)
-        self.stage = stage
-        self.reason = reason
-
-
-def _unique_object(pairs):
-    obj = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError("duplicate JSON key")
-        obj[key] = value
-    return obj
-
-
-def _reject_constant(value):
-    raise ValueError("non-finite JSON number")
-
-
-def parse_json(text, stage):
-    if not isinstance(text, str):
-        raise StageError(stage, "invalid JSON")
-    try:
-        return json.loads(
-            text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
-    except (ValueError, TypeError):
-        raise StageError(stage, "invalid JSON") from None
-
-
 def write_json(path, value):
     try:
         text = json.dumps(value, indent=2, ensure_ascii=False) + "\n"
         Path(path).write_text(text, encoding="utf-8", newline="\n")
     except (OSError, UnicodeError):
         raise LearnError("cannot write output artifact") from None
-
-
-def validate_events(value, stage):
-    if not isinstance(value, list):
-        raise StageError(stage, "invalid event records")
-    result = []
-    for record in value:
-        if not isinstance(record, dict) or set(record) != EVENT_FIELDS:
-            raise StageError(stage, "invalid event records")
-        session = record["session"]
-        if (not isinstance(session, str)
-                or not SESSION_RE.fullmatch(session)):
-            raise StageError(stage, "invalid event records")
-        if (not isinstance(record["kind"], str)
-                or record["kind"] not in KINDS
-                or not isinstance(record["source"], str)
-                or record["source"] not in SOURCES
-                or type(record["critical"]) is not bool
-                or type(record["regression"]) is not bool):
-            raise StageError(stage, "invalid event records")
-        result.append({field: record[field] for field in FIELDS})
-    return result
-
-
-def _inner_rows(value):
-    if isinstance(value, list):
-        return value
-    if isinstance(value, dict):
-        return next((value[key] for key in ("events", "records", "rows")
-                     if isinstance(value.get(key), list)), None)
-    return None
-
-
-def _is_event_container(value):
-    rows = _inner_rows(value)
-    return rows is not None and all(
-        isinstance(row, dict) and set(row) == EVENT_FIELDS for row in rows)
-
-
-def _inner_event_rows(value):
-    rows = _inner_rows(value)
-    if not rows:
-        return []
-    if all(isinstance(row, dict) and set(row) == EVENT_FIELDS for row in rows):
-        return validate_events(rows, "inner")
-    if any(isinstance(row, dict) and set(row) & EVENT_FIELDS for row in rows):
-        raise StageError("inner", "invalid event records")
-    return []
-
-
-def validate_clusters(value):
-    if not isinstance(value, list):
-        raise StageError("cluster", "invalid clusters")
-    result = []
-    seen = set()
-    for row in value:
-        if (not isinstance(row, dict)
-                or set(row) != {"kind", "sessions", "priority"}):
-            raise StageError("cluster", "invalid clusters")
-        kind = row["kind"]
-        sessions = row["sessions"]
-        priority = row["priority"]
-        if (not isinstance(kind, str) or not kind.strip()
-                or kind != kind.strip()
-                or type(sessions) is not int or sessions < 1
-                or priority not in PRIORITIES or kind in seen):
-            raise StageError("cluster", "invalid clusters")
-        seen.add(kind)
-        result.append({"kind": kind, "sessions": sessions, "priority": priority})
-    return result
-
-
-def validate_manifest(value):
-    if not isinstance(value, dict):
-        raise StageError("generate", "invalid JSON report")
-    if ("schema" in value
-            and value["schema"] != CANDIDATE_MANIFEST_SCHEMA):
-        raise StageError("generate", "invalid report schema")
-
-
-def validate_regrade(value, expected):
-    if not isinstance(value, dict):
-        raise StageError("regrade", "invalid JSON report")
-    if value.get("verdict") not in ("confirmed", "unconfirmed"):
-        raise StageError("regrade", "invalid verdict")
-    if value["verdict"] != expected:
-        raise StageError("regrade", "verdict does not match exit")
-    if ("schema" in value
-            and value["schema"] != REGRADE_SCHEMA):
-        raise StageError("regrade", "invalid report schema")
 
 
 def run_command(script, args):
@@ -234,11 +113,10 @@ def run_pipeline(inputs, out_dir, fleet_dir=None):
         "collect")
     write_json(out / "collect.json", collected)
 
-    inner_value = parse_json(
-        run_stage(fleet / "inner.py", paths, "inner"), "inner")
-    inner_rows = _inner_event_rows(inner_value)
-    inner_artifact = inner_rows if _is_event_container(inner_value) else inner_value
-    write_json(out / "inner.json", inner_artifact)
+    inner_rows = validate_events(
+        parse_json(run_stage(fleet / "inner.py", paths, "inner"), "inner"),
+        "inner")
+    write_json(out / "inner.json", inner_rows)
     events = _merge_events(collected, inner_rows)
     write_json(out / "events.json", events)
 
@@ -246,28 +124,22 @@ def run_pipeline(inputs, out_dir, fleet_dir=None):
         run_stage(fleet / "cluster.py", [out / "events.json"], "cluster"),
         "cluster"))
     write_json(out / "clusters.json", clusters)
+    selected, _, unmapped = _selection(clusters)
 
     bundles = out / "bundles"
-    generated = parse_json(run_stage(
+    manifest = validate_manifest(parse_json(run_stage(
         fleet / "candidate.py",
         ["generate", out / "clusters.json", "--out", bundles],
-        "generate"), "generate")
-    validate_manifest(generated)
-    manifest = bundles / "manifest.json"
-    if not bundles.is_dir() or not manifest.is_file():
-        raise StageError("generate", "missing output")
-    try:
-        parse_json(manifest.read_text(encoding="utf-8"), "generate")
-    except (OSError, UnicodeError):
-        raise StageError("generate", "missing output") from None
+        "generate"), "generate"), clusters)
+    disk = validate_disk(bundles, manifest, selected)
 
     process = invoke(
         fleet / "candidate.py", ["regrade", bundles], "regrade")
     if process.returncode not in (0, 1):
         raise StageError("regrade", f"exit {process.returncode}")
     expected = "confirmed" if process.returncode == 0 else "unconfirmed"
-    regrade = parse_json(process.stdout, "regrade")
-    validate_regrade(regrade, expected)
+    regrade = validate_regrade(
+        parse_json(process.stdout, "regrade"), expected, selected, unmapped, disk)
     write_json(out / "regrade.json", regrade)
 
     artifact_names = {
