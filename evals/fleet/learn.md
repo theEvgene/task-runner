@@ -58,7 +58,12 @@ Stages run in this fixed order, and the first failure stops the pipeline:
    `holdout-after.json`): each answer must be a non-empty command array of
    non-empty string tokens and exactly match the saved report answer and
    status. Null, private, invalid-shape, or non-canonical answers are rejected
-   even when statuses, digests, evidence and regrade agree.
+   even when statuses, digests, evidence and regrade agree. Confirmed
+   `unexpected_flags` and `missing_flags` are required and must exactly match
+   trusted grading of the fixed canonical answer and expected fixture (before
+   and after arms); unconfirmed arms, when diagnostics or an answer are present,
+   must likewise match the trusted values. Synthetic private flags are rejected
+   even when evidence and regrade agree.
 
 Missing `collect.py`, `inner.py`, `cluster.py` or `candidate.py` is a missing
 stage and exits `2` before `NEW_DIR` is created. Stage nonzero exits, malformed
@@ -129,7 +134,9 @@ or extra bundle/case/context/evidence coverage, wrong digests, boolean/float
 session counts in clusters, manifest stdout/disk and provenance, invalid
 anchored/drive-relative context paths in both `files` and `before_files`
 (even with recomputed digests), null/private/non-canonical confirmed answers
-even when results agree, and private fields in nested results/arms.
+even when results agree, synthetic private or wrong valid flag diagnostics in
+both before/after arms even when evidence and regrade agree, unconfirmed arm
+answer/diagnostic binding, and private fields in nested results/arms.
 `test_learn_strict.py` also builds bundles from the real `argv.json`/`holdout.json`
 fixtures, archived context and fixed saved reports, confirming a full run and
 asserting that raw answer tokens are absent from the orchestration summary.

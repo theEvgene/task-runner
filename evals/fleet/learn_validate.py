@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from learn_saved import confirmed_answers_valid, valid_answer
+from learn_saved import confirmed_answers_valid, trusted_arm_ok
 
 CANDIDATE_MANIFEST_SCHEMA = "fleet-replay-bundles/1"
 REGRADE_SCHEMA = "fleet-candidate-regrade/1"
@@ -409,7 +409,7 @@ def _validate_bundle(folder, cluster, stage):
     return {"digest": digest, "expected": expected, "evidence": evidence}
 
 
-def _validate_arm(arm, stage):
+def _validate_arm(arm, kind, suite, case_id, name, require, stage):
     if not isinstance(arm, dict) or not ARM_REQ <= set(arm) or not set(arm) <= ARM_KEYS:
         _fail(stage)
     saved = arm["saved_status"]
@@ -421,7 +421,7 @@ def _validate_arm(arm, stage):
         _fail(stage)
     if regraded is not None and not _one(regraded, STATUSES):
         _fail(stage)
-    if answer is not None and not valid_answer(answer):
+    if not trusted_arm_ok(suite, case_id, name, kind, arm, require):
         _fail(stage)
     if not _one(verdict, ("graded", "unconfirmed")):
         _fail(stage)
@@ -440,14 +440,9 @@ def _validate_arm(arm, stage):
         "verdict": verdict,
         "reason": reason,
     }
-    for name in ("unexpected_flags", "missing_flags"):
-        if name in arm:
-            values = arm[name]
-            if (not isinstance(values, list)
-                    or not all(isinstance(value, str)
-                               and value.startswith("--") for value in values)):
-                _fail(stage)
-            out[name] = list(values)
+    for field in ("unexpected_flags", "missing_flags"):
+        if field in arm:
+            out[field] = list(arm[field])
     return out
 
 
@@ -478,10 +473,13 @@ def _validate_result(value, kind, digest, keys, expected, stage):
                 or not all(isinstance(item, str) for item in case_expected)
                 or case_expected != expected[key]):
             _fail(stage)
-        before = _validate_arm(row["before"], stage)
-        after = _validate_arm(row["after"], stage)
         verdict = row["verdict"]
         reason = row["reason"]
+        require = verdict == "confirmed"
+        before = _validate_arm(
+            row["before"], kind, suite, case_id, "before", require, stage)
+        after = _validate_arm(
+            row["after"], kind, suite, case_id, "after", require, stage)
         if not _one(verdict, ("confirmed", "unconfirmed")):
             _fail(stage)
         if reason is not None and not _one(reason, CASE_REASONS):

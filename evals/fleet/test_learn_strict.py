@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import learn
 import replay
-from learn_saved import saved_answers
+from learn_saved import saved_answers, trusted_diagnostics
 from learn_test_support import (
     SENTINEL, clone, digest, edit_json, event, fleet_dir, runner_factory, spec,
     write_json,
@@ -49,21 +49,21 @@ def real_model(cluster):
     bundle_digest = digest({"provenance": prov, "cases": cases,
                             "expected": expected, "tools": tools,
                             "context": after_ctx})
-    jira = kind == "jira-compact"
     rows = []
     for key in learn.KIND_CASES[kind]:
         suite, case_id = key.split("/", 1)
         b = saved[(suite, "before")][case_id]
         a = saved[(suite, "after")][case_id]
+        bd = trusted_diagnostics(kind, suite, case_id, "before")
+        ad = trusted_diagnostics(kind, suite, case_id, "after")
         before = {"saved_status": b["status"], "regraded": b["status"],
                   "answer": list(b["answer"]), "verdict": "graded",
-                  "reason": None,
-                  "unexpected_flags": ["--compact"] if jira else [
-                      "--artifact", "--timeout-seconds"],
-                  "missing_flags": [] if jira else ["--return-file", "--timeout"]}
+                  "reason": None, "unexpected_flags": bd["unexpected_flags"],
+                  "missing_flags": bd["missing_flags"]}
         after = {"saved_status": a["status"], "regraded": a["status"],
                  "answer": list(a["answer"]), "verdict": "graded",
-                 "reason": None, "unexpected_flags": [], "missing_flags": []}
+                 "reason": None, "unexpected_flags": ad["unexpected_flags"],
+                 "missing_flags": ad["missing_flags"]}
         rows.append({"key": key, "suite": suite, "id": case_id,
                      "expected": list(expected[key]), "before": before,
                      "after": after, "verdict": "confirmed", "reason": None})
@@ -286,6 +286,74 @@ class LearnStrictTests(unittest.TestCase):
                     code, out, stdout, stderr = self.execute(root, runner)
                     self.assert_generate_failed(code, out, stdout, stderr)
 
+    def test_confirmed_diagnostics_reject_private_flags_when_docs_agree(self):
+        clusters = [
+            {"kind": "jira-compact", "sessions": 2, "priority": "candidate"},
+            {"kind": "lan-timeout", "sessions": 1, "priority": "required"},
+        ]
+        base = real_spec(clusters)
+        cases = (
+            ("synthetic", [f"--token={SENTINEL}"]),
+            ("wrong-valid", ["--bogus"]),
+            ("missing-key", None),
+        )
+        for kind in ("jira-compact", "lan-timeout"):
+            for arm in ("before", "after"):
+                for field in ("unexpected_flags", "missing_flags"):
+                    for label, value in cases:
+                        with self.subTest(kind=kind, arm=arm, field=field,
+                                          bad=label), \
+                                tempfile.TemporaryDirectory() as tmp:
+                            manifest, models, regrade, code = clone(base)
+                            for row in models[kind]["evidence"]["cases"]:
+                                if value is None:
+                                    row[arm].pop(field)
+                                else:
+                                    row[arm][field] = clone(value)
+                            for row in regrade["bundles"][kind]["cases"]:
+                                if value is None:
+                                    row[arm].pop(field)
+                                else:
+                                    row[arm][field] = clone(value)
+                            runner = runner_factory(
+                                [event(1)], [], clusters,
+                                blueprint=(manifest, models, regrade, code))
+                            code, out, stdout, stderr = self.execute(
+                                Path(tmp), runner)
+                            self.assert_generate_failed(
+                                code, out, stdout, stderr)
+
+    def test_unconfirmed_arm_answer_and_diagnostics_bind_canonical(self):
+        clusters = [{"kind": "jira-compact", "sessions": 1,
+                     "priority": "candidate"}]
+        base = spec(clusters, verdict="unconfirmed")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runner = runner_factory([event(1)], [], clusters, blueprint=base)
+            code, out, stdout, stderr = self.execute(root, runner)
+            self.assertEqual(code, 1)
+            self.assertEqual(stderr, "")
+            self.assertEqual(json.loads(stdout)["verdict"], "unconfirmed")
+        mutations = (
+            ("after", "answer", [f"--token={SENTINEL}"]),
+            ("after", "answer", ["t-jira", "read-fields", "--issue", "X"]),
+            ("before", "unexpected_flags", [f"--token={SENTINEL}"]),
+            ("before", "missing_flags", ["--bogus"]),
+        )
+        for arm, field, value in mutations:
+            with self.subTest(arm=arm, field=field), \
+                    tempfile.TemporaryDirectory() as tmp:
+                manifest, models, regrade, code = clone(base)
+                for row in models["jira-compact"]["evidence"]["cases"]:
+                    row[arm][field] = clone(value)
+                for row in regrade["bundles"]["jira-compact"]["cases"]:
+                    row[arm][field] = clone(value)
+                runner = runner_factory(
+                    [event(1)], [], clusters,
+                    blueprint=(manifest, models, regrade, code))
+                code, out, stdout, stderr = self.execute(Path(tmp), runner)
+                self.assert_generate_failed(code, out, stdout, stderr)
+
     def test_actual_fixtures_confirm_and_summary_omits_raw_answers(self):
         clusters = [
             {"kind": "jira-compact", "sessions": 2, "priority": "candidate"},
@@ -313,6 +381,17 @@ class LearnStrictTests(unittest.TestCase):
                         self.assertEqual(
                             case[arm]["answer"],
                             saved[(case["suite"], arm)][case["id"]]["answer"])
+                        self.assertEqual(
+                            case[arm]["unexpected_flags"],
+                            trusted_diagnostics(
+                                result["bundle"], case["suite"], case["id"],
+                                arm)["unexpected_flags"])
+                        self.assertEqual(
+                            case[arm]["missing_flags"],
+                            trusted_diagnostics(
+                                result["bundle"], case["suite"], case["id"],
+                                arm)["missing_flags"])
+            self.assertNotIn(SENTINEL, json.dumps(regrade))
 
 
 if __name__ == "__main__":

@@ -78,6 +78,77 @@ def saved_answers():
     return _saved_answers()
 
 
+FORBIDDEN_FLAGS = {
+    "jira-compact": frozenset(("--compact",)),
+    "lan-timeout": frozenset(("--timeout-seconds", "--artifact")),
+}
+
+
+@lru_cache(maxsize=1)
+def _fixtures():
+    rows = {}
+    for suite in SUITES:
+        data = _load(HERE / f"{suite}.json")
+        if not isinstance(data, list):
+            raise ValueError("invalid fixture")
+        seen = set()
+        for row in data:
+            if not isinstance(row, list) or len(row) != 5:
+                raise ValueError("invalid fixture")
+            case_id, _source, _request, _help, argv = row
+            if (not isinstance(case_id, str) or not case_id
+                    or case_id in seen or not valid_answer(argv)):
+                raise ValueError("invalid fixture")
+            seen.add(case_id)
+            rows[(suite, case_id)] = argv
+    return rows
+
+
+def _flags(argv):
+    return {token for token in argv[2::2]
+            if isinstance(token, str) and token.startswith("--")}
+
+
+def trusted_diagnostics(kind, suite, case_id, arm):
+    try:
+        forbidden = FORBIDDEN_FLAGS[kind]
+        expected = _fixtures()[(suite, case_id)]
+        answer = _saved_answers()[(suite, arm)][case_id]["answer"]
+        flags = _flags(answer)
+        expected_flags = _flags(expected)
+        return {
+            "unexpected_flags": sorted(flags & forbidden),
+            "missing_flags": sorted(expected_flags - flags),
+        }
+    except (KeyError, OSError, UnicodeError, ValueError, TypeError):
+        return None
+
+
+def trusted_answer(suite, case_id, arm):
+    try:
+        return _saved_answers()[(suite, arm)][case_id]["answer"]
+    except (KeyError, OSError, UnicodeError, ValueError, TypeError):
+        return None
+
+
+def trusted_arm_ok(suite, case_id, arm_name, kind, arm, require):
+    answer = arm.get("answer")
+    if answer is not None and (
+            not valid_answer(answer)
+            or answer != trusted_answer(suite, case_id, arm_name)):
+        return False
+    diag = trusted_diagnostics(kind, suite, case_id, arm_name)
+    if diag is None:
+        return False
+    for field in ("unexpected_flags", "missing_flags"):
+        if field in arm:
+            if arm[field] != diag[field]:
+                return False
+        elif require:
+            return False
+    return True
+
+
 def confirmed_answers_valid(suite, case_id, before, after):
     try:
         saved = _saved_answers()

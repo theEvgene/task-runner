@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import learn
-from learn_saved import saved_answers
+from learn_saved import saved_answers, trusted_diagnostics
 
 SENTINEL = "RAW-PRIVATE-SENTINEL-7391"
 
@@ -96,15 +96,18 @@ def model(cluster, verdict="confirmed"):
         suite, case_id = key.split("/", 1)
         before_fixed = saved[(suite, "before")][case_id]
         after_fixed = saved[(suite, "after")][case_id]
+        before_diag = trusted_diagnostics(kind, suite, case_id, "before")
+        after_diag = trusted_diagnostics(kind, suite, case_id, "after")
         before = {"saved_status": before_fixed["status"],
                   "regraded": before_fixed["status"],
                   "answer": list(before_fixed["answer"]), "verdict": "graded",
-                  "reason": None, "unexpected_flags": ["--compact"],
-                  "missing_flags": []}
+                  "reason": None, "unexpected_flags": before_diag["unexpected_flags"],
+                  "missing_flags": before_diag["missing_flags"]}
         after = {"saved_status": after_fixed["status"],
                  "regraded": after_fixed["status"],
                  "answer": list(after_fixed["answer"]), "verdict": "graded",
-                 "reason": None, "unexpected_flags": [], "missing_flags": []}
+                 "reason": None, "unexpected_flags": after_diag["unexpected_flags"],
+                 "missing_flags": after_diag["missing_flags"]}
         if verdict == "confirmed":
             case_verdict, reason = "confirmed", None
         else:
