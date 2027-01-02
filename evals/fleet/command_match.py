@@ -45,10 +45,15 @@ MALFORMED_NUMBER = _MalformedNumber()
 INVALID_SESSION = object()
 JSON_ERRORS = (ValueError, TypeError, OverflowError)
 MAX_INT_DIGITS = 64
+MAX_INT_VALUE = 10 ** MAX_INT_DIGITS - 1
 
 
 def _fits_int_digits(text: str) -> bool:
     return len(text.removeprefix("-")) <= MAX_INT_DIGITS
+
+
+def fits_int_value(value: int) -> bool:
+    return -MAX_INT_VALUE <= value <= MAX_INT_VALUE
 
 
 def _json_int(text: str) -> Any:

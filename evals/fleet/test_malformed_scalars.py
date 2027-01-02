@@ -316,6 +316,53 @@ class MalformedScalars(unittest.TestCase):
         ]))
         self.assertEqual(rows, [row("s-ids")])
 
+    def test_inner_dedup_conflicts_on_malformed_canonical_content(self):
+        huge = "9" * 66
+        prefix = (
+            '{"type":"event_msg","payload":{"type":"item_completed",'
+            '"thread_id":"s-ids","item":{"type":"CommandExecution",'
+            '"id":"same","command":"echo hello","status":"failed","exit_code":1,'
+            '"stdout":')
+        malformed = prefix + huge + "}}}"
+        literal_item = {
+            "type": "CommandExecution", "id": "same", "command": "echo hello",
+            "status": "failed", "exit_code": 1, "stdout": "malformed-json-number",
+        }
+        literal = json.dumps(inner_record(literal_item, "s-ids"))
+        self.assertEqual(inner.project_text(malformed + "\n" + literal), [])
+        self.assertEqual(inner.project_text(literal + "\n" + malformed), [])
+        dup = json.dumps(inner_record(command_item("valid-dup", 1), "s-ids"))
+        self.assertEqual(inner.project_text(dup + "\n" + dup), [row("s-ids")])
+
+    def test_projector_bounds_and_thread_started_context_reset(self):
+        huge_int = int("9" * 65)
+        huge_record = inner_record(command_item("huge", huge_int), "s-ids")
+        self.assertEqual(inner.project_records([huge_record]), [])
+        self.assertEqual(inner.project_text(json.dumps(huge_record)), [])
+        self.assertIsNone(collect._exit_code({"exit_code": huge_int}))
+        valid = inner_record(command_item("ok", 1), "s-ids")
+        self.assertEqual(inner.project_records([valid]), [row("s-ids")])
+        self.assertEqual(inner.project_text(json.dumps(valid)), [row("s-ids")])
+        self.assertEqual(collect._exit_code({"exit_code": 1}), 1)
+
+        inner_records = [
+            session_meta("s-old"),
+            {"type": "event_msg", "payload": {
+                "type": "item_completed", "item": mcp_item("old", "failed")}},
+            {"type": "thread.started"},
+            {"type": "event_msg", "payload": {
+                "type": "item_completed", "item": mcp_item("stale", "failed")}},
+            inner_record(command_item("later", 1), "s-later"),
+        ]
+        self.assertEqual(inner.project_text(text_of(inner_records)),
+                         [row("s-old"), row("s-later")])
+        collect_lines = [
+            session_meta("s-old"), {"type": "thread.started"},
+            {"type": "item.completed", "item": command_item("stale", 1)},
+        ]
+        self.assertEqual(collect.collect_text(text_of(collect_lines), path_hint="rollout.json"),
+                         [row("rollout.json")])
+
 
 if __name__ == "__main__":
     unittest.main()

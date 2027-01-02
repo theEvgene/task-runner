@@ -32,9 +32,12 @@ def _payload_thread_id(payload: dict[str, Any]) -> Any:
     return value.strip() or None
 
 
-def _canonical_item(item: dict[str, Any]) -> str:
-    return json.dumps(item, sort_keys=True, ensure_ascii=True, separators=(",", ":"),
-                      default=str)
+def _canonical_item(item: dict[str, Any]) -> str | None:
+    try:
+        return json.dumps(item, sort_keys=True, ensure_ascii=True,
+                          separators=(",", ":"), allow_nan=False)
+    except _cm.JSON_ERRORS:
+        return None
 
 
 def _project_failure(record: dict[str, Any], payload: dict[str, Any],
@@ -79,6 +82,11 @@ class _Projector:
             if top_type == "session_meta":
                 context = collect._session_meta_session(record)
                 continue
+            if top_type == "thread.started":
+                context = collect._raw_session(record, None, allow_id=False)
+                if context is _cm.INVALID_SESSION:
+                    context = None
+                continue
             if top_type != "event_msg":
                 continue
             payload = record.get("payload")
@@ -102,7 +110,9 @@ class _Projector:
                 canonical = _canonical_item(item)
                 if key not in self.identities:
                     self.identities[key] = canonical
-                elif self.identities[key] is not _CONFLICT and self.identities[key] != canonical:
+                elif self.identities[key] is not _CONFLICT and (
+                        self.identities[key] is None or canonical is None
+                        or self.identities[key] != canonical):
                     self.identities[key] = _CONFLICT
             projected = _project_failure(record, payload, item, session)
             if projected is not None:
