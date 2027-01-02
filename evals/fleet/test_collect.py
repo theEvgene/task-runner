@@ -16,6 +16,17 @@ def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def response_call(call_id, arguments):
+    return {"type": "response_item", "payload": {
+        "type": "function_call", "name": "exec_command",
+        "call_id": call_id, "arguments": json.dumps({"cmd": arguments})}}
+
+
+def response_output(call_id, output):
+    return {"type": "response_item", "payload": {
+        "type": "function_call_output", "call_id": call_id, "output": output}}
+
+
 class Collect(unittest.TestCase):
     def codex_lines(self):
         return [
@@ -63,7 +74,7 @@ class Collect(unittest.TestCase):
         )
         self.assertTrue(all(row["source"] == "codex" for row in rows))
         self.assertTrue(all(row["session"] == digest("session-" + RAW) for row in rows))
-        self.assertEqual([row["critical"] for row in rows], [True, True, True, False])
+        self.assertEqual([row["critical"] for row in rows], [False] * 4)
         self.assertEqual([row["regression"] for row in rows], [False] * 4)
         serialized = json.dumps(rows)
         self.assertNotIn(RAW, serialized)
@@ -73,38 +84,160 @@ class Collect(unittest.TestCase):
             self.assertIs(type(row["critical"]), bool)
             self.assertIs(type(row["regression"]), bool)
 
-    def test_sanitized_correction_sources_and_flags(self):
+    def test_response_item_pairing_fixture_contract(self):
+        lines = [
+            {"type": "session_meta", "payload": {"id": "fixture"}},
+            response_call("c", "t-jira read-fields --compact"),
+            response_output("c", "Process exited with code 2\nOutput:\nunknown flag --compact"),
+            {"source": "review", "session": "fixture", "type": "correction",
+             "failure_kind": "jira-compact", "message": "t-jira unsupported --compact"},
+        ]
+        expected = [
+            {"session": digest("fixture"), "kind": "jira-compact", "source": "codex",
+             "critical": False, "regression": False},
+            {"session": digest("fixture"), "kind": "jira-compact", "source": "review",
+             "critical": False, "regression": False},
+        ]
+        text = "\n".join(map(json.dumps, lines))
+        self.assertEqual(collect.collect_text(text), expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout.jsonl"
+            path.write_text(text + "\n", encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(Path(collect.__file__)), str(path)],
+                capture_output=True, text=True, encoding="utf-8", timeout=30,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout), expected)
+
+    def test_response_item_exit_evidence_formats_and_controls(self):
+        lines = [
+            {"type": "session_meta", "payload": {"id": "fmt"}},
+            response_call("zero-process", "t-jira --compact"),
+            response_output("zero-process",
+                            "Process exited with code 0\nOutput:\nunknown --compact " + RAW),
+            response_call("zero-exit", "t-lan run"),
+            response_output("zero-exit", "Exit code: 0\nOutput:\ntimed out " + RAW),
+            response_call("zero-return", "t-lan run"),
+            response_output("zero-return", "returned exit code 0\nOutput:\nUnknown command: x"),
+            response_call("timeout", "t-lan run"),
+            response_output("timeout", "Process exited with code 2\nOutput:\ntimed out " + RAW),
+            response_call("generic", "python script.py"),
+            response_output("generic", "Exit code: 1\nOutput:\nexploded " + RAW),
+            response_call("missing", "t-lan missing"),
+            response_output("missing",
+                            "Command exited with status 127\nOutput:\nUnknown command: missing"),
+            response_call("unknown", "t-jira --compact"),
+            response_output("unknown",
+                            "unknown exit state; --compact timed out " + RAW),
+            response_call("unpaired", "t-jira --compact"),
+            response_output("not-this-call", "Process exited with code 3\nOutput:\n--compact"),
+            {"type": "response_item", "payload": {
+                "type": "message", "role": "assistant",
+                "content": "Unknown command: metadata mention --compact " + RAW}},
+        ]
+        rows = collect.collect_text("\n".join(map(json.dumps, lines)))
+        self.assertEqual([row["kind"] for row in rows],
+                         ["lan-timeout", "generic", "missing-command"])
+        self.assertTrue(all(row["source"] == "codex" for row in rows))
+        self.assertTrue(all(row["session"] == digest("fmt") for row in rows))
+        self.assertTrue(all(not row["critical"] and not row["regression"] for row in rows))
+        self.assertNotIn(RAW, json.dumps(rows))
+
+    def test_response_item_pairs_are_scoped_by_session_meta_id(self):
+        lines = [
+            {"type": "session_meta", "payload": {"id": "session-a"}},
+            response_call("shared", "t-jira --compact"),
+            {"type": "session_meta", "payload": {"id": "session-b"}},
+            response_output("shared", "Process exited with code 2\nOutput:\nunknown --compact"),
+            response_call("second", "t-lan run"),
+            response_output("second", "Exit code: 1\nOutput:\ntimed out"),
+        ]
+        rows = collect.collect_text("\n".join(map(json.dumps, lines)))
+        self.assertEqual(rows, [{
+            "session": digest("session-b"),
+            "kind": "lan-timeout",
+            "source": "codex",
+            "critical": False,
+            "regression": False,
+        }])
+
+    def test_codex_metadata_success_unknown_and_argument_mentions_emit_nothing(self):
+        lines = [
+            {"type": "session_meta", "payload": {"id": "none-" + RAW}},
+            {"type": "response_item", "payload": {
+                "type": "message", "role": "assistant",
+                "content": "Jira --compact timed out Unknown command: x " + RAW}},
+            response_call("only-call", "t-jira --compact timed out"),
+            response_call("good", "t-jira --compact"),
+            response_output("good", "Process exited with code 0\nOutput:\n--compact " + RAW),
+            response_call("no-exit", "t-jira --compact"),
+            response_output("no-exit", "failed? unknown state --compact " + RAW),
+            {"type": "error", "message": "Unknown command: only mention " + RAW},
+            {"type": "item.completed", "item": {
+                "type": "command_execution", "command": "t-jira --compact",
+                "aggregated_output": "Unknown command: mention " + RAW}},
+        ]
+        self.assertEqual(collect.collect_text("\n".join(map(json.dumps, lines))), [])
+
+    def test_sanitized_correction_requires_positive_evidence_and_defaults_false(self):
         events = [
             {"source": "t3", "session": "s-t3", "type": "correction",
              "text": "Jira invented --compact " + RAW},
             {"schema": "operation-timings-event/1", "source": "journal",
              "session": "s-journal", "outcome": "timeout",
              "action_type": "t-lan run " + RAW},
-            {"role": "reviewer", "thread_id": "s-review",
+            {"role": "reviewer", "thread_id": "s-review", "type": "review_finding",
              "comment": "Unknown command: diag " + RAW},
-            {"source": "user", "id": "s-user",
+            {"source": "user", "id": "s-user", "type": "user_correction",
              "message": "generic wrong behavior " + RAW},
-            {"source": "review", "session": "s-flags",
+            {"source": "review", "session": "s-flags", "type": "correction",
              "text": "Jira --compact " + RAW, "critical": "false",
              "regression": 0},
+            {"source": "review", "session": "s-urgent", "type": "correction",
+             "text": "Jira --compact " + RAW, "critical": True,
+             "regression": "yes"},
+            {"source": "review", "session": "s-high", "type": "correction",
+             "text": "Jira --compact " + RAW, "severity": "high"},
         ]
         rows = collect.collect_text(json.dumps(events), path_hint="events.json")
         self.assertEqual([row["source"] for row in rows],
-                         ["t3", "journal", "review", "user", "review"])
+                         ["t3", "journal", "review", "user", "review", "review", "review"])
         self.assertEqual([row["kind"] for row in rows],
                          ["jira-compact", "lan-timeout", "missing-command",
-                          "generic", "jira-compact"])
+                          "generic", "jira-compact", "jira-compact", "jira-compact"])
         self.assertEqual(
             [row["session"] for row in rows],
             [digest(value) for value in (
-                "s-t3", "s-journal", "s-review", "s-user", "s-flags")],
+                "s-t3", "s-journal", "s-review", "s-user",
+                "s-flags", "s-urgent", "s-high")],
         )
         self.assertEqual([row["critical"] for row in rows],
-                         [True, True, True, False, False])
+                         [False, False, False, False, False, True, False])
         self.assertEqual([row["regression"] for row in rows],
-                         [True, True, True, True, False])
-        self.assertEqual([tuple(row) for row in rows], [collect.FIELDS] * 5)
+                         [False, False, False, False, False, True, False])
+        self.assertEqual([tuple(row) for row in rows], [collect.FIELDS] * 7)
         self.assertNotIn(RAW, json.dumps(rows))
+
+    def test_sanitized_negative_controls_emit_nothing(self):
+        events = [
+            {"source": "t3", "session": "no-1", "type": "metadata",
+             "text": "Jira --compact timed out Unknown command: x " + RAW},
+            {"source": "user", "session": "no-2", "type": "message",
+             "message": "Does not support --compact; maybe timeout " + RAW},
+            {"source": "review", "session": "no-3", "type": "review",
+             "verdict": "approved", "comment": "LGTM " + RAW},
+            {"source": "t3", "session": "no-4", "type": "correction",
+             "status": "success", "text": "--compact " + RAW},
+            {"schema": "operation-timings-event/1", "source": "journal",
+             "session": "no-5", "outcome": "unknown",
+             "action_type": "t-lan timeout " + RAW},
+            {"source": "t3", "session": "no-6", "type": "correction",
+             "success": True, "error": "--compact " + RAW},
+            {"source": "t3", "session": "no-7", "type": "message",
+             "text": "plain discussion of Unknown command and --compact " + RAW},
+        ]
+        self.assertEqual(collect.collect_text(json.dumps(events)), [])
 
     def test_unknown_input_labels_are_not_echoed(self):
         record = {
@@ -121,25 +254,6 @@ class Collect(unittest.TestCase):
         self.assertEqual(tuple(row), collect.FIELDS)
         self.assertNotIn(RAW, json.dumps(row))
 
-    def test_codex_error_event_and_success_controls(self):
-        lines = [
-            {"type": "thread.started", "thread_id": "err-session"},
-            {"type": "error", "message": "Unknown command: missing " + RAW},
-            {"type": "turn.completed", "usage": {}},
-            {"type": "item.completed", "item": {
-                "type": "command_execution", "command": "true",
-                "aggregated_output": "timed out? no", "exit_code": 0,
-                "status": "completed"}},
-        ]
-        rows = collect.collect_text("\n".join(map(json.dumps, lines)))
-        self.assertEqual(rows, [{
-            "session": digest("err-session"),
-            "kind": "missing-command",
-            "source": "codex",
-            "critical": True,
-            "regression": False,
-        }])
-
     def test_cli_multiple_files_emits_only_json_array(self):
         with tempfile.TemporaryDirectory() as tmp:
             first = Path(tmp) / "one.jsonl"
@@ -152,7 +266,7 @@ class Collect(unittest.TestCase):
                 encoding="utf-8")
             second.write_text(json.dumps([
                 {"source": "user", "session": "u-" + RAW,
-                 "message": "Unknown command: nope " + RAW}
+                 "type": "user_correction", "message": "Unknown command: nope " + RAW}
             ]), encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, str(Path(collect.__file__)), str(first), str(second)],
@@ -165,15 +279,15 @@ class Collect(unittest.TestCase):
             "session": digest("cli-" + RAW),
             "kind": "jira-compact",
             "source": "codex",
-            "critical": True,
+            "critical": False,
             "regression": False,
         })
         self.assertEqual(rows[1], {
             "session": digest("u-" + RAW),
             "kind": "missing-command",
             "source": "user",
-            "critical": True,
-            "regression": True,
+            "critical": False,
+            "regression": False,
         })
         self.assertNotIn(RAW, proc.stdout)
         self.assertEqual(proc.stderr, "")
