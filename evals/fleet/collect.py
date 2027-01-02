@@ -219,12 +219,12 @@ def infer_source(record: dict[str, Any], path_hint: str) -> str:
     for key in ("role", "actor", "author", "speaker", "kind", "type", "event", "category", "schema"):
         if resolved := _source_from_label(record.get(key)):
             return resolved
-    if resolved := _source_from_label(path_hint):
-        return resolved
     record_type = record.get("type")
     if isinstance(record.get("item"), dict) or (
             isinstance(record_type, str) and record_type in _NON_EVENT_CODEX_TYPES):
         return "codex"
+    if resolved := _source_from_label(path_hint):
+        return resolved
     return "t3"
 
 
