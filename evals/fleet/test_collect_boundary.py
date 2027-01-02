@@ -151,6 +151,59 @@ class CollectBoundary(unittest.TestCase):
         ]
         self.assertEqual(collect_lines(lines), [])
 
+    def test_only_allowlisted_invocation_origins_classify(self):
+        nested_lines = [
+            {"type": "session_meta", "payload": {"id": "s-origin"}},
+            {"type": "item.completed", "item": {
+                "type": "command_execution", "command": "echo hello",
+                "aggregated_output": "hello", "exit_code": 1,
+                "result": {"command": "t-jira --compact"},
+                "output": {"cmd": "t-lan run --timeout-seconds 5"},
+                "metadata": {"command": ["t-jira", "--compact"]}}},
+            response_call("nested", "echo hello"),
+            {"type": "response_item", "payload": {
+                "type": "function_call_output", "call_id": "nested",
+                "output": "Process exited with code 2\nOutput:\nfailed",
+                "result": {"command": "t-jira --compact"}}},
+        ]
+        self.assertEqual([row["kind"] for row in collect_lines(nested_lines)],
+                         ["generic", "generic"])
+        conflict_lines = [
+            {"type": "session_meta", "payload": {"id": "s-origin"}},
+            {"type": "item.completed", "item": {
+                "type": "command_execution", "command": "t-jira --compact",
+                "cmd": "t-lan run --timeout-seconds 5",
+                "aggregated_output": "failed", "exit_code": 1}},
+            {"type": "item.completed", "item": {
+                "type": "command_execution", "command": "t-jira --compact",
+                "arguments": json.dumps({"cmd": "echo hello"}),
+                "aggregated_output": "failed", "exit_code": 1}},
+            {"source": "review", "session": "s-origin", "type": "correction",
+             "command": "t-jira --compact", "cmd": "t-lan run --timeout-seconds 5",
+             "message": "conflict"},
+        ]
+        self.assertEqual([row["kind"] for row in collect_lines(conflict_lines)],
+                         ["generic", "generic", "generic"])
+        positive_lines = [
+            {"type": "session_meta", "payload": {"id": "s-origin"}},
+            {"type": "item.completed", "item": {
+                "type": "command_execution", "command": "t-jira --compact",
+                "result": {"command": "t-lan run --timeout-seconds 5"},
+                "aggregated_output": "failed", "exit_code": 1}},
+            {"type": "item.completed", "item": {
+                "type": "command_execution", "command": "t-jira --compact",
+                "arguments": json.dumps({"cmd": "t-jira read --compact"}),
+                "aggregated_output": "failed", "exit_code": 1}},
+            {"type": "response_item", "payload": {
+                "type": "function_call", "name": "exec_command", "call_id": "dict-args",
+                "arguments": {"cmd": ["t-lan", "run", "--timeout-seconds", "5"]}}},
+            {"type": "response_item", "payload": {
+                "type": "function_call_output", "call_id": "dict-args",
+                "output": "Exit code: 1\nOutput:\ntimed out"}},
+        ]
+        self.assertEqual([row["kind"] for row in collect_lines(positive_lines)],
+                         ["jira-compact", "jira-compact", "lan-timeout"])
+
     def test_no_findings_label_is_not_positive_evidence(self):
         lines = [
             {"source": "review", "session": "reviewer-a", "type": "no_findings",

@@ -11,7 +11,7 @@ import sys
 from typing import Any, Iterable, Iterator
 
 from command_match import SKIP_TEXT_KEYS as _SKIP_TEXT_KEYS, candidate_texts as _candidate_texts
-from command_match import invocation_kind
+from command_match import invocation_verdict
 
 FIELDS = ("session", "kind", "source", "critical", "regression")
 KINDS = ("jira-compact", "lan-timeout", "missing-command", "generic")
@@ -79,11 +79,9 @@ def classify_kind(texts: Iterable[str], explicit: Any = None) -> str:
     if alias:
         return alias
     values = list(texts)
-    kinds = {invocation_kind(text) for text in values}
-    if "jira-compact" in kinds:
-        return "jira-compact"
-    if "lan-timeout" in kinds:
-        return "lan-timeout"
+    verdict = invocation_verdict(values)
+    if verdict is not None:
+        return verdict
     text = "\n".join(str(text) for text in values)
     if text and _MISSING_COMMAND.search(text):
         return "missing-command"
