@@ -5,27 +5,26 @@ from pathlib import Path
 import sys
 
 import replay
+from candidate_bundle import (
+    CONTEXT_AFTER,
+    CONTEXT_BEFORE,
+    KIND_CASES,
+    PROVENANCE_SCHEMA,
+    SPECIFIC_DEFECT,
+    SPECIFIC_FLAGS,
+    SUITES,
+    bundle_data,
+    bundle_drift,
+    canonical_bundle,
+    evidence_issue,
+    fixture_rows,
+    tool_reply,
+)
 
 SCHEMA = "fleet-replay-bundles/1"
-PROVENANCE_SCHEMA = "fleet-candidate-provenance/1"
 EVIDENCE_SCHEMA = "fleet-candidate-evidence/1"
 REGRADE_SCHEMA = "fleet-candidate-regrade/1"
 PRIORITIES = ("observe", "candidate", "required", "urgent")
-SUITES = ("argv", "holdout")
-CONTEXT_BEFORE = "ec16e68b"
-CONTEXT_AFTER = "0f7298d4"
-KIND_CASES = {
-    "jira-compact": (("argv", "fields"), ("holdout", "read")),
-    "lan-timeout": (("argv", "file"), ("holdout", "files")),
-}
-# Forbidden flags are specific mistakes; required flags must survive the fix.
-SPECIFIC_FLAGS = {
-    "jira-compact": (frozenset(("--compact",)), frozenset(("--fields",))),
-    "lan-timeout": (
-        frozenset(("--timeout-seconds", "--artifact")),
-        frozenset(("--timeout", "--return-file")),
-    ),
-}
 KNOWN_STATUSES = frozenset((
     "pass", "wrong", "operation", "arguments", "format",
     "incomplete", "unexpected_tool",
@@ -105,75 +104,19 @@ def load_evidence(evidence_dir=replay.HERE):
     return evidence
 
 
-def _fixture_rows():
-    return {suite: replay.paired_cases(suite) for suite in SUITES}
-
-
-def _find_fixture(rows, suite, case_id):
-    matches = [row for row in rows[suite] if row[0] == case_id]
-    if len(matches) != 1:
-        raise ValueError(f"missing or duplicate fixture {suite}/{case_id}")
-    return matches[0]
-
-
-def _bundle_data(cluster, fixtures, before_context, after_context):
-    kind = cluster["kind"]
-    cases = []
-    provenance_cases = []
-    expected = {}
-    tools = {}
-    for suite, case_id in KIND_CASES[kind]:
-        row = _find_fixture(fixtures, suite, case_id)
-        key = f"{suite}/{case_id}"
-        case = {
-            "key": key,
-            "suite": suite,
-            "id": case_id,
-            "source": row[1],
-            "request": row[2],
-        }
-        cases.append(case)
-        expected[key] = list(row[4])
-        tools[key] = {"help": row[3]}
-        provenance_cases.append({
-            "key": key,
-            "suite": suite,
-            "id": case_id,
-            "source": row[1],
-            "fixture": suite + ".json",
-            "fixture_digest": replay.digest(fixtures[suite]),
-        })
-    provenance = {
-        "schema": PROVENANCE_SCHEMA,
-        "cluster": dict(cluster),
-        "cases": provenance_cases,
-        "archived_context": {
-            "root": "evals/fleet/archive",
-            "version": CONTEXT_AFTER,
-            "before_version": CONTEXT_BEFORE,
-            "files": {name: replay.digest(text) for name, text in after_context.items()},
-            "before_files": {name: replay.digest(text) for name, text in before_context.items()},
-        },
-        "saved_evidence": {
-            suite: {
-                "before": f"{suite}-before.json",
-                "after": f"{suite}-after.json",
-            } for suite in SUITES
-        },
-    }
-    return {
-        "provenance": provenance,
-        "cases": cases,
-        "expected": expected,
-        "tools": tools,
-        "context": after_context,
-    }
-
-
-def _tool_reply(tools):
-    if list(tools) == ["help"]:
-        return tools["help"]
-    return "\n".join(f"{name}: {reply}" for name, reply in tools.items())
+def _selection(clusters):
+    selected = []
+    skipped = []
+    unmapped = []
+    for cluster in clusters:
+        if cluster["priority"] == "observe":
+            skipped.append({**cluster, "reason": "observe"})
+        elif cluster["kind"] not in KIND_CASES:
+            skipped.append({**cluster, "reason": "unmapped-kind"})
+            unmapped.append(cluster["kind"])
+        else:
+            selected.append(cluster)
+    return selected, skipped, unmapped
 
 
 def read_bundle(path):
@@ -191,7 +134,9 @@ def read_bundle(path):
             or not isinstance(provenance.get("cluster"), dict)):
         raise ValueError("invalid provenance.json")
     cluster = validate_clusters([provenance["cluster"]])[0]
-    context_names = provenance.get("archived_context", {}).get("files")
+    archived_context = provenance.get("archived_context")
+    context_names = (archived_context.get("files")
+                     if isinstance(archived_context, dict) else None)
     if not isinstance(context_names, dict) or not context_names:
         raise ValueError("invalid archived context list")
     context = {}
@@ -239,7 +184,7 @@ def read_bundle(path):
                 or not all(isinstance(k, str) and k and isinstance(v, str) and v
                            for k, v in replies.items())):
             raise ValueError(f"invalid simulated tools for {key}")
-        reply = _tool_reply(replies)
+        reply = tool_reply(replies)
         cases.append({
             **item,
             "expected": list(argv),
@@ -372,9 +317,13 @@ def regrade_case(bundle, case, before_row, after_row):
     before["missing_flags"] = missing
     after["unexpected_flags"] = sorted(after_flags & forbidden)
     after["missing_flags"] = sorted(expected_flags - after_flags)
-    if not unexpected and not missing:
+    specific = SPECIFIC_DEFECT[kind]
+    if before["answer"][:2] != case["expected"][:2]:
+        result["reason"] = "wrong-command"
+    elif specific not in before_flags:
         result["reason"] = "specific-flag-miss-absent"
-    elif after["unexpected_flags"] or after["missing_flags"] or required - after_flags:
+    elif (after["unexpected_flags"] or after["missing_flags"]
+          or required - after_flags):
         result["reason"] = "specific-flag-still-present"
     else:
         result["verdict"] = "confirmed"
@@ -391,9 +340,47 @@ def _find_row(report, case_id):
     return rows[0], None
 
 
-def regrade_bundle(bundle, evidence):
-    cases = []
-    for case in bundle["cases"]:
+def _arm(reason):
+    return {"saved_status": None, "regraded": None, "answer": None,
+            "verdict": "unconfirmed", "reason": reason}
+
+
+def _blocked_result(kind, digest, cases, reason):
+    return {
+        "schema": EVIDENCE_SCHEMA,
+        "bundle": kind,
+        "bundle_digest": digest,
+        "verdict": "unconfirmed",
+        "reason": reason,
+        "cases": [{
+            "key": case["key"], "suite": case["suite"], "id": case["id"],
+            "expected": case["expected"],
+            "before": _arm(reason), "after": _arm(reason),
+            "verdict": "unconfirmed", "reason": reason,
+        } for case in cases],
+    }
+
+
+def regrade_bundle(bundle, evidence, expected_cluster=None, expected_kind=None):
+    cluster = bundle.get("cluster") if isinstance(bundle, dict) else None
+    kind = cluster.get("kind") if isinstance(cluster, dict) else None
+    digest = bundle.get("digest") if isinstance(bundle, dict) else None
+    if kind not in KIND_CASES:
+        fallback = bundle.get("cases", []) if isinstance(bundle, dict) else []
+        return _blocked_result(kind, digest, fallback, "unknown-kind")
+    try:
+        canonical, cases, fixtures, before_ctx, after_ctx = canonical_bundle(cluster)
+    except (ValueError, KeyError, TypeError):
+        return _blocked_result(kind, digest, bundle.get("cases", []),
+                               "canonical-unavailable")
+    drift = bundle_drift(bundle, canonical, expected_cluster, expected_kind)
+    if drift:
+        return _blocked_result(kind, digest, cases, drift)
+    issue = evidence_issue(evidence, fixtures, before_ctx, after_ctx)
+    if issue:
+        return _blocked_result(kind, digest, cases, issue)
+    results = []
+    for case in cases:
         suite = case["suite"]
         before_row, before_error = _find_row(evidence[suite]["before"], case["id"])
         after_row, after_error = _find_row(evidence[suite]["after"], case["id"])
@@ -406,20 +393,20 @@ def regrade_bundle(bundle, evidence):
                 before["reason"] = before_error
             if after_error:
                 after["reason"] = after_error
-            cases.append({
+            results.append({
                 "key": case["key"], "suite": suite, "id": case["id"],
                 "expected": case["expected"], "before": before, "after": after,
                 "verdict": "unconfirmed", "reason": reason,
             })
         else:
-            cases.append(regrade_case(bundle, case, before_row, after_row))
-    verdict = "confirmed" if all(case["verdict"] == "confirmed" for case in cases) else "unconfirmed"
+            results.append(regrade_case(bundle, case, before_row, after_row))
+    verdict = "confirmed" if all(case["verdict"] == "confirmed" for case in results) else "unconfirmed"
     return {
         "schema": EVIDENCE_SCHEMA,
-        "bundle": bundle["cluster"]["kind"],
-        "bundle_digest": bundle["digest"],
+        "bundle": kind,
+        "bundle_digest": digest,
         "verdict": verdict,
-        "cases": cases,
+        "cases": results,
     }
 
 
@@ -427,22 +414,62 @@ def regrade_bundles(bundles_dir, evidence_dir=replay.HERE):
     root = Path(bundles_dir)
     manifest = load_json(root / "manifest.json")
     if (not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA
+            or not isinstance(manifest.get("clusters"), list)
             or not isinstance(manifest.get("bundles"), dict)):
         raise ValueError("invalid bundle manifest")
+    clusters = validate_clusters(manifest["clusters"])
+    selected, skipped, unmapped = _selection(clusters)
+    issues = []
+    if manifest.get("clusters_digest") != replay.digest(clusters):
+        issues.append("clusters-digest-mismatch")
+    if manifest.get("skipped") != skipped:
+        issues.append("skipped-mismatch")
+    for kind in unmapped:
+        issues.append("unmapped-cluster:" + kind)
+    entries = manifest["bundles"]
+    expected_kinds = [cluster["kind"] for cluster in selected]
+    if set(entries) != set(expected_kinds):
+        issues.append("bundles-mismatch")
     evidence = load_evidence(evidence_dir)
     results = {}
-    for kind, entry in manifest["bundles"].items():
-        relative = entry.get("path") if isinstance(entry, dict) else None
-        if not isinstance(relative, str) or not relative:
-            raise ValueError("invalid bundle manifest entry")
-        path = Path(relative)
-        if path.is_absolute() or ".." in path.parts:
-            raise ValueError("invalid bundle path")
-        bundle = read_bundle(root / path)
-        results[kind] = regrade_bundle(bundle, evidence)
-    verdict = "confirmed" if results and all(
-        result["verdict"] == "confirmed" for result in results.values()) else "unconfirmed"
-    return {"schema": REGRADE_SCHEMA, "verdict": verdict, "bundles": results}
+    for cluster in selected:
+        kind = cluster["kind"]
+        entry = entries.get(kind)
+        canonical_keys = [f"{suite}/{case_id}" for suite, case_id in KIND_CASES[kind]]
+        entry_issue = None
+        if not isinstance(entry, dict) or set(entry) != {"path", "cases", "evidence"}:
+            entry_issue = "manifest-entry-invalid"
+        elif entry.get("path") != kind:
+            entry_issue = "manifest-path-mismatch"
+        elif entry.get("cases") != canonical_keys:
+            entry_issue = "manifest-cases-mismatch"
+        elif entry.get("evidence") not in ("confirmed", "unconfirmed"):
+            entry_issue = "manifest-entry-invalid"
+        if entry_issue:
+            issues.append(f"{entry_issue}:{kind}")
+            try:
+                cases = canonical_bundle(cluster)[1]
+            except (ValueError, KeyError, TypeError):
+                cases = []
+            results[kind] = _blocked_result(kind, None, cases, entry_issue)
+            continue
+        try:
+            bundle = read_bundle(root / entry["path"])
+        except (OSError, ValueError, TypeError, KeyError):
+            issues.append(f"invalid-bundle:{kind}")
+            try:
+                cases = canonical_bundle(cluster)[1]
+            except (ValueError, KeyError, TypeError):
+                cases = []
+            results[kind] = _blocked_result(kind, None, cases, "invalid-bundle")
+            continue
+        results[kind] = regrade_bundle(bundle, evidence, cluster, kind)
+    verdict = "confirmed" if (results and not issues and all(
+        result["verdict"] == "confirmed" for result in results.values())) else "unconfirmed"
+    report = {"schema": REGRADE_SCHEMA, "verdict": verdict, "bundles": results}
+    if issues:
+        report["issues"] = issues
+    return report
 
 
 def generate_bundles(clusters, out_dir, evidence_dir=replay.HERE):
@@ -450,20 +477,12 @@ def generate_bundles(clusters, out_dir, evidence_dir=replay.HERE):
     output = Path(out_dir)
     if output.exists():
         raise FileExistsError("output path already exists")
-    fixtures = _fixture_rows()
+    fixtures = fixture_rows()
     before_context = replay.historical(argv=True, version=CONTEXT_BEFORE)
     after_context = replay.historical(argv=True, version=CONTEXT_AFTER)
     evidence = load_evidence(evidence_dir)
-    selected = []
-    skipped = []
-    for cluster in clusters:
-        if cluster["priority"] == "observe":
-            skipped.append({**cluster, "reason": "observe"})
-        elif cluster["kind"] not in KIND_CASES:
-            skipped.append({**cluster, "reason": "unmapped-kind"})
-        else:
-            selected.append(cluster)
-    prepared = [(cluster, _bundle_data(
+    selected, skipped, _ = _selection(clusters)
+    prepared = [(cluster, bundle_data(
         cluster, fixtures, before_context, after_context)) for cluster in selected]
     output.mkdir(parents=True)
     manifest_bundles = {}

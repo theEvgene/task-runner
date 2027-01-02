@@ -309,6 +309,64 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(missing.returncode, 2)
             self.assertNotIn("Traceback", missing.stderr)
 
+    def test_evidence_hashes_and_mixed_unknown_are_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            candidate.generate_bundles([clusters()[1]], root / "jira")
+            bundle = candidate.read_bundle(root / "jira/jira-compact")
+            base = candidate.load_evidence(replay.HERE)
+            mutations = (
+                ("cases", lambda e: e["holdout"]["after"].update(cases="0" * 64),
+                 "evidence-cases-mismatch"),
+                ("context", lambda e: e["argv"]["before"]["context"].update(
+                    {"system.md": "0" * 64}), "evidence-context-mismatch"),
+            )
+            for name, mutate, reason in mutations:
+                with self.subTest(name=name):
+                    evidence = copy.deepcopy(base)
+                    mutate(evidence)
+                    with patch("replay.grade", side_effect=AssertionError("graded")), \
+                            patch("replay.subprocess.run", side_effect=AssertionError("called")):
+                        result = candidate.regrade_bundle(bundle, evidence)
+                    self.assertEqual((result["verdict"], result["reason"]),
+                                     ("unconfirmed", reason))
+                    self.assertEqual({c["reason"] for c in result["cases"]}, {reason})
+            mixed = root / "mixed"
+            candidate.generate_bundles([clusters()[1], clusters()[3]], mixed)
+            report = candidate.regrade_bundles(mixed)
+            self.assertEqual(report["verdict"], "unconfirmed")
+            self.assertEqual(report["bundles"]["jira-compact"]["verdict"], "confirmed")
+            self.assertIn("unmapped-cluster:missing-command", report["issues"])
+
+    def test_specific_defect_requires_matching_command_and_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "bundles"
+            candidate.generate_bundles(clusters()[1:3], output)
+            jira = candidate.read_bundle(output / "jira-compact")
+            lan = candidate.read_bundle(output / "lan-timeout")
+            base = candidate.load_evidence(replay.HERE)
+            cases = (
+                ("wrong-command", jira, "argv", "fields",
+                 ["t-lan", "run", "--compact"], "wrong-command"),
+                ("missing-flag", jira, "argv", "fields",
+                 ["t-jira", "read-fields", "--issue", "LEL-12"],
+                 "specific-flag-miss-absent"),
+                ("artifact-only", lan, "argv", "file",
+                 fixture("argv", "file")[4] + ["--artifact", "extra.txt"],
+                 "specific-flag-miss-absent"),
+            )
+            for name, bundle, suite, case_id, answer, reason in cases:
+                with self.subTest(name=name):
+                    evidence = copy.deepcopy(base)
+                    row_for(evidence[suite]["before"], case_id)["answers"] = [
+                        json.dumps(answer)]
+                    result = candidate.regrade_bundle(bundle, evidence)
+                    self.assertEqual(result["verdict"], "unconfirmed")
+                    case = result["cases"][0]
+                    self.assertEqual((case["verdict"], case["reason"]),
+                                     ("unconfirmed", reason))
+
     def test_cluster_validation(self):
         valid = [{"kind": "jira-compact", "sessions": 2, "priority": "candidate"}]
         self.assertEqual(candidate.validate_clusters(valid), valid)

@@ -1,8 +1,10 @@
 # Candidate replay bundles
 
 `candidate.py` turns the output of `cluster.py` into editable, offline replay
-bundles for the existing `argv` and `holdout` command suites. It never invokes
-Codex or changes `archive/`, the fixtures or the saved reports.
+bundles for the existing `argv` and `holdout` command suites. Bundles can be
+inspected or changed for offline experiments, but `regrade` only confirms an
+exact reconstruction of the canonical archived bundle. It never invokes Codex
+or changes `archive/`, the fixtures or the saved reports.
 
 ## CLI
 
@@ -19,11 +21,15 @@ array from stdin. Each object must contain exactly `kind` (non-empty string),
 or `urgent`). Duplicate kinds and duplicate JSON keys are rejected before any
 output is created.
 
-`generate` requires a new output directory. `regrade` reads the editable
+`generate` requires a new output directory. `regrade` reads the manifest and
 bundle files back from `BUNDLES_DIR` and checks them against the saved
 `argv-before.json`, `argv-after.json`, `holdout-before.json` and
-`holdout-after.json` reports. Use `--evidence-dir DIR` on either command to
-supply a different directory containing those four files.
+`holdout-after.json` reports. It reconstructs the canonical fixture cases,
+expected argv, simulated tools, provenance and archived context locally from
+the pinned `argv.json`/`holdout.json` fixtures and the archived
+`ec16e68b`/`0f7298d4` context, and requires exact input equality. Use
+`--evidence-dir DIR` on either command to supply a different directory
+containing those four reports.
 
 Exit codes are `0` for generated bundles or a fully `confirmed` regrade, `1`
 when regrade returns `unconfirmed`, and `2` for invalid input, an existing
@@ -41,46 +47,66 @@ archived fixtures as follows; other kinds are skipped with reason
 | `jira-compact` | `argv/fields`, `holdout/read` |
 | `lan-timeout`  | `argv/file`, `holdout/files`  |
 
+A cluster with any priority other than `observe` that is not one of the mapped
+kinds keeps the overall regrade verdict `unconfirmed`, even when all mapped
+bundles are individually confirmed.
+
 ## Bundle layout
 
 `BUNDLES_DIR/manifest.json` records the input clusters, their digest, generated
-bundle paths, cases, evidence verdicts and skipped clusters. Each bundle
-directory contains:
+bundle paths, complete case keys, evidence verdicts and skipped clusters.
+`regrade` requires the manifest's schema, cluster list and digest, skipped
+rows, bundle key/path entries and complete case keys to stay consistent with
+one another. Each bundle directory contains:
 
 - `context/` - copied archived context files (`system.md`, `argv.md`,
-  `AGENTS.md`, `skills/...`) from the `0f7298d4` arm. These files are editable
-  and are never read back from the repository archive.
+  `AGENTS.md`, `skills/...`) from the `0f7298d4` arm.
 - `provenance.json` - cluster identity, fixture provenance and both
   `ec16e68b`/`0f7298d4` archived context hashes.
-- `cases.json` - editable request rows (`key`, `suite`, `id`, source, request).
+- `cases.json` - request rows (`key`, `suite`, `id`, source, request) for the
+  complete mapped case set of the bundle kind.
 - `expected.json` - expected argv array per case key.
 - `tools.json` - simulated tool replies per case key (`help` is the observable
   "No help output available." reply).
 - `evidence.json` - the initial regrade result written by `generate`.
 
-Edit any of those files and run `regrade` again. The regrade report includes a
-content digest of the edited bundle, and grading uses the edited request,
-context and expected files. The `prompt(bundle, key)` helper reproduces the
-offline subject prompt without exposing `expected.json`.
+The editable files can be changed for local experiments, and the regrade
+report still includes a content digest of the edited bundle. However, any
+drift in context, cases, expected argv, simulated tools, provenance or the
+cluster makes regrade `unconfirmed` before grading starts. Only the immutable
+canonical fixture rows and archived contexts are used as grader references;
+edited expected argv never reaches the validator subprocess. The
+`prompt(bundle, key)` helper reproduces the offline subject prompt without
+exposing `expected.json`.
 
 ## Evidence verdict
 
-For every case, `regrade` rebuilds Codex-style events from the saved answers and
-exit code and calls the real grader (`replay.grade`, including its offline
-`validate` check) rather than trusting saved status strings. A case is
-`confirmed` only when the before run regrades to `wrong`, the after run regrades
-to `pass`, and the before run exhibits the kind's specific flag defect:
+Before grading, `regrade` requires every saved report's `cases` digest to
+match the pinned suite fixture and its `context` hashes to match the
+corresponding archived context (`ec16e68b` before, `0f7298d4` after). A
+mismatched hash or context makes every affected case `unconfirmed` without
+calling the grader.
 
-- `jira-compact`: `--compact` is unexpected or a required flag is missing.
-- `lan-timeout`: `--timeout-seconds`/`--artifact` is unexpected or
-  `--timeout`/`--return-file` is missing.
+For every mapped case, `regrade` rebuilds Codex-style events from the saved
+answers and exit code and calls the real grader (`replay.grade`, including its
+offline `validate` check) against the immutable canonical expected argv rather
+than trusting saved status strings. A case is `confirmed` only when the before
+run regrades to `wrong`, the after run regrades to `pass`, and the before run
+exhibits the kind's actual specific flag defect with the correct command:
 
-The after answer must remove those defects while still passing. A missing row,
-unknown status, incomplete/error status, nonzero exit, malformed answer or
-status mismatch is `unconfirmed`; a wrong answer without the specific flag
-defect is also `unconfirmed`. A bundle is confirmed only when all its cases are
-confirmed, and the overall report is confirmed only when all bundles are
-confirmed.
+- `jira-compact`: the before answer has the same program/operation as the
+  canonical command and actually contains unexpected `--compact`.
+- `lan-timeout`: the before answer has the same program/operation as the
+  canonical command and actually contains unexpected `--timeout-seconds`.
+
+Missing unrelated flags alone, a different command, or `--artifact` without
+`--timeout-seconds` is not a specific defect. The after answer must remove the
+defect while still passing. A missing row, unknown status, incomplete/error
+status, nonzero exit, malformed answer or status mismatch is `unconfirmed`; a
+wrong answer without the specific flag defect is also `unconfirmed`. A bundle
+is confirmed only when all its cases are confirmed, and the overall report is
+confirmed only when all bundles are confirmed, no manifest inconsistency is
+present, and no unmapped non-observe cluster exists.
 
 ## Checks
 
