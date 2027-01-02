@@ -282,6 +282,40 @@ class MalformedScalars(unittest.TestCase):
         self.assertEqual(inner_rows, [
             row("s-valid"), row("s-later", "jira-compact")])
 
+    def test_inner_dedup_excludes_malformed_or_non_string_item_ids(self):
+        huge_id = "9" * 66
+        success_raw = (
+            '{"type":"event_msg","payload":{"type":"item_completed",'
+            '"thread_id":"s-ids","item":{"type":"CommandExecution",'
+            '"id":' + huge_id + ',"command":"echo hello","exit_code":0,'
+            '"stdout":"ok"}}}')
+        literal_line = json.dumps(inner_record(
+            command_item("malformed-json-number", 1), "s-ids"))
+        self.assertEqual(inner.project_text(success_raw + "\n" + literal_line),
+                         [row("s-ids")])
+
+        for malformed_id, string_id in (([], "[]"), ({}, "{}"),
+                                        (True, "True"), (False, "False")):
+            with self.subTest(malformed_id=repr(malformed_id)):
+                rows = inner.project_text(text_of([
+                    inner_record(command_item(malformed_id, 0), "s-ids"),
+                    inner_record(command_item(string_id, 1), "s-ids"),
+                ]))
+                self.assertEqual(rows, [row("s-ids")])
+                rows = inner.project_text(text_of([
+                    inner_record(command_item(malformed_id, 1), "s-ids"),
+                    inner_record(command_item(string_id, 1), "s-ids"),
+                ]))
+                self.assertEqual(rows, [row("s-ids"), row("s-ids")])
+
+        rows = inner.project_text(text_of([
+            inner_record(command_item("dup-valid", 1), "s-ids"),
+            inner_record(command_item("dup-valid", 1), "s-ids"),
+            inner_record(command_item("clash-valid", 1), "s-ids"),
+            inner_record(command_item("clash-valid", 2, "Unknown command: y"), "s-ids"),
+        ]))
+        self.assertEqual(rows, [row("s-ids")])
+
 
 if __name__ == "__main__":
     unittest.main()

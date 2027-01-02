@@ -97,8 +97,8 @@ class _Projector:
                 continue
             item_id = item.get("id")
             key: tuple[str, str] | None = None
-            if item_id is not None and str(item_id).strip():
-                key = (session, str(item_id).strip())
+            if isinstance(item_id, str) and item_id.strip():
+                key = (session, item_id.strip())
                 canonical = _canonical_item(item)
                 if key not in self.identities:
                     self.identities[key] = canonical
