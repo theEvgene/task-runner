@@ -1,0 +1,287 @@
+import hashlib
+import json
+import unittest
+
+import collect
+import command_match
+import inner
+
+
+HUGE = "9" * 5000
+MALFORMED_SESSIONS = ([], {}, ["session"], {"id": "session"}, 7, True, 1.5)
+
+
+def digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def row(session, kind="missing-command", source="codex"):
+    return {
+        "session": digest(session), "kind": kind, "source": source,
+        "critical": False, "regression": False,
+    }
+
+
+def command_item(item_id="cmd", exit_code=1, stdout="Unknown command: x", **extra):
+    item = {
+        "type": "CommandExecution", "id": item_id, "command": "echo hello",
+        "status": "failed", "exit_code": exit_code, "stdout": stdout,
+    }
+    item.update(extra)
+    return item
+
+
+def mcp_item(item_id="mcp", status="failed", text="Unknown command: mcp"):
+    return {
+        "type": "McpToolCall", "id": item_id, "status": status,
+        "result": {"content": [{"type": "text", "text": text}]},
+    }
+
+
+def collect_record(item, thread_id="s-good", **extra):
+    record = {"type": "item.completed", "thread_id": thread_id, "item": item}
+    record.update(extra)
+    return record
+
+
+def inner_record(item, thread_id="s-good", **extra):
+    payload = {"type": "item_completed", "thread_id": thread_id, "item": item}
+    payload.update(extra)
+    return {"type": "event_msg", "payload": payload}
+
+
+def session_meta(session):
+    return {"type": "session_meta", "payload": {"id": session}}
+
+
+def text_of(records):
+    return "\n".join(map(json.dumps, records))
+
+
+class MalformedScalars(unittest.TestCase):
+    def test_oversized_exit_code_conversions_are_guarded(self):
+        self.assertIsNone(collect._exit_code({"exit_code": HUGE}))
+        self.assertIsNone(collect._exit_code({"exit_code": "-" + HUGE}))
+        self.assertIsNone(collect._parse_exit_code_text("Exit code: " + HUGE))
+        self.assertIsNone(collect._parse_exit_code_text("Process exited with code -" + HUGE))
+
+        bad_command = collect_record(command_item("bad", HUGE), "s-bad")
+        good_command = collect_record(command_item("good", 1), "s-later")
+        self.assertEqual(collect.collect_text(text_of([bad_command, good_command])),
+                         [row("s-later")])
+        self.assertEqual(inner.project_text(text_of([
+            inner_record(command_item("bad", HUGE), "s-bad"),
+            inner_record(command_item("good", 1), "s-later"),
+        ])), [row("s-later")])
+
+        bad_mcp = collect_record({
+            "type": "McpToolCall", "id": "mcp-big", "status": "failed",
+            "result": {"content": [{"type": "text", "text": "Exit code: " + HUGE}]},
+        }, "s-bad")
+        self.assertEqual(collect.collect_text(text_of([bad_mcp, good_command])),
+                         [row("s-later")])
+
+        call = {"type": "response_item", "payload": {
+            "type": "function_call", "name": "exec_command", "call_id": "c1",
+            "arguments": json.dumps({"cmd": "t-jira --compact"})}}
+        bad_output = {"type": "response_item", "payload": {
+            "type": "function_call_output", "call_id": "c1",
+            "output": "Exit code: " + HUGE + "\nUnknown command: x"}}
+        good_call = {**call, "payload": {**call["payload"], "call_id": "c2"}}
+        good_output = {"type": "response_item", "payload": {
+            "type": "function_call_output", "call_id": "c2",
+            "output": "Exit code: 1\nUnknown command: x"}}
+        records = [session_meta("s-pair"), call, bad_output, good_call, good_output]
+        self.assertEqual(collect.collect_text(text_of(records)),
+                         [row("s-pair", "jira-compact")])
+
+    def test_malformed_json_numbers_preserve_later_valid_rows(self):
+        collect_good = collect_record(command_item("good", 1), "s-good")
+        inner_good = inner_record(command_item("good", 1), "s-good")
+        for token in ("NaN", "Infinity", "-Infinity", "1e9999", "1e999999", "9" * 5000):
+            bad_collect = (
+                '{"type":"item.completed","thread_id":"s-bad","item":{'
+                '"type":"CommandExecution","id":"bad","command":"echo hello",'
+                '"exit_code":' + token + ',"stdout":"Unknown command: bad"}}')
+            bad_inner = (
+                '{"type":"event_msg","payload":{"type":"item_completed",'
+                '"thread_id":"s-bad","item":{"type":"CommandExecution","id":"bad",'
+                '"command":"echo hello","exit_code":' + token
+                + ',"stdout":"Unknown command: bad"}}}')
+            good_collect_text = json.dumps(collect_good)
+            good_inner_text = json.dumps(inner_good)
+            with self.subTest(token=token[:20], path="array"):
+                self.assertEqual(collect.collect_text(
+                    "[" + bad_collect + "," + good_collect_text + "]"), [row("s-good")])
+                self.assertEqual(inner.project_text(
+                    "[" + bad_inner + "," + good_inner_text + "]"), [row("s-good")])
+            with self.subTest(token=token[:20], path="jsonl"):
+                self.assertEqual(collect.collect_text(
+                    bad_collect + "\n" + good_collect_text), [row("s-good")])
+                self.assertEqual(inner.project_text(
+                    bad_inner + "\n" + good_inner_text), [row("s-good")])
+
+        parsed = command_match.json_loads("[1e9999, NaN, Infinity, " + HUGE + "]")
+        self.assertTrue(all(value is command_match.MALFORMED_NUMBER for value in parsed))
+        evidence_record = (
+            '{"source":"review","session":"s-bad","type":"feedback",'
+            '"message":"plain text","error":' + "9" * 5000 + '}')
+        good_correction = {"source": "review", "session": "s-good",
+                           "type": "correction", "message": "Unknown command: good"}
+        self.assertEqual(collect.collect_text(
+            "[" + evidence_record + "," + json.dumps(good_correction) + "]"),
+            [row("s-good", source="review")])
+
+    def test_collect_session_and_type_scalars_are_strict(self):
+        good_item = command_item("good", 1)
+        for value in MALFORMED_SESSIONS:
+            with self.subTest(session=repr(value)):
+                records = [
+                    session_meta("s-context"),
+                    collect_record(command_item("bad", 1), value),
+                    collect_record(good_item, "s-later"),
+                ]
+                self.assertEqual(collect.collect_text(text_of(records)),
+                                 [row("s-later")])
+        for nested in ({"payload": {"thread_id": []}},
+                       {"metadata": {"session_id": {}}},
+                       {"meta": {"conversation_id": ["s"]}}):
+            with self.subTest(nested=repr(nested)):
+                bad = collect_record(command_item("bad", 1), "s-bad", **nested)
+                bad.pop("thread_id")
+                records = [session_meta("s-context"), bad,
+                           collect_record(good_item, "s-later")]
+                self.assertEqual(collect.collect_text(text_of(records)),
+                                 [row("s-later")])
+
+        for field, value in (("type", []), ("type", ["CommandExecution"]),
+                             ("type", {}), ("type", None)):
+            with self.subTest(item_type=repr(value)):
+                bad = collect_record(command_item("bad", 1), "s-bad")
+                bad["item"]["type"] = value
+                self.assertEqual(collect.collect_text(text_of([
+                    session_meta("s-context"), bad,
+                    collect_record(good_item, "s-later")])), [row("s-later")])
+
+        bad_top = collect_record(good_item, "s-bad")
+        bad_top["type"] = ["item.completed"]
+        self.assertEqual(collect.collect_text(text_of([
+            session_meta("s-context"), bad_top,
+            collect_record(good_item, "s-later")])), [row("s-later")])
+
+        for value in MALFORMED_SESSIONS:
+            with self.subTest(correction_session=repr(value)):
+                bad = {"source": "review", "session": value, "type": "correction",
+                       "message": "Unknown command: bad"}
+                good = {"source": "review", "session": "s-later",
+                        "type": "correction", "message": "Unknown command: good"}
+                self.assertEqual(collect.collect_text(
+                    text_of([session_meta("s-context"), bad, good]),
+                    path_hint="events.json"), [row("s-later", source="review")])
+        bad_id = {"source": "user", "id": [], "type": "user_correction",
+                  "message": "Unknown command: bad"}
+        self.assertEqual(collect.collect_text(text_of([
+            session_meta("s-context"), bad_id,
+            {"source": "user", "id": "s-later", "type": "user_correction",
+             "message": "Unknown command: good"}]), path_hint="events.json"),
+            [row("s-later", source="user")])
+
+    def test_malformed_session_boundaries_clear_context_and_pending_calls(self):
+        call = {"type": "response_item", "payload": {
+            "type": "function_call", "name": "exec_command", "call_id": "c1",
+            "arguments": json.dumps({"cmd": "t-jira --compact"})}}
+        output = {"type": "response_item", "payload": {
+            "type": "function_call_output", "call_id": "c1",
+            "output": "Process exited with code 2\nOutput:\nunknown --compact"}}
+        malformed_boundaries = (
+            {"type": "session_meta", "payload": {"id": []}},
+            {"type": "session_meta", "payload": []},
+            {"type": "thread.started", "thread_id": []},
+            {"type": "thread.started", "thread_id": {}},
+            {"type": "thread.started", "thread_id": 7},
+        )
+        for boundary in malformed_boundaries:
+            with self.subTest(boundary=repr(boundary)):
+                later_call = {**call, "session_id": "s-later",
+                              "payload": {**call["payload"], "call_id": "c2"}}
+                later_output = {**output, "session_id": "s-later",
+                                "payload": {**output["payload"], "call_id": "c2"}}
+                rows = collect.collect_text(text_of([
+                    session_meta("s-old"), call, boundary,
+                    output, later_call, later_output]))
+                self.assertEqual(rows, [row("s-later", "jira-compact")])
+                self.assertEqual(collect.collect_text(text_of([
+                    session_meta("s-old"), call, boundary, output])), [])
+
+    def test_inner_scalars_and_malformed_boundaries_are_strict(self):
+        good_command = inner_record(command_item("good", 1), "s-later")
+        for value in MALFORMED_SESSIONS:
+            with self.subTest(thread_id=repr(value)):
+                bad = inner_record(mcp_item("bad", "failed"), value)
+                self.assertEqual(inner.project_text(text_of([
+                    session_meta("s-context"), bad, good_command])),
+                    [row("s-later")])
+        for value in (["failed"], {"status": "failed"}, ["timed_out"], 1, True, 1.5):
+            with self.subTest(status=repr(value)):
+                bad = inner_record(mcp_item("bad", value), "s-bad")
+                self.assertEqual(inner.project_text(text_of([
+                    session_meta("s-context"), bad, good_command])),
+                    [row("s-later")])
+        for value in (["CommandExecution"], {"type": "CommandExecution"}, [], {}, None):
+            with self.subTest(item_type=repr(value)):
+                bad_item = command_item("bad", 1)
+                bad_item["type"] = value
+                bad = inner_record(bad_item, "s-bad")
+                self.assertEqual(inner.project_text(text_of([
+                    session_meta("s-context"), bad, good_command])),
+                    [row("s-later")])
+        bad_event = inner_record(command_item("bad", 1), "s-bad")
+        bad_event["type"] = []
+        self.assertEqual(inner.project_text(text_of([
+            session_meta("s-context"), bad_event, good_command])),
+            [row("s-later")])
+
+        for boundary in ({"type": "session_meta", "payload": {"id": []}},
+                         {"type": "session_meta", "payload": []},
+                         {"type": "session_meta", "payload": {}}):
+            with self.subTest(boundary=repr(boundary)):
+                rows = inner.project_text(text_of([
+                    session_meta("s-old"),
+                    {"type": "event_msg", "payload": {
+                        "type": "item_completed", "item": mcp_item("old", "failed")}},
+                    boundary,
+                    {"type": "event_msg", "payload": {
+                        "type": "item_completed", "item": mcp_item("cleared", "failed")}},
+                    inner_record(command_item("later", 1), "s-later"),
+                ]))
+                self.assertEqual(rows, [row("s-old"), row("s-later")])
+
+    def test_valid_scalars_and_later_rows_still_work(self):
+        self.assertEqual(command_match.normalize_item_type(["CommandExecution"]), "")
+        self.assertEqual(command_match.normalize_label(["failed"]), "")
+        self.assertEqual(collect._exit_code({"exit_code": "1"}), 1)
+        self.assertEqual(collect._exit_code({"exit_code": -2}), -2)
+        self.assertEqual(collect._parse_exit_code_text("Exit code: 2"), 2)
+
+        collect_rows = collect.collect_text(text_of([
+            session_meta("s-valid"),
+            collect_record(command_item("bad", []), "s-bad"),
+            collect_record(command_item("valid", "1", "Unknown command: valid"), "s-valid"),
+            collect_record(command_item("later", 2, "unknown --compact",
+                                        command="t-jira --compact"), "s-later"),
+        ]))
+        self.assertEqual(collect_rows, [
+            row("s-valid"), row("s-later", "jira-compact")])
+        inner_rows = inner.project_text(text_of([
+            session_meta("s-valid"),
+            inner_record(mcp_item("bad-status", ["failed"]), "s-bad"),
+            inner_record(mcp_item("valid", "failed", "Unknown command: valid"), "s-valid"),
+            inner_record(command_item("later", "2", "unknown --compact",
+                                      command=["t-jira", "--compact"]), "s-later"),
+        ]))
+        self.assertEqual(inner_rows, [
+            row("s-valid"), row("s-later", "jira-compact")])
+
+
+if __name__ == "__main__":
+    unittest.main()

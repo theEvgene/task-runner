@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 from typing import Any, Iterable, Iterator
@@ -16,6 +17,151 @@ SKIP_TEXT_KEYS = {
 }
 _COMMAND_KEYS = {"command", "cmd", "argv"}
 _SHELL_CHARS = set(";|&<>()`$\n\r")
+SESSION_META_KEYS = (
+    "id", "session_id", "sessionId", "sessionID", "thread_id", "threadId", "threadID",
+    "conversation_id", "conversationId",
+)
+
+
+class _MalformedNumber:
+    __slots__ = ()
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __eq__(self, other: Any) -> bool:
+        return isinstance(other, _MalformedNumber)
+
+    def __hash__(self) -> int:
+        return hash(_MalformedNumber)
+
+    def __repr__(self) -> str:
+        return "malformed-json-number"
+
+    __str__ = __repr__
+
+
+MALFORMED_NUMBER = _MalformedNumber()
+INVALID_SESSION = object()
+JSON_ERRORS = (ValueError, TypeError, OverflowError)
+
+
+def _json_int(text: str) -> Any:
+    try:
+        return int(text)
+    except (ValueError, OverflowError):
+        return MALFORMED_NUMBER
+
+
+def _json_float(text: str) -> Any:
+    try:
+        value = float(text)
+    except (ValueError, OverflowError):
+        return MALFORMED_NUMBER
+    return value if math.isfinite(value) else MALFORMED_NUMBER
+
+
+def json_loads(text: str) -> Any:
+    return json.loads(text, parse_int=_json_int, parse_float=_json_float,
+                      parse_constant=lambda value: MALFORMED_NUMBER)
+
+
+def has_malformed(value: Any) -> bool:
+    if value is MALFORMED_NUMBER:
+        return True
+    if isinstance(value, dict):
+        return any(has_malformed(child) for child in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(has_malformed(child) for child in value)
+    return False
+
+
+def lower_text(value: Any) -> str:
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def normalize_label(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+
+
+def parse_int_text(value: Any) -> int | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not re.fullmatch(r"-?\d+", text):
+        return None
+    try:
+        return int(text)
+    except (ValueError, OverflowError):
+        return None
+
+
+def session_text(containers: Iterable[dict[str, Any]], keys: Iterable[str]) -> Any:
+    for container in containers:
+        for key in keys:
+            if key not in container:
+                continue
+            value = container[key]
+            if value is None or value == "":
+                continue
+            if not isinstance(value, str):
+                return INVALID_SESSION
+            stripped = value.strip()
+            if stripped:
+                return stripped
+    return None
+
+
+def session_sources(record: dict[str, Any], containers: Iterable[str]) -> list[dict[str, Any]]:
+    return [record, *(record[name] for name in containers
+                      if isinstance(record.get(name), dict))]
+
+
+def resolve_session(record: dict[str, Any], keys: Iterable[str], containers: Iterable[str],
+                    context: str | None, allow_id: bool) -> Any:
+    sources = session_sources(record, containers)
+    for search_keys in (keys, ("id",) if allow_id else ()):
+        found = session_text(sources, search_keys)
+        if found is INVALID_SESSION:
+            return INVALID_SESSION
+        if found is not None:
+            return found
+    return context or None
+
+
+def session_meta_session(record: dict[str, Any], keys: Iterable[str],
+                         containers: Iterable[str]) -> str | None:
+    raw_payload = record.get("payload")
+    if raw_payload is not None and not isinstance(raw_payload, dict):
+        return None
+    payload = raw_payload or {}
+    for container in (payload, record):
+        found = session_text((container,), SESSION_META_KEYS)
+        if found is INVALID_SESSION:
+            return None
+        if found is not None:
+            return found
+    found = resolve_session(record, keys, containers, None, False)
+    return None if found is INVALID_SESSION else found
+
+
+def explicit_sessions(containers: Iterable[dict[str, Any]], keys: Iterable[str]) -> set[str] | None:
+    found: set[str] = set()
+    for container in containers:
+        for key in keys:
+            if key not in container:
+                continue
+            value = container[key]
+            if value is None or value == "":
+                continue
+            if not isinstance(value, str):
+                return None
+            stripped = value.strip()
+            if stripped:
+                found.add(stripped)
+    return found
 
 
 class CommandText(str):
@@ -55,8 +201,8 @@ def _arguments_dict(value: Any) -> dict[str, Any] | None:
     arguments = value.get("arguments")
     if isinstance(arguments, str):
         try:
-            arguments = json.loads(arguments)
-        except (ValueError, TypeError):
+            arguments = json_loads(arguments)
+        except (ValueError, TypeError, OverflowError):
             return None
     return arguments if isinstance(arguments, dict) else None
 
@@ -124,7 +270,9 @@ def output_texts(value: Any) -> Iterator[str]:
 
 
 def normalize_item_type(value: Any) -> str:
-    return re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"[^a-z0-9]+", "", value.strip().lower())
 
 
 def item_outputs(item: dict[str, Any]) -> Iterator[Any]:

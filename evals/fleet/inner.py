@@ -16,17 +16,20 @@ import sys
 from typing import Any, Iterable
 
 import collect
+import command_match as _cm
 
 _CONFLICT = object()
 _FAILURE_STATUSES = frozenset(
     collect._normalize_label(value) for value in collect._FAILURE_STATUSES)
 
 
-def _payload_thread_id(payload: dict[str, Any]) -> str | None:
+def _payload_thread_id(payload: dict[str, Any]) -> Any:
     value = payload.get("thread_id")
-    if value is not None and str(value).strip():
-        return str(value).strip()
-    return None
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        return _cm.INVALID_SESSION
+    return value.strip() or None
 
 
 def _canonical_item(item: dict[str, Any]) -> str:
@@ -72,7 +75,7 @@ class _Projector:
         for record in records:
             if not isinstance(record, dict):
                 continue
-            top_type = str(record.get("type") or "").strip().lower()
+            top_type = _cm.lower_text(record.get("type"))
             if top_type == "session_meta":
                 context = collect._session_meta_session(record)
                 continue
@@ -81,12 +84,15 @@ class _Projector:
             payload = record.get("payload")
             if not isinstance(payload, dict):
                 continue
-            if str(payload.get("type") or "").strip().lower() != "item_completed":
+            if _cm.lower_text(payload.get("type")) != "item_completed":
                 continue
             item = payload.get("item")
             if not isinstance(item, dict):
                 continue
-            session = _payload_thread_id(payload) or context
+            thread_id = _payload_thread_id(payload)
+            if thread_id is _cm.INVALID_SESSION:
+                continue
+            session = thread_id or context
             if not session:
                 continue
             item_id = item.get("id")

@@ -12,6 +12,7 @@ from typing import Any, Iterable, Iterator
 
 from command_match import CommandText, candidate_texts as _candidate_texts
 from command_match import invocation_texts as _invocation_texts, invocation_verdict
+import command_match as _cm
 from command_match import item_outputs as _item_outputs, normalize_item_type as _normalize_item_type
 from command_match import output_texts as _output_texts
 
@@ -76,7 +77,7 @@ def hash_session(value: Any) -> str:
 
 
 def _normalize_label(value: Any) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", str(value or "").strip().lower()).strip("-")
+    return _cm.normalize_label(value)
 
 
 def classify_parts(invocation: Iterable[str], diagnostics: Iterable[str],
@@ -118,15 +119,15 @@ def _parse_text(text: str) -> list[dict[str, Any]]:
         return []
     records: list[dict[str, Any]] = []
     try:
-        parsed = json.loads(stripped)
-    except (ValueError, TypeError):
+        parsed = _cm.json_loads(stripped)
+    except _cm.JSON_ERRORS:
         parsed = None
         for line in text.splitlines():
             if not line.strip():
                 continue
             try:
-                records.extend(_flatten_records(json.loads(line)))
-            except (ValueError, TypeError):
+                records.extend(_flatten_records(_cm.json_loads(line)))
+            except _cm.JSON_ERRORS:
                 continue
         return records
     records.extend(_flatten_records(parsed))
@@ -189,7 +190,7 @@ def _explicit_critical(record: dict[str, Any]) -> bool | None:
 
 
 def _source_from_label(value: Any) -> str | None:
-    normalized = str(value or "").strip().lower()
+    normalized = value.strip().lower() if isinstance(value, str) else ""
     if not normalized:
         return None
     if normalized in SOURCES:
@@ -227,13 +228,8 @@ def infer_source(record: dict[str, Any], path_hint: str) -> str:
     return "t3"
 
 
-def _raw_session(record: dict[str, Any], context: str | None, *, allow_id: bool) -> str | None:
-    value = _lookup(record, SESSION_KEYS)
-    if value is None or not str(value).strip():
-        value = _lookup(record, ("id",)) if allow_id else None
-    if value is not None and str(value).strip():
-        return str(value).strip()
-    return context or None
+def _raw_session(record: dict[str, Any], context: str | None, *, allow_id: bool) -> Any:
+    return _cm.resolve_session(record, SESSION_KEYS, SESSION_CONTAINERS, context, allow_id)
 
 
 def _exit_code(record: dict[str, Any]) -> int | None:
@@ -241,14 +237,14 @@ def _exit_code(record: dict[str, Any]) -> int | None:
         value = record.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             return value
-        if isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
-            return int(value.strip())
+        if (code := _cm.parse_int_text(value)) is not None:
+            return code
     return None
 
 
 def _parse_exit_code_text(text: str) -> int | None:
     match = _EXIT_CODE_TEXT.search(text or "")
-    return int(match.group(1)) if match else None
+    return _cm.parse_int_text(match.group(1)) if match else None
 
 
 def _output_groups(record: dict[str, Any], *, item: bool = False) -> Iterator[list[str]]:
@@ -290,12 +286,15 @@ def _event_record(kind: str, source: str, raw_session: Any,
 
 
 def _codex_failure(record: dict[str, Any], path_hint: str, context: str | None) -> dict[str, Any] | None:
-    event_type = str(record.get("type") or "").strip().lower()
+    if "type" in record and not isinstance(record.get("type"), str):
+        return None
+    event_type = _cm.lower_text(record.get("type"))
     item = record.get("item") if isinstance(record.get("item"), dict) else None
     if item is not None:
         if event_type == "item.started":
             return None
-        if _normalize_item_type(item.get("type")) in _NON_TOOL_ITEM_TYPES:
+        item_type = _normalize_item_type(item.get("type"))
+        if not item_type or item_type in _NON_TOOL_ITEM_TYPES:
             return None
         candidate, candidates = item, [item, record]
     elif event_type in {"error", "turn.failed"}:
@@ -305,14 +304,18 @@ def _codex_failure(record: dict[str, Any], path_hint: str, context: str | None) 
             "command", "cmd", "command_execution", "tool_call",
             "function_call", "mcp_tool_call", "exit_code", "returncode",
         )
-        if _normalize_item_type(record.get("type")) in _NON_TOOL_ITEM_TYPES or not any(
+        record_type = _normalize_item_type(record.get("type"))
+        if record_type in _NON_TOOL_ITEM_TYPES or ("type" in record and not record_type) or not any(
                 key in record for key in tool_keys):
             return None
         candidate, candidates = record, [record]
     code = _record_exit_code(candidate, item=item is not None)
     if code is None or code == 0:
         return None
-    raw_session = _raw_session(record, context, allow_id=False) or path_hint
+    raw_session = _raw_session(record, context, allow_id=False)
+    if raw_session is _cm.INVALID_SESSION:
+        return None
+    raw_session = raw_session or path_hint
     explicit = _first(candidate, _KIND_KEYS) or _first(record, _KIND_KEYS)
     critical, regression = _event_flags(record, *candidates)
     kind = classify_parts(
@@ -327,19 +330,16 @@ def _response_item_event(record: dict[str, Any], context: str | None, order: int
     payload = record.get("payload") if isinstance(record.get("payload"), dict) else None
     if payload is None:
         return
-    payload_type = str(payload.get("type") or "").strip().lower()
+    payload_type = _cm.lower_text(payload.get("type"))
     if payload_type not in {"function_call", "function_call_output"}:
         return
     call_id = payload.get("call_id") or payload.get("callId")
     containers = [record, payload] + [
         base[key] for base in (record, payload) for key in ("metadata", "meta") if isinstance(base.get(key), dict)]
-    explicit_sessions = {
-        str(c[key]).strip() for c in containers for key in SESSION_KEYS
-        if key in c and c[key] is not None and str(c[key]).strip()
-    }
-    if len(explicit_sessions) > 1:
+    sessions = _cm.explicit_sessions(containers, SESSION_KEYS)
+    if sessions is None or len(sessions) > 1:
         return
-    session = explicit_sessions.pop() if explicit_sessions else context
+    session = sessions.pop() if sessions else context
     if not session or not isinstance(call_id, str) or not call_id:
         return
     slot = calls.setdefault((session, call_id), [None, 0, 0, None, order])
@@ -367,12 +367,12 @@ def _response_item_event(record: dict[str, Any], context: str | None, order: int
 
 
 def _looks_like_non_correction(record: dict[str, Any]) -> bool:
-    event_type = str(_first(record, ("type", "event", "kind", "category")) or "").strip().lower()
+    event_type = _cm.lower_text(_first(record, ("type", "event", "kind", "category")))
     if event_type in _NON_CORRECTION_TYPES:
         return True
-    role = str(_first(record, ("role", "actor", "author", "speaker")) or "").strip().lower()
+    role = _cm.lower_text(_first(record, ("role", "actor", "author", "speaker")))
     if role in {"assistant", "agent", "system", "model"}:
-        fields = " ".join(str(record.get(key) or "").lower() for key in ("type", "schema", "event"))
+        fields = " ".join(_cm.lower_text(record.get(key)) for key in ("type", "schema", "event"))
         return not any(marker in fields for marker in ("correction", "feedback", "review", "failure", "error"))
     return False
 
@@ -405,7 +405,7 @@ def _positive_failure_evidence(record: dict[str, Any]) -> bool:
             normalized = value.strip().lower()
             if normalized and normalized not in {"none", "null", "nil", "ok", "false", "no", "n/a"}:
                 return True
-        elif value not in (None, False, [], {}):
+        elif not _cm.has_malformed(value) and value not in (None, False, [], {}):
             return True
     if any(_as_bool(_lookup(record, (key,))) is True
            for key in ("blocking", "failed", "is_failure", "has_failure")):
@@ -428,21 +428,16 @@ def _correction_failure(record: dict[str, Any], source: str, path_hint: str,
         return None
     explicit = _first(
         record, ("failure_kind", "failureKind", "classification", "category", "kind"))
-    raw_session = _raw_session(record, context, allow_id=True) or path_hint
+    raw_session = _raw_session(record, context, allow_id=True)
+    if raw_session is _cm.INVALID_SESSION:
+        return None
+    raw_session = raw_session or path_hint
     return _event_record(classify_kind(texts, explicit), source, raw_session,
                          _explicit_critical(record), _explicit_bool(record, "regression"))
 
 
 def _session_meta_session(record: dict[str, Any]) -> str | None:
-    payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
-    meta_keys = ("id", "session_id", "sessionId", "sessionID", "thread_id", "threadId", "threadID",
-                 "conversation_id", "conversationId")
-    for container in (payload, record):
-        for key in meta_keys:
-            value = container.get(key)
-            if value is not None and str(value).strip():
-                return str(value).strip()
-    return _raw_session(record, None, allow_id=False)
+    return _cm.session_meta_session(record, SESSION_KEYS, SESSION_CONTAINERS)
 
 
 def _flush_calls(calls, collected):
@@ -459,10 +454,14 @@ def collect_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -
     for order, record in enumerate(records):
         if not isinstance(record, dict):
             continue
-        event_type = str(record.get("type") or "").strip().lower()
+        if "type" in record and not isinstance(record.get("type"), str):
+            continue
+        event_type = _cm.lower_text(record.get("type"))
         if event_type in {"session_meta", "thread.started"}:
             session = (_session_meta_session(record) if event_type == "session_meta"
                        else _raw_session(record, None, allow_id=False))
+            if session is _cm.INVALID_SESSION:
+                session = None
             _flush_calls(calls, collected)
             context = session or None
             continue
@@ -471,7 +470,10 @@ def collect_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -
             continue
         record_source = infer_source(record, path_hint)
         if record_source == "codex":
-            if top_session := _raw_session(record, None, allow_id=False):
+            top_session = _raw_session(record, None, allow_id=False)
+            if top_session is _cm.INVALID_SESSION:
+                continue
+            if top_session:
                 context = top_session
             event = _codex_failure(record, path_hint, context)
         else:
