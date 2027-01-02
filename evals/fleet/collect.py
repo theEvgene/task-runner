@@ -10,9 +10,9 @@ import re
 import sys
 from typing import Any, Iterable, Iterator
 
-from command_match import SKIP_TEXT_KEYS as _SKIP_TEXT_KEYS, CommandText, candidate_texts as _candidate_texts
-from command_match import diagnostic_texts as _diagnostic_texts, invocation_texts as _invocation_texts
-from command_match import invocation_verdict, item_outputs as _item_outputs
+from command_match import CommandText, candidate_texts as _candidate_texts
+from command_match import invocation_texts as _invocation_texts, invocation_verdict
+from command_match import item_outputs as _item_outputs, output_texts as _output_texts
 
 FIELDS = ("session", "kind", "source", "critical", "regression")
 KINDS = ("jira-compact", "lan-timeout", "missing-command", "generic")
@@ -127,20 +127,6 @@ def _parse_text(text: str) -> list[dict[str, Any]]:
         return records
     records.extend(_flatten_records(parsed))
     return records
-
-
-def _text_values(value: Any, key: str | None = None) -> Iterator[str]:
-    if key in _SKIP_TEXT_KEYS:
-        return
-    if isinstance(value, str):
-        if value.strip():
-            yield value
-    elif isinstance(value, dict):
-        for child_key, child in value.items():
-            yield from _text_values(child, str(child_key))
-    elif isinstance(value, (list, tuple)):
-        for child in value:
-            yield from _text_values(child, key)
 
 
 def _first(record: dict[str, Any], keys: Iterable[str]) -> Any:
@@ -259,21 +245,20 @@ def _parse_exit_code_text(text: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _output_text(value: Any) -> str:
-    return "\n".join(_text_values(value))
+def _output_groups(record: dict[str, Any], *, item: bool = False) -> Iterator[list[str]]:
+    values = _item_outputs(record) if item else (
+        record[key] for key in ("aggregated_output", "output", "stdout", "stderr", "result")
+        if key in record)
+    for value in values:
+        yield list(_output_texts(value))
 
 
 def _record_exit_code(record: dict[str, Any], *, item: bool = False) -> int | None:
     code = _exit_code(record)
     if code is not None:
         return code
-    if item:
-        values = _item_outputs(record)
-    else:
-        values = (record[key] for key in ("aggregated_output", "output", "stdout", "stderr", "result")
-                  if key in record)
-    for value in values:
-        code = _parse_exit_code_text(_output_text(value))
+    for group in _output_groups(record, item=item):
+        code = _parse_exit_code_text("\n".join(group))
         if code is not None:
             return code
     return None
@@ -323,13 +308,10 @@ def _codex_failure(record: dict[str, Any], path_hint: str, context: str | None) 
     raw_session = _raw_session(record, context, allow_id=False) or path_hint
     explicit = _first(candidate, _KIND_KEYS) or _first(record, _KIND_KEYS)
     critical, regression = _event_flags(record, *candidates)
-    if item is not None:
-        kind = classify_parts(
-            _invocation_texts(item),
-            [text for value in _item_outputs(item) for text in _diagnostic_texts(value)],
-            explicit)
-    else:
-        kind = classify_kind(_candidate_texts(candidate), explicit)
+    kind = classify_parts(
+        _invocation_texts(candidate),
+        [text for group in _output_groups(candidate, item=item is not None) for text in group],
+        explicit)
     return _event_record(kind, "codex", raw_session, critical, regression)
 
 
@@ -366,13 +348,13 @@ def _response_item_event(record: dict[str, Any], context: str | None, order: int
         slot[0] = slot[3] = None
         return
     call = slot[0]
-    output = payload.get("output")
-    if call is None or _parse_exit_code_text(_output_text(output)) in (None, 0):
+    output = list(_output_texts(payload.get("output")))
+    if call is None or _parse_exit_code_text("\n".join(output)) in (None, 0):
         return
     explicit = _first(call, _KIND_KEYS)
     critical, regression = _event_flags(record, payload, call)
     slot[3] = _event_record(
-        classify_parts(_invocation_texts(call), _diagnostic_texts(output), explicit),
+        classify_parts(_invocation_texts(call), output, explicit),
         "codex", session, critical, regression)
     slot[4] = order
 
@@ -399,7 +381,7 @@ def _positive_failure_evidence(record: dict[str, Any]) -> bool:
         for key in keys for value in (_lookup(record, (key,)),)
         if isinstance(value, str) and value.strip()
     }
-    labels |= {_normalize_label(tag) for tag in _text_values(_lookup(record, ("labels",)) or ())}
+    labels |= {_normalize_label(tag) for tag in _output_texts(_lookup(record, ("labels",)) or ())}
     if labels & _NON_FAILURE_LABELS or any(
             label.endswith(("-no-findings", "-no-finding", "-success")) for label in labels):
         return False

@@ -55,7 +55,7 @@ def _project_failure(record: dict[str, Any], payload: dict[str, Any],
     invocation = list(collect._invocation_texts(item))
     diagnostics = [
         text for value in collect._item_outputs(item)
-        for text in collect._diagnostic_texts(value)]
+        for text in collect._output_texts(value)]
     critical, regression = collect._event_flags(record, payload, item)
     return collect._event_record(
         collect.classify_parts(invocation, diagnostics, explicit),

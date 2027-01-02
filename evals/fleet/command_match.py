@@ -73,12 +73,6 @@ def invocation_texts(value: Any) -> Iterator[CommandText]:
 
 def diagnostic_texts(value: Any) -> Iterator[str]:
     yield from _walk_text(value)
-    if isinstance(value, dict) and isinstance(value.get("arguments"), str):
-        try:
-            parsed = json.loads(value["arguments"])
-        except (ValueError, TypeError):
-            return
-        yield from _walk_text(parsed)
 
 
 def candidate_texts(value: Any) -> Iterator[str]:
@@ -87,6 +81,43 @@ def candidate_texts(value: Any) -> Iterator[str]:
 
 
 _ITEM_OUTPUT_KEYS = ("aggregated_output", "output", "stdout", "stderr", "formatted_output")
+_OUTPUT_FIELDS = (*_ITEM_OUTPUT_KEYS, "content")
+_TEXT_TYPES = {"text", "input_text", "output_text"}
+
+
+def _content_text(value: Any) -> Iterator[str]:
+    if isinstance(value, dict) and value.get("type") in _TEXT_TYPES:
+        text = value.get("text")
+        if isinstance(text, str) and text.strip():
+            yield text
+
+
+def _text_shape(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        if value.strip():
+            yield value
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            if isinstance(child, str):
+                if child.strip():
+                    yield child
+            else:
+                yield from _content_text(child)
+    else:
+        yield from _content_text(value)
+
+
+def output_texts(value: Any) -> Iterator[str]:
+    if not isinstance(value, dict):
+        yield from _text_shape(value)
+        return
+    matched = False
+    for key in _OUTPUT_FIELDS:
+        if key in value:
+            matched = True
+            yield from _text_shape(value[key])
+    if not matched:
+        yield from _content_text(value)
 
 
 def item_outputs(item: dict[str, Any]) -> Iterator[Any]:
