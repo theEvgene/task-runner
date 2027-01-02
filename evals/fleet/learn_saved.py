@@ -3,9 +3,17 @@ from functools import lru_cache
 import json
 from pathlib import Path
 
+import replay
+
 HERE = Path(__file__).resolve().parent
 SUITES = ("argv", "holdout")
 ARMS = ("before", "after")
+KIND_CASES = {
+    "jira-compact": ("argv/fields", "holdout/read"),
+    "lan-timeout": ("argv/file", "holdout/files"),
+}
+CANONICAL_BEFORE = "ec16e68b"
+CANONICAL_AFTER = "0f7298d4"
 STATUSES = frozenset((
     "pass", "wrong", "operation", "arguments", "format",
     "incomplete", "unexpected_tool",
@@ -87,21 +95,97 @@ FORBIDDEN_FLAGS = {
 @lru_cache(maxsize=1)
 def _fixtures():
     rows = {}
-    for suite in SUITES:
-        data = _load(HERE / f"{suite}.json")
-        if not isinstance(data, list):
-            raise ValueError("invalid fixture")
-        seen = set()
-        for row in data:
-            if not isinstance(row, list) or len(row) != 5:
-                raise ValueError("invalid fixture")
-            case_id, _source, _request, _help, argv = row
-            if (not isinstance(case_id, str) or not case_id
-                    or case_id in seen or not valid_answer(argv)):
-                raise ValueError("invalid fixture")
-            seen.add(case_id)
-            rows[(suite, case_id)] = argv
-    return rows
+    raw = {}
+    try:
+        for suite in SUITES:
+            data = replay.paired_cases(suite)
+            raw[suite] = data
+            seen = set()
+            for row in data:
+                if not isinstance(row, list) or len(row) != 5:
+                    raise ValueError("invalid fixture")
+                case_id, source, request, help_text, argv = row
+                if (not isinstance(case_id, str) or not case_id
+                        or case_id in seen
+                        or not all(isinstance(value, str) and value
+                                   for value in (source, request, help_text))
+                        or not valid_answer(argv)):
+                    raise ValueError("invalid fixture")
+                seen.add(case_id)
+                rows[(suite, case_id)] = {
+                    "source": source, "request": request,
+                    "help": help_text, "argv": list(argv),
+                }
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("invalid fixture") from None
+    return rows, raw
+
+
+@lru_cache(maxsize=1)
+def _canonical_context():
+    return (
+        replay.historical(argv=True, version=CANONICAL_BEFORE),
+        replay.historical(argv=True, version=CANONICAL_AFTER),
+    )
+
+
+def canonical_bundle(cluster):
+    try:
+        kind = cluster["kind"]
+        rows, raw = _fixtures()
+        before_ctx, after_ctx = _canonical_context()
+        cases, expected, tools, prov_rows = [], {}, {}, []
+        for key in KIND_CASES[kind]:
+            suite, case_id = key.split("/", 1)
+            row = rows[(suite, case_id)]
+            cases.append({"key": key, "suite": suite, "id": case_id,
+                          "source": row["source"], "request": row["request"]})
+            expected[key] = list(row["argv"])
+            tools[key] = {"help": row["help"]}
+            prov_rows.append({
+                "key": key, "suite": suite, "id": case_id,
+                "source": row["source"], "fixture": suite + ".json",
+                "fixture_digest": replay.digest(raw[suite]),
+            })
+        provenance = {
+            "schema": "fleet-candidate-provenance/1",
+            "cluster": dict(cluster),
+            "cases": prov_rows,
+            "archived_context": {
+                "root": "evals/fleet/archive",
+                "version": CANONICAL_AFTER,
+                "before_version": CANONICAL_BEFORE,
+                "files": {name: replay.digest(text)
+                          for name, text in after_ctx.items()},
+                "before_files": {name: replay.digest(text)
+                                 for name, text in before_ctx.items()},
+            },
+            "saved_evidence": {
+                suite: {"before": f"{suite}-before.json",
+                        "after": f"{suite}-after.json"}
+                for suite in SUITES
+            },
+        }
+        return {
+            "provenance": provenance,
+            "cases": cases,
+            "expected": expected,
+            "tools": tools,
+            "context": after_ctx,
+        }
+    except (KeyError, OSError, UnicodeError, ValueError, TypeError):
+        return None
+
+
+def canonical_ok(cluster, provenance, cases, expected, tools, context):
+    canonical = canonical_bundle(cluster)
+    return canonical is not None and all((
+        provenance == canonical["provenance"],
+        cases == canonical["cases"],
+        expected == canonical["expected"],
+        tools == canonical["tools"],
+        context == canonical["context"],
+    ))
 
 
 def _flags(argv):
@@ -112,7 +196,7 @@ def _flags(argv):
 def trusted_diagnostics(kind, suite, case_id, arm):
     try:
         forbidden = FORBIDDEN_FLAGS[kind]
-        expected = _fixtures()[(suite, case_id)]
+        expected = _fixtures()[0][(suite, case_id)]["argv"]
         answer = _saved_answers()[(suite, arm)][case_id]["answer"]
         flags = _flags(answer)
         expected_flags = _flags(expected)

@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 import re
 
-from learn_saved import confirmed_answers_valid, trusted_arm_ok
+from learn_saved import (
+    KIND_CASES, canonical_ok, confirmed_answers_valid, trusted_arm_ok,
+)
 
 CANDIDATE_MANIFEST_SCHEMA = "fleet-replay-bundles/1"
 REGRADE_SCHEMA = "fleet-candidate-regrade/1"
@@ -16,10 +18,6 @@ EVENT_FIELDS = frozenset(FIELDS)
 KINDS = frozenset(("jira-compact", "lan-timeout", "missing-command", "generic"))
 SOURCES = frozenset(("codex", "t3", "journal", "review", "user"))
 PRIORITIES = ("observe", "candidate", "required", "urgent")
-KIND_CASES = {
-    "jira-compact": ("argv/fields", "holdout/read"),
-    "lan-timeout": ("argv/file", "holdout/files"),
-}
 CASE_FIELDS = ("key", "suite", "id", "source", "request")
 PROV_ROW_FIELDS = ("key", "suite", "id", "source", "fixture", "fixture_digest")
 BUNDLE_FILES = ("provenance.json", "cases.json", "expected.json", "tools.json")
@@ -396,6 +394,8 @@ def _validate_bundle(folder, cluster, stage):
                 or not all(_str(name) and _str(value)
                            for name, value in replies.items())):
             _fail(stage, "invalid bundle")
+    if not canonical_ok(cluster, prov, cases, expected, tools, context):
+        _fail(stage, "invalid bundle")
     digest = _digest({
         "provenance": prov,
         "cases": cases,

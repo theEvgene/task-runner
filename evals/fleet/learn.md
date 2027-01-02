@@ -41,7 +41,17 @@ Stages run in this fixed order, and the first failure stops the pipeline:
    files: provenance, cases, expected, tools, context files, and evidence are
    schema-checked for exact keys, allowed cluster/kind values, canonical case
    coverage, and the recomputed bundle digest; symlinks, extras, and drift are
-   rejected. Both `archived_context.files` and `archived_context.before_files`
+   rejected. In addition to those shape checks, every generated bundle field
+   must exactly equal the trusted canonical bundle built from the pinned
+   `argv.json`/`holdout.json` fixtures and archived context: provenance
+   (cluster, fixture metadata/digests, archived versions and context hashes,
+   and saved-evidence names), case metadata (`source` and `request`), expected
+   commands (`expected.json`), tool replies (`tools.json`), and after-context
+   content. Any mismatch is rejected even when all files, evidence, regrade,
+   and the recomputed bundle digest agree. The separate editable candidate and
+   sandbox workflow (`replay.py --init-sandbox`/`--sandbox`, and direct
+   `candidate.py` use outside `learn.py`) remains unchanged and editable. Both
+   `archived_context.files` and `archived_context.before_files`
    paths must be relative `/`-separated names with no drive prefixes,
    backslashes, anchors, empty components, or `.`/`..` components; validation
    applies the same safe path checks to both maps, walks bounded path
@@ -140,6 +150,10 @@ answer/diagnostic binding, and private fields in nested results/arms.
 `test_learn_strict.py` also builds bundles from the real `argv.json`/`holdout.json`
 fixtures, archived context and fixed saved reports, confirming a full run and
 asserting that raw answer tokens are absent from the orchestration summary.
+It includes recomputed-digest tampering regressions for expected commands,
+case metadata, provenance fixture digests, tool replies, and context content
+(mirrored across evidence and regrade), rejecting every drift while the
+positive real-fixture run and separate editable sandbox tests still pass.
 Run:
 
 ```powershell

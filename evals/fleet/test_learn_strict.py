@@ -11,7 +11,7 @@ import replay
 from learn_saved import saved_answers, trusted_diagnostics
 from learn_test_support import (
     SENTINEL, clone, digest, edit_json, event, fleet_dir, runner_factory, spec,
-    write_json,
+    tamper_bundle, write_json,
 )
 
 
@@ -353,6 +353,27 @@ class LearnStrictTests(unittest.TestCase):
                     blueprint=(manifest, models, regrade, code))
                 code, out, stdout, stderr = self.execute(Path(tmp), runner)
                 self.assert_generate_failed(code, out, stdout, stderr)
+
+    def test_canonical_bundle_rejects_tampered_fields_with_new_digest(self):
+        clusters = [
+            {"kind": "jira-compact", "sessions": 1, "priority": "candidate"},
+            {"kind": "lan-timeout", "sessions": 1, "priority": "required"},
+        ]
+        for tag in ("expected", "cases", "provenance", "tools", "context"):
+            for kind in ("jira-compact", "lan-timeout"):
+                with self.subTest(tag=tag, kind=kind), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    manifest, models, regrade, code = clone(real_spec(clusters))
+
+                    def mutate(out, tag=tag, kind=kind, regrade=regrade):
+                        tamper_bundle(out, kind, regrade, tag)
+
+                    runner = runner_factory(
+                        [event(1)], [], clusters,
+                        blueprint=(manifest, models, regrade, code),
+                        disk_mutate=mutate)
+                    code, out, stdout, stderr = self.execute(Path(tmp), runner)
+                    self.assert_generate_failed(code, out, stdout, stderr)
 
     def test_actual_fixtures_confirm_and_summary_omits_raw_answers(self):
         clusters = [

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import learn
-from learn_saved import saved_answers, trusted_diagnostics
+from learn_saved import canonical_bundle, saved_answers, trusted_diagnostics
 
 SENTINEL = "RAW-PRIVATE-SENTINEL-7391"
 
@@ -51,6 +51,55 @@ def edit_json(path, change):
     write_json(path, value)
 
 
+def read_bundle(folder):
+    prov = json.loads((folder / "provenance.json").read_text(encoding="utf-8"))
+    return {
+        "provenance": prov,
+        "cases": json.loads((folder / "cases.json").read_text(encoding="utf-8")),
+        "expected": json.loads((folder / "expected.json").read_text(encoding="utf-8")),
+        "tools": json.loads((folder / "tools.json").read_text(encoding="utf-8")),
+        "context": {
+            name: (folder / "context" / name).read_text(
+                encoding="utf-8").removesuffix("\n")
+            for name in prov["archived_context"]["files"]
+        },
+    }
+
+
+def tamper_bundle(out, kind, regrade, tag):
+    folder = out / kind
+    if tag == "expected":
+        edit_json(folder / "expected.json",
+                  lambda v: v[next(iter(v))].append("--private-marker"))
+        data = read_bundle(folder)
+        key = next(iter(data["expected"]))
+        edit_json(folder / "evidence.json", lambda e: [
+            row.update(expected=list(data["expected"][key]))
+            for row in e["cases"] if row["key"] == key])
+        for row in regrade["bundles"][kind]["cases"]:
+            if row["key"] == key:
+                row["expected"] = list(data["expected"][key])
+    elif tag == "cases":
+        edit_json(folder / "cases.json",
+                  lambda v: v[0].update(request="private"))
+    elif tag == "provenance":
+        edit_json(folder / "provenance.json", lambda p: p[
+            "cases"][0].update(fixture_digest="b" * 64))
+    elif tag == "tools":
+        edit_json(folder / "tools.json",
+                  lambda v: next(iter(v.values())).update(help="private"))
+    else:
+        path = folder / "context" / "system.md"
+        path.write_text("private\n", encoding="utf-8")
+        edit_json(folder / "provenance.json",
+                  lambda p: p["archived_context"]["files"]
+                  .update({"system.md": digest("private")}))
+    new = digest(read_bundle(folder))
+    edit_json(folder / "evidence.json",
+              lambda e: e.update(bundle_digest=new))
+    regrade["bundles"][kind]["bundle_digest"] = new
+
+
 def fleet_dir(root, missing=()):
     root.mkdir(parents=True, exist_ok=True)
     for _, name in learn.STAGES:
@@ -62,34 +111,15 @@ def fleet_dir(root, missing=()):
 def model(cluster, verdict="confirmed"):
     kind = cluster["kind"]
     keys = list(learn.KIND_CASES[kind])
-    context = {"system.md": "system text", "skills/t-lan/SKILL.md": "skill text"}
-    cases, expected, tools, prov_rows = [], {}, {}, []
-    for key in keys:
-        suite, case_id = key.split("/", 1)
-        cases.append({"key": key, "suite": suite, "id": case_id,
-                      "source": "codex", "request": "request-" + key})
-        expected[key] = ["t-lan", "run", "--x", key]
-        tools[key] = {"help": "help-" + key}
-        prov_rows.append({"key": key, "suite": suite, "id": case_id,
-                          "source": "codex", "fixture": suite + ".json",
-                          "fixture_digest": "a" * 64})
-    prov = {
-        "schema": learn.PROVENANCE_SCHEMA, "cluster": dict(cluster),
-        "cases": prov_rows,
-        "archived_context": {
-            "root": "evals/fleet/archive", "version": "0f7298d4",
-            "before_version": "ec16e68b",
-            "files": {name: digest(text) for name, text in context.items()},
-            "before_files": {name: digest("before-" + name) for name in context},
-        },
-        "saved_evidence": {
-            "argv": {"before": "argv-before.json", "after": "argv-after.json"},
-            "holdout": {"before": "holdout-before.json", "after": "holdout-after.json"},
-        },
-    }
-    bundle_digest = digest({"provenance": prov, "cases": cases,
-                            "expected": expected, "tools": tools,
-                            "context": context})
+    canonical = canonical_bundle(cluster)
+    if canonical is None:
+        raise AssertionError("canonical fixture unavailable")
+    prov = canonical["provenance"]
+    cases = canonical["cases"]
+    expected = canonical["expected"]
+    tools = canonical["tools"]
+    context = canonical["context"]
+    bundle_digest = digest(canonical)
     saved = saved_answers()
     rows = []
     for key in keys:
