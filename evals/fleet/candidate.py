@@ -225,7 +225,8 @@ def prompt(bundle, key):
 def _flags(argv):
     if not isinstance(argv, list):
         return set()
-    return {value for value in argv if isinstance(value, str) and value.startswith("--")}
+    return {value for value in argv[2::2]
+            if isinstance(value, str) and value.startswith("--")}
 
 
 def _parse_answer(answers):

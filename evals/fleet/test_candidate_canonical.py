@@ -1,3 +1,4 @@
+import copy
 import json
 import shutil
 import tempfile
@@ -76,6 +77,50 @@ class CandidateCanonicalTests(unittest.TestCase):
             ):
                 with self.subTest(name=name):
                     check(name, mutate, reason)
+
+    def test_reordered_context_and_provenance_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "base"
+            candidate.generate_bundles(clusters()[:1], base)
+            original = candidate.read_bundle(base / "jira-compact")
+            cases = ("provenance-order", "context-order", "evidence-order")
+            for name in cases:
+                out = root / name
+                shutil.copytree(base, out)
+                reason = {
+                    "provenance-order": "provenance-mismatch",
+                    "context-order": "context-mismatch",
+                    "evidence-order": "evidence-context-mismatch",
+                }[name]
+                if name == "provenance-order":
+                    path = out / "jira-compact/provenance.json"
+                    value = candidate.load_json(path)
+                    for key in ("files", "before_files"):
+                        items = value["archived_context"][key]
+                        value["archived_context"][key] = dict(reversed(list(items.items())))
+                    write_json(path, value)
+                    reordered = candidate.read_bundle(out / "jira-compact")
+                    self.assertEqual(reordered["digest"], original["digest"])
+                    bundle = reordered
+                    evidence = candidate.load_evidence()
+                elif name == "context-order":
+                    bundle = candidate.read_bundle(out / "jira-compact")
+                    bundle["context"] = dict(reversed(list(bundle["context"].items())))
+                    evidence = candidate.load_evidence()
+                else:
+                    bundle = candidate.read_bundle(out / "jira-compact")
+                    evidence = copy.deepcopy(candidate.load_evidence())
+                    for suite in candidate.SUITES:
+                        for arm in ("before", "after"):
+                            report = evidence[suite][arm]
+                            report["context"] = dict(reversed(list(report["context"].items())))
+                with self.subTest(name=name), \
+                        patch("replay.grade", side_effect=AssertionError("graded")), \
+                        patch("replay.subprocess.run", side_effect=AssertionError("called")):
+                    result = candidate.regrade_bundle(bundle, evidence)
+                self.assertEqual(result["verdict"], "unconfirmed")
+                self.assertEqual(result["reason"], reason)
 
 
 if __name__ == "__main__":

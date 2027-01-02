@@ -367,6 +367,36 @@ class CandidateTests(unittest.TestCase):
                     self.assertEqual((case["verdict"], case["reason"]),
                                      ("unconfirmed", reason))
 
+    def test_flags_in_value_slots_are_not_option_defects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "bundles"
+            candidate.generate_bundles(clusters()[1:3], output)
+            jira = candidate.read_bundle(output / "jira-compact")
+            lan = candidate.read_bundle(output / "lan-timeout")
+            base = candidate.load_evidence(replay.HERE)
+            self.assertEqual(
+                candidate._flags(["t-jira", "read-fields", "--issue", "--compact"]),
+                {"--issue"})
+            cases = (
+                (jira, "argv", "fields",
+                 ["t-jira", "read-fields", "--issue", "--compact",
+                  "--fields", "summary,status"]),
+                (lan, "argv", "file",
+                 ["t-lan", "run", "--target", "primary",
+                  "--command", "python report.py", "--timeout",
+                  "--timeout-seconds", "--return-file", "report.txt"]),
+            )
+            for bundle, suite, case_id, answer in cases:
+                with self.subTest(case_id=case_id):
+                    evidence = copy.deepcopy(base)
+                    row_for(evidence[suite]["before"], case_id)["answers"] = [
+                        json.dumps(answer)]
+                    result = candidate.regrade_bundle(bundle, evidence)
+                    case = result["cases"][0]
+                    self.assertEqual(result["verdict"], "unconfirmed")
+                    self.assertEqual(case["reason"], "specific-flag-miss-absent")
+                    self.assertEqual(case["before"]["unexpected_flags"], [])
+
     def test_cluster_validation(self):
         valid = [{"kind": "jira-compact", "sessions": 2, "priority": "candidate"}]
         self.assertEqual(candidate.validate_clusters(valid), valid)

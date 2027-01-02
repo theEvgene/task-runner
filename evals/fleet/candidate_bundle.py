@@ -40,6 +40,18 @@ def tool_reply(tools):
     return "\n".join(f"{name}: {reply}" for name, reply in tools.items())
 
 
+def ordered_equal(left, right):
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return (list(left) == list(right)
+                and all(ordered_equal(left[key], right[key]) for key in left))
+    if isinstance(left, list):
+        return (len(left) == len(right)
+                and all(ordered_equal(a, b) for a, b in zip(left, right)))
+    return left == right
+
+
 def bundle_data(cluster, fixtures, before_context, after_context):
     kind = cluster["kind"]
     cases = []
@@ -121,7 +133,7 @@ def bundle_drift(bundle, canonical, expected_cluster=None, expected_kind=None):
         return "cluster-kind-mismatch"
     if expected_cluster is not None and cluster != expected_cluster:
         return "cluster-mismatch"
-    if bundle.get("provenance") != canonical["provenance"]:
+    if not ordered_equal(bundle.get("provenance"), canonical["provenance"]):
         return "provenance-mismatch"
     cases = bundle.get("cases")
     if (not isinstance(cases, list)
@@ -133,7 +145,7 @@ def bundle_drift(bundle, canonical, expected_cluster=None, expected_kind=None):
         return "expected-mismatch"
     if bundle.get("tools") != canonical["tools"]:
         return "tools-mismatch"
-    if bundle.get("context") != canonical["context"]:
+    if not ordered_equal(bundle.get("context"), canonical["context"]):
         return "context-mismatch"
     return None
 
@@ -156,6 +168,6 @@ def evidence_issue(evidence, fixtures, before_context, after_context):
                 return "evidence-invalid"
             if report.get("cases") != cases_digest:
                 return "evidence-cases-mismatch"
-            if report.get("context") != hashes[arm]:
+            if not ordered_equal(report.get("context"), hashes[arm]):
                 return "evidence-context-mismatch"
     return None
