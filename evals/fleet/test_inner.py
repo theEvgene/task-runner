@@ -114,7 +114,13 @@ class Inner(unittest.TestCase):
                 "cmd-timeout", ["t-lan", "status", "--wait", "5"],
                 "operation timed out after 5s " + RAW, 1), session),
             item_completed(command_item(
+                "cmd-lan-flag", ["t-lan", "run", "--timeout-seconds", "5"],
+                "operation timed out after 5s " + RAW, 1), session),
+            item_completed(command_item(
                 "cmd-generic", ["python", "failing.py"], "boom " + RAW, 7), session),
+            item_completed(command_item(
+                "cmd-json", ["python", "json_tool.py", "--compact"],
+                "unknown flag --compact " + RAW, 2), session),
             item_completed(command_item(
                 "cmd-zero", ["t-jira", "--compact"],
                 "Unknown command: timed out " + RAW, 0), session),
@@ -167,11 +173,13 @@ class Inner(unittest.TestCase):
                                   path_hint="rollout.jsonl")
         self.assertEqual(rows, [
             row(session, "jira-compact"),
+            row(session, "generic"),
             row(session, "lan-timeout"),
             row(session, "generic"),
             row(session, "generic"),
+            row(session, "generic"),
             row(session, "missing-command"),
-            row(meta, "lan-timeout"),
+            row(meta, "generic"),
             row(override, "generic"),
         ])
         serialized = json.dumps(rows)
@@ -217,9 +225,9 @@ class Inner(unittest.TestCase):
         ]
         rows = inner.project_text("\n".join(map(json.dumps, lines)))
         self.assertEqual(rows, [
-            row(session, "lan-timeout"),
-            row(session, "lan-timeout"),
-            row(session, "lan-timeout"),
+            row(session, "generic"),
+            row(session, "generic"),
+            row(session, "generic"),
             row(session, "missing-command"),
         ])
         self.assertNotIn(RAW, json.dumps(rows))
@@ -296,7 +304,7 @@ class Inner(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stderr, "")
         self.assertEqual(json.loads(proc.stdout), [
-            row("cli-thread-" + RAW, "lan-timeout"),
+            row("cli-thread-" + RAW, "generic"),
             row("file2-meta-" + RAW, "missing-command"),
         ])
         self.assertNotIn(RAW, proc.stdout)

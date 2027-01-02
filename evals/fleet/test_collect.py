@@ -74,7 +74,7 @@ class Collect(unittest.TestCase):
         rows = collect.collect_text(text, path_hint="rollout.jsonl")
         self.assertEqual(
             [row["kind"] for row in rows],
-            ["jira-compact", "lan-timeout", "missing-command", "generic"],
+            ["jira-compact", "generic", "missing-command", "generic"],
         )
         self.assertTrue(all(row["source"] == "codex" for row in rows))
         self.assertTrue(all(row["session"] == digest("session-" + RAW) for row in rows))
@@ -142,7 +142,7 @@ class Collect(unittest.TestCase):
         ]
         rows = collect_lines(lines)
         self.assertEqual([row["kind"] for row in rows],
-                         ["lan-timeout", "generic", "missing-command"])
+                         ["generic", "generic", "missing-command"])
         self.assertTrue(all(row["source"] == "codex" for row in rows))
         self.assertTrue(all(row["session"] == digest("fmt") for row in rows))
         self.assertTrue(all(not row["critical"] and not row["regression"] for row in rows))
@@ -160,7 +160,7 @@ class Collect(unittest.TestCase):
         rows = collect_lines(lines)
         self.assertEqual(rows, [{
             "session": digest("session-b"),
-            "kind": "lan-timeout",
+            "kind": "generic",
             "source": "codex",
             "critical": False,
             "regression": False,
@@ -196,7 +196,7 @@ class Collect(unittest.TestCase):
              "session_id": "session-a"},
         ]
         self.assertEqual(collect_lines(lines), [
-            {"session": digest("session-b"), "kind": "lan-timeout", "source": "codex",
+            {"session": digest("session-b"), "kind": "generic", "source": "codex",
              "critical": False, "regression": False},
             {"session": digest("session-a"), "kind": "jira-compact", "source": "codex",
              "critical": False, "regression": False}])
@@ -335,8 +335,8 @@ class Collect(unittest.TestCase):
         self.assertEqual([row["source"] for row in rows],
                          ["t3", "journal", "review", "user", "review", "review", "review"])
         self.assertEqual([row["kind"] for row in rows],
-                         ["jira-compact", "lan-timeout", "missing-command",
-                          "generic", "jira-compact", "jira-compact", "jira-compact"])
+                         ["generic", "generic", "missing-command",
+                          "generic", "generic", "generic", "generic"])
         self.assertEqual(
             [row["session"] for row in rows],
             [digest(value) for value in (
