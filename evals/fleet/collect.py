@@ -220,7 +220,9 @@ def infer_source(record: dict[str, Any], path_hint: str) -> str:
             return resolved
     if resolved := _source_from_label(path_hint):
         return resolved
-    if isinstance(record.get("item"), dict) or record.get("type") in _NON_EVENT_CODEX_TYPES:
+    record_type = record.get("type")
+    if isinstance(record.get("item"), dict) or (
+            isinstance(record_type, str) and record_type in _NON_EVENT_CODEX_TYPES):
         return "codex"
     return "t3"
 

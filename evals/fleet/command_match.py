@@ -87,9 +87,11 @@ _TEXT_TYPES = {"text", "input_text", "output_text"}
 
 
 def _content_text(value: Any) -> Iterator[str]:
-    if isinstance(value, dict) and value.get("type") in _TEXT_TYPES:
+    if isinstance(value, dict):
+        content_type = value.get("type")
         text = value.get("text")
-        if isinstance(text, str) and text.strip():
+        if (isinstance(content_type, str) and content_type in _TEXT_TYPES
+                and isinstance(text, str) and text.strip()):
             yield text
 
 
