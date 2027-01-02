@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 SKIP_TEXT_KEYS = {
     "session", "session_id", "sessionId", "sessionID", "thread_id", "threadId", "threadID",
@@ -23,56 +23,131 @@ class CommandText(str):
         return item
 
 
-def _walk(value: Any, key: str | None = None) -> Iterator[str]:
+def _walk_text(value: Any) -> Iterator[str]:
     if isinstance(value, dict):
         for child_key, child in value.items():
-            if child_key in SKIP_TEXT_KEYS:
-                continue
-            yield from _walk(child, str(child_key))
+            if child_key not in SKIP_TEXT_KEYS:
+                yield from _walk_text(child)
     elif isinstance(value, (list, tuple)):
-        if key in _COMMAND_KEYS:
-            if all(isinstance(token, str) for token in value) and value:
-                argv = list(value)
-                yield CommandText(json.dumps(argv, ensure_ascii=True), argv)
-            return
         for child in value:
-            yield from _walk(child, key)
-    elif isinstance(value, str):
-        if not value.strip():
-            return
-        yield CommandText(value, None) if key in _COMMAND_KEYS else value
+            yield from _walk_text(child)
+    elif isinstance(value, str) and value.strip():
+        yield value
+
+
+def _command_texts(value: Any) -> Iterator[CommandText]:
+    if isinstance(value, str):
+        if value.strip():
+            yield CommandText(value, None)
+    elif isinstance(value, (list, tuple)) and value:
+        if all(isinstance(token, str) for token in value):
+            argv = list(value)
+            yield CommandText(json.dumps(argv, ensure_ascii=True), argv)
+        else:
+            yield CommandText(json.dumps(value, ensure_ascii=True, default=str), None)
+
+
+def _arguments_dict(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    arguments = value.get("arguments")
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except (ValueError, TypeError):
+            return None
+    return arguments if isinstance(arguments, dict) else None
+
+
+def _invocation_texts(value: Any) -> Iterator[CommandText]:
+    if not isinstance(value, dict):
+        return
+    for key in _COMMAND_KEYS:
+        yield from _command_texts(value.get(key))
+    arguments = _arguments_dict(value)
+    if arguments is not None:
+        for key in _COMMAND_KEYS:
+            yield from _command_texts(arguments.get(key))
 
 
 def candidate_texts(value: Any) -> Iterator[str]:
-    yield from _walk(value)
-    if isinstance(value, dict) and isinstance(value.get("arguments"), str):
-        try:
-            arguments = json.loads(value["arguments"])
-        except (ValueError, TypeError):
-            return
-        yield from _walk(arguments)
+    yield from _walk_text(value)
+    if isinstance(value, dict):
+        arguments = value.get("arguments")
+        if isinstance(arguments, str):
+            try:
+                parsed = json.loads(arguments)
+            except (ValueError, TypeError):
+                parsed = None
+            if parsed is not None:
+                yield from _walk_text(parsed)
+        yield from _invocation_texts(value)
+
+
+def _strip_comment(text: str) -> str:
+    quote = None
+    escaped = False
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1].isspace()):
+            return text[:index]
+    return text
 
 
 def _shell_tokens(command: str) -> list[str] | None:
     stripped = command.strip()
-    if not stripped or stripped[0] in "'\"" or any(ch in stripped for ch in _SHELL_CHARS):
+    if not stripped or stripped[0] in "'\"":
+        return None
+    active = _strip_comment(stripped).strip()
+    if not active or active[0] in "'\"" or any(ch in active for ch in _SHELL_CHARS):
         return None
     try:
-        tokens = shlex.split(stripped, posix=True)
+        tokens = shlex.split(active, posix=True)
     except ValueError:
         return None
     return tokens or None
 
 
+def _has_option(tokens: list[str], option: str, *, argv: bool) -> bool:
+    for token in tokens[1:]:
+        if token == "--" or (argv and token.startswith("#")):
+            break
+        if token == option:
+            return True
+    return False
+
+
 def invocation_kind(value: Any) -> str | None:
     if not isinstance(value, CommandText):
         return None
-    tokens = value.argv if value.argv is not None else _shell_tokens(value)
+    argv = value.argv is not None
+    tokens = value.argv if argv else _shell_tokens(value)
     if not tokens:
         return None
-    tool, rest = tokens[0], tokens[1:]
-    if tool == "t-jira" and "--compact" in rest:
+    tool = tokens[0]
+    if tool == "t-jira" and _has_option(tokens, "--compact", argv=argv):
         return "jira-compact"
-    if tool == "t-lan" and "--timeout-seconds" in rest:
+    if tool == "t-lan" and _has_option(tokens, "--timeout-seconds", argv=argv):
         return "lan-timeout"
     return None
+
+
+def invocation_verdict(values: Iterable[str]) -> str | None:
+    candidates = [invocation_kind(value) for value in values if isinstance(value, CommandText)]
+    specific = {kind for kind in candidates if kind is not None}
+    if not specific:
+        return None
+    if len(specific) > 1 or any(kind is None for kind in candidates):
+        return "generic"
+    return next(iter(specific))
