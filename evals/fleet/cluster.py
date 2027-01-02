@@ -2,18 +2,21 @@
 """Cluster fleet records by kind and assign a triage priority."""
 import argparse
 import json
+import re
 from pathlib import Path
 
 FIELDS = frozenset(("session", "kind", "source", "critical", "regression"))
-LABEL_FIELDS = ("session", "kind", "source")
+KIND_LABELS = frozenset(("jira-compact", "lan-timeout", "missing-command", "generic"))
+SOURCE_LABELS = frozenset(("codex", "t3", "journal", "review", "user"))
 FLAG_FIELDS = ("critical", "regression")
+SESSION_RE = re.compile(r"[0-9a-f]{64}")
 
 
 def _unique_object(pairs):
     obj = {}
     for key, value in pairs:
         if key in obj:
-            raise ValueError(f"duplicate JSON key: {key}")
+            raise ValueError("duplicate JSON key")
         obj[key] = value
     return obj
 
@@ -26,24 +29,28 @@ def validate_records(records):
     for number, record in enumerate(records, 1):
         if not isinstance(record, dict):
             raise ValueError(f"record {number}: expected an object")
-        missing = sorted(FIELDS - set(record))
-        extra = sorted(set(record) - FIELDS)
-        if missing or extra:
-            details = []
-            if missing:
-                details.append("missing " + ", ".join(missing))
-            if extra:
-                details.append("unexpected " + ", ".join(extra))
-            raise ValueError(f"record {number}: " + "; ".join(details))
-        for field in LABEL_FIELDS:
-            value = record[field]
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"record {number}: {field} must be a non-empty string")
+        if set(record) != FIELDS:
+            raise ValueError(
+                f"record {number}: fields must be exactly "
+                + ", ".join(sorted(FIELDS)))
+        session = record["session"]
+        if not isinstance(session, str) or not SESSION_RE.fullmatch(session):
+            raise ValueError(
+                f"record {number}: session must be 64 lowercase hex characters")
+        kind = record["kind"]
+        if not isinstance(kind, str) or kind not in KIND_LABELS:
+            raise ValueError(
+                f"record {number}: kind must be one of "
+                + ", ".join(sorted(KIND_LABELS)))
+        source = record["source"]
+        if not isinstance(source, str) or source not in SOURCE_LABELS:
+            raise ValueError(
+                f"record {number}: source must be one of "
+                + ", ".join(sorted(SOURCE_LABELS)))
         for field in FLAG_FIELDS:
             if type(record[field]) is not bool:
                 raise ValueError(f"record {number}: {field} must be a boolean")
-        key = (record["session"], record["kind"], record["source"],
-               record["critical"], record["regression"])
+        key = (session, kind, source, record["critical"], record["regression"])
         if key not in seen:
             seen.add(key)
             validated.append(record)
