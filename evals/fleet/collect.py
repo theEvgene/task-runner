@@ -10,6 +10,9 @@ import re
 import sys
 from typing import Any, Iterable, Iterator
 
+from command_match import SKIP_TEXT_KEYS as _SKIP_TEXT_KEYS, candidate_texts as _candidate_texts
+from command_match import invocation_kind
+
 FIELDS = ("session", "kind", "source", "critical", "regression")
 KINDS = ("jira-compact", "lan-timeout", "missing-command", "generic")
 SOURCES = ("codex", "t3", "journal", "review", "user")
@@ -20,8 +23,6 @@ SESSION_KEYS = (
 )
 SESSION_CONTAINERS = ("payload", "metadata", "meta")
 
-_JIRA_COMPACT = re.compile(r"\bt-jira\b[\s\S]{0,200}?--compact\b", re.I)
-_TIMEOUT = re.compile(r"\bt-lan\b[\s\S]{0,200}?--timeout[-_]seconds\b", re.I)
 _MISSING_COMMAND = re.compile(
     r"\bunknown\s+(?:sub)?command\b|\bcommand\s+not\s+found\b|\bno\s+such\s+command\b"
     r"|\bmissing\s+command\b|\bunrecognized\s+command\b|\binvalid\s+choice\b"
@@ -54,12 +55,6 @@ _POSITIVE_CORRECTION_LABELS = {
     "denied", "defect", "bug", "blocking", "finding", "findings", "review-finding",
     "changes-requested", "request-changes",
 }
-_SKIP_TEXT_KEYS = {
-    "session", "session_id", "sessionId", "sessionID", "thread_id", "threadId", "threadID",
-    "conversation_id", "conversationId", "id", "item_id", "itemId", "call_id", "callId", "path", "file",
-    "filename", "cwd", "root", "repo", "repository", "sha", "sha256", "hash", "digest", "timestamp",
-    "created_at", "recorded_at", "updated_at", "started_at", "ended_at",
-}
 _KIND_ALIASES = {
     "jira-compact": "jira-compact", "jiracompact": "jira-compact",
     "lan-timeout": "lan-timeout", "lantimeout": "lan-timeout",
@@ -83,14 +78,14 @@ def classify_kind(texts: Iterable[str], explicit: Any = None) -> str:
     alias = _KIND_ALIASES.get(_normalize_label(explicit))
     if alias:
         return alias
-    text = "\n".join(texts)
-    if not text:
-        return "generic"
-    if _JIRA_COMPACT.search(text):
+    values = list(texts)
+    kinds = {invocation_kind(text) for text in values}
+    if "jira-compact" in kinds:
         return "jira-compact"
-    if _TIMEOUT.search(text):
+    if "lan-timeout" in kinds:
         return "lan-timeout"
-    if _MISSING_COMMAND.search(text):
+    text = "\n".join(str(text) for text in values)
+    if text and _MISSING_COMMAND.search(text):
         return "missing-command"
     return "generic"
 
@@ -274,16 +269,6 @@ def _record_exit_code(record: dict[str, Any]) -> int | None:
     return None
 
 
-def _candidate_texts(value: Any) -> Iterator[str]:
-    yield from _text_values(value)
-    if isinstance(value, dict) and isinstance(value.get("arguments"), str):
-        try:
-            arguments = json.loads(value["arguments"])
-        except (ValueError, TypeError):
-            return
-        yield from _text_values(arguments)
-
-
 def _event_flags(record: dict[str, Any], *candidates: dict[str, Any]) -> tuple[bool | None, bool | None]:
     critical: bool | None = None
     regression: bool | None = None
@@ -433,7 +418,7 @@ def _correction_failure(record: dict[str, Any], source: str, path_hint: str,
                         context: str | None) -> dict[str, Any] | None:
     if source == "codex" or _looks_like_non_correction(record) or not _positive_failure_evidence(record):
         return None
-    texts = list(_text_values(record))
+    texts = list(_candidate_texts(record))
     if not texts:
         return None
     explicit = _first(

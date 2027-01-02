@@ -161,9 +161,78 @@ class CollectBoundary(unittest.TestCase):
              "comment": "t-jira --compact unsupported"},
         ]
         self.assertEqual(collect_lines(lines), [{
-            "session": digest("reviewer-a"), "kind": "jira-compact", "source": "review",
+            "session": digest("reviewer-a"), "kind": "generic", "source": "review",
             "critical": False, "regression": False,
         }])
+
+    def test_ambiguous_or_non_exact_commands_stay_generic(self):
+        commands = [
+            "t-jira read X && json-tool --compact",
+            "t-lan status; other --timeout-seconds 5",
+            'echo "t-jira --compact"',
+            "echo 't-lan --timeout-seconds 5'",
+            "t-jira --compact-output",
+            "t-lan --timeout-seconds-extra 5",
+            "t-jira2 --compact",
+            "my-t-lan --timeout-seconds 5",
+            "python t-jira --compact",
+            "/usr/bin/t-jira --compact",
+            '"t-jira --compact"',
+            "python failing.py --compact",
+        ]
+        for command in commands:
+            lines = [
+                {"type": "session_meta", "payload": {"id": "s-ambiguous"}},
+                response_call("c", command),
+                response_output("c", "Exit code: 2\nOutput:\nt-jira --compact t-lan --timeout-seconds 5"),
+            ]
+            self.assertEqual(collect_lines(lines), [{
+                "session": digest("s-ambiguous"), "kind": "generic", "source": "codex",
+                "critical": False, "regression": False,
+            }], command)
+        argv_lines = [
+            {"type": "session_meta", "payload": {"id": "s-ambiguous"}},
+            {"type": "item.completed", "item": {
+                "type": "command_execution", "command": ["t-jira-cli", "--compact"],
+                "aggregated_output": "unknown option", "exit_code": 2}},
+            {"type": "item.completed", "item": {
+                "type": "command_execution", "command": ["sh", "-c", "t-jira --compact"],
+                "aggregated_output": "unknown option", "exit_code": 2}},
+            {"type": "item.completed", "item": {
+                "type": "command_execution", "command": ["t-lan", "run", "--timeout-seconds-x", "5"],
+                "aggregated_output": "timed out", "exit_code": 1}},
+        ]
+        self.assertEqual([row["kind"] for row in collect_lines(argv_lines)],
+                         ["generic", "generic", "generic"])
+
+    def test_exact_argv_lists_and_simple_cmd_strings_match(self):
+        lines = [
+            {"type": "session_meta", "payload": {"id": "s-argv"}},
+            {"type": "item.completed", "item": {
+                "type": "command_execution",
+                "command": ["t-jira", "read-fields", "--compact"],
+                "aggregated_output": "unknown --compact", "exit_code": 2}},
+            {"type": "item.completed", "item": {
+                "type": "command_execution",
+                "command": ["t-lan", "run", "--timeout-seconds", "5"],
+                "aggregated_output": "timed out", "exit_code": 1}},
+            response_call("jira", "t-jira read-fields --compact"),
+            response_output("jira", "Exit code: 2\nOutput:\nunknown --compact"),
+            response_call("lan", "t-lan run --timeout-seconds 5"),
+            response_output("lan", "Exit code: 1\nOutput:\ntimed out"),
+            response_call("quoted-arg", 't-jira --issue "X Y" --compact'),
+            response_output("quoted-arg", "Exit code: 2\nOutput:\nunknown"),
+            {"source": "review", "session": "s-argv", "type": "correction",
+             "command": ["t-jira", "--compact"], "message": "argv correction"},
+            {"source": "review", "session": "s-argv", "type": "correction",
+             "cmd": "t-lan run --timeout-seconds 5", "message": "cmd correction"},
+        ]
+        rows = collect_lines(lines)
+        self.assertEqual([row["kind"] for row in rows],
+                         ["jira-compact", "lan-timeout", "jira-compact",
+                          "lan-timeout", "jira-compact", "jira-compact", "lan-timeout"])
+        self.assertEqual([row["source"] for row in rows],
+                         ["codex", "codex", "codex", "codex", "codex", "review", "review"])
 
 
 if __name__ == "__main__":
