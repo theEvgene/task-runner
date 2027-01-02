@@ -91,7 +91,7 @@ def mcp_item(item_id, status="failed", result_text="", **extra):
         "status": status,
         "result": {
             "content": [{"type": "text", "text": result_text}],
-            "isError": status == "failed",
+            "isError": status != "completed",
             "_meta": {},
         },
         "duration": {"secs": 0, "nanos": 5000000},
@@ -193,6 +193,56 @@ class Inner(unittest.TestCase):
         ]
         rows = inner.project_text("\n".join(map(json.dumps, lines)))
         self.assertEqual(rows, [row(session, "lan-timeout", True, True)])
+        self.assertNotIn(RAW, json.dumps(rows))
+
+    def test_mcp_status_normalizes_both_sides_and_includes_timed_out(self):
+        session = "s-mcp-status-" + RAW
+        lines = [
+            session_meta(session),
+            item_completed(mcp_item(
+                "mcp-timed-out", status="timed_out",
+                result_text="boom " + RAW), session),
+            item_completed(mcp_item(
+                "mcp-timed-out-hyphen", status="timed-out",
+                result_text="boom " + RAW), session),
+            item_completed(mcp_item(
+                "mcp-timed-out-case", status="Timed_Out",
+                result_text="boom " + RAW), session),
+            item_completed(mcp_item(
+                "mcp-error", status="error",
+                result_text="Unknown command: diag " + RAW), session),
+            item_completed(mcp_item(
+                "mcp-ok", status="completed",
+                result_text="timed_out timeout failed " + RAW), session),
+        ]
+        rows = inner.project_text("\n".join(map(json.dumps, lines)))
+        self.assertEqual(rows, [
+            row(session, "lan-timeout"),
+            row(session, "lan-timeout"),
+            row(session, "lan-timeout"),
+            row(session, "missing-command"),
+        ])
+        self.assertNotIn(RAW, json.dumps(rows))
+
+    def test_empty_session_meta_clears_context(self):
+        before = "before-" + RAW
+        after = "after-" + RAW
+        lines = [
+            session_meta(before),
+            item_completed(command_item(
+                "first", ["python", "a.py"], "boom " + RAW, 1)),
+            {"timestamp": "2026-12-27T10:00:02.000Z", "type": "session_meta",
+             "payload": {}},
+            item_completed(command_item(
+                "cleared", ["python", "b.py"], "boom " + RAW, 1)),
+            item_completed(command_item(
+                "explicit", ["python", "c.py"], "boom " + RAW, 1), after),
+        ]
+        rows = inner.project_text("\n".join(map(json.dumps, lines)))
+        self.assertEqual(rows, [
+            row(before, "generic"),
+            row(after, "generic"),
+        ])
         self.assertNotIn(RAW, json.dumps(rows))
 
     def test_dedup_identical_ids_per_session_and_skip_conflicts(self):

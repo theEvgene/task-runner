@@ -18,6 +18,8 @@ from typing import Any, Iterable
 import collect
 
 _CONFLICT = object()
+_FAILURE_STATUSES = frozenset(
+    collect._normalize_label(value) for value in collect._FAILURE_STATUSES)
 
 
 def _payload_thread_id(payload: dict[str, Any]) -> str | None:
@@ -41,7 +43,7 @@ def _project_failure(record: dict[str, Any], payload: dict[str, Any],
             return None
     elif item_type == "mcptoolcall":
         status = collect._normalize_label(item.get("status"))
-        if status not in collect._FAILURE_STATUSES:
+        if status not in _FAILURE_STATUSES:
             return None
     else:
         return None
@@ -68,9 +70,7 @@ class _Projector:
                 continue
             top_type = str(record.get("type") or "").strip().lower()
             if top_type == "session_meta":
-                session = collect._session_meta_session(record)
-                if session:
-                    context = session
+                context = collect._session_meta_session(record)
                 continue
             if top_type != "event_msg":
                 continue
