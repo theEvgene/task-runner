@@ -51,10 +51,12 @@ _NON_CORRECTION_TYPES = {
 _SUCCESS_STATUSES = {"ok", "success", "succeeded", "completed", "complete", "passed", "pass", "resolved", "accepted", "approved", "done"}
 _NON_FAILURE_LABELS = _SUCCESS_STATUSES | {"unknown", "pending", "unverified", "inconclusive"}
 _FAILURE_LABELS = _FAILURE_STATUSES | {"timed-out", "changes-requested", "request-changes", "needs-work", "blocked"}
-_CORRECTION_MARKERS = (
-    "correction", "corrective", "feedback", "failure", "failed", "error", "incident", "regression",
-    "rejected", "rejection", "denied", "defect", "bug", "blocking", "finding", "changes-requested", "request-changes",
-)
+_POSITIVE_CORRECTION_LABELS = {
+    "correction", "corrective", "user-correction", "review-correction", "correction-request",
+    "feedback", "failure", "failed", "error", "incident", "regression", "rejected", "rejection",
+    "denied", "defect", "bug", "blocking", "finding", "findings", "review-finding",
+    "changes-requested", "request-changes",
+}
 _SKIP_TEXT_KEYS = {
     "session", "session_id", "sessionId", "sessionID", "thread_id", "threadId", "threadID",
     "conversation_id", "conversationId", "id", "item_id", "itemId", "call_id", "callId", "path", "file",
@@ -301,8 +303,7 @@ def _event_record(kind: str, source: str, raw_session: Any,
                   critical: bool | None, regression: bool | None) -> dict[str, Any]:
     return {
         "session": hash_session(raw_session), "kind": kind, "source": source,
-        "critical": bool(critical) if critical is not None else False,
-        "regression": bool(regression) if regression is not None else False,
+        "critical": bool(critical), "regression": bool(regression),
     }
 
 
@@ -423,7 +424,7 @@ def _positive_failure_evidence(record: dict[str, Any]) -> bool:
         value = _lookup(record, (key,))
         if isinstance(value, str):
             normalized = _normalize_label(value)
-            if any(marker in normalized for marker in _CORRECTION_MARKERS):
+            if normalized in _POSITIVE_CORRECTION_LABELS:
                 return True
             if key not in {"kind", "category"} and normalized in _KIND_ALIASES:
                 return True
@@ -470,8 +471,8 @@ def collect_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -
         if event_type in {"session_meta", "thread.started"}:
             session = (_session_meta_session(record) if event_type == "session_meta"
                        else _raw_session(record, None, allow_id=False))
-            if session:
-                context = session
+            calls.clear()
+            context = session or None
             continue
         if event_type == "response_item":
             _response_item_event(record, context, order, calls)
