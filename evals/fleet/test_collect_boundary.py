@@ -43,6 +43,56 @@ class CollectBoundary(unittest.TestCase):
         ]
         self.assertEqual(collect_lines(lines), [])
 
+    def test_boundaries_flush_valid_pairs_across_multiple_sessions_in_order(self):
+        lines = [
+            {"type": "session_meta", "payload": {"id": "session-a"}},
+            response_call("a", "t-jira --compact"),
+            response_output("a", "Process exited with code 2\nOutput:\nunknown --compact"),
+            {"type": "thread.started", "thread_id": "session-b"},
+            response_call("b", "t-lan run"),
+            response_output("b", "Exit code: 1\nOutput:\ntimed out"),
+            {"type": "session_meta", "payload": {"id": "session-c"}},
+            response_call("c", "t-lan missing"),
+            response_output("c", "Exit code: 1\nOutput:\nUnknown command: missing"),
+        ]
+        self.assertEqual(collect_lines(lines), [
+            {"session": digest("session-a"), "kind": "jira-compact", "source": "codex",
+             "critical": False, "regression": False},
+            {"session": digest("session-b"), "kind": "lan-timeout", "source": "codex",
+             "critical": False, "regression": False},
+            {"session": digest("session-c"), "kind": "missing-command", "source": "codex",
+             "critical": False, "regression": False},
+        ])
+
+    def test_empty_boundaries_keep_completed_pairs(self):
+        for boundary in ({"type": "session_meta", "payload": {}}, {"type": "thread.started"}):
+            lines = [
+                {"type": "session_meta", "payload": {"id": "session-a"}},
+                response_call("a", "t-jira --compact"),
+                response_output("a", "Process exited with code 2\nOutput:\nunknown --compact"),
+                boundary,
+            ]
+            self.assertEqual(collect_lines(lines), [
+                {"session": digest("session-a"), "kind": "jira-compact", "source": "codex",
+                 "critical": False, "regression": False},
+            ])
+
+    def test_pending_calls_do_not_cross_boundaries(self):
+        boundaries = (
+            {"type": "session_meta", "payload": {}},
+            {"type": "thread.started"},
+            {"type": "session_meta", "payload": {"id": "session-b"}},
+        )
+        for boundary in boundaries:
+            lines = [
+                {"type": "session_meta", "payload": {"id": "session-a"}},
+                response_call("c", "t-jira --compact"),
+                boundary,
+                {**response_output("c", "Process exited with code 2\nOutput:\nunknown --compact"),
+                 "session_id": "session-a"},
+            ]
+            self.assertEqual(collect_lines(lines), [])
+
     def test_no_findings_label_is_not_positive_evidence(self):
         lines = [
             {"source": "review", "session": "reviewer-a", "type": "no_findings",

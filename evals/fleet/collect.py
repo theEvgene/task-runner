@@ -103,8 +103,7 @@ def _flatten_records(value: Any) -> Iterator[dict[str, Any]]:
         for member in value:
             yield from _flatten_records(member)
     elif isinstance(value, dict):
-        container = next((value[k] for k in ("events", "rows", "records")
-                          if isinstance(value.get(k), list)), None)
+        container = next((value[k] for k in ("events", "rows", "records") if isinstance(value.get(k), list)), None)
         if container is not None:
             yield from _flatten_records(container)
         else:
@@ -429,7 +428,7 @@ def _positive_failure_evidence(record: dict[str, Any]) -> bool:
             if key not in {"kind", "category"} and normalized in _KIND_ALIASES:
                 return True
     for key in ("kind", "category", "classification"):
-        if _normalize_label(_lookup(record, (key,))) in {"jira-compact", "lan-timeout", "missing-command"}:
+        if _normalize_label(_lookup(record, (key,))) in KINDS[:3]:
             return True
     return False
 
@@ -460,6 +459,13 @@ def _session_meta_session(record: dict[str, Any]) -> str | None:
     return _raw_session(record, None, allow_id=False)
 
 
+def _flush_calls(calls, collected):
+    for slot in calls.values():
+        if slot[3] is not None:
+            collected.append((slot[4], {field: slot[3][field] for field in FIELDS}))
+    calls.clear()
+
+
 def collect_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -> list[dict[str, Any]]:
     collected: list[tuple[int, dict[str, Any]]] = []
     context: str | None = None
@@ -471,7 +477,7 @@ def collect_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -
         if event_type in {"session_meta", "thread.started"}:
             session = (_session_meta_session(record) if event_type == "session_meta"
                        else _raw_session(record, None, allow_id=False))
-            calls.clear()
+            _flush_calls(calls, collected)
             context = session or None
             continue
         if event_type == "response_item":
@@ -486,9 +492,7 @@ def collect_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -
             event = _correction_failure(record, record_source, path_hint, context)
         if event is not None:
             collected.append((order, {field: event[field] for field in FIELDS}))
-    for slot in calls.values():
-        if slot[1] == 1 and slot[2] == 1 and slot[3] is not None:
-            collected.append((slot[4], {field: slot[3][field] for field in FIELDS}))
+    _flush_calls(calls, collected)
     return [event for _, event in sorted(collected, key=lambda item: item[0])]
 
 
