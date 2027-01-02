@@ -143,11 +143,7 @@ class _Projector:
 
 
 def _read_records(path: str | Path) -> list[dict[str, Any]]:
-    if str(path) == "-":
-        return collect._parse_text(sys.stdin.read())
-    source = Path(path)
-    return collect._parse_text(
-        source.read_text(encoding="utf-8-sig", errors="replace"))
+    return collect._parse_text(collect._read_input(path))
 
 
 def project_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -> list[dict[str, Any]]:

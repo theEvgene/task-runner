@@ -491,11 +491,22 @@ def collect_text(text: str, *, path_hint: str = "") -> list[dict[str, Any]]:
     return collect_records(_parse_text(text), path_hint=path_hint)
 
 
+def _read_input(path: str | Path) -> str:
+    if str(path) == "-":
+        stream = getattr(sys.stdin, "buffer", sys.stdin)
+        data = stream.read()
+        text = (data.decode("utf-8-sig", errors="replace")
+                if isinstance(data, bytes) else data)
+    else:
+        text = Path(path).read_bytes().decode("utf-8-sig", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def collect_file(path: str | Path) -> list[dict[str, Any]]:
     if str(path) == "-":
-        return collect_text(sys.stdin.read(), path_hint="stdin")
+        return collect_text(_read_input(path), path_hint="stdin")
     source = Path(path)
-    return collect_text(source.read_text(encoding="utf-8-sig", errors="replace"), path_hint=source.name)
+    return collect_text(_read_input(source), path_hint=source.name)
 
 
 def collect_files(paths: Iterable[str | Path]) -> list[dict[str, Any]]:
