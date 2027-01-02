@@ -11,6 +11,7 @@ SKIP_TEXT_KEYS = {
     "conversation_id", "conversationId", "id", "item_id", "itemId", "call_id", "callId", "path", "file",
     "filename", "cwd", "root", "repo", "repository", "sha", "sha256", "hash", "digest", "timestamp",
     "created_at", "recorded_at", "updated_at", "started_at", "ended_at",
+    "metadata", "meta", "_meta", "command", "cmd", "argv", "arguments",
 }
 _COMMAND_KEYS = {"command", "cmd", "argv"}
 _SHELL_CHARS = set(";|&<>()`$\n\r")
@@ -59,7 +60,7 @@ def _arguments_dict(value: Any) -> dict[str, Any] | None:
     return arguments if isinstance(arguments, dict) else None
 
 
-def _invocation_texts(value: Any) -> Iterator[CommandText]:
+def invocation_texts(value: Any) -> Iterator[CommandText]:
     if not isinstance(value, dict):
         return
     for key in _COMMAND_KEYS:
@@ -82,7 +83,18 @@ def diagnostic_texts(value: Any) -> Iterator[str]:
 
 def candidate_texts(value: Any) -> Iterator[str]:
     yield from diagnostic_texts(value)
-    yield from _invocation_texts(value)
+    yield from invocation_texts(value)
+
+
+_ITEM_OUTPUT_KEYS = ("aggregated_output", "output", "stdout", "stderr", "formatted_output")
+
+
+def item_outputs(item: dict[str, Any]) -> Iterator[Any]:
+    item_type = str(item.get("type") or "").strip().lower().replace("-", "")
+    keys = ("result",) if item_type == "mcptoolcall" else _ITEM_OUTPUT_KEYS
+    for key in keys:
+        if key in item:
+            yield item[key]
 
 
 def _strip_comment(text: str) -> str:

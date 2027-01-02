@@ -52,10 +52,14 @@ def _project_failure(record: dict[str, Any], payload: dict[str, Any],
         or collect._first(payload, collect._KIND_KEYS)
         or collect._first(record, collect._KIND_KEYS)
     )
-    texts = list(collect._candidate_texts(item))
+    invocation = list(collect._invocation_texts(item))
+    diagnostics = [
+        text for value in collect._item_outputs(item)
+        for text in collect._diagnostic_texts(value)]
     critical, regression = collect._event_flags(record, payload, item)
     return collect._event_record(
-        collect.classify_kind(texts, explicit), "codex", session, critical, regression)
+        collect.classify_parts(invocation, diagnostics, explicit),
+        "codex", session, critical, regression)
 
 
 class _Projector:
