@@ -215,6 +215,30 @@ class Inner(unittest.TestCase):
             item_completed(command_item(
                 "active-lan", "t-lan --timeout-seconds 5 # note",
                 "timed out " + RAW, 1), session),
+            item_completed(command_item(
+                "comment-newline", "t-jira --compact # comment\nother-tool",
+                "unknown --compact " + RAW, 2), session),
+            item_completed(command_item(
+                "comment-crlf", "t-lan run --timeout-seconds 5\r\nother-tool",
+                "timed out " + RAW, 1), session),
+            item_completed(command_item(
+                "comment-semi", "t-jira --compact # ; ignored",
+                "unknown --compact " + RAW, 2), session),
+            item_completed(command_item(
+                "comment-quote", "t-jira --compact # 'unclosed",
+                "unknown --compact " + RAW, 2), session),
+            item_completed(command_item(
+                "compound-op", "t-jira --compact && t-lan --timeout-seconds 5",
+                "unknown --compact " + RAW, 2), session),
+            item_completed(command_item(
+                "quoted-op", 't-jira read "X;Y" --compact',
+                "unknown --compact " + RAW, 2), session),
+            item_completed(command_item(
+                "comment-endopts", "t-lan --timeout-seconds 5 -- # note",
+                "timed out " + RAW, 1), session),
+            item_completed(command_item(
+                "argv-comment-pos", ["t-jira", "--compact", "#", "ignored"],
+                "unknown --compact " + RAW, 2), session),
         ]
         rows = inner.project_text("\n".join(map(json.dumps, lines)))
         self.assertEqual(rows, [
@@ -225,6 +249,14 @@ class Inner(unittest.TestCase):
             row(session, "generic"),
             row(session, "jira-compact"),
             row(session, "lan-timeout"),
+            row(session, "generic"),
+            row(session, "generic"),
+            row(session, "jira-compact"),
+            row(session, "jira-compact"),
+            row(session, "generic"),
+            row(session, "generic"),
+            row(session, "lan-timeout"),
+            row(session, "jira-compact"),
         ])
         self.assertNotIn(RAW, json.dumps(rows))
 
