@@ -190,6 +190,44 @@ class Inner(unittest.TestCase):
             self.assertIs(type(record["critical"]), bool)
             self.assertIs(type(record["regression"]), bool)
 
+    def test_comments_and_end_of_options_stay_generic_in_inner(self):
+        session = "s-shell-" + RAW
+        lines = [
+            session_meta(session),
+            item_completed(command_item(
+                "comment-jira", "t-jira read X # --compact",
+                "unknown --compact " + RAW, 2), session),
+            item_completed(command_item(
+                "comment-lan", "t-lan status # --timeout-seconds 5",
+                "timed out " + RAW, 1), session),
+            item_completed(command_item(
+                "endopts-jira", ["t-jira", "read", "--", "--compact"],
+                "unknown --compact " + RAW, 2), session),
+            item_completed(command_item(
+                "endopts-lan", ["t-lan", "run", "--", "--timeout-seconds", "5"],
+                "timed out " + RAW, 1), session),
+            item_completed(command_item(
+                "comment-argv", ["t-jira", "read", "X", "#", "--compact"],
+                "unknown --compact " + RAW, 2), session),
+            item_completed(command_item(
+                "active-jira", ["t-jira", "--compact", "--", "ignored"],
+                "unknown --compact " + RAW, 2), session),
+            item_completed(command_item(
+                "active-lan", "t-lan --timeout-seconds 5 # note",
+                "timed out " + RAW, 1), session),
+        ]
+        rows = inner.project_text("\n".join(map(json.dumps, lines)))
+        self.assertEqual(rows, [
+            row(session, "generic"),
+            row(session, "generic"),
+            row(session, "generic"),
+            row(session, "generic"),
+            row(session, "generic"),
+            row(session, "jira-compact"),
+            row(session, "lan-timeout"),
+        ])
+        self.assertNotIn(RAW, json.dumps(rows))
+
     def test_flags_and_explicit_kind_use_collect_helpers(self):
         session = "s-flags-" + RAW
         lines = [

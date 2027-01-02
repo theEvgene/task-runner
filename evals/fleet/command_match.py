@@ -53,26 +53,60 @@ def candidate_texts(value: Any) -> Iterator[str]:
         yield from _walk(arguments)
 
 
+def _strip_comment(text: str) -> str:
+    quote = None
+    escaped = False
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1].isspace()):
+            return text[:index]
+    return text
+
+
 def _shell_tokens(command: str) -> list[str] | None:
     stripped = command.strip()
-    if not stripped or stripped[0] in "'\"" or any(ch in stripped for ch in _SHELL_CHARS):
+    if not stripped or stripped[0] in "'\"":
+        return None
+    active = _strip_comment(stripped).strip()
+    if not active or active[0] in "'\"" or any(ch in active for ch in _SHELL_CHARS):
         return None
     try:
-        tokens = shlex.split(stripped, posix=True)
+        tokens = shlex.split(active, posix=True)
     except ValueError:
         return None
     return tokens or None
 
 
+def _has_option(tokens: list[str], option: str, *, argv: bool) -> bool:
+    for token in tokens[1:]:
+        if token == "--" or (argv and token.startswith("#")):
+            break
+        if token == option:
+            return True
+    return False
+
+
 def invocation_kind(value: Any) -> str | None:
     if not isinstance(value, CommandText):
         return None
-    tokens = value.argv if value.argv is not None else _shell_tokens(value)
+    argv = value.argv is not None
+    tokens = value.argv if argv else _shell_tokens(value)
     if not tokens:
         return None
-    tool, rest = tokens[0], tokens[1:]
-    if tool == "t-jira" and "--compact" in rest:
+    tool = tokens[0]
+    if tool == "t-jira" and _has_option(tokens, "--compact", argv=argv):
         return "jira-compact"
-    if tool == "t-lan" and "--timeout-seconds" in rest:
+    if tool == "t-lan" and _has_option(tokens, "--timeout-seconds", argv=argv):
         return "lan-timeout"
     return None
