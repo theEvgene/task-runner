@@ -20,11 +20,8 @@ SESSION_KEYS = (
 )
 SESSION_CONTAINERS = ("payload", "metadata", "meta")
 
-_JIRA_COMPACT = re.compile(
-    r"--compact\b|\bjira\b[^\n\r]{0,120}\bcompact\b|\bcompact\b[^\n\r]{0,120}\bjira\b", re.I)
-_TIMEOUT = re.compile(
-    r"\b(?:timeout|timed[\s_-]*out|deadline\s+exceeded|expired|ETIMEDOUT)\b"
-    r"|--timeout-seconds\b|\btimeout_seconds\b|\bTimeoutExpired\b", re.I)
+_JIRA_COMPACT = re.compile(r"\bt-jira\b[\s\S]{0,200}?--compact\b", re.I)
+_TIMEOUT = re.compile(r"\bt-lan\b[\s\S]{0,200}?--timeout[-_]seconds\b", re.I)
 _MISSING_COMMAND = re.compile(
     r"\bunknown\s+(?:sub)?command\b|\bcommand\s+not\s+found\b|\bno\s+such\s+command\b"
     r"|\bmissing\s+command\b|\bunrecognized\s+command\b|\binvalid\s+choice\b"
@@ -49,11 +46,11 @@ _NON_CORRECTION_TYPES = {
     "agent_message", "assistant_message", "reasoning", "metadata",
 }
 _SUCCESS_STATUSES = {"ok", "success", "succeeded", "completed", "complete", "passed", "pass", "resolved", "accepted", "approved", "done"}
-_NON_FAILURE_LABELS = _SUCCESS_STATUSES | {"unknown", "pending", "unverified", "inconclusive"}
+_NON_FAILURE_LABELS = _SUCCESS_STATUSES | {"unknown", "pending", "unverified", "inconclusive", "no-findings", "no-finding"}
 _FAILURE_LABELS = _FAILURE_STATUSES | {"timed-out", "changes-requested", "request-changes", "needs-work", "blocked"}
 _POSITIVE_CORRECTION_LABELS = {
     "correction", "corrective", "user-correction", "review-correction", "correction-request",
-    "feedback", "failure", "failed", "error", "incident", "regression", "rejected", "rejection",
+    "failure", "failed", "error", "incident", "regression", "rejected", "rejection",
     "denied", "defect", "bug", "blocking", "finding", "findings", "review-finding",
     "changes-requested", "request-changes",
 }
@@ -64,8 +61,8 @@ _SKIP_TEXT_KEYS = {
     "created_at", "recorded_at", "updated_at", "started_at", "ended_at",
 }
 _KIND_ALIASES = {
-    "jira-compact": "jira-compact", "jiracompact": "jira-compact", "jira": "jira-compact",
-    "lan-timeout": "lan-timeout", "lantimeout": "lan-timeout", "timeout": "lan-timeout",
+    "jira-compact": "jira-compact", "jiracompact": "jira-compact",
+    "lan-timeout": "lan-timeout", "lantimeout": "lan-timeout",
     "missing-command": "missing-command", "missingcommand": "missing-command",
     "unknown-command": "missing-command", "unknowncommand": "missing-command",
     "generic": "generic", "generic-failure": "generic", "other": "generic",
@@ -391,20 +388,25 @@ def _looks_like_non_correction(record: dict[str, Any]) -> bool:
 
 
 def _positive_failure_evidence(record: dict[str, Any]) -> bool:
-    if any(_as_bool(_lookup(record, (key,))) is True for key in ("success", "ok")):
+    if any(_as_bool(_lookup(record, (key,))) is True
+           for key in ("success", "ok", "no_findings", "noFindings")):
         return False
     status_keys = ("status", "state", "outcome", "result", "verdict", "resolution")
-    statuses = {
-        _normalize_label(value) for key in status_keys for value in (_lookup(record, (key,)),)
+    label_keys = ("type", "event", "kind", "category", "schema", "label", "classification")
+    labels = {
+        _normalize_label(value) for keys in (status_keys, label_keys)
+        for key in keys for value in (_lookup(record, (key,)),)
         if isinstance(value, str) and value.strip()
     }
-    if statuses & _NON_FAILURE_LABELS:
+    labels |= {_normalize_label(tag) for tag in _text_values(_lookup(record, ("labels",)) or ())}
+    if labels & _NON_FAILURE_LABELS or any(
+            label.endswith(("-no-findings", "-no-finding", "-success")) for label in labels):
         return False
-    if statuses & _FAILURE_LABELS:
+    if labels & _FAILURE_LABELS:
         return True
     evidence_keys = (
         "failure_kind", "failureKind", "error", "error_message", "failure", "failures", "correction",
-        "corrections", "feedback", "review_comment", "review_comments", "finding", "findings", "issue",
+        "corrections", "review_comment", "review_comments", "finding", "findings", "issue",
         "problem", "defect", "bug",
     )
     for key in evidence_keys:
@@ -418,17 +420,11 @@ def _positive_failure_evidence(record: dict[str, Any]) -> bool:
     if any(_as_bool(_lookup(record, (key,))) is True
            for key in ("blocking", "failed", "is_failure", "has_failure")):
         return True
-    label_keys = ("type", "event", "kind", "category", "schema", "label", "classification")
     for key in label_keys:
-        value = _lookup(record, (key,))
-        if isinstance(value, str):
-            normalized = _normalize_label(value)
-            if normalized in _POSITIVE_CORRECTION_LABELS:
-                return True
-            if key not in {"kind", "category"} and normalized in _KIND_ALIASES:
-                return True
-    for key in ("kind", "category", "classification"):
-        if _normalize_label(_lookup(record, (key,))) in KINDS[:3]:
+        value = _normalize_label(_lookup(record, (key,)))
+        if value in _POSITIVE_CORRECTION_LABELS:
+            return True
+        if value in _KIND_ALIASES and (key not in {"kind", "category"} or value in KINDS[:3]):
             return True
     return False
 
