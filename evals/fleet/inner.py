@@ -40,6 +40,17 @@ def _canonical_item(item: dict[str, Any]) -> str | None:
         return None
 
 
+def _dedup_signature(item: dict[str, Any],
+                     projected: dict[str, Any] | None) -> tuple[str, str | None] | None:
+    canonical = _canonical_item(item)
+    if canonical is None:
+        return None
+    if projected is None:
+        return (canonical, None)
+    output = _canonical_item(projected)
+    return None if output is None else (canonical, output)
+
+
 def _project_failure(record: dict[str, Any], payload: dict[str, Any],
                      item: dict[str, Any], session: str) -> dict[str, Any] | None:
     item_type = collect._normalize_item_type(item.get("type"))
@@ -103,18 +114,18 @@ class _Projector:
             session = thread_id or context
             if not session:
                 continue
+            projected = _project_failure(record, payload, item, session)
             item_id = item.get("id")
             key: tuple[str, str] | None = None
             if isinstance(item_id, str) and item_id.strip():
                 key = (session, item_id.strip())
-                canonical = _canonical_item(item)
+                signature = _dedup_signature(item, projected)
                 if key not in self.identities:
-                    self.identities[key] = canonical
+                    self.identities[key] = signature
                 elif self.identities[key] is not _CONFLICT and (
-                        self.identities[key] is None or canonical is None
-                        or self.identities[key] != canonical):
+                        self.identities[key] is None or signature is None
+                        or self.identities[key] != signature):
                     self.identities[key] = _CONFLICT
-            projected = _project_failure(record, payload, item, session)
             if projected is not None:
                 self.entries.append((key, projected))
 

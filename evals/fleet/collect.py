@@ -236,7 +236,9 @@ def _exit_code(record: dict[str, Any]) -> int | None:
     for key in ("exit_code", "exitCode", "returncode", "return_code", "process_exit_code"):
         value = record.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
-            return value if _cm.fits_int_value(value) else None
+            if _cm.fits_int_value(value):
+                return value
+            continue
         if (code := _cm.parse_int_text(value)) is not None:
             return code
     return None

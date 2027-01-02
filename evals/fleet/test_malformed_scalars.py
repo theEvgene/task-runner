@@ -363,6 +363,64 @@ class MalformedScalars(unittest.TestCase):
         self.assertEqual(collect.collect_text(text_of(collect_lines), path_hint="rollout.json"),
                          [row("rollout.json")])
 
+    def test_inner_dedup_compares_effective_projection_both_orders(self):
+        item = command_item("same", 1)
+        base = inner_record(item, "s-env")
+        variants = (
+            inner_record(item, "s-env", critical=True),
+            inner_record(item, "s-env", regression=True),
+            inner_record(item, "s-env", failure_kind="lan-timeout"),
+            {**base, "critical": True},
+            {**base, "regression": True},
+            {**base, "failure_kind": "generic"},
+        )
+        for other in variants:
+            with self.subTest(other=other):
+                self.assertEqual(inner.project_text(text_of([base, other])), [])
+                self.assertEqual(inner.project_text(text_of([other, base])), [])
+        self.assertEqual(inner.project_text(text_of([base, base])), [row("s-env")])
+        critical = variants[0]
+        self.assertEqual(inner.project_text(text_of([critical, critical])),
+                         [{**row("s-env"), "critical": True}])
+        kind = variants[2]
+        self.assertEqual(inner.project_text(text_of([kind, kind])),
+                         [{**row("s-env"), "kind": "lan-timeout"}])
+
+    def test_exit_alias_parity_malformed_and_oversized_int(self):
+        huge_int = 10 ** 64
+        aliases = ("exit_code", "exitCode", "returncode", "return_code", "process_exit_code")
+        base_item = command_item("alias", 1)
+        base_item.pop("exit_code")
+        for primary in aliases:
+            for secondary in aliases:
+                if secondary == primary:
+                    continue
+                for huge_key in (primary, secondary):
+                    with self.subTest(primary=primary, secondary=secondary, huge=huge_key):
+                        item = dict(base_item)
+                        item[primary] = huge_int if huge_key == primary else 1
+                        item[secondary] = huge_int if huge_key == secondary else 1
+                        record = inner_record(item, "s-alias")
+                        self.assertEqual(inner.project_records([record]), [row("s-alias")])
+                        self.assertEqual(inner.project_text(text_of([record])), [row("s-alias")])
+                        self.assertEqual(collect._exit_code(item), 1)
+        all_huge = {**base_item, **{alias: huge_int for alias in aliases}, "process_exit_code": 1}
+        all_huge_record = inner_record(all_huge, "s-alias")
+        self.assertEqual(inner.project_records([all_huge_record]), [row("s-alias")])
+        self.assertEqual(inner.project_text(text_of([all_huge_record])), [row("s-alias")])
+        for alias in aliases:
+            item = command_item("alias", 1)
+            item.pop("exit_code")
+            item[alias] = huge_int
+            record = inner_record(item, "s-alias")
+            self.assertEqual(inner.project_records([record]), [])
+            self.assertEqual(inner.project_text(text_of([record])), [])
+            self.assertIsNone(collect._exit_code(item))
+        valid_item = {**command_item("alias", 1), "returncode": 1}
+        valid = inner_record(valid_item, "s-alias")
+        self.assertEqual(inner.project_records([valid]), [row("s-alias")])
+        self.assertEqual(inner.project_text(text_of([valid])), [row("s-alias")])
+
 
 if __name__ == "__main__":
     unittest.main()
