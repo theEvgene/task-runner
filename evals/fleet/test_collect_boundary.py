@@ -299,6 +299,24 @@ class CollectBoundary(unittest.TestCase):
             ("t-lan run -- --timeout-seconds 5", "generic"),
             ("t-jira --compact -- ignored", "jira-compact"),
             ("t-lan --timeout-seconds 5 -- --compact", "lan-timeout"),
+            ("t-jira --compact # comment\nother-tool", "generic"),
+            ("t-jira --compact # comment\r\nother-tool", "generic"),
+            ("t-lan run --timeout-seconds 5 # note\nother-tool", "generic"),
+            ("t-jira --compact # semi ; other-tool", "jira-compact"),
+            ("t-jira --compact # 'unclosed", "jira-compact"),
+            ("# t-jira --compact", "generic"),
+            ("t-jira read X \\# --compact", "jira-compact"),
+            ("t-jira --compact && t-lan --timeout-seconds 5", "generic"),
+            ("t-jira --compact | t-lan --timeout-seconds 5", "generic"),
+            ("t-jira read $(echo X) --compact", "generic"),
+            ('t-jira read "X;Y" --compact', "generic"),
+            ("t-jira read 'X && Y' --compact", "generic"),
+            ("t-jira --compact # first # second", "jira-compact"),
+            ("t-jira --compact -- # ignored", "jira-compact"),
+            ("t-jira read -- --compact # ignored", "generic"),
+            ("t-lan --timeout-seconds 5 -- # ignored", "lan-timeout"),
+            ("t-lan run -- --timeout-seconds 5 # ignored", "generic"),
+            ("t-jira --compact 2>&1", "generic"),
         ]
         lines = [{"type": "session_meta", "payload": {"id": "s-shell"}}]
         for index, (command, _) in enumerate(commands):
@@ -311,6 +329,9 @@ class CollectBoundary(unittest.TestCase):
             (["t-jira", "read", "X", "#", "--compact"], "generic"),
             (["t-jira", "--compact", "--", "ignored"], "jira-compact"),
             (["t-lan", "--timeout-seconds", "5", "--", "ignored"], "lan-timeout"),
+            (["t-lan", "run", "#note", "--timeout-seconds", "5"], "generic"),
+            (["t-jira", "--compact", "#", "ignored"], "jira-compact"),
+            (["sh", "-c", "t-jira --compact"], "generic"),
         ]
         for index, (command, _) in enumerate(argv_commands):
             lines.append({"type": "item.completed", "item": {

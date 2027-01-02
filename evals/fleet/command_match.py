@@ -106,6 +106,8 @@ def _strip_comment(text: str) -> str:
 
 
 def _shell_tokens(command: str) -> list[str] | None:
+    if "\n" in command or "\r" in command:
+        return None
     stripped = command.strip()
     if not stripped or stripped[0] in "'\"":
         return None
