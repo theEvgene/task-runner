@@ -1,10 +1,4 @@
-"""Collect sanitized fleet failure events without retaining raw text.
-
-The CLI reads JSONL (or a JSON array/object) files and emits only records with
-the fixed shape ``{session, kind, source, critical, regression}``.  Session
-identifiers are hashed with SHA-256; free-form messages, commands and errors are
-used only in memory for classification and are never included in the output.
-"""
+"""Collect sanitized fleet failure events as fixed-shape hashed records."""
 
 from __future__ import annotations
 
@@ -186,10 +180,8 @@ def _as_bool(value: Any) -> bool | None:
         return bool(value)
     if isinstance(value, str):
         normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes", "y", "on"}:
-            return True
-        if normalized in {"false", "0", "no", "n", "off"}:
-            return False
+        if normalized in {"true", "1", "yes", "y", "on", "false", "0", "no", "n", "off"}:
+            return normalized in {"true", "1", "yes", "y", "on"}
     return None
 
 
@@ -362,7 +354,13 @@ def _response_item_event(record: dict[str, Any], context: str | None,
         return None
     payload_type = str(payload.get("type") or "").strip().lower()
     call_id = payload.get("call_id") or payload.get("callId")
-    session = context or _raw_session(record, None, allow_id=False)
+    explicit_sessions = {
+        str(container[key]).strip() for container in (record, payload) for key in SESSION_KEYS
+        if key in container and container[key] is not None and str(container[key]).strip()
+    }
+    if len(explicit_sessions) > 1:
+        return None
+    session = explicit_sessions.pop() if explicit_sessions else context
     if payload_type == "function_call":
         if session and isinstance(call_id, str) and call_id:
             calls[(session, call_id)] = payload
@@ -405,9 +403,9 @@ def _positive_failure_evidence(record: dict[str, Any]) -> bool:
     if statuses & _FAILURE_LABELS:
         return True
     evidence_keys = (
-        "failure_kind", "failureKind", "error", "error_message", "failure", "failures",
-        "correction", "corrections", "feedback", "review_comment", "review_comments",
-        "finding", "findings", "issue", "problem", "defect", "bug",
+        "failure_kind", "failureKind", "error", "error_message", "failure", "failures", "correction",
+        "corrections", "feedback", "review_comment", "review_comments", "finding", "findings", "issue",
+        "problem", "defect", "bug",
     )
     for key in evidence_keys:
         value = _lookup(record, (key,))
@@ -452,8 +450,8 @@ def _correction_failure(record: dict[str, Any], source: str, path_hint: str,
 def _session_meta_session(record: dict[str, Any]) -> str | None:
     payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
     meta_keys = (
-        "id", "session_id", "sessionId", "sessionID", "thread_id", "threadId",
-        "threadID", "conversation_id", "conversationId",
+        "id", "session_id", "sessionId", "sessionID", "thread_id", "threadId", "threadID",
+        "conversation_id", "conversationId",
     )
     for container in (payload, record):
         for key in meta_keys:
