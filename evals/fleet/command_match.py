@@ -70,18 +70,19 @@ def _invocation_texts(value: Any) -> Iterator[CommandText]:
             yield from _command_texts(arguments.get(key))
 
 
-def candidate_texts(value: Any) -> Iterator[str]:
+def diagnostic_texts(value: Any) -> Iterator[str]:
     yield from _walk_text(value)
-    if isinstance(value, dict):
-        arguments = value.get("arguments")
-        if isinstance(arguments, str):
-            try:
-                parsed = json.loads(arguments)
-            except (ValueError, TypeError):
-                parsed = None
-            if parsed is not None:
-                yield from _walk_text(parsed)
-        yield from _invocation_texts(value)
+    if isinstance(value, dict) and isinstance(value.get("arguments"), str):
+        try:
+            parsed = json.loads(value["arguments"])
+        except (ValueError, TypeError):
+            return
+        yield from _walk_text(parsed)
+
+
+def candidate_texts(value: Any) -> Iterator[str]:
+    yield from diagnostic_texts(value)
+    yield from _invocation_texts(value)
 
 
 def _strip_comment(text: str) -> str:

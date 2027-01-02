@@ -342,6 +342,57 @@ class CollectBoundary(unittest.TestCase):
         self.assertEqual([row["kind"] for row in rows], expected)
         self.assertTrue(all(row["session"] == digest("s-shell") for row in rows))
 
+    def test_paired_output_never_attributes_invocation(self):
+        def labeled_call(call_id, command, label):
+            call = response_call(call_id, command)
+            call["payload"]["failure_kind"] = label
+            return call
+
+        def output_with(call_id, **extra):
+            out = response_output(call_id, "Exit code: 1\nOutput:\nfailed")
+            out["payload"].update(extra)
+            return out
+
+        args_jira = json.dumps({"cmd": "t-jira --compact"})
+        args_lan = json.dumps({"cmd": "t-lan --timeout-seconds 1"})
+        lines = [
+            {"type": "session_meta", "payload": {"id": "s-pair"}},
+            response_call("repro", "t-jira --compact"),
+            output_with("repro", arguments=args_lan),
+            response_call("lan-args", "t-lan run --timeout-seconds 5"),
+            output_with("lan-args", arguments={"cmd": ["t-jira", "--compact"]}),
+            response_call("generic-args-json", "echo hello"),
+            output_with("generic-args-json", arguments=args_jira),
+            response_call("generic-args-dict", "echo hello"),
+            output_with("generic-args-dict", arguments={"cmd": ["t-lan", "run"]}),
+            response_call("generic-command", "echo hello"),
+            output_with("generic-command", command="t-jira --compact"),
+            response_call("generic-cmd", "echo hello"),
+            output_with("generic-cmd", cmd=["t-lan", "run", "--timeout-seconds", "5"]),
+            response_call("generic-argv", "echo hello"),
+            output_with("generic-argv", argv=["t-jira", "--compact"]),
+            response_call("generic-label", "echo hello"),
+            output_with("generic-label", failure_kind="jira-compact"),
+            response_call("generic-text", "echo hello"),
+            {**response_output("generic-text", "Exit code: 1\nOutput:\nt-jira --compact "
+                              "t-lan --timeout-seconds 5\nfailed")},
+            response_call("diagnostic", "echo hello"),
+            response_output("diagnostic", "Exit code: 2\nOutput:\nUnknown command: nope"),
+            labeled_call("call-label", "echo hello", "lan-timeout"),
+            output_with("call-label", failure_kind="jira-compact"),
+            response_call("call-command", "t-jira --compact"),
+            output_with("call-command", command="t-lan run --timeout-seconds 5"),
+            response_call("lan-call", "t-lan --timeout-seconds 5"),
+            output_with("lan-call", failure_kind="jira-compact"),
+        ]
+        rows = collect_lines(lines)
+        self.assertEqual([row["kind"] for row in rows], [
+            "jira-compact", "lan-timeout", "generic", "generic", "generic",
+            "generic", "generic", "generic", "generic", "missing-command",
+            "lan-timeout", "jira-compact", "lan-timeout",
+        ])
+        self.assertTrue(all(row["session"] == digest("s-pair") for row in rows))
+
 
 if __name__ == "__main__":
     unittest.main()

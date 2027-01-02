@@ -296,6 +296,50 @@ class Inner(unittest.TestCase):
         ])
         self.assertNotIn(RAW, json.dumps(rows))
 
+    def test_output_fields_never_attribute_inner(self):
+        session = "s-out-" + RAW
+        false_positive = {
+            "command": "t-jira --compact",
+            "cmd": ["t-lan", "run", "--timeout-seconds", "5"],
+            "failure_kind": "jira-compact",
+            "arguments": json.dumps({"cmd": "t-jira --compact"}),
+        }
+        lines = [
+            session_meta(session),
+            item_completed(command_item(
+                "generic-output-fields", "echo hello", "t-jira --compact " + RAW, 1,
+                result=false_positive, metadata=false_positive), session),
+            item_completed({
+                **command_item("generic-output", "echo hello", "boom " + RAW, 1),
+                "output": false_positive}, session),
+            item_completed(command_item(
+                "generic-arguments", "echo hello", "boom " + RAW, 1,
+                arguments=json.dumps({"cmd": "t-lan --timeout-seconds 5"})), session),
+            item_completed(command_item(
+                "positive-jira", "t-jira --compact", "unknown --compact " + RAW, 2,
+                result=false_positive, metadata=false_positive), session),
+            item_completed(command_item(
+                "positive-lan", ["t-lan", "run", "--timeout-seconds", "5"],
+                "timed out " + RAW, 1, result=false_positive), session),
+            item_completed(command_item(
+                "diagnostic", "echo hello", "Unknown command: nope " + RAW, 2),
+                session),
+            item_completed(command_item(
+                "explicit-label", "echo hello", "boom " + RAW, 1,
+                failure_kind="lan-timeout", result=false_positive), session),
+        ]
+        rows = inner.project_text("\n".join(map(json.dumps, lines)))
+        self.assertEqual(rows, [
+            row(session, "generic"),
+            row(session, "generic"),
+            row(session, "generic"),
+            row(session, "jira-compact"),
+            row(session, "lan-timeout"),
+            row(session, "missing-command"),
+            row(session, "lan-timeout"),
+        ])
+        self.assertNotIn(RAW, json.dumps(rows))
+
     def test_flags_and_explicit_kind_use_collect_helpers(self):
         session = "s-flags-" + RAW
         lines = [

@@ -11,7 +11,7 @@ import sys
 from typing import Any, Iterable, Iterator
 
 from command_match import SKIP_TEXT_KEYS as _SKIP_TEXT_KEYS, candidate_texts as _candidate_texts
-from command_match import invocation_verdict
+from command_match import diagnostic_texts as _diagnostic_texts, invocation_verdict
 
 FIELDS = ("session", "kind", "source", "critical", "regression")
 KINDS = ("jira-compact", "lan-timeout", "missing-command", "generic")
@@ -351,9 +351,9 @@ def _response_item_event(record: dict[str, Any], context: str | None, order: int
     call = slot[0]
     if call is None or _parse_exit_code_text(_output_text(payload.get("output", payload))) in (None, 0):
         return
-    explicit = _first(payload, _KIND_KEYS) or _first(call, _KIND_KEYS)
+    explicit = _first(call, _KIND_KEYS)
     critical, regression = _event_flags(record, payload, call)
-    texts = [*_candidate_texts(call), *_candidate_texts(payload)]
+    texts = [*_candidate_texts(call), *_diagnostic_texts(payload)]
     slot[3] = _event_record(classify_kind(texts, explicit), "codex", session,
                             critical, regression)
     slot[4] = order
