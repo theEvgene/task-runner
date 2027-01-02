@@ -476,8 +476,6 @@ def collect_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -
             top_session = _raw_session(record, None, allow_id=False)
             if top_session is _cm.INVALID_SESSION:
                 continue
-            if top_session:
-                context = top_session
             event = _codex_failure(record, path_hint, context)
         else:
             event = _correction_failure(record, record_source, path_hint, context)
