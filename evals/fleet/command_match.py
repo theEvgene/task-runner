@@ -88,6 +88,22 @@ def has_malformed(value: Any) -> bool:
     return False
 
 
+def normalize_json_value(value: Any) -> Any:
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, int):
+        return value if fits_int_value(value) else MALFORMED_NUMBER
+    if isinstance(value, float):
+        return value if math.isfinite(value) else MALFORMED_NUMBER
+    if isinstance(value, dict):
+        return {key: normalize_json_value(child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [normalize_json_value(child) for child in value]
+    if isinstance(value, tuple):
+        return tuple(normalize_json_value(child) for child in value)
+    return value
+
+
 def lower_text(value: Any) -> str:
     return value.strip().lower() if isinstance(value, str) else ""
 

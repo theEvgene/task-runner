@@ -456,6 +456,7 @@ def collect_records(records: Iterable[dict[str, Any]], *, path_hint: str = "") -
     for order, record in enumerate(records):
         if not isinstance(record, dict):
             continue
+        record = _cm.normalize_json_value(record)
         if "type" in record and not isinstance(record.get("type"), str):
             continue
         event_type = _cm.lower_text(record.get("type"))

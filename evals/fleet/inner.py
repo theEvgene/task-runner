@@ -89,6 +89,7 @@ class _Projector:
         for record in records:
             if not isinstance(record, dict):
                 continue
+            record = _cm.normalize_json_value(record)
             top_type = _cm.lower_text(record.get("type"))
             if top_type == "session_meta":
                 context = collect._session_meta_session(record)
