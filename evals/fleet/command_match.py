@@ -44,9 +44,16 @@ class _MalformedNumber:
 MALFORMED_NUMBER = _MalformedNumber()
 INVALID_SESSION = object()
 JSON_ERRORS = (ValueError, TypeError, OverflowError)
+MAX_INT_DIGITS = 64
+
+
+def _fits_int_digits(text: str) -> bool:
+    return len(text.removeprefix("-")) <= MAX_INT_DIGITS
 
 
 def _json_int(text: str) -> Any:
+    if not _fits_int_digits(text):
+        return MALFORMED_NUMBER
     try:
         return int(text)
     except (ValueError, OverflowError):
@@ -90,7 +97,7 @@ def parse_int_text(value: Any) -> int | None:
     if not isinstance(value, str):
         return None
     text = value.strip()
-    if not re.fullmatch(r"-?\d+", text):
+    if not re.fullmatch(r"-?\d+", text) or not _fits_int_digits(text):
         return None
     try:
         return int(text)
