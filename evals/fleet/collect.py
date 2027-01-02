@@ -122,7 +122,7 @@ def _parse_text(text: str) -> list[dict[str, Any]]:
         parsed = _cm.json_loads(stripped)
     except _cm.JSON_ERRORS:
         parsed = None
-        for line in text.splitlines():
+        for line in text.split("\n"):
             if not line.strip():
                 continue
             try:
